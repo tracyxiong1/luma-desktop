@@ -15,6 +15,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import uuid
 
 from PIL import Image, ImageChops
@@ -27,9 +28,11 @@ from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--network', action='store_true', help='also inject delay and directional blackholes')
+scope = parser.add_mutually_exclusive_group()
+scope.add_argument('--network', action='store_true', help='also inject delay and directional blackholes')
+scope.add_argument('--display', action='store_true', help='also negotiate DPR and dynamic output geometry')
 args = parser.parse_args()
-kind = 'remote-network' if args.network else 'remote'
+kind = 'remote-network' if args.network else 'remote-display' if args.display else 'remote'
 run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
                             '--with-remote', '--output-dir', str(run)], cwd=ROOT,
@@ -190,6 +193,11 @@ try:
         page.on('pageerror', lambda error: errors.append(str(error)))
         encodings = []
         leases = []
+        output_requests = []
+        def output_requested(request):
+            if request.method == 'POST' and urlsplit(request.url).path == '/output':
+                output_requests.append(request.post_data_json)
+        page.on('request', output_requested)
 
         def socket_opened(ws):
             leases.append(ws.url.split('lease=', 1)[1])
@@ -327,7 +335,7 @@ try:
         # Remove the blinking caret without modifying application text.
         click(1200, 100)
         def same_pixels():
-            source = capture(session['display'], session['xauthority'], run / '02-source.png')
+            source = capture(session['display'], session['xauthority'], run / '02-source.png', session['host_window'])
             data = page.locator('canvas').evaluate('(canvas) => canvas.toDataURL("image/png")')
             decoded = Image.open(io.BytesIO(base64.b64decode(data.split(',', 1)[1]))).convert('RGB')
             decoded.save(run / '03-decoded.png')
@@ -335,6 +343,133 @@ try:
         wait(same_pixels, 'exact static lossless pixels', 15)
         page.screenshot(path=str(run / '04-browser.png'))
         record('all 1280x800 static RGB pixels equal source', differing_pixels=0)
+
+        if args.display:
+            metrics = context.new_cdp_session(page)
+            result['display_scope'] = 'real Chromium renderer with CDP device metrics; no physical high-DPI monitor claim'
+
+            def device(width, height, dpr):
+                metrics.send('Emulation.setDeviceMetricsOverride', {'width': width, 'height': height,
+                             'deviceScaleFactor': dpr, 'mobile': False})
+
+            def settled(dpr, dynamic=False):
+                def check():
+                    state = control.state()['state']
+                    output = state['outputs'][0]
+                    app = window()
+                    view = page.evaluate('''() => {
+                      const box = document.querySelector('#desktop').getBoundingClientRect();
+                      const canvas = document.querySelector('canvas');
+                      return {dpr:devicePixelRatio, width:box.width, height:box.height,
+                        state:document.body.dataset.state, pixels:[canvas.width,canvas.height],
+                        css:[canvas.getBoundingClientRect().width,canvas.getBoundingClientRect().height]};
+                    }''')
+                    width, height = (max(640, int(view['width']) // 4 * 4),
+                                     max(480, int(view['height']) // 4 * 4)) if dynamic else (1280, 800)
+                    width = min(width, int(3200 / dpr) // 4 * 4)
+                    height = min(height, int(2400 / dpr) // 4 * 4)
+                    physical = [int(width * dpr), int(height * dpr)]
+                    result['last_display_observation'] = {'output': output, 'browser': view,
+                                                          'qt_buffer': app.get('buffer'),
+                                                          'expected_physical': physical}
+                    if (view['dpr'] != dpr or view['state'] != 'connected' or output['pending_configuration_id'] is not None
+                        or [output['width'], output['height'], output['scale']] != [width, height, dpr]
+                        or [output['physical_width'], output['physical_height']] != physical
+                        or view['pixels'] != physical or not app.get('buffer')):
+                        return None
+                    if [app['buffer']['width'], app['buffer']['height']] != [round(app['width'] * dpr), round(app['height'] * dpr)]:
+                        return None
+                    assert all(abs(a - b) < 1 for a, b in zip(view['css'], [width, height])), view
+                    shell = next(w for w in state['windows'] if w['role'] == 'shell')
+                    assert shell['x'] == (width - shell['width']) // 2
+                    assert shell['y'] == height - shell['height'] - 16
+                    assert (app['id'], app['pid']) == identity
+                    return {'output': output, 'browser': view, 'qt_buffer': app['buffer'],
+                            'shell_position': [shell['x'], shell['y']]}
+                return wait(check, 'negotiated native output and browser pixels', 15)
+
+            # Chromium CDP updates devicePixelRatio without dispatching MQL
+            # changes when only deviceScaleFactor changes. A real viewport
+            # change also asks its rendering pipeline to deliver that change.
+            # The remote logical desktop remains fixed throughout these cases.
+            for index, dpr in enumerate((1.25, 1.5, 2, 1)):
+                device(1444 + index * 4, 1040, dpr)
+                details = settled(dpr)
+                editor()
+                page.keyboard.press('Control+End')
+                page.keyboard.type(f'-dpr{dpr}', delay=30)
+                expected += f'-dpr{dpr}'
+                wait(lambda: client_state()['text'] == expected, 'DPR pointer and text')
+                click(details['output']['physical_width'] - 20, 20)
+                wait(same_pixels, 'all source and decoded pixels at DPR ' + str(dpr), 15)
+                record('DPR ' + str(dpr) + ': native buffers, logical size, pointer and exact pixels',
+                       **details, differing_pixels=0)
+
+            device(1440, 1040, 2)
+            settled(2)
+            editor()
+            page.keyboard.press('Control+End')
+            page.locator('#ime').click()
+            page.keyboard.type('nihao', delay=100)
+            wait(lambda: client_state().get('preedit', '').replace(' ', '') == 'nihao', 'DPR 2 Pinyin')
+            popup = wait(lambda: window()['input_popups'], 'DPR 2 candidate buffer')[0]
+            click((popup['x'] + 40) * 2, (popup['y'] + 16) * 2)
+            expected += '你好'
+            wait(lambda: client_state()['text'] == expected and not client_state().get('preedit'), 'DPR 2 candidate pointer selection')
+            page.locator('#ime').click()
+            record('DPR 2 native candidate popup and pointer selection', popup=popup)
+
+            page.locator('#resize').check()
+            for width, height, dpr in ((1100, 900, 2), (900, 740, 1.5), (1440, 1040, 1.25),
+                                       (1000, 780, 1), (1600, 1200, 2)):
+                device(width, height, dpr)
+                details = settled(dpr, dynamic=True)
+                editor()
+                page.keyboard.press('Control+End')
+                text = f'-size{width}-{dpr}'
+                page.keyboard.type(text, delay=30)
+                expected += text
+                wait(lambda: client_state()['text'] == expected, 'dynamic output pointer and text')
+                click(details['output']['physical_width'] - 20, 20)
+                wait(same_pixels, 'dynamic output exact decoded pixels', 15)
+                record('viewport follows ' + str([width, height, dpr]), **details, differing_pixels=0)
+
+            request_count = len(output_requests)
+            for width in (1500, 1400, 1000, 1300, 1100, 1360):
+                device(width, 980, 2)
+                page.wait_for_timeout(30)
+            details = settled(2, dynamic=True)
+            page.wait_for_timeout(700)
+            assert control.state()['state']['outputs'][0] == details['output'], 'output kept oscillating after resize'
+            assert client_state()['text'] == expected
+            record('rapid viewport changes settle on the latest geometry without repeated resizing',
+                   **details, viewport_changes=6, output_requests=len(output_requests) - request_count)
+
+            before = control.state()['state']['outputs'][0]
+            latest = output_requests[-1]
+            assert http('/output', cookie=cookie, origin=True, data=latest)[0] == 409
+            invalid = dict(latest, sequence=latest['sequence'] + 1, width=1604, height=1200, scale=2)
+            assert http('/output', cookie=cookie, origin=True, data=invalid)[0] == 400
+            invalid['scale'] = 0
+            assert http('/output', cookie=cookie, origin=True, data=invalid)[0] == 400
+            invalid.update(lease=leases[0], scale=1, width=1280, height=800)
+            assert http('/output', cookie=cookie, origin=True, data=invalid)[0] == 409
+            assert control.state()['state']['outputs'][0] == before
+            record('stale lease, stale configuration and oversized output rejected without state changes')
+
+            old_lease = leases[-1]
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            details = settled(2, dynamic=True)
+            assert leases[-1] != old_lease and client_state()['text'] == expected
+            record('DPR 2 dynamic reconnect preserves app, text and negotiated geometry', **details)
+
+            # Restore the fixed reference geometry for the remaining crash tests.
+            page.locator('#resize').uncheck()
+            device(1440, 1040, 1)
+            settled(1)
+            assert client_state()['text'] == expected
+            record('return to fixed 1280x800 DPR 1 without losing application state')
 
         if fault_proxy:
             for directions in (('up', 'down'), ('up',), ('down',)):

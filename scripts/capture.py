@@ -9,9 +9,10 @@ import subprocess
 from PIL import Image
 
 
-def capture(display, authority, destination):
+def capture(display, authority, destination, window=None):
     env = dict(os.environ, DISPLAY=display, XAUTHORITY=authority)
-    raw = subprocess.check_output(["xwd", "-root", "-silent"], env=env)
+    target = ['-id', str(window)] if window is not None else ['-root']
+    raw = subprocess.check_output(["xwd", *target, "-silent"], env=env)
     header = struct.unpack(">25I", raw[:100])
     size, version, fmt, depth, width, height = header[:6]
     byte_order, bits_per_pixel, stride, colors = header[7], header[11], header[12], header[19]

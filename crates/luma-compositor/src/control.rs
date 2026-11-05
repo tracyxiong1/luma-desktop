@@ -264,6 +264,21 @@ impl Control {
                                 reply["reason"] = json!("unsupported_scale");
                             }
                         }
+                        "configure_output" => {
+                            let serial = request["width"].as_i64().and_then(|width| {
+                                request["height"].as_i64().and_then(|height| {
+                                    request["scale"].as_f64().and_then(|scale| {
+                                        state.configure_output(width, height, scale)
+                                    })
+                                })
+                            });
+                            if let Some(serial) = serial {
+                                reply["status"] = json!("accepted");
+                                reply["configuration_id"] = json!(serial);
+                            } else {
+                                reply["reason"] = json!("unsupported_output_configuration");
+                            }
+                        }
                         _ => {
                             reply["reason"] = json!("unsupported_command");
                         }
@@ -465,7 +480,12 @@ impl Luma {
                 let geometry = self.space.output_geometry(output)?;
                 Some(
                     json!({"name":output.name(), "width":geometry.size.w, "height":geometry.size.h,
-                "scale":output.current_scale().fractional_scale()}),
+                "scale":output.current_scale().fractional_scale(),
+                "physical_width":output.current_mode().map(|mode| mode.size.w),
+                "physical_height":output.current_mode().map(|mode| mode.size.h),
+                "configuration_id":self.output_applied_serial,
+                "pending_configuration_id":self.pending_output.map(|request| request.serial),
+                "max_physical_size":[self.output_max_size.0,self.output_max_size.1]}),
                 )
             })
             .collect();

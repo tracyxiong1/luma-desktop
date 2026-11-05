@@ -124,7 +124,11 @@ def main():
         env["XAUTHORITY"] = str(run / "Xauthority")
         subprocess.run(["xauth", "-f", env["XAUTHORITY"], "add", env["DISPLAY"],
                         ".", secrets.token_hex(16)], check=True, capture_output=True)
-        xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", "1280x800x24",
+        # The remote exporter selects only the compositor window. Reserve a
+        # larger private backing screen so that its native pixels can grow.
+        maximum_output = '3200x2400' if args.with_remote else '1280x800'
+        env['LUMA_MAX_OUTPUT_SIZE'] = maximum_output
+        xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", maximum_output + 'x24',
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb")
         wait_until(lambda: Path(f"/tmp/.X11-unix/X{display}").exists(), [xvfb])
         xdisplay = None
@@ -144,6 +148,10 @@ def main():
         ready = next(line for line in (run / "compositor.log").read_text().splitlines()
                      if line.startswith("LUMA_READY "))
         env["WAYLAND_DISPLAY"] = ready.split()[1]
+        host_window = subprocess.check_output(['xdotool', 'search', '--pid', str(compositor.pid),
+                                               '--name', '^Luma Desktop$'], env=env, text=True).strip()
+        if not host_window.isdecimal():
+            raise RuntimeError('Cannot identify the private compositor output window')
         if args.with_x11:
             wait_until(lambda: "LUMA_XWAYLAND_READY" in (run / "compositor.log").read_text(), children)
             for path in [Path(f"/tmp/.X11-unix/X{xdisplay}"), Path(f"/tmp/.X{xdisplay}-lock")]:
@@ -257,6 +265,7 @@ def main():
             remote_env['LD_LIBRARY_PATH'] = str(ROOT / '.local/remote/usr/lib/x86_64-linux-gnu') + ':' + env.get('LD_LIBRARY_PATH', '')
             exporter = launch([str(ROOT / '.local/remote/usr/bin/x11vnc'), '-display', env['DISPLAY'],
                                '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
+                               '-id', host_window, '-xrandr', 'resize',
                                '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
                                '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect', '-noxdamage', '-clear_all'],
                               f'remote-exporter-{remote_generation}', remote_env)
@@ -273,6 +282,7 @@ def main():
 
         remote_metadata = start_remote() if args.with_remote else None
         manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
+                    "host_window": int(host_window), "max_output_size": maximum_output,
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,

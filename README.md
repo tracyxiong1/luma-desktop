@@ -96,16 +96,19 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 
 在个人电脑浏览器使用 `remote-url` 中的链接，将端口替换为 `18080`，保留 `#token=…`。
 认证后页面会移除地址栏中的 token。不要把该链接写入公开日志或提交到仓库。
-目前尚未在用户个人电脑验证 SSH 转发、客户端输入法或高 DPI；已验证的是 devbox 上的独立 Chromium。
+目前尚未在用户个人电脑验证 SSH 转发、客户端输入法或跨显示器切换；已验证的是 devbox 上的独立 Chromium。
 
-默认显示原始 1280×800 画面，勾选“适应窗口”可缩放浏览器画布；这不会改变远端输出尺寸。
+默认保持 1280×800 逻辑桌面，根据浏览器 DPR 选择 1/1.25/1.5/2× 原生分辨率，最高 2×。
+勾选“桌面随窗口调整”会改变远端逻辑与物理输出；“适应窗口”只缩放显示比例。
+当前最小逻辑尺寸为 640×480，最大物理尺寸为 3200×2400。实际支持范围与证据见
+[DPR 和动态输出验证](docs/verification/2026-11-06-m0-remote-display.md)。
 启用 `--with-ime` 后，在远端文本框内点击“中 / 英”，键入拼音并用空格提交。
 这是远端 Fcitx 路径，浏览器本机 IME 组合事件尚未接入。当前未提供远程音频、文件或剪贴板同步。
 
 浏览器关闭后应用继续运行；使用原链接重新连接。网关或导出进程退出时会重新启动传输，
 端口和认证链接随之更新，需重新读取 `remote-url`。10 秒内 5 次重启后停止重试；
 `restart-remote` 显式恢复并生成新链接。停止整个会话会删除链接并关闭其端口。
-固定 SSH 转发地址后，重新打开新认证链接也会重新认证，无需依赖端口变化触发网页刷新。
+更新 SSH 转发的远端端口并保持本地地址后，重新打开新认证链接也会重新认证，无需依赖地址变化触发网页刷新。
 
 网关每秒探测连接，3 秒收不到对应 pong 就结束连接并释放按键；输入/输出应用队列分别限制为
 64 KiB / 2 MiB，过期或超限时断开。应用继续运行，可重新连接。完整预算与适用边界见
@@ -114,6 +117,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 ```bash
 .local/venv/bin/python scripts/verify-remote.py
 .local/venv/bin/python scripts/verify-remote.py --network
+.local/venv/bin/python scripts/verify-remote.py --display
 .local/venv/bin/python scripts/verify-transport.py
 /usr/bin/python3 scripts/verify-supervision.py --component remote
 /usr/bin/python3 scripts/sessionctl.py <会话目录> restart-remote
@@ -154,5 +158,6 @@ cargo clippy --locked --all-targets -- -D warnings
 新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，
 以及 [Qt 输入顺序回归与修复](docs/verification/2026-11-06-m0-input-order.md)，
 新增 [远程网络失联与缓冲限额](docs/verification/2026-11-06-m0-network.md)，
+以及 [浏览器 DPR 和动态输出](docs/verification/2026-11-06-m0-remote-display.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的部分能力；没有 GPU 性能、完整输入法/兼容矩阵或日常使用验收结论。

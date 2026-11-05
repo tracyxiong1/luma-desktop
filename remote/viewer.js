@@ -5,6 +5,17 @@ import { releaseCapture } from '/novnc/core/util/events.js';
 // noVNC 1.3 has no public encoding-order option. Keep this small adapter pinned
 // and tested: never negotiate Tight/JPEG for the static lossless reference.
 class ClearRFB extends RFB {
+  _updateScale() {
+    const native = 1 / (this.framebufferScale || 1);
+    if (this._scaleViewport) {
+      const size = this._screenSize();
+      this._display.autoscale(size.w, size.h);
+      this._display.scale = Math.min(native, this._display.scale);
+    } else {
+      this._display.scale = native;
+    }
+    this._fixScrollbars();
+  }
   releaseInput() {
     this._keyboard._allKeysUp();
     if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
@@ -28,11 +39,17 @@ const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
 const fit = document.querySelector('#fit');
+const resizeDesktop = document.querySelector('#resize');
+const desktop = document.querySelector('#desktop');
 let rfb = null;
 let lease = null;
 let connected = false;
 let imeEnabled = false;
 let connectGeneration = 0;
+let outputGeneration = 0;
+let outputSequence = 0;
+let outputTimer = null;
+let outputAbort = null;
 
 function state(name, text) {
   document.body.dataset.state = name;
@@ -44,6 +61,9 @@ function state(name, text) {
 
 async function connect(token = null) {
   const generation = ++connectGeneration;
+  outputGeneration++;
+  outputAbort?.abort();
+  clearTimeout(outputTimer);
   reconnect.disabled = true;
   state('connecting', '正在连接…');
   const previous = rfb;
@@ -82,25 +102,110 @@ async function connect(token = null) {
     ? '清晰模式 · 默认按原始画面尺寸显示。中文输入请使用桌面输入法：点击“中 / 英”后输入拼音。'
     : '清晰模式 · 默认按原始画面尺寸显示。此会话未启用中文输入法。';
   lease = crypto.randomUUID();
+  outputSequence = 0;
+  const connectionLease = lease;
   const socket = new WebSocket(`ws://${location.host}/websocket?lease=${lease}`);
   const client = new ClearRFB(document.querySelector('#desktop'), socket, { shared: false });
   rfb = client;
+  client.viewOnly = true;
   client.scaleViewport = fit.checked;
   client.resizeSession = false;
   client.addEventListener('connect', () => {
     if (rfb !== client) return;
-    state('connected', '已连接');
-    reconnect.disabled = false;
-    client.focus();
+    client.transportConnected = true;
+    updateOutput(client, connectionLease);
   });
   client.addEventListener('disconnect', () => {
     if (rfb !== client) return;
+    client.transportConnected = false;
+    outputGeneration++;
+    outputAbort?.abort();
     state('disconnected', '已断开，桌面应用继续运行。');
     reconnect.disabled = false;
     rfb = null;
   });
   client.addEventListener('securityfailure', () => state('failed', '连接认证失败。'));
 }
+
+async function updateOutput(client, connectionLease) {
+  if (rfb !== client || !client.transportConnected) return;
+  const generation = ++outputGeneration;
+  outputAbort?.abort();
+  const controller = new AbortController();
+  outputAbort = controller;
+  const current = () => rfb === client && generation === outputGeneration;
+  async function request(path, options = {}) {
+    const response = await fetch(path, { ...options,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]) });
+    if (!response.ok) throw new Error('Output request failed');
+    const value = await response.json();
+    if (!current()) throw new Error('Superseded output request');
+    return value;
+  }
+  client.releaseInput();
+  client.viewOnly = true;
+  state('resizing', '正在调整桌面…');
+  reconnect.disabled = true;
+  try {
+    await request('/release', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease: connectionLease }) });
+    const path = `/output?lease=${connectionLease}`;
+    const capabilities = await request(path);
+    const scale = capabilities.scales.find(value => value >= devicePixelRatio) ?? capabilities.scales.at(-1);
+    const maximum = capabilities.output.max_physical_size;
+    const bounds = desktop.getBoundingClientRect();
+    const width = Math.min(Math.max(640, Math.floor((resizeDesktop.checked ? bounds.width : 1280) / 4) * 4),
+      Math.floor(maximum[0] / scale / 4) * 4);
+    const height = Math.min(Math.max(480, Math.floor((resizeDesktop.checked ? bounds.height : 800) / 4) * 4),
+      Math.floor(maximum[1] / scale / 4) * 4);
+    client.framebufferScale = scale;
+    client._updateScale();
+    const applied = await request('/output', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, width, height, scale }) });
+    const deadline = performance.now() + 6000;
+    while (current()) {
+      const { output } = await request(path);
+      if (output.configuration_id === applied.configuration_id && output.scale === scale &&
+          output.width === width && output.height === height &&
+          client._fbWidth === width * scale && client._fbHeight === height * scale) {
+        client.framebufferScale = scale;
+        client._updateScale();
+        client.viewOnly = false;
+        state('connected', '已连接');
+        reconnect.disabled = false;
+        client.focus();
+        document.querySelector('footer').textContent =
+          (devicePixelRatio > scale ? `此会话最高支持 ${scale} 倍清晰度。` : '清晰模式。') +
+          (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
+        return;
+      }
+      if (performance.now() >= deadline) throw new Error('Output did not settle');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  } catch {
+    if (!current()) return;
+    state('failed', '无法调整桌面，请重新连接。');
+    reconnect.disabled = false;
+  }
+}
+
+function scheduleOutput(force = false) {
+  if (!force && !resizeDesktop.checked) return;
+  clearTimeout(outputTimer);
+  const client = rfb;
+  const connectionLease = lease;
+  if (!client?.transportConnected) return;
+  outputTimer = setTimeout(() => updateOutput(client, connectionLease), 200);
+}
+
+function watchPixelRatio() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+    watchPixelRatio();
+    scheduleOutput(true);
+  }, { once: true });
+}
+watchPixelRatio();
+new ResizeObserver(() => scheduleOutput()).observe(desktop);
 
 function release() {
   if (connected && lease) {
@@ -116,6 +221,7 @@ reconnect.addEventListener('click', () => connect().catch(() => {
 }));
 disconnect.addEventListener('click', () => { release(); rfb?.disconnect(); });
 fit.addEventListener('change', () => { if (rfb) rfb.scaleViewport = fit.checked; });
+resizeDesktop.addEventListener('change', () => scheduleOutput(true));
 ime.addEventListener('click', () => {
   if (!connected) return;
   rfb.sendKey(0xffe3, 'ControlLeft', true);

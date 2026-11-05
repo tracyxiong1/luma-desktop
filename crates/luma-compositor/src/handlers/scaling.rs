@@ -32,13 +32,22 @@ impl Luma {
     }
 
     pub fn set_scale(&mut self, scale: f64) -> bool {
-        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) {
+        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
             return false;
         }
         let Some(output) = self.space.outputs().next().cloned() else {
             return false;
         };
         output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+        self.refresh_output_surfaces();
+        true
+    }
+
+    pub fn refresh_output_surfaces(&mut self) {
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return;
+        };
+        let scale = output.current_scale().fractional_scale();
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
             // with_surfaces already holds the surface state lock. Use the
@@ -69,7 +78,6 @@ impl Luma {
         self.layout_shell();
         self.space.refresh();
         self.needs_redraw = true;
-        true
     }
 }
 

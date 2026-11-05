@@ -9,15 +9,90 @@ use smithay::{
         },
         winit::{self, WinitEvent},
     },
-    output::{Mode, Output, PhysicalProperties, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::calloop::{
         timer::{TimeoutAction, Timer},
         EventLoop,
     },
-    utils::{Rectangle, Transform},
+    utils::{Physical, Rectangle, Size, Transform},
 };
 
 use crate::Luma;
+
+#[derive(Clone, Copy)]
+pub struct OutputRequest {
+    pub size: Size<i32, Physical>,
+    pub scale: f64,
+    pub serial: u64,
+    pub submitted: bool,
+}
+
+impl Luma {
+    pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
+        // Four logical pixels keep all supported quarter scales integral.
+        if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
+            || !(640..=3200).contains(&width)
+            || !(480..=2400).contains(&height)
+            || width % 4 != 0
+            || height % 4 != 0
+        {
+            return None;
+        }
+        let size: Size<i32, Physical> = (
+            (width as f64 * scale) as i32,
+            (height as f64 * scale) as i32,
+        )
+            .into();
+        if size.w > self.output_max_size.0 || size.h > self.output_max_size.1 {
+            return None;
+        }
+        self.output_request_serial += 1;
+        self.pending_output = Some(OutputRequest {
+            size,
+            scale,
+            serial: self.output_request_serial,
+            submitted: false,
+        });
+        Some(self.output_request_serial)
+    }
+
+    fn apply_output_size(&mut self, size: Size<i32, Physical>) {
+        if size.w == 0 || size.h == 0 {
+            return;
+        }
+        // Coalesced host resize events may describe a superseded request.
+        if self
+            .pending_output
+            .is_some_and(|request| request.size != size)
+        {
+            return;
+        }
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return;
+        };
+        let scale = self.pending_output.map_or_else(
+            || output.current_scale().fractional_scale(),
+            |request| request.scale,
+        );
+        let mode = Mode {
+            size,
+            refresh: 60_000,
+        };
+        // Publish physical mode and scale together, then reposition surfaces
+        // against the resulting logical geometry exactly once.
+        output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
+        output.set_preferred(mode);
+        for old_mode in output.modes() {
+            if old_mode != mode {
+                output.delete_mode(old_mode);
+            }
+        }
+        if let Some(request) = self.pending_output.take() {
+            self.output_applied_serial = request.serial;
+        }
+        self.refresh_output_surfaces();
+    }
+}
 
 pub fn init_winit(
     event_loop: &mut EventLoop<'static, Luma>,
@@ -25,6 +100,10 @@ pub fn init_winit(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let display_handle = data.display_handle.clone();
     let state = data;
+    if let Ok(value) = std::env::var("LUMA_MAX_OUTPUT_SIZE") {
+        let (width, height) = value.split_once('x').ok_or("Invalid maximum output size")?;
+        state.output_max_size = (width.parse()?, height.parse()?);
+    }
 
     let (backend, winit) = winit::init_from_attributes(
         smithay::reexports::winit::window::Window::default_attributes()
@@ -68,6 +147,20 @@ pub fn init_winit(
     event_loop.handle().insert_source(
         Timer::from_duration(Duration::from_millis(16)),
         move |_, _, data| {
+            if let Some(request) = data.pending_output {
+                let backend = frame_backend.borrow();
+                if backend.window_size() == request.size {
+                    data.apply_output_size(request.size);
+                } else if !request.submitted {
+                    data.pending_output.as_mut().unwrap().submitted = true;
+                    let _ = backend.window().request_inner_size(
+                        smithay::reexports::winit::dpi::PhysicalSize::new(
+                            request.size.w as u32,
+                            request.size.h as u32,
+                        ),
+                    );
+                }
+            }
             if data.needs_redraw {
                 frame_backend.borrow().window().request_redraw();
             }
@@ -84,16 +177,7 @@ pub fn init_winit(
             match event {
                 WinitEvent::Resized { size, .. } => {
                     state.needs_redraw = true;
-                    output.change_current_state(
-                        Some(Mode {
-                            size,
-                            refresh: 60_000,
-                        }),
-                        None,
-                        None,
-                        None,
-                    );
-                    state.layout_shell();
+                    state.apply_output_size(size);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {

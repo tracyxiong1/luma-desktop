@@ -18,9 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.py').is_file():
     raise SystemExit('Run scripts/bootstrap-remote.sh before starting the remote gateway')
 sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
+sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_state import release_input
 from transport import BoundedWebSocket, LIMITS, proxy
+from control_client import ControlClient
 
 
 class Handler(ProxyRequestHandler):
@@ -65,7 +67,19 @@ class Handler(ProxyRequestHandler):
         super().end_headers()
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
+        if path == '/output':
+            lease = parse_qs(url.query).get('lease', [''])[0]
+            with self.server.state_lock:
+                if not self.authenticated() or not lease or lease != self.server.lease:
+                    return self.json_response(409, {'error': 'stale_connection'})
+                try:
+                    with ControlClient(self.server.runtime) as control:
+                        output = control.state()['state']['outputs'][0]
+                except (OSError, RuntimeError, IndexError):
+                    return self.json_response(503, {'error': 'output_unavailable'})
+            return self.json_response(200, {'output': output, 'scales': [1, 1.25, 1.5, 2]})
         if path == '/session':
             authenticated = self.authenticated()
             with self.server.state_lock:
@@ -102,6 +116,25 @@ class Handler(ProxyRequestHandler):
                     return self.json_response(409, {'error': 'stale_connection'})
                 ok = release_input()
             return self.json_response(200 if ok else 503, {'released': ok})
+        if self.path == '/output' and self.authenticated():
+            with self.server.state_lock:
+                if data.get('lease') != self.server.lease or not self.server.lease:
+                    return self.json_response(409, {'error': 'stale_connection'})
+                sequence = data.get('sequence')
+                if type(sequence) is not int or not 0 < sequence < 2**53:
+                    return self.json_response(400, {'error': 'sequence'})
+                if sequence <= self.server.output_sequence:
+                    return self.json_response(409, {'error': 'stale_configuration'})
+                try:
+                    with ControlClient(self.server.runtime) as control:
+                        reply = control.request('configure_output', width=data.get('width'),
+                                                height=data.get('height'), scale=data.get('scale'))
+                except (OSError, RuntimeError):
+                    return self.json_response(503, {'error': 'output_unavailable'})
+                if reply['status'] != 'accepted':
+                    return self.json_response(400, {'error': 'unsupported_output_configuration'})
+                self.server.output_sequence = sequence
+            return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
 
     def translate_path(self, path):
@@ -161,6 +194,7 @@ class Handler(ProxyRequestHandler):
         try:
             with self.server.state_lock:
                 self.server.lease = lease
+                self.server.output_sequence = 0
             super().handle_upgrade()
         finally:
             with self.server.state_lock:
@@ -185,6 +219,8 @@ def main():
     server.lease = None
     server.last_transport = None
     server.run = args.run
+    server.runtime = os.environ['XDG_RUNTIME_DIR']
+    server.output_sequence = 0
     server.ime = args.ime
     if not release_input():
         raise RuntimeError('Cannot reset private display input')
