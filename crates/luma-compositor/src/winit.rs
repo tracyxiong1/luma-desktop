@@ -1,5 +1,9 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -162,6 +166,7 @@ pub fn init_winit(
                 }
             }
             if data.needs_redraw {
+                data.frame_trace.requested();
                 frame_backend.borrow().window().request_redraw();
             }
             TimeoutAction::ToDuration(Duration::from_millis(16))
@@ -181,6 +186,7 @@ pub fn init_winit(
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
+                    let trace = state.frame_trace.begin();
                     state.needs_redraw = false;
                     let mut backend = backend.borrow_mut();
                     let size = backend.window_size();
@@ -206,7 +212,9 @@ pub fn init_winit(
                         )
                         .unwrap();
                     }
+                    let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
+                    let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;
                     state.presented_windows = state
                         .space
@@ -226,6 +234,15 @@ pub fn init_winit(
                     state.space.refresh();
                     state.popups.cleanup();
                     let _ = display.flush_clients();
+                    if let Some(trace) = trace {
+                        state.frame_trace.finish(
+                            trace,
+                            state.start_time,
+                            render_done.unwrap(),
+                            submit_done.unwrap(),
+                            [size.w, size.h],
+                        );
+                    }
                 }
                 WinitEvent::CloseRequested => {
                     state.loop_signal.stop();

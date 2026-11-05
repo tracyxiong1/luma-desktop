@@ -3,6 +3,7 @@
 
 mod control;
 mod focus;
+mod frame_trace;
 mod handlers;
 
 mod grabs;

@@ -1,0 +1,122 @@
+//! Opt-in bounded CPU wall-time observations, not GPU/presentation timestamps.
+use std::{collections::VecDeque, time::Instant};
+
+use serde::Serialize;
+
+const CAPACITY: usize = 128;
+
+#[derive(Serialize)]
+pub struct FrameSample {
+    index: u64,
+    start_us: u64,
+    interval_us: Option<u64>,
+    pending_commits: u64,
+    oldest_commit_wait_us: Option<u64>,
+    redraw_request_wait_us: Option<u64>,
+    bind_render_us: u64,
+    submit_us: u64,
+    post_submit_us: u64,
+    total_us: u64,
+    physical_size: [i32; 2],
+}
+
+pub struct FrameStart {
+    instant: Instant,
+    interval_us: Option<u64>,
+    pending_commits: u64,
+    oldest_commit_wait_us: Option<u64>,
+    redraw_request_wait_us: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct FrameTrace {
+    enabled: bool,
+    generation: u64,
+    total: u64,
+    samples: VecDeque<FrameSample>,
+    previous: Option<Instant>,
+    oldest_commit: Option<Instant>,
+    pending_commits: u64,
+    redraw_request: Option<Instant>,
+}
+
+fn micros(duration: std::time::Duration) -> u64 {
+    duration.as_micros().min(u64::MAX as u128) as u64
+}
+
+impl FrameTrace {
+    pub fn configure(&mut self, enabled: bool) {
+        *self = Self {
+            enabled,
+            generation: self.generation + 1,
+            samples: VecDeque::with_capacity(if enabled { CAPACITY } else { 0 }),
+            ..Default::default()
+        };
+    }
+
+    pub fn commit(&mut self) {
+        if self.enabled {
+            self.oldest_commit.get_or_insert_with(Instant::now);
+            self.pending_commits += 1;
+        }
+    }
+
+    pub fn requested(&mut self) {
+        if self.enabled {
+            self.redraw_request.get_or_insert_with(Instant::now);
+        }
+    }
+
+    pub fn begin(&mut self) -> Option<FrameStart> {
+        if !self.enabled {
+            return None;
+        }
+        let instant = Instant::now();
+        let frame = FrameStart {
+            instant,
+            interval_us: self.previous.map(|previous| micros(instant - previous)),
+            pending_commits: std::mem::take(&mut self.pending_commits),
+            oldest_commit_wait_us: self.oldest_commit.take().map(|time| micros(instant - time)),
+            redraw_request_wait_us: self
+                .redraw_request
+                .take()
+                .map(|time| micros(instant - time)),
+        };
+        self.previous = Some(instant);
+        Some(frame)
+    }
+
+    pub fn finish(
+        &mut self,
+        frame: FrameStart,
+        session_start: Instant,
+        render_done: Instant,
+        submit_done: Instant,
+        physical_size: [i32; 2],
+    ) {
+        let done = Instant::now();
+        self.total += 1;
+        if self.samples.len() == CAPACITY {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(FrameSample {
+            index: self.total,
+            start_us: micros(frame.instant - session_start),
+            interval_us: frame.interval_us,
+            pending_commits: frame.pending_commits,
+            oldest_commit_wait_us: frame.oldest_commit_wait_us,
+            redraw_request_wait_us: frame.redraw_request_wait_us,
+            bind_render_us: micros(render_done - frame.instant),
+            submit_us: micros(submit_done - render_done),
+            post_submit_us: micros(done - submit_done),
+            total_us: micros(done - frame.instant),
+            physical_size,
+        });
+    }
+
+    pub fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({"enabled":self.enabled, "generation":self.generation,
+            "capacity":CAPACITY, "total":self.total,
+            "overwritten":self.total - self.samples.len() as u64, "samples":self.samples})
+    }
+}

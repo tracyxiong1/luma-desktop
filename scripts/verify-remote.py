@@ -194,7 +194,10 @@ try:
         encodings = []
         leases = []
         output_requests = []
+        input_diagnostics = {'active': False, 'frames': [], 'requests': []}
         def output_requested(request):
+            if input_diagnostics['active'] and request.method == 'POST':
+                input_diagnostics['requests'].append({'time': time.monotonic(), 'path': urlsplit(request.url).path})
             if request.method == 'POST' and urlsplit(request.url).path == '/output':
                 output_requests.append(request.post_data_json)
         page.on('request', output_requested)
@@ -202,6 +205,8 @@ try:
         def socket_opened(ws):
             leases.append(ws.url.split('lease=', 1)[1])
             def sent(frame):
+                if input_diagnostics['active'] and isinstance(frame, bytes):
+                    input_diagnostics['frames'].append({'time': time.monotonic(), 'hex': frame.hex()})
                 if isinstance(frame, bytes) and len(frame) >= 4 and frame[0] == 2:
                     count = struct.unpack('>H', frame[2:4])[0]
                     if len(frame) == 4 + 4 * count:
@@ -405,19 +410,35 @@ try:
                 record('DPR ' + str(dpr) + ': native buffers, logical size, pointer and exact pixels',
                        **details, differing_pixels=0)
 
+            input_diagnostics['active'] = True
+            page.evaluate('''() => {
+              window.displayInputTrace = [];
+              new MutationObserver(() => displayInputTrace.push({time:performance.now(), state:document.body.dataset.state}))
+                .observe(document.body, {attributes:true, attributeFilter:['data-state']});
+              for (const type of ['keydown','keyup','focus','blur']) window.addEventListener(type, e => {
+                displayInputTrace.push({time:performance.now(), type, code:e.code, ctrl:e.ctrlKey});
+              }, true);
+            }''')
             device(1440, 1040, 2)
             settled(2)
             editor()
             page.keyboard.press('Control+End')
             page.locator('#ime').click()
             page.keyboard.type('nihao', delay=100)
-            wait(lambda: client_state().get('preedit', '').replace(' ', '') == 'nihao', 'DPR 2 Pinyin')
+            try:
+                wait(lambda: client_state().get('preedit', '').replace(' ', '') == 'nihao', 'DPR 2 Pinyin')
+            except AssertionError:
+                result['display_input_failure'] = dict(input_diagnostics, application=client_state(),
+                    browser=page.evaluate('displayInputTrace'), held=held_input(),
+                    control=control.state()['state'])
+                raise
             popup = wait(lambda: window()['input_popups'], 'DPR 2 candidate buffer')[0]
             click((popup['x'] + 40) * 2, (popup['y'] + 16) * 2)
             expected += '你好'
             wait(lambda: client_state()['text'] == expected and not client_state().get('preedit'), 'DPR 2 candidate pointer selection')
             page.locator('#ime').click()
             record('DPR 2 native candidate popup and pointer selection', popup=popup)
+            input_diagnostics['active'] = False
 
             page.locator('#resize').check()
             for width, height, dpr in ((1100, 900, 2), (900, 740, 1.5), (1440, 1040, 1.25),

@@ -253,6 +253,15 @@ impl Control {
                             reply["rendered_frames"] = json!(state.rendered_frames);
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
+                            reply["frame_trace"] = state.frame_trace.snapshot();
+                        }
+                        "trace_frames" => {
+                            if let Some(enabled) = request["enabled"].as_bool() {
+                                state.frame_trace.configure(enabled);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_enabled");
+                            }
                         }
                         "set_scale" => {
                             if request["scale"]

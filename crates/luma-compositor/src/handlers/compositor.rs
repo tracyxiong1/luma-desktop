@@ -39,6 +39,7 @@ impl CompositorHandler for Luma {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        self.frame_trace.commit();
         self.needs_redraw = true;
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {
