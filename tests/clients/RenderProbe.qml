@@ -1,0 +1,69 @@
+import QtQuick
+import QtQuick.Controls
+
+ApplicationWindow {
+    id: root
+    visible: true
+    width: 900
+    height: 540
+    title: "Luma Render Probe"
+    color: "#f8f6f2"
+    property int sequence: 0
+    Item {
+        anchors.fill: parent
+        focus: true
+        Keys.onSpacePressed: event => {
+            if (!event.isAutoRepeat) root.sequence += 1;
+            event.accepted = true;
+        }
+        Rectangle {
+            x: 16; y: 12; width: 208; height: 32; color: "#808080"
+            Row {
+                x: 8; y: 6
+                Repeater {
+                    model: 16
+                    Rectangle {
+                        required property int index
+                        width: 12; height: 20
+                        color: ((root.sequence >> index) & 1) ? "white" : "black"
+                    }
+                }
+            }
+        }
+        Text { x: 248; y: 18; text: "Native Qt / frame " + root.sequence; font.pixelSize: 18; color: "#252b34" }
+        Column {
+            x: 24; y: 72; spacing: 14
+            Repeater {
+                model: [12, 14, 18, 24, 32]
+                Row {
+                    required property int modelData
+                    spacing: 12
+                    Text { text: "Aa 汉字 0123"; font.pixelSize: parent.modelData; color: "#202020" }
+                    Text { text: "Red 红色"; font.pixelSize: parent.modelData; color: "#d60018" }
+                    Text { text: "Blue 蓝色"; font.pixelSize: parent.modelData; color: "#003be0" }
+                }
+            }
+            Text { text: "const pixel = (x, y) => x * 2 + y; // RGB → 4:2:0 / 4:4:4"; font.family: "monospace"; font.pixelSize: 14; color: "#2c3340" }
+        }
+        Row {
+            x: 24; y: 348
+            Repeater {
+                model: 800
+                Rectangle {
+                    required property int index
+                    width: 1; height: 32
+                    color: index % 2 ? "#ff0000" : "#0000ff"
+                }
+            }
+        }
+        Rectangle {
+            x: 24; y: 402; width: 852; height: 112; color: "#dce2e8"
+            clip: true
+            Rectangle {
+                x: (root.sequence * 23) % 720; y: 10; width: 128; height: 92
+                radius: 16; color: "#2859d9"
+                Text { anchors.centerIn: parent; text: root.sequence; font.pixelSize: 32; color: "white" }
+            }
+        }
+    }
+}

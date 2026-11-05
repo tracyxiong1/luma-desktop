@@ -81,3 +81,14 @@ Playwright and Pillow are verification-only wheel dependencies with exact
 versions in `dependencies/remote-test-requirements.txt`; their original notices
 remain in the project virtual environment. Browser tests use the existing host
 Chromium with a new profile and retain the Chromium sandbox.
+
+Offline encoding measurements extract FFmpeg `7:5.1.9-0+deb12u1`, x264
+`2:0.164.3095+gitbaee400-3`, libvpx `1.12.0-1+deb12u5` and their missing runtime
+packages under `.local/video`. `dependencies/video-packages.txt` and
+`video-packages.sha256` pin all downloaded packages; their copyright notices
+remain under `usr/share/doc`. The binary is invoked by absolute path with a
+private library search path, without replacing host FFmpeg or installing host
+packages. The benchmark records binary hashes and browser version. FFmpeg's
+upstream encoder documentation for this release is at
+https://github.com/FFmpeg/FFmpeg/blob/n5.1.9/doc/encoders.texi .
+The Debian build enables GPL components; no media binaries are committed.

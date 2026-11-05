@@ -124,8 +124,18 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 ```
 
 该入口使用 noVNC 无损 RFB 导出独立 Xvfb 上的 Luma Wayland 输出，作为 M0 静态清晰度参考。
-双向/单向网络黑洞及 80 ms 注入往返延迟已有功能证据；WebRTC、视频编码、完整网络故障矩阵、
+双向/单向网络黑洞及 80 ms 注入往返延迟已有功能证据；WebRTC、实时视频链路、完整网络故障矩阵、
 端到端延迟和 GPU 验收仍未完成。
+
+离线编码实验使用同一原生 Qt 场景比较 H.264 4:2:0、VP9 4:2:0 与 VP9 4:4:4，
+通过 Chromium WebCodecs 解码并检查帧序和像素。它不改变上述远程入口，也不提供实时视频连接。
+固定依赖安装在项目目录，复现方式如下；指标定义与实际结果见
+[编码对照](docs/verification/2026-11-06-m0-encoding.md)。
+
+```bash
+scripts/bootstrap-video.sh
+.local/venv/bin/python scripts/measure-encoding.py
+```
 
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：

@@ -1,0 +1,66 @@
+"""Owned, sandboxed Chromium on a separate authenticated Xvfb for measurements."""
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+
+from validation import wait
+
+
+class BrowserFixture:
+    def __init__(self, run, playwright, size=(1440, 1040)):
+        self.children = []
+        self.browser = None
+        try:
+            display = next(n for n in range(300, 400)
+                           if not Path(f'/tmp/.X11-unix/X{n}').exists()
+                           and not Path(f'/tmp/.X{n}-lock').exists())
+            self.env = dict(os.environ, DISPLAY=f':{display}', XAUTHORITY=str(run / 'browser-Xauthority'))
+            subprocess.run(['xauth', '-f', self.env['XAUTHORITY'], 'add', self.env['DISPLAY'],
+                            '.', secrets.token_hex(16)], check=True, capture_output=True)
+            with (run / 'browser-xvfb.log').open('wb') as log:
+                self.children.append(subprocess.Popen(['Xvfb', self.env['DISPLAY'], '-screen', '0',
+                                                       '3200x2400x24', '-nolisten', 'tcp', '-auth', self.env['XAUTHORITY']],
+                                                      stdout=log, stderr=log, start_new_session=True))
+            wait(lambda: Path(f'/tmp/.X11-unix/X{display}').exists(), 'measurement browser display')
+            profile = run / 'browser-profile'
+            with (run / 'browser.log').open('wb') as log:
+                self.children.append(subprocess.Popen([
+                    '/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
+                    '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
+                    '--password-store=basic', '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
+                    f'--window-size={size[0]},{size[1]}', 'about:blank'], env=self.env,
+                    stdout=log, stderr=log, start_new_session=True))
+            wait(lambda: (profile / 'DevToolsActivePort').exists(), 'measurement browser endpoint')
+            port = int((profile / 'DevToolsActivePort').read_text().splitlines()[0])
+            self.browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
+            self.page = self.browser.contexts[0].pages[0]
+            self.page.set_viewport_size({'width': size[0], 'height': size[1]})
+        except BaseException:
+            self.close()
+            raise
+
+    def focus(self, title='Luma Desktop'):
+        wait(lambda: subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^' + title,
+                                     'windowfocus', '--sync'], env=self.env, capture_output=True).returncode == 0,
+             'measurement browser focus')
+
+    def close(self):
+        if self.browser:
+            try:
+                self.browser.close()
+            except Exception:
+                pass
+            self.browser = None
+        for child in reversed(self.children):
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+        self.children.clear()
