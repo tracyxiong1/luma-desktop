@@ -1,0 +1,15 @@
+fcitx5	5.0.21-3
+fcitx5-data	5.0.21-3
+fcitx5-modules	5.0.21-3
+fcitx5-chinese-addons-bin	5.0.16-1
+fcitx5-chinese-addons-data	5.0.16-1
+fcitx5-pinyin	5.0.16-1
+fcitx5-module-pinyinhelper	5.0.16-1
+fcitx5-module-punctuation	5.0.16-1
+libfcitx5config6	5.0.21-3
+libfcitx5core7	5.0.21-3
+libfcitx5utils2	5.0.21-3
+libime-data	1.0.16-1
+libime-data-language-model	1.0.16-1
+libimecore0	1.0.16-1
+libimepinyin0	1.0.16-1

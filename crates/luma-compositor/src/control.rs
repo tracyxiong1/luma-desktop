@@ -18,6 +18,7 @@ use smithay::{
 };
 
 use crate::{focus::KeyboardFocus, Luma};
+use smithay::wayland::input_method::InputMethodSeat;
 
 const MAX_MESSAGE: usize = 8192;
 const MAX_QUEUE: usize = 65536;
@@ -31,6 +32,7 @@ struct Peer {
     authenticated: bool,
     subscribed: bool,
     shell: bool,
+    input_method: bool,
     closed: bool,
     connected: Instant,
 }
@@ -163,6 +165,7 @@ impl Control {
                         authenticated: false,
                         subscribed: false,
                         shell: false,
+                        input_method: false,
                         closed: false,
                         connected: Instant::now(),
                     });
@@ -219,6 +222,19 @@ impl Control {
                             state.layout_shell();
                             reply["status"] = json!("accepted");
                         }
+                        "register_input_method"
+                            if [0, peer.pid].contains(
+                                &state
+                                    .input_method_pid
+                                    .load(std::sync::atomic::Ordering::Relaxed),
+                            ) =>
+                        {
+                            state
+                                .input_method_pid
+                                .store(peer.pid, std::sync::atomic::Ordering::Relaxed);
+                            peer.input_method = true;
+                            reply["status"] = json!("accepted");
+                        }
                         "activate" => {
                             if let Some(window) = state
                                 .window_ids
@@ -261,6 +277,40 @@ impl Control {
             if state.shell_pid == Some(peer.pid) {
                 state.shell_pid = None;
                 state.needs_redraw = true;
+            }
+        }
+        for peer in self.peers.iter().filter(|p| p.closed && p.input_method) {
+            if state
+                .input_method_pid
+                .compare_exchange(
+                    peer.pid,
+                    0,
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                // Revocation also closes already-bound privileged objects.
+                // Collect first: the backend lock is held inside with_all_clients.
+                let handle = state.display_handle.backend_handle();
+                let mut clients = Vec::new();
+                handle.with_all_clients(|id| clients.push(id));
+                for client in clients {
+                    if handle
+                        .get_client_credentials(client.clone())
+                        .is_ok_and(|c| c.pid == peer.pid)
+                    {
+                        if let Ok(data) = handle.get_client_data(client.clone()) {
+                            if let Some(connection) = data
+                                .downcast_ref::<crate::state::ClientState>()
+                                .and_then(|data| data.connection.as_ref())
+                            {
+                                let _ = connection.shutdown(std::net::Shutdown::Both);
+                            }
+                        }
+                        handle.kill_client(client, smithay::reexports::wayland_server::backend::DisconnectReason::ConnectionClosed);
+                    }
+                }
             }
         }
         self.peers.retain(|p| !p.closed);
@@ -367,6 +417,18 @@ impl Luma {
                 let size = state.buffer().and_then(|buffer| buffer_dimensions(buffer));
                 json!({"width":size.map(|s| s.w), "height":size.map(|s| s.h), "scale":state.buffer_scale()})
             });
+            let input_popups: Vec<_> = smithay::desktop::PopupManager::popups_for_surface(&surface)
+                .filter_map(|(popup, _)| {
+                    let smithay::desktop::PopupKind::InputMethod(popup) = popup else { return None };
+                    let bbox = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
+                    if bbox.size.is_empty() { return None; }
+                    let origin = location - geometry.loc;
+                    let cursor = popup.text_input_rectangle();
+                    let position = origin + popup.location();
+                    Some(json!({"x":position.x, "y":position.y, "width":bbox.size.w, "height":bbox.size.h,
+                        "cursor":{"x":origin.x + cursor.loc.x,"y":origin.y + cursor.loc.y,
+                            "width":cursor.size.w,"height":cursor.size.h}}))
+                }).collect();
                 let (app_id, title) = if let Some(x11) = window.x11_surface() {
                     (x11.class(), x11.title())
                 } else { with_states(&surface, |states| {
@@ -390,6 +452,7 @@ impl Luma {
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
                 "geometry_offset":{"x":geometry.loc.x,"y":geometry.loc.y},
                 "popup_count":smithay::desktop::PopupManager::popups_for_surface(&surface).count(),
+                "input_popups":input_popups,
                 "buffer":buffer,
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
@@ -406,6 +469,9 @@ impl Luma {
                 )
             })
             .collect();
-        json!({"windows":windows, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay})
+        json!({"windows":windows, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+            "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
+            "input_method_connected":self.input_method_connected,
+            "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()})
     }
 }

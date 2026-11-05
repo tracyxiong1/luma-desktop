@@ -58,6 +58,11 @@ impl CompositorHandler for Luma {
         };
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        if let Some(smithay::desktop::PopupKind::InputMethod(popup)) =
+            self.popups.find_popup(surface)
+        {
+            self.position_input_popup(&popup);
+        }
         resize_grab::handle_commit(&mut self.space, surface);
     }
 }

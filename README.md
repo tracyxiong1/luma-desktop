@@ -59,6 +59,20 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 构建依赖由脚本解包到项目目录。当前 XWayland 构建禁用 glamor/GLX/DRI3，
 只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
 
+原生中文输入可使用本会话独立的 Fcitx：
+
+```bash
+scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
+/usr/bin/python3 scripts/verify-ime.py
+/usr/bin/python3 scripts/verify-compat.py --with-ime
+/usr/bin/python3 scripts/verify-supervision.py --component ime
+```
+
+在文本框中按 Ctrl+Space 切换中英文，键入拼音后按空格或候选序号提交。
+当前依赖宿主已安装的 Fcitx/Pinyin 包，启动时按 `dependencies/ime-host-packages.tsv`
+核对版本；使用独立配置、词库数据和 D-Bus，不替换原有桌面输入法。X11 中文尚未接入。
+输入法意外退出会自动恢复，连续失败后停止重试，可用 `sessionctl.py <会话目录> restart-ime` 恢复。
+
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
 
@@ -86,5 +100,6 @@ cargo clippy --locked --all-targets -- -D warnings
 [100 次 Shell 恢复](docs/verification/2026-11-06-m0-recovery.md)，
 以及 [Qt 原生缓冲缩放](docs/verification/2026-11-06-m0-scaling.md)，
 新增 [GTK/Chromium/XWayland 兼容记录](docs/verification/2026-11-06-m0-compat.md)，
+以及 [原生中文输入与恢复](docs/verification/2026-11-06-m0-ime.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
-这些检查只覆盖 M0 的一个切片；没有 GPU 性能、输入法、完整兼容矩阵或日常使用验收结论。
+这些检查只覆盖 M0 的部分能力；没有 GPU 性能、完整输入法/兼容矩阵或日常使用验收结论。

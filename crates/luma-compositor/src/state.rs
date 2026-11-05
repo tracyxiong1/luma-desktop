@@ -32,6 +32,8 @@ use smithay::{
 };
 
 pub struct Luma {
+    pub input_method_pid: Arc<std::sync::atomic::AtomicI32>,
+    pub input_method_connected: bool,
     pub needs_redraw: bool,
     pub control: Option<crate::control::Control>,
     pub window_ids: HashMap<Window, u64>,
@@ -62,6 +64,7 @@ pub struct Luma {
     pub data_device_state: DataDeviceState,
     pub popups: PopupManager,
     pub popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
+    pub ime_keyboard_grab: Option<smithay::wayland::input_method::InputMethodKeyboardGrab>,
 
     pub seat: Seat<Self>,
     pub xwayland_shell_state: XWaylandShellState,
@@ -77,6 +80,8 @@ impl Luma {
         let dh = display.handle();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
+        let input_method_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        crate::handlers::text_input::init(&dh, input_method_pid.clone());
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
@@ -93,7 +98,8 @@ impl Luma {
 
         // Notify clients that we have a keyboard, for the sake of the example we assume that keyboard is always present.
         // You may want to track keyboard hot-plug in real compositor.
-        seat.add_keyboard(Default::default(), 200, 25).unwrap();
+        // Allow a deliberate hold before repeat, including IME cold startup.
+        seat.add_keyboard(Default::default(), 500, 25).unwrap();
 
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in
@@ -111,6 +117,8 @@ impl Luma {
         let loop_signal = event_loop.get_signal();
 
         Self {
+            input_method_pid,
+            input_method_connected: false,
             needs_redraw: true,
             control: None,
             window_ids: HashMap::new(),
@@ -140,6 +148,7 @@ impl Luma {
             data_device_state,
             popups,
             popup_grab: None,
+            ime_keyboard_grab: None,
             seat,
             xwayland_shell_state,
             xwm: None,
@@ -163,12 +172,26 @@ impl Luma {
 
         loop_handle
             .insert_source(listening_socket, move |client_stream, _, state| {
+                let pid = rustix::net::sockopt::socket_peercred(&client_stream)
+                    .ok()
+                    .map(|credentials| credentials.pid.as_raw_nonzero().get());
+                let Ok(connection) = client_stream.try_clone() else {
+                    tracing::warn!("Cannot retain Wayland connection for revocation");
+                    return;
+                };
                 // Inside the callback, you should insert the client into the display.
                 //
                 // You may also associate some data with the client when inserting the client.
                 state
                     .display_handle
-                    .insert_client(client_stream, Arc::new(ClientState::default()))
+                    .insert_client(
+                        client_stream,
+                        Arc::new(ClientState {
+                            pid,
+                            connection: Some(connection),
+                            ..Default::default()
+                        }),
+                    )
                     .unwrap();
             })
             .expect("Failed to init the wayland event source.");
@@ -206,6 +229,9 @@ impl Luma {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub pid: Option<i32>,
+    // Retain a handle for immediate shutdown when a privileged grant is revoked.
+    pub connection: Option<std::os::unix::net::UnixStream>,
     pub compositor_state: CompositorClientState,
 }
 

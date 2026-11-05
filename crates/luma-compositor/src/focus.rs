@@ -115,6 +115,33 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
 }
 
 impl Luma {
+    pub fn refresh_keyboard_grab(&mut self) {
+        use smithay::wayland::input_method::{InputMethodKeyboardGrab, InputMethodSeat};
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let current_ime = keyboard
+            .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().cloned())
+            .flatten();
+        if let Some(ime) = current_ime.as_ref() {
+            self.ime_keyboard_grab = Some(ime.clone());
+        }
+        if !self.seat.input_method().keyboard_grabbed() {
+            self.ime_keyboard_grab = None;
+        }
+        if let Some(popup) = self.popup_grab.as_ref().filter(|p| !p.has_ended()) {
+            if current_ime.is_some() || !keyboard.is_grabbed() {
+                let serial = popup.serial();
+                let grab = smithay::desktop::PopupKeyboardGrab::new(popup);
+                keyboard.set_grab(self, grab, serial);
+            }
+        } else if !keyboard.is_grabbed() {
+            if let Some(ime) = self.ime_keyboard_grab.clone() {
+                keyboard.set_grab(self, ime, smithay::utils::SERIAL_COUNTER.next_serial());
+            }
+        }
+    }
+
     pub fn cleanup_popup_grab(&mut self) {
         if !self
             .popup_grab

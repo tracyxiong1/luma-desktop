@@ -170,12 +170,22 @@ impl XdgShellHandler for Luma {
             return;
         };
         if let Some(keyboard) = seat.get_keyboard() {
+            let ime = keyboard
+                .with_grab(|_, grab| {
+                    grab.downcast_ref::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
+                        .cloned()
+                })
+                .flatten();
             if keyboard.is_grabbed()
+                && ime.is_none()
                 && !(keyboard.has_grab(serial)
                     || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
             {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
+            }
+            if ime.is_some() {
+                self.ime_keyboard_grab = ime;
             }
             keyboard.set_focus(self, grab.current_grab(), serial);
             keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);

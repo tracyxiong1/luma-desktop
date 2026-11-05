@@ -31,3 +31,11 @@ The software XWayland build uses the unmodified X.Org release archives
 archives. XWayland upstream: https://gitlab.freedesktop.org/xorg/xserver .
 This validation build disables glamor, GLX and DRI3 and is not a GPU acceptance
 result or a finished distribution package.
+
+Native IME validation uses the host's unmodified Fcitx 5.0.21, Chinese Addons
+5.0.16 and libime 1.0.16 packages. Exact Debian package versions are checked
+against `dependencies/ime-host-packages.tsv`; upstream copyright and license
+files remain in `/usr/share/doc` for those installed packages. No input method
+binary, dictionary or personal user data is redistributed here. Each test uses
+its own XDG directories and D-Bus session. The compositor's protocol delegation
+uses Smithay v0.7.0 with Luma's permission, popup placement and lifecycle policy.

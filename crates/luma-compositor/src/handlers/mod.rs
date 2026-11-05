@@ -1,6 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 mod compositor;
 mod scaling;
+pub(crate) mod text_input;
 mod xdg_shell;
 
 use crate::{focus::KeyboardFocus, Luma};

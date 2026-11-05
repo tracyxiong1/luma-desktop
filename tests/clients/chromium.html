@@ -13,8 +13,16 @@
 <output id="status">Ready</output>
 <script>
   const entry = document.getElementById('entry');
-  entry.addEventListener('input', () => {
-    document.title = 'Luma Chromium | ' + entry.value;
+  entry.addEventListener('compositionupdate', (event) => {
+    document.title = 'Luma Chromium composing | ' + event.data;
+  });
+  entry.addEventListener('compositionend', () => {
+    // Chromium can emit its final input event before compositionend, with
+    // isComposing still true. Read the DOM after that final composition event.
+    queueMicrotask(() => { document.title = 'Luma Chromium | ' + entry.value; });
+  });
+  entry.addEventListener('input', (event) => {
+    if (!event.isComposing) document.title = 'Luma Chromium | ' + entry.value;
     document.getElementById('status').textContent = entry.value;
   });
 </script>

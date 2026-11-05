@@ -49,7 +49,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Protocol replies must flow even when there is no damaged frame.
         data.space.refresh();
         data.popups.cleanup();
+        data.refresh_input_popups();
         data.cleanup_popup_grab();
+        data.refresh_keyboard_grab();
         if let Some(mut control) = data.control.take() {
             control.pump(data);
             data.control = Some(control);

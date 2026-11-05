@@ -97,11 +97,29 @@ class Desktop(QObject):
 
 
 class Probe(QObject):
+    def __init__(self):
+        super().__init__()
+        self.text = self.preedit_text = ''
+
+    def record_ime(self):
+        if os.environ.get('LUMA_IME_STATE_LOG'):
+            destination = Path(os.environ['LUMA_IME_STATE_LOG'])
+            temporary = destination.with_suffix('.tmp')
+            temporary.write_text(json.dumps({'text':self.text, 'preedit':self.preedit_text}, ensure_ascii=False))
+            temporary.replace(destination)
+
+    @Slot(str)
+    def preedit(self, text):
+        self.preedit_text = text
+        self.record_ime()
+
     @Slot(str)
     def record(self, text):
         # This is the dedicated input fixture, never ordinary application content.
         if os.environ.get("LUMA_TEST_INPUT_LOG"):
             Path(os.environ["LUMA_TEST_INPUT_LOG"]).write_text(text)
+        self.text = text
+        self.record_ime()
 
 
 def main():

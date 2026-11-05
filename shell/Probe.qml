@@ -35,6 +35,7 @@ ApplicationWindow {
                 font.pixelSize: 18
                 wrapMode: TextEdit.Wrap
                 onTextChanged: probe.record(text)
+                onPreeditTextChanged: probe.preedit(preeditText)
             }
         }
     }

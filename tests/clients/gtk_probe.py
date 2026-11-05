@@ -14,6 +14,7 @@ class Probe(Gtk.Application):
         super().__init__(application_id="org.luma.GtkProbe", flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.connect("activate", self.activate_probe)
         self.dialog = None
+        self.preedit = ''
 
     def activate_probe(self, _app):
         self.title = os.environ.get("LUMA_GTK_TITLE", "Luma GTK Probe")
@@ -26,6 +27,7 @@ class Probe(Gtk.Application):
         box.pack_start(Gtk.Label(label="GTK 3 · " + os.environ.get("GDK_BACKEND", ""), xalign=0), False, False, 0)
         self.entry = Gtk.Entry(placeholder_text="Type here")
         self.entry.connect("changed", self.record)
+        self.entry.connect('preedit-changed', self.preedit_changed)
         box.pack_start(self.entry, False, False, 0)
         self.dialog_button = Gtk.Button(label="Open dialog")
         self.dialog_button.connect("clicked", self.open_dialog)
@@ -56,13 +58,17 @@ class Probe(Gtk.Application):
         self.record()
 
     def record(self, *_):
-        data = {"text": self.entry.get_text(), "selection": self.combo.get_active_text(),
+        data = {"text": self.entry.get_text(), "preedit": self.preedit, "selection": self.combo.get_active_text(),
                 "dialog_open": self.dialog is not None,
                 "dialog_text": self.dialog_entry.get_text() if self.dialog else ""}
         destination = Path(os.environ["LUMA_GTK_STATE_LOG"])
         temporary = destination.with_suffix(".tmp")
         temporary.write_text(json.dumps(data))
         temporary.replace(destination)
+
+    def preedit_changed(self, _entry, text):
+        self.preedit = text
+        self.record()
 
     def record_geometry(self):
         data = {}

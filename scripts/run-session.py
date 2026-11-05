@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from control_client import ControlClient
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,7 +36,15 @@ def main():
     parser.add_argument("--with-gtk", action="store_true")
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
+    parser.add_argument("--with-ime", action="store_true")
     args = parser.parse_args()
+    ime_versions = {}
+    if args.with_ime:
+        expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())
+        installed = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\n', *expected], text=True)
+        ime_versions = dict(line.split('\t') for line in installed.splitlines())
+        if ime_versions != expected:
+            raise RuntimeError('Host Fcitx/Pinyin packages differ from dependencies/ime-host-packages.tsv')
     run = args.output_dir or ROOT / ".local" / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     run = run.resolve()
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -48,6 +57,9 @@ def main():
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
                QT_QUICK_BACKEND="software", QT_QPA_PLATFORM="wayland",
                QT_WAYLAND_DISABLE_WINDOWDECORATION="1", RUST_LOG="info")
+    env.update(XDG_SESSION_TYPE="wayland", XDG_CURRENT_DESKTOP="Luma")
+    for name in ("GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS", "IBUS_ADDRESS"):
+        env.pop(name, None)
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("SESSION_MANAGER", None)
     # Never inherit the user's desktop bus. A separate bus is added by the wrapper.
@@ -69,14 +81,20 @@ def main():
         raise KeyboardInterrupt
 
     restart_requested = False
+    ime_restart_requested = False
 
     def request_shell_restart(_signum, _frame):
         nonlocal restart_requested
         restart_requested = True
 
+    def request_ime_restart(_signum, _frame):
+        nonlocal ime_restart_requested
+        ime_restart_requested = True
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGUSR1, request_shell_restart)
+    signal.signal(signal.SIGUSR2, request_ime_restart)
     try:
         token = secrets.token_urlsafe(32)
         token_path = runtime / "control.token"
@@ -124,11 +142,31 @@ def main():
                     break
             if xwayland_pidfd is None:
                 raise RuntimeError('Cannot supervise the private XWayland process')
+        subprocess.run(["dbus-update-activation-environment", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY",
+                        "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+                        "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"], env=env, check=True, capture_output=True)
+        ime = None
+        if args.with_ime:
+            config = run / 'config/fcitx5'
+            config.mkdir(parents=True, exist_ok=True)
+            (config / 'profile').write_text('[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n'
+                                           '[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n'
+                                           '[Groups/0/Items/1]\nName=pinyin\nLayout=\n[GroupOrder]\n0=Default\n')
+            ime_env = dict(env, WAYLAND_DEBUG=os.environ.get('LUMA_IME_WAYLAND_DEBUG', '0'))
+            ime_env.pop('DISPLAY', None)
+            ime = launch(['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui'], 'ime', ime_env)
+            def ime_ready():
+                with ControlClient(runtime) as control:
+                    state = control.state()['state']
+                    return state['input_method_pid'] == ime.pid and state['input_method_connected']
+            wait_until(ime_ready, children)
+            env['GTK_IM_MODULE'] = 'wayland'
         shell_env = dict(env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
         demo = None
         if args.with_demo:
-            demo_env = dict(env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"))
+            demo_env = dict(env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
+                            LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env)
         app_env = dict(env)
@@ -152,9 +190,13 @@ def main():
                                LUMA_GTK_STATE_LOG=str(run / "x11-state.json"),
                                LUMA_GTK_GEOMETRY_LOG=str(run / "x11-geometry.json"))
                 x11_env.pop("WAYLAND_DISPLAY", None)
+                # Native text-input-v3 does not provide XIM to X11 clients.
+                x11_env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
                 x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env)
         if args.with_chromium:
+            ime_flags = ['--enable-wayland-ime', '--wayland-text-input-version=3'] if args.with_ime else []
             chromium = launch(["chromium", "--ozone-platform=wayland", "--disable-gpu",
+                               *ime_flags,
                                "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
                                "--disable-component-update", "--password-store=basic",
                                "--user-data-dir=" + str(run / "chromium-profile"),
@@ -169,6 +211,8 @@ def main():
                     "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     "xwayland_pid": xwayland_pid,
+                    "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions,
+                    "dbus_address": env.get('DBUS_SESSION_BUS_ADDRESS'),
                     "backend": "Xvfb + Mesa software / Smithay winit", "gpu_validation": False}
         def save_manifest():
             temporary = run / "session.json.tmp"
@@ -176,10 +220,14 @@ def main():
             temporary.replace(run / "session.json")
 
         manifest["shell_restarts"] = 0
+        manifest["ime_restarts"] = 0
+        manifest["ime_status"] = "running" if ime else "disabled"
         save_manifest()
         print(str(run), flush=True)
         restarts = []
         circuit_open = False
+        ime_restarts = []
+        ime_circuit_open = False
         while True:
             for process in (xvfb, compositor):
                 if process.poll() is not None:
@@ -208,6 +256,31 @@ def main():
                     save_manifest()
             elif shell.poll() is None and manifest.get("shell_status") != "running":
                 manifest["shell_status"] = "running"
+                save_manifest()
+            if ime_restart_requested:
+                ime_restart_requested = False
+                ime_restarts.clear()
+                ime_circuit_open = False
+                if ime and ime.poll() is None:
+                    ime.terminate()
+            if ime and ime.poll() is not None and not ime_circuit_open:
+                now = time.monotonic()
+                ime_restarts = [stamp for stamp in ime_restarts if now - stamp < 10]
+                if len(ime_restarts) < 5:
+                    ime_restarts.append(now)
+                    children.remove(ime)
+                    ime = launch(['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui'],
+                                 f"ime-{manifest['ime_restarts'] + 1}", ime_env)
+                    manifest['ime_pid'] = ime.pid
+                    manifest['ime_restarts'] += 1
+                    manifest['ime_status'] = 'restarting'
+                    save_manifest()
+                else:
+                    ime_circuit_open = True
+                    manifest['ime_status'] = 'restart_limited'
+                    save_manifest()
+            elif ime and ime.poll() is None and manifest['ime_status'] != 'running':
+                manifest['ime_status'] = 'running'
                 save_manifest()
             time.sleep(0.1)
     except KeyboardInterrupt:

@@ -15,9 +15,12 @@ from validation import wait
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument('--native-only', action='store_true')
+parser.add_argument('--with-ime', action='store_true')
 args = parser.parse_args()
 run = ROOT / '.local/verification' / f"compat-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 flags = ['--with-demo', '--with-gtk', '--with-chromium']
+if args.with_ime:
+    flags += ['--with-ime']
 if not args.native_only:
     flags += ['--with-x11']
 process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), *flags, '--output-dir', str(run)],
