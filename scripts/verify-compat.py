@@ -35,6 +35,7 @@ def record(name, **details):
 try:
     wait(lambda: (run / 'session.json').exists(), 'session startup', 40)
     session = json.loads((run / 'session.json').read_text())
+    result['compositor_build'] = session['compositor_build']
     env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
 
     def ev(*values):
@@ -179,6 +180,12 @@ try:
 except Exception as error:
     result.update(passed=False, error=str(error))
     if session:
+        try:
+            with ControlClient(session['runtime']) as control:
+                result['failure_state'] = control.state()['state']
+            result['failure_clients'] = {kind: client_state(kind) for kind in ('gtk', 'x11')}
+        except Exception as snapshot_error:
+            result['failure_snapshot_error'] = str(snapshot_error)
         capture(session['display'], session['xauthority'], run / 'failure.png')
     raise
 finally:

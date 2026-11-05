@@ -672,6 +672,8 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+ "wayland-backend",
+ "wayland-scanner",
 ]
 
 [[package]]

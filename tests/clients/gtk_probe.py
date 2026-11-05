@@ -81,4 +81,5 @@ class Probe(Gtk.Application):
         return False
 
 
-sys.exit(Probe().run(sys.argv))
+if __name__ == '__main__':
+    sys.exit(Probe().run(sys.argv))

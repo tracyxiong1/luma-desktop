@@ -199,7 +199,7 @@ impl Luma {
         for window in self.space.elements() {
             window.set_activated(self.active_window.as_ref() == Some(window));
             if let Some(top) = window.toplevel() {
-                top.send_pending_configure();
+                crate::gtk_shell::send_pending_configure(top);
             }
         }
         self.needs_redraw = true;

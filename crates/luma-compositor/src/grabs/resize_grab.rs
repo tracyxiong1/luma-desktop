@@ -165,7 +165,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             state.size = Some(self.last_window_size);
         });
 
-        xdg.send_pending_configure();
+        crate::gtk_shell::send_pending_configure(xdg);
     }
 
     fn relative_motion(
@@ -202,7 +202,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                 state.size = Some(self.last_window_size);
             });
 
-            xdg.send_pending_configure();
+            crate::gtk_shell::send_pending_configure(xdg);
 
             ResizeSurfaceState::with(xdg.wl_surface(), |state| {
                 *state = ResizeSurfaceState::WaitingForLastCommit {

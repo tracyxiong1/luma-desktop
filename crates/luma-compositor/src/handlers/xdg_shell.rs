@@ -151,7 +151,7 @@ impl XdgShellHandler for Luma {
                 state.states.set(xdg_toplevel::State::Resizing);
             });
 
-            surface.send_pending_configure();
+            crate::gtk_shell::send_pending_configure(&surface);
 
             let grab = ResizeSurfaceGrab::start(
                 start_data,
@@ -261,7 +261,7 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
         });
 
         if !initial_configure_sent {
-            window.toplevel().unwrap().send_configure();
+            crate::gtk_shell::send_configure(window.toplevel().unwrap());
         }
     }
 

@@ -35,15 +35,16 @@ impl Luma {
             return !x11.is_override_redirect() && x11.is_popup();
         }
         window.toplevel().is_some_and(|top| {
-            with_states(top.wl_surface(), |states| {
-                states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .modal
-            })
+            crate::gtk_shell::modal_hint(top.wl_surface())
+                || with_states(top.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .modal
+                })
         })
     }
 

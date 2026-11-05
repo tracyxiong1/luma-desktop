@@ -88,6 +88,7 @@ impl Luma {
         let dh = display.handle();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
+        crate::gtk_shell::init(&dh);
         let input_method_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
         crate::handlers::text_input::init(&dh, input_method_pid.clone());
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);

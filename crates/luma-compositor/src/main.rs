@@ -7,6 +7,7 @@ mod frame_trace;
 mod handlers;
 
 mod grabs;
+mod gtk_shell;
 mod ime_gate;
 mod input;
 mod modal;

@@ -389,7 +389,7 @@ impl Luma {
             .set_focus(self, surface, SERIAL_COUNTER.next_serial());
         for window in self.space.elements() {
             if let Some(top) = window.toplevel() {
-                top.send_pending_configure();
+                crate::gtk_shell::send_pending_configure(top);
             }
         }
         self.layout_shell();
@@ -415,7 +415,7 @@ impl Luma {
             let size = (520.min(geometry.size.w - 32).max(1), 88);
             if let Some(top) = window.toplevel() {
                 top.with_pending_state(|s| s.size = Some(size.into()));
-                top.send_pending_configure();
+                crate::gtk_shell::send_pending_configure(top);
             }
             self.space.map_element(
                 window.clone(),

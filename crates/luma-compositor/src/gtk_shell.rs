@@ -1,0 +1,234 @@
+//! GTK's legacy modal hint and configure metadata; no global-menu capabilities.
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
+
+use smithay::{
+    reexports::wayland_server::{
+        backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
+        DisplayHandle, GlobalDispatch, New, Resource, Weak,
+    },
+    utils::Serial,
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{SurfaceCachedState, ToplevelSurface},
+    },
+};
+
+use crate::Luma;
+
+mod protocol {
+    #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
+    #![allow(
+        non_upper_case_globals,
+        non_snake_case,
+        unused_imports,
+        missing_docs,
+        clippy::all
+    )]
+    use smithay::reexports::wayland_server::{self, protocol::*};
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocols/gtk-shell.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_server_code!("../../protocols/gtk-shell.xml");
+}
+
+use protocol::{
+    gtk_shell1::{self, GtkShell1},
+    gtk_surface1::{self, GtkSurface1},
+};
+
+#[derive(Default)]
+struct SurfaceHints(Mutex<Vec<Weak<GtkSurface1>>>);
+
+pub struct GtkSurfaceData {
+    surface: WlSurface,
+    modal: AtomicBool,
+}
+
+pub fn init(display: &DisplayHandle) {
+    // v4 supplies explicit surface release. v5 titlebar gestures are not supported.
+    display.create_global::<Luma, GtkShell1, _>(4, ());
+}
+
+fn surfaces(surface: &WlSurface) -> Vec<GtkSurface1> {
+    with_states(surface, |states| {
+        let Some(hints) = states.data_map.get::<SurfaceHints>() else {
+            return Vec::new();
+        };
+        let mut hints = hints.0.lock().unwrap();
+        let live: Vec<_> = hints
+            .iter()
+            .filter_map(|hint| hint.upgrade().ok())
+            .collect();
+        hints.retain(|hint| hint.upgrade().is_ok());
+        live
+    })
+}
+
+pub fn modal_hint(surface: &WlSurface) -> bool {
+    surfaces(surface).iter().any(|hint| {
+        hint.data::<GtkSurfaceData>()
+            .is_some_and(|data| data.modal.load(Ordering::Relaxed))
+    })
+}
+
+fn configure(top: &ToplevelSurface) {
+    let hints = surfaces(top.wl_surface());
+    if hints.is_empty() {
+        return;
+    }
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    let pending = top.with_pending_state(|state| state.clone());
+    let (horizontal, vertical) = with_states(top.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let state = cached.current();
+        (
+            state.max_size.w == 0 || state.max_size.w > state.min_size.w,
+            state.max_size.h == 0 || state.max_size.h > state.min_size.h,
+        )
+    });
+    let fixed =
+        pending.states.contains(State::Fullscreen) || pending.states.contains(State::Maximized);
+    let mut tiled = Vec::new();
+    for (state, value) in [
+        (State::TiledTop, 2_u32),
+        (State::TiledRight, 3),
+        (State::TiledBottom, 4),
+        (State::TiledLeft, 5),
+    ] {
+        if pending.states.contains(state) {
+            tiled.push(value);
+        }
+    }
+    if !tiled.is_empty() {
+        tiled.insert(0, 1);
+    }
+    let mut edges = Vec::new();
+    if !fixed {
+        if vertical {
+            edges.extend([1_u32, 3]);
+        }
+        if horizontal {
+            edges.extend([2, 4]);
+        }
+    }
+    let bytes = |values: &[u32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect::<Vec<_>>()
+    };
+    for hint in hints {
+        hint.configure(bytes(&tiled));
+        if hint.version() >= 2 {
+            hint.configure_edges(bytes(&edges));
+        }
+    }
+}
+
+pub fn send_configure(top: &ToplevelSurface) -> Serial {
+    configure(top);
+    top.send_configure()
+}
+
+pub fn send_pending_configure(top: &ToplevelSurface) -> Option<Serial> {
+    top.has_pending_changes().then(|| send_configure(top))
+}
+
+impl GlobalDispatch<GtkShell1, ()> for Luma {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<GtkShell1>,
+        _: &(),
+        data: &mut DataInit<'_, Self>,
+    ) {
+        let shell = data.init(resource, ());
+        shell.capabilities(0);
+    }
+}
+
+impl Dispatch<GtkShell1, ()> for Luma {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &GtkShell1,
+        request: gtk_shell1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        data: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            gtk_shell1::Request::GetGtkSurface {
+                gtk_surface,
+                surface,
+            } => {
+                let hint = data.init(
+                    gtk_surface,
+                    GtkSurfaceData {
+                        surface: surface.clone(),
+                        modal: AtomicBool::new(false),
+                    },
+                );
+                with_states(&surface, |states| {
+                    states
+                        .data_map
+                        .insert_if_missing_threadsafe(SurfaceHints::default);
+                    let mut hints = states
+                        .data_map
+                        .get::<SurfaceHints>()
+                        .unwrap()
+                        .0
+                        .lock()
+                        .unwrap();
+                    hints.retain(|hint| hint.upgrade().is_ok());
+                    hints.push(hint.downgrade());
+                });
+            }
+            // Launch tokens, bell and menu integration require their own policy.
+            gtk_shell1::Request::SetStartupId { .. }
+            | gtk_shell1::Request::NotifyLaunch { .. }
+            | gtk_shell1::Request::SystemBell { .. } => {}
+        }
+    }
+}
+
+impl Dispatch<GtkSurface1, GtkSurfaceData> for Luma {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &GtkSurface1,
+        request: gtk_surface1::Request,
+        data: &GtkSurfaceData,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            gtk_surface1::Request::SetModal => {
+                data.modal.store(true, Ordering::Relaxed);
+                state.enforce_modal_focus();
+            }
+            gtk_surface1::Request::UnsetModal | gtk_surface1::Request::Release => {
+                data.modal.store(false, Ordering::Relaxed);
+                state.enforce_modal_focus();
+            }
+            // These hints must not bypass the activation or application-identity policy.
+            gtk_surface1::Request::SetDbusProperties { .. }
+            | gtk_surface1::Request::Present { .. }
+            | gtk_surface1::Request::RequestFocus { .. } => {}
+            _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &GtkSurface1, data: &GtkSurfaceData) {
+        data.modal.store(false, Ordering::Relaxed);
+        if data.surface.is_alive() {
+            state.enforce_modal_focus();
+        }
+    }
+}

@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""GTK fixture with explicit test-only modal/lifecycle commands on stdin."""
+import json
+import os
+from pathlib import Path
+import sys
+
+from gtk_probe import Probe, GLib, Gtk
+
+
+class ModalProbe(Probe):
+    def __init__(self):
+        super().__init__()
+        self.sequence = 0
+        GLib.io_add_watch(sys.stdin, GLib.IO_IN | GLib.IO_HUP, self.command)
+
+    def command(self, _source, _condition):
+        line = sys.stdin.readline()
+        if not line:
+            self.quit()
+            return False
+        request = json.loads(line)
+        if request['op'] == 'modal':
+            self.dialog.set_modal(request['enabled'])
+        elif request['op'] == 'parent':
+            self.dialog.set_transient_for(self.window if request['enabled'] else None)
+        elif request['op'] == 'replace_parent':
+            self.independent = Gtk.ApplicationWindow(application=self, title='Luma GTK Independent')
+            self.independent.set_default_size(300, 220)
+            self.independent.show_all()
+            self.dialog.set_transient_for(self.independent)
+        elif request['op'] == 'close_independent':
+            self.independent.destroy()
+        elif request['op'] == 'hide':
+            self.dialog.hide()
+        elif request['op'] == 'show':
+            self.dialog.show_all()
+        elif request['op'] == 'close':
+            self.close_dialog()
+        elif request['op'] == 'geometry':
+            self.record_geometry()
+        else:
+            raise ValueError(request)
+        self.sequence = request['sequence']
+        self.record()
+        return True
+
+    def record(self, *_):
+        super().record()
+        path = Path(os.environ['LUMA_GTK_STATE_LOG'])
+        data = json.loads(path.read_text())
+        data.update(sequence=self.sequence, modal=self.dialog.get_modal() if self.dialog else False,
+                    dialog_visible=self.dialog.is_visible() if self.dialog else False)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(data) + '\n')
+        temporary.replace(path)
+
+
+raise SystemExit(ModalProbe().run(sys.argv))

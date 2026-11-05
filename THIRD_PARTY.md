@@ -96,3 +96,15 @@ packages. The benchmark records binary hashes and browser version. FFmpeg's
 upstream encoder documentation for this release is at
 https://github.com/FFmpeg/FFmpeg/blob/n5.1.9/doc/encoders.texi .
 The Debian build enables GPL components; no media binaries are committed.
+
+`protocols/gtk-shell.xml` is copied unchanged from GTK tag `3.24.38`,
+[`gdk/wayland/protocol/gtk-shell.xml`](https://github.com/GNOME/gtk/blob/3.24.38/gdk/wayland/protocol/gtk-shell.xml).
+The upstream [`COPYING`](https://github.com/GNOME/gtk/blob/3.24.38/COPYING)
+is retained as `licenses/Gtk-COPYING`; both files are pinned in
+`dependencies/gtk-shell-sources.sha256`. Rust server bindings are generated at
+build time with the already locked wayland-scanner version. Luma advertises
+version 4, supplies modal hints and configure metadata, and advertises no
+global-menu capabilities. Startup tokens, menu integration and titlebar gesture
+handling are separate, unfinished features. The GTK client implementation used
+to check event ordering is the same tag's
+[`gdk/wayland/gdkwindow-wayland.c`](https://github.com/GNOME/gtk/blob/3.24.38/gdk/wayland/gdkwindow-wayland.c).
