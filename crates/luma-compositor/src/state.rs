@@ -1,5 +1,9 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
-use std::{collections::HashMap, ffi::OsString, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    sync::Arc,
+};
 
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
@@ -22,18 +26,22 @@ use smithay::{
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
+        xwayland_shell::XWaylandShellState,
     },
+    xwayland::X11Wm,
 };
-
-use crate::CalloopData;
 
 pub struct Luma {
     pub needs_redraw: bool,
     pub control: Option<crate::control::Control>,
     pub window_ids: HashMap<Window, u64>,
+    pub mapped_windows: HashSet<Window>,
+    pub window_parents: HashMap<Window, Window>,
+    pub active_window: Option<Window>,
     pub next_window_id: u64,
     pub shell_pid: Option<i32>,
     pub rendered_frames: u64,
+    pub clipboard_generation: u64,
     pub presented_windows: Vec<u64>,
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
@@ -41,6 +49,7 @@ pub struct Luma {
 
     pub space: Space<Window>,
     pub loop_signal: LoopSignal,
+    pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, Self>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -52,12 +61,17 @@ pub struct Luma {
     pub seat_state: SeatState<Luma>,
     pub data_device_state: DataDeviceState,
     pub popups: PopupManager,
+    pub popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
 
     pub seat: Seat<Self>,
+    pub xwayland_shell_state: XWaylandShellState,
+    pub xwm: Option<X11Wm>,
+    pub xdisplay: Option<u32>,
+    pub xwayland_source: Option<smithay::reexports::calloop::RegistrationToken>,
 }
 
 impl Luma {
-    pub fn new(event_loop: &mut EventLoop<CalloopData>, display: Display<Self>) -> Self {
+    pub fn new(event_loop: &mut EventLoop<'static, Luma>, display: Display<Self>) -> Self {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
@@ -71,6 +85,7 @@ impl Luma {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let popups = PopupManager::default();
+        let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
 
         // A seat is a group of keyboards, pointer and touch devices.
         // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
@@ -99,15 +114,20 @@ impl Luma {
             needs_redraw: true,
             control: None,
             window_ids: HashMap::new(),
+            mapped_windows: HashSet::new(),
+            window_parents: HashMap::new(),
+            active_window: None,
             next_window_id: 1,
             shell_pid: None,
             rendered_frames: 0,
+            clipboard_generation: 0,
             presented_windows: Vec::new(),
             start_time,
             display_handle: dh,
 
             space,
             loop_signal,
+            loop_handle: event_loop.handle(),
             socket_name,
 
             compositor_state,
@@ -119,13 +139,18 @@ impl Luma {
             seat_state,
             data_device_state,
             popups,
+            popup_grab: None,
             seat,
+            xwayland_shell_state,
+            xwm: None,
+            xdisplay: None,
+            xwayland_source: None,
         }
     }
 
     fn init_wayland_listener(
         display: Display<Luma>,
-        event_loop: &mut EventLoop<CalloopData>,
+        event_loop: &mut EventLoop<'static, Luma>,
     ) -> OsString {
         // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
         let listening_socket = ListeningSocketSource::new_auto().unwrap();
@@ -155,10 +180,7 @@ impl Luma {
                 |_, display, state| {
                     // Safety: we don't drop the display
                     unsafe {
-                        display
-                            .get_mut()
-                            .dispatch_clients(&mut state.state)
-                            .unwrap();
+                        display.get_mut().dispatch_clients(state).unwrap();
                     }
                     Ok(PostAction::Continue)
                 },

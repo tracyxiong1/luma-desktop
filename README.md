@@ -43,6 +43,22 @@ scripts/run-session.sh --with-demo
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
 当前启动方式用于隔离功能验证，浏览器访问入口尚未实现。
 
+GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生
+Wayland；X11 样例连接项目内构建的 XWayland 24.1.14，使用单独的 `:200`—`:299`
+显示与认证 cookie。Chromium 使用新的测试配置目录，保留沙箱。
+
+```bash
+scripts/bootstrap-compat.sh
+scripts/bootstrap-xwayland.sh
+scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
+/usr/bin/python3 scripts/verify-compat.py
+/usr/bin/python3 scripts/verify-xwayland-lifecycle.py
+```
+
+以上样例要求宿主已有 GTK 3.24.38、Chromium、xdpyinfo；Python GI 和 XWayland
+构建依赖由脚本解包到项目目录。当前 XWayland 构建禁用 glamor/GLX/DRI3，
+只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
+
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
 
@@ -69,5 +85,6 @@ cargo clippy --locked --all-targets -- -D warnings
 当前证据见 [M0 首次运行记录](docs/verification/2026-11-06-m0-smoke.md) 和
 [100 次 Shell 恢复](docs/verification/2026-11-06-m0-recovery.md)，
 以及 [Qt 原生缓冲缩放](docs/verification/2026-11-06-m0-scaling.md)，
+新增 [GTK/Chromium/XWayland 兼容记录](docs/verification/2026-11-06-m0-compat.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的一个切片；没有 GPU 性能、输入法、完整兼容矩阵或日常使用验收结论。

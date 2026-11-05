@@ -13,8 +13,10 @@ use smithay::{
             get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler,
             CompositorState,
         },
+        seat::WaylandFocus,
         shm::{ShmHandler, ShmState},
     },
+    xwayland::XWaylandClientData,
 };
 
 use super::xdg_shell;
@@ -25,7 +27,11 @@ impl CompositorHandler for Luma {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().unwrap().compositor_state
+        if let Some(data) = client.get_data::<XWaylandClientData>() {
+            &data.compositor_state
+        } else {
+            &client.get_data::<ClientState>().unwrap().compositor_state
+        }
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -40,12 +46,14 @@ impl CompositorHandler for Luma {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(window) = self
+            let window = self
                 .space
                 .elements()
-                .find(|w| w.toplevel().unwrap().wl_surface() == &root)
-            {
+                .find(|w| w.wl_surface().is_some_and(|s| *s == root))
+                .cloned();
+            if let Some(window) = window {
                 window.on_commit();
+                self.handle_first_map(&window);
             }
         };
 

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Luma Chromium Probe</title>
+<style>
+  body { margin: 28px; background: #f2edf9; color: #30273c; font: 20px sans-serif; }
+  h1 { font-size: 28px; }
+  input { box-sizing: border-box; width: 100%; padding: 14px; font: inherit; }
+  output { display: block; padding-top: 20px; }
+</style>
+<h1>Chromium on Wayland</h1>
+<label for="entry">Input check</label>
+<input id="entry" autocomplete="off" autofocus placeholder="Type here">
+<output id="status">Ready</output>
+<script>
+  const entry = document.getElementById('entry');
+  entry.addEventListener('input', () => {
+    document.title = 'Luma Chromium | ' + entry.value;
+    document.getElementById('status').textContent = entry.value;
+  });
+</script>

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--with-demo", action="store_true")
+    parser.add_argument("--with-gtk", action="store_true")
+    parser.add_argument("--with-chromium", action="store_true")
+    parser.add_argument("--with-x11", action="store_true")
     args = parser.parse_args()
     run = args.output_dir or ROOT / ".local" / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     run = run.resolve()
@@ -48,6 +52,8 @@ def main():
     env.pop("SESSION_MANAGER", None)
     # Never inherit the user's desktop bus. A separate bus is added by the wrapper.
     children = []
+    xwayland_paths = {}
+    xwayland_pid = xwayland_pidfd = None
 
     def launch(argv, name, process_env=None):
         log = (run / f"{name}.log").open("wb")
@@ -87,11 +93,37 @@ def main():
         xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", "1280x800x24",
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb")
         wait_until(lambda: Path(f"/tmp/.X11-unix/X{display}").exists(), [xvfb])
+        xdisplay = None
+        if args.with_x11:
+            xdisplay = next(n for n in range(200, 300)
+                            if not Path(f"/tmp/.X11-unix/X{n}").exists()
+                            and not Path(f"/tmp/.X{n}-lock").exists())
+            env["LUMA_XWAYLAND_AUTH"] = str(run / "Xwayland-authority")
+            env["LUMA_XWAYLAND_DISPLAY"] = str(xdisplay)
+            env["PATH"] = str(ROOT / "scripts/compat-bin") + ":" + env["PATH"]
+            env["LD_LIBRARY_PATH"] = str(ROOT / ".local/compat/usr/lib/x86_64-linux-gnu") + ":" + env.get("LD_LIBRARY_PATH", "")
+            subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
+                            ".", secrets.token_hex(16)], check=True, capture_output=True)
+            Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor = launch([str(ROOT / "target/debug/luma-compositor")], "compositor")
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
         ready = next(line for line in (run / "compositor.log").read_text().splitlines()
                      if line.startswith("LUMA_READY "))
         env["WAYLAND_DISPLAY"] = ready.split()[1]
+        if args.with_x11:
+            wait_until(lambda: "LUMA_XWAYLAND_READY" in (run / "compositor.log").read_text(), children)
+            for path in [Path(f"/tmp/.X11-unix/X{xdisplay}"), Path(f"/tmp/.X{xdisplay}-lock")]:
+                stat = path.stat()
+                xwayland_paths[path] = (stat.st_dev, stat.st_ino, stat.st_uid)
+            child_ids = Path(f"/proc/{compositor.pid}/task/{compositor.pid}/children").read_text().split()
+            for child_id in child_ids:
+                command = Path(f"/proc/{child_id}/cmdline").read_bytes().split(b'\0')
+                if command[0] == os.fsencode(ROOT / '.local/xwayland/bin/Xwayland'):
+                    xwayland_pid = int(child_id)
+                    xwayland_pidfd = os.pidfd_open(xwayland_pid)
+                    break
+            if xwayland_pidfd is None:
+                raise RuntimeError('Cannot supervise the private XWayland process')
         shell_env = dict(env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
         demo = None
@@ -99,11 +131,44 @@ def main():
             demo_env = dict(env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env)
+        app_env = dict(env)
+        app_env.pop("LUMA_CONTROL_TOKEN", None)
+        app_env.pop("DISPLAY", None)
+        gtk = chromium = x11 = None
+        if args.with_gtk or args.with_x11:
+            compat = ROOT / ".local/compat/usr"
+            gtk_env = dict(app_env, GDK_BACKEND="wayland", GTK_CSD="1",
+                           WAYLAND_DEBUG=os.environ.get("LUMA_CLIENT_WAYLAND_DEBUG", "0"),
+                           PYTHONPATH=str(compat / "lib/python3/dist-packages"),
+                           GI_TYPELIB_PATH=str(compat / "lib/x86_64-linux-gnu/girepository-1.0"),
+                           LD_LIBRARY_PATH=str(compat / "lib/x86_64-linux-gnu") + ":" + app_env.get("LD_LIBRARY_PATH", ""),
+                           LUMA_GTK_STATE_LOG=str(run / "gtk-state.json"),
+                           LUMA_GTK_GEOMETRY_LOG=str(run / "gtk-geometry.json"))
+            if args.with_gtk:
+                gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env)
+            if args.with_x11:
+                x11_env = dict(gtk_env, DISPLAY=f":{xdisplay}", XAUTHORITY=env["LUMA_XWAYLAND_AUTH"],
+                               GDK_BACKEND="x11", LUMA_GTK_TITLE="Luma X11 Probe",
+                               LUMA_GTK_STATE_LOG=str(run / "x11-state.json"),
+                               LUMA_GTK_GEOMETRY_LOG=str(run / "x11-geometry.json"))
+                x11_env.pop("WAYLAND_DISPLAY", None)
+                x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env)
+        if args.with_chromium:
+            chromium = launch(["chromium", "--ozone-platform=wayland", "--disable-gpu",
+                               "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+                               "--disable-component-update", "--password-store=basic",
+                               "--user-data-dir=" + str(run / "chromium-profile"),
+                               "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
+                              "chromium", app_env)
         manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
+                    "gtk_pid": gtk.pid if gtk else None, "chromium_pid": chromium.pid if chromium else None,
+                    "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,
+                    "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
+                    "xwayland_pid": xwayland_pid,
                     "backend": "Xvfb + Mesa software / Smithay winit", "gpu_validation": False}
         def save_manifest():
             temporary = run / "session.json.tmp"
@@ -151,12 +216,32 @@ def main():
         for process in reversed(children):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
+        # The server can outlive a crashed compositor; pidfd prevents PID reuse.
+        if xwayland_pidfd is not None:
+            try:
+                signal.pidfd_send_signal(xwayland_pidfd, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         for process in reversed(children):
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+        if xwayland_pidfd is not None:
+            if not select.select([xwayland_pidfd], [], [], 2)[0]:
+                signal.pidfd_send_signal(xwayland_pidfd, signal.SIGKILL)
+                select.select([xwayland_pidfd], [], [], 2)
+            os.close(xwayland_pidfd)
+        # SIGKILL cannot run the compositor's destructors. Remove only files
+        # recorded for this server, if their owner and inode still match.
+        for path, identity in xwayland_paths.items():
+            try:
+                stat = path.stat()
+                if identity == (stat.st_dev, stat.st_ino, stat.st_uid) and stat.st_uid == os.getuid():
+                    path.unlink()
+            except FileNotFoundError:
+                pass
         shutil.rmtree(runtime)
 
 

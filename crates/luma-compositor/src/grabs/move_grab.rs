@@ -31,6 +31,12 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
 
         let delta = event.location - self.start_data.location;
         let new_location = self.initial_window_location.to_f64() + delta;
+        if let Some(x11) = self.window.x11_surface() {
+            let _ = x11.configure(smithay::utils::Rectangle::new(
+                new_location.to_i32_round(),
+                self.window.geometry().size,
+            ));
+        }
         data.space
             .map_element(self.window.clone(), new_location.to_i32_round(), true);
     }

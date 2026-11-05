@@ -1,0 +1,78 @@
+"""Real GTK 3 client fixture: entry, transient dialog and a popup menu."""
+import json
+import os
+from pathlib import Path
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gio, GLib
+
+
+class Probe(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.luma.GtkProbe", flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self.connect("activate", self.activate_probe)
+        self.dialog = None
+
+    def activate_probe(self, _app):
+        self.title = os.environ.get("LUMA_GTK_TITLE", "Luma GTK Probe")
+        self.window = Gtk.ApplicationWindow(application=self, title=self.title)
+        self.window.set_default_size(540, 360)
+        header = Gtk.HeaderBar(title=self.title, show_close_button=True)
+        self.window.set_titlebar(header)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin=24)
+        self.window.add(box)
+        box.pack_start(Gtk.Label(label="GTK 3 · " + os.environ.get("GDK_BACKEND", ""), xalign=0), False, False, 0)
+        self.entry = Gtk.Entry(placeholder_text="Type here")
+        self.entry.connect("changed", self.record)
+        box.pack_start(self.entry, False, False, 0)
+        self.dialog_button = Gtk.Button(label="Open dialog")
+        self.dialog_button.connect("clicked", self.open_dialog)
+        box.pack_start(self.dialog_button, False, False, 0)
+        self.combo = Gtk.ComboBoxText()
+        for text in ["First", "Second", "Third"]:
+            self.combo.append_text(text)
+        self.combo.set_active(0)
+        self.combo.connect("changed", self.record)
+        box.pack_start(self.combo, False, False, 0)
+        self.window.show_all()
+        GLib.timeout_add(100, self.record_geometry)
+
+    def open_dialog(self, _button):
+        self.dialog = Gtk.Dialog(title=self.title + " Dialog", transient_for=self.window, modal=True)
+        self.dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        self.dialog_entry = Gtk.Entry(placeholder_text="Dialog input")
+        self.dialog_entry.connect("changed", self.record)
+        self.dialog.get_content_area().add(self.dialog_entry)
+        self.dialog.connect("response", self.close_dialog)
+        self.dialog.show_all()
+        self.dialog_entry.grab_focus()
+        self.record()
+
+    def close_dialog(self, *_):
+        self.dialog.destroy()
+        self.dialog = None
+        self.record()
+
+    def record(self, *_):
+        data = {"text": self.entry.get_text(), "selection": self.combo.get_active_text(),
+                "dialog_open": self.dialog is not None,
+                "dialog_text": self.dialog_entry.get_text() if self.dialog else ""}
+        destination = Path(os.environ["LUMA_GTK_STATE_LOG"])
+        temporary = destination.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data))
+        temporary.replace(destination)
+
+    def record_geometry(self):
+        data = {}
+        for name, widget in [("entry", self.entry), ("dialog_button", self.dialog_button), ("combo", self.combo)]:
+            point = widget.translate_coordinates(self.window, 0, 0)
+            allocation = widget.get_allocation()
+            data[name] = [point[0], point[1], allocation.width, allocation.height]
+        Path(os.environ["LUMA_GTK_GEOMETRY_LOG"]).write_text(json.dumps(data))
+        self.record()
+        return False
+
+
+sys.exit(Probe().run(sys.argv))

@@ -2,59 +2,67 @@
 #![allow(irrefutable_let_patterns)]
 
 mod control;
+mod focus;
 mod handlers;
 
 mod grabs;
 mod input;
 mod state;
 mod winit;
+mod xwayland;
 
 use smithay::reexports::{
-    calloop::EventLoop,
-    wayland_server::{Display, DisplayHandle},
+    calloop::{
+        signals::{Signal, Signals},
+        EventLoop,
+    },
+    wayland_server::Display,
 };
 pub use state::Luma;
 
-pub struct CalloopData {
-    state: Luma,
-    display_handle: DisplayHandle,
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Block handled signals before rendering libraries create worker threads.
+    let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT])?;
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     } else {
         tracing_subscriber::fmt().init();
     }
 
-    let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<Luma> = EventLoop::try_new()?;
 
     let display: Display<Luma> = Display::new()?;
-    let display_handle = display.handle();
-    let state = Luma::new(&mut event_loop, display);
-
-    let mut data = CalloopData {
-        state,
-        display_handle,
-    };
+    let mut data = Luma::new(&mut event_loop, display);
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;
-    data.state.control = Some(control::Control::new()?);
+    data.control = Some(control::Control::new()?);
+    event_loop.handle().insert_source(signals, |_, _, state| {
+        state.loop_signal.stop();
+    })?;
+    if std::env::var_os("LUMA_XWAYLAND_AUTH").is_some() {
+        xwayland::start(&mut event_loop, &mut data)?;
+    }
 
-    println!("LUMA_READY {}", data.state.socket_name.to_string_lossy());
+    println!("LUMA_READY {}", data.socket_name.to_string_lossy());
 
-    event_loop.run(None, &mut data, move |data| {
+    let result = event_loop.run(None, &mut data, move |data| {
         // Protocol replies must flow even when there is no damaged frame.
-        data.state.space.refresh();
-        data.state.popups.cleanup();
-        if let Some(mut control) = data.state.control.take() {
-            control.pump(&mut data.state);
-            data.state.control = Some(control);
+        data.space.refresh();
+        data.popups.cleanup();
+        data.cleanup_popup_grab();
+        if let Some(mut control) = data.control.take() {
+            control.pump(data);
+            data.control = Some(control);
         }
         if let Err(error) = data.display_handle.flush_clients() {
             tracing::warn!(%error, "Wayland client flush failed");
         }
-    })?;
+    });
+    // The XWayland callback owns a loop handle; break its source/handle cycle.
+    if let Some(source) = data.xwayland_source.take() {
+        event_loop.handle().remove(source);
+    }
+    result?;
 
     Ok(())
 }

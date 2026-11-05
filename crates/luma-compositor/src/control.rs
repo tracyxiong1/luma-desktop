@@ -14,10 +14,10 @@ use smithay::{
     desktop::Window,
     reexports::wayland_server::Resource,
     utils::SERIAL_COUNTER,
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+    wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::Luma;
+use crate::{focus::KeyboardFocus, Luma};
 
 const MAX_MESSAGE: usize = 8192;
 const MAX_QUEUE: usize = 65536;
@@ -235,6 +235,7 @@ impl Control {
                         "metrics" => {
                             reply["status"] = json!("accepted");
                             reply["rendered_frames"] = json!(state.rendered_frames);
+                            reply["clipboard_generation"] = json!(state.clipboard_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
                         }
                         "set_scale" => {
@@ -269,6 +270,9 @@ impl Control {
 
 impl Luma {
     pub fn window_pid(&self, window: &Window) -> Option<i32> {
+        if let Some(x11) = window.x11_surface() {
+            return x11.pid().and_then(|pid| i32::try_from(pid).ok());
+        }
         window
             .toplevel()?
             .wl_surface()
@@ -279,12 +283,30 @@ impl Luma {
     }
 
     pub fn is_shell(&self, window: &Window) -> bool {
-        self.shell_pid.is_some() && self.window_pid(window) == self.shell_pid
+        // X11 properties are client supplied and cannot authenticate a Shell.
+        window.toplevel().is_some()
+            && self.shell_pid.is_some()
+            && self.window_pid(window) == self.shell_pid
     }
 
     pub fn activate(&mut self, window: &Window) {
+        if window
+            .x11_surface()
+            .is_some_and(|x| x.is_override_redirect())
+        {
+            return;
+        }
+        if let Some(grab) = self.popup_grab.as_mut() {
+            grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+        }
+        self.release_popup_grab();
         self.space.raise_element(window, true);
-        let surface = window.toplevel().map(|top| top.wl_surface().clone());
+        if let (Some(xwm), Some(x11)) = (self.xwm.as_mut(), window.x11_surface()) {
+            if let Err(error) = xwm.raise_window(x11) {
+                tracing::warn!(%error, "X11 stacking update failed");
+            }
+        }
+        let surface = KeyboardFocus::for_window(window);
         self.seat
             .get_keyboard()
             .unwrap()
@@ -333,20 +355,21 @@ impl Luma {
     }
 
     fn control_model(&self) -> Value {
-        let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
         let windows: Vec<_> = self
             .space
             .elements()
             .filter_map(|window| {
-                let top = window.toplevel()?;
+                let surface = window.wl_surface()?;
                 let id = self.window_ids.get(window)?;
                 let location = self.space.element_location(window)?;
             let geometry = window.geometry();
-            let buffer = with_renderer_surface_state(top.wl_surface(), |state| {
+            let buffer = with_renderer_surface_state(&surface, |state| {
                 let size = state.buffer().and_then(|buffer| buffer_dimensions(buffer));
                 json!({"width":size.map(|s| s.w), "height":size.map(|s| s.h), "scale":state.buffer_scale()})
             });
-                let (app_id, title) = with_states(top.wl_surface(), |states| {
+                let (app_id, title) = if let Some(x11) = window.x11_surface() {
+                    (x11.class(), x11.title())
+                } else { with_states(&surface, |states| {
                     let attributes = states
                         .data_map
                         .get::<XdgToplevelSurfaceData>()
@@ -357,14 +380,18 @@ impl Luma {
                         attributes.app_id.clone().unwrap_or_default(),
                         attributes.title.clone().unwrap_or_default(),
                     )
-                });
+                }) };
                 Some(
                     json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
-                "role": if self.is_shell(window) {"shell"} else {"application"},
+                "role": if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
+                "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
+                "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
+                "geometry_offset":{"x":geometry.loc.x,"y":geometry.loc.y},
+                "popup_count":smithay::desktop::PopupManager::popups_for_surface(&surface).count(),
                 "buffer":buffer,
-                "active":focused.as_ref() == Some(top.wl_surface())}),
+                "active":self.active_window.as_ref() == Some(window)}),
                 )
             })
             .collect();
@@ -379,6 +406,6 @@ impl Luma {
                 )
             })
             .collect();
-        json!({"windows":windows, "outputs":outputs, "shell_connected":self.shell_pid.is_some()})
+        json!({"windows":windows, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay})
     }
 }

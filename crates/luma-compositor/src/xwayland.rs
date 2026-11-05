@@ -1,0 +1,296 @@
+//! Rootless X11 compatibility in this session only. The launcher supplies a private cookie.
+use crate::{
+    grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
+    Luma,
+};
+use smithay::{
+    delegate_xwayland_shell,
+    desktop::Window,
+    input::pointer::{Focus, GrabStartData},
+    reexports::{calloop::EventLoop, wayland_server::protocol::wl_surface::WlSurface},
+    utils::{Logical, Rectangle, SERIAL_COUNTER},
+    wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    xwayland::{
+        xwm::{Reorder, ResizeEdge as X11ResizeEdge, XwmId},
+        X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
+    },
+};
+use std::process::Stdio;
+
+pub fn start(
+    event_loop: &mut EventLoop<'static, Luma>,
+    state: &mut Luma,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let number = std::env::var("LUMA_XWAYLAND_DISPLAY")?.parse()?;
+    let environment = ["LUMA_XWAYLAND_AUTH", "LD_LIBRARY_PATH"]
+        .into_iter()
+        .filter_map(|name| {
+            std::env::var(name)
+                .ok()
+                .map(|value| (name.to_owned(), value))
+        });
+    let (server, client) = XWayland::spawn(
+        &state.display_handle,
+        Some(number),
+        environment,
+        false,
+        Stdio::inherit(),
+        Stdio::inherit(),
+        |_| (),
+    )?;
+    let handle = event_loop.handle();
+    let source = event_loop
+        .handle()
+        .insert_source(server, move |event, _, state| match event {
+            XWaylandEvent::Ready {
+                x11_socket,
+                display_number,
+            } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
+                Ok(wm) => {
+                    state.xwm = Some(wm);
+                    state.xdisplay = Some(display_number);
+                    println!("LUMA_XWAYLAND_READY :{display_number}");
+                }
+                Err(error) => {
+                    tracing::error!(%error, "X11 WM startup failed");
+                    state.loop_signal.stop();
+                }
+            },
+            XWaylandEvent::Error => {
+                tracing::error!("XWayland startup failed");
+                state.loop_signal.stop();
+            }
+        })?;
+    state.xwayland_source = Some(source);
+    Ok(())
+}
+
+impl XWaylandShellHandler for Luma {
+    fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
+        &mut self.xwayland_shell_state
+    }
+    fn surface_associated(&mut self, _: XwmId, _: WlSurface, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.handle_first_map(&window);
+        }
+        self.needs_redraw = true;
+    }
+}
+delegate_xwayland_shell!(Luma);
+
+impl Luma {
+    fn x11_window(&self, x11: &X11Surface) -> Option<Window> {
+        self.space
+            .elements()
+            .find(|w| w.x11_surface() == Some(x11))
+            .cloned()
+    }
+
+    fn insert_x11(&mut self, x11: X11Surface, location: smithay::utils::Point<i32, Logical>) {
+        if self.x11_window(&x11).is_some() {
+            return;
+        }
+        let window = Window::new_x11_window(x11);
+        self.window_ids.insert(window.clone(), self.next_window_id);
+        self.next_window_id += 1;
+        self.space.map_element(window.clone(), location, false);
+        self.handle_first_map(&window);
+        self.needs_redraw = true;
+    }
+
+    fn x11_grab(&self, surface: &X11Surface) -> Option<(Window, GrabStartData<Self>)> {
+        let window = self.x11_window(surface)?;
+        let pointer = self.seat.get_pointer()?;
+        let grab = pointer.grab_start_data()?;
+        // Require the actual pointer grab to belong to this window, not another X11 client.
+        if grab.focus.as_ref().map(|(s, _)| s) != surface.wl_surface().as_ref() {
+            return None;
+        }
+        Some((window, grab))
+    }
+}
+
+impl XwmHandler for Luma {
+    fn allow_selection_access(
+        &mut self,
+        xwm: XwmId,
+        target: smithay::wayland::selection::SelectionTarget,
+    ) -> bool {
+        target == smithay::wayland::selection::SelectionTarget::Clipboard
+            && self
+                .active_window
+                .as_ref()
+                .and_then(|w| w.x11_surface())
+                .is_some_and(|x| x.xwm_id() == Some(xwm))
+    }
+    fn send_selection(
+        &mut self,
+        _: XwmId,
+        target: smithay::wayland::selection::SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+    ) {
+        if target == smithay::wayland::selection::SelectionTarget::Clipboard {
+            if let Err(error) =
+                smithay::wayland::selection::data_device::request_data_device_client_selection(
+                    &self.seat, mime_type, fd,
+                )
+            {
+                tracing::warn!(%error, "Wayland clipboard transfer to X11 failed");
+            }
+        }
+    }
+    fn new_selection(
+        &mut self,
+        xwm: XwmId,
+        target: smithay::wayland::selection::SelectionTarget,
+        mime_types: Vec<String>,
+    ) {
+        if self.allow_selection_access(xwm, target) {
+            self.clipboard_generation += 1;
+            smithay::wayland::selection::data_device::set_data_device_selection(
+                &self.display_handle,
+                &self.seat,
+                mime_types,
+                xwm,
+            );
+        }
+    }
+    fn cleared_selection(
+        &mut self,
+        xwm: XwmId,
+        target: smithay::wayland::selection::SelectionTarget,
+    ) {
+        use smithay::wayland::selection::{
+            data_device::{clear_data_device_selection, current_data_device_selection_userdata},
+            SelectionTarget,
+        };
+        if target == SelectionTarget::Clipboard
+            && current_data_device_selection_userdata(&self.seat).is_some_and(|owner| *owner == xwm)
+        {
+            clear_data_device_selection(&self.display_handle, &self.seat);
+        }
+    }
+    fn xwm_state(&mut self, _: XwmId) -> &mut X11Wm {
+        self.xwm.as_mut().unwrap()
+    }
+    fn new_window(&mut self, _: XwmId, _: X11Surface) {}
+    fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
+
+    fn map_window_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Err(error) = surface.set_mapped(true) {
+            tracing::warn!(%error, "X11 map failed");
+            return;
+        }
+        let count = self.space.elements().count() as i32;
+        let location = (80 + (count % 4) * 60, 70 + (count % 4) * 50).into();
+        let _ = surface.configure(Rectangle::new(location, surface.geometry().size));
+        self.insert_x11(surface, location);
+    }
+    fn mapped_override_redirect_window(&mut self, _: XwmId, surface: X11Surface) {
+        let location = surface.geometry().loc;
+        self.insert_x11(surface, location);
+    }
+    fn unmapped_window(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.remove_window(&window);
+        }
+        if !surface.is_override_redirect() {
+            let _ = surface.set_mapped(false);
+        }
+    }
+    fn destroyed_window(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.remove_window(&window);
+        }
+    }
+    fn configure_request(
+        &mut self,
+        _: XwmId,
+        surface: X11Surface,
+        _: Option<i32>,
+        _: Option<i32>,
+        w: Option<u32>,
+        h: Option<u32>,
+        _: Option<Reorder>,
+    ) {
+        let mut geometry = surface.geometry();
+        if let Some(width) = w {
+            geometry.size.w = width.clamp(1, u16::MAX.into()) as i32;
+        }
+        if let Some(height) = h {
+            geometry.size.h = height.clamp(1, u16::MAX.into()) as i32;
+        }
+        let _ = surface.configure(geometry);
+    }
+    fn configure_notify(
+        &mut self,
+        _: XwmId,
+        surface: X11Surface,
+        geometry: Rectangle<i32, Logical>,
+        _: Option<u32>,
+    ) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.space.map_element(window, geometry.loc, false);
+        }
+        self.needs_redraw = true;
+    }
+    fn move_request(&mut self, _: XwmId, surface: X11Surface, _: u32) {
+        let Some((window, start_data)) = self.x11_grab(&surface) else {
+            return;
+        };
+        let initial_window_location = self.space.element_location(&window).unwrap();
+        let grab = MoveSurfaceGrab {
+            start_data,
+            window,
+            initial_window_location,
+        };
+        self.seat.get_pointer().unwrap().set_grab(
+            self,
+            grab,
+            SERIAL_COUNTER.next_serial(),
+            Focus::Clear,
+        );
+    }
+    fn resize_request(&mut self, _: XwmId, surface: X11Surface, _: u32, edge: X11ResizeEdge) {
+        let Some((window, start_data)) = self.x11_grab(&surface) else {
+            return;
+        };
+        let edges = match edge {
+            X11ResizeEdge::Top => ResizeEdge::TOP,
+            X11ResizeEdge::Bottom => ResizeEdge::BOTTOM,
+            X11ResizeEdge::Left => ResizeEdge::LEFT,
+            X11ResizeEdge::Right => ResizeEdge::RIGHT,
+            X11ResizeEdge::TopLeft => ResizeEdge::TOP_LEFT,
+            X11ResizeEdge::TopRight => ResizeEdge::TOP_RIGHT,
+            X11ResizeEdge::BottomLeft => ResizeEdge::BOTTOM_LEFT,
+            X11ResizeEdge::BottomRight => ResizeEdge::BOTTOM_RIGHT,
+        };
+        let rect = Rectangle::new(
+            self.space.element_location(&window).unwrap(),
+            window.geometry().size,
+        );
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect);
+        self.seat.get_pointer().unwrap().set_grab(
+            self,
+            grab,
+            SERIAL_COUNTER.next_serial(),
+            Focus::Clear,
+        );
+    }
+    fn disconnected(&mut self, xwm: XwmId) {
+        let windows: Vec<_> = self
+            .space
+            .elements()
+            .filter(|w| w.x11_surface().is_some())
+            .cloned()
+            .collect();
+        for window in windows {
+            self.remove_window(&window);
+        }
+        self.xdisplay = None;
+        self.cleared_selection(xwm, smithay::wayland::selection::SelectionTarget::Clipboard);
+        self.xwm = None;
+        tracing::warn!("XWayland disconnected; native Wayland clients remain running");
+    }
+}

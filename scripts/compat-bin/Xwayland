@@ -1,0 +1,14 @@
+#!/usr/bin/python3
+"""Launch only the project XWayland, with session-specific X11 authentication."""
+import os
+from pathlib import Path
+import signal
+import sys
+
+root = Path(__file__).resolve().parents[2]
+authority = os.environ["LUMA_XWAYLAND_AUTH"]
+binary = root / ".local/xwayland/bin/Xwayland"
+os.environ["LD_LIBRARY_PATH"] = str(root / ".local/xwayland-sysroot/usr/lib/x86_64-linux-gnu") + ":" + os.environ.get("LD_LIBRARY_PATH", "")
+# The compositor handles these via signalfd; the child needs normal termination.
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT})
+os.execv(binary, [str(binary), *sys.argv[1:], "-auth", authority, "-nolisten", "tcp", "-shm"])

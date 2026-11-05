@@ -17,14 +17,14 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{CalloopData, Luma};
+use crate::Luma;
 
 pub fn init_winit(
-    event_loop: &mut EventLoop<CalloopData>,
-    data: &mut CalloopData,
+    event_loop: &mut EventLoop<'static, Luma>,
+    data: &mut Luma,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let display_handle = &mut data.display_handle;
-    let state = &mut data.state;
+    let display_handle = data.display_handle.clone();
+    let state = data;
 
     let (backend, winit) = winit::init_from_attributes(
         smithay::reexports::winit::window::Window::default_attributes()
@@ -48,7 +48,7 @@ pub fn init_winit(
             model: "Winit".into(),
         },
     );
-    let _global = output.create_global::<Luma>(display_handle);
+    let _global = output.create_global::<Luma>(&display_handle);
     output.change_current_state(
         Some(mode),
         Some(Transform::Flipped180),
@@ -68,7 +68,7 @@ pub fn init_winit(
     event_loop.handle().insert_source(
         Timer::from_duration(Duration::from_millis(16)),
         move |_, _, data| {
-            if data.state.needs_redraw {
+            if data.needs_redraw {
                 frame_backend.borrow().window().request_redraw();
             }
             TimeoutAction::ToDuration(Duration::from_millis(16))
@@ -78,8 +78,8 @@ pub fn init_winit(
     event_loop
         .handle()
         .insert_source(winit, move |event, _, data| {
-            let display = &mut data.display_handle;
-            let state = &mut data.state;
+            let mut display = data.display_handle.clone();
+            let state = data;
 
             match event {
                 WinitEvent::Resized { size, .. } => {

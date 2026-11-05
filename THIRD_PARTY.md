@@ -18,3 +18,16 @@ Native libraries are extracted from the host's configured Debian-compatible
 package repositories. Their copyright files remain under the local sysroot's
 `usr/share/doc`; package versions and hashes are recorded during bootstrap.
 No downloaded dependencies or host user data are committed to this repository.
+
+The popup-grab and X11 integration follows Smithay's Anvil example at the same
+`v0.7.0` tag, with Luma's focus policy, private authenticated session launcher,
+clipboard scope and lifecycle handling. The Smithay MIT notice also covers that
+reference implementation.
+
+The software XWayland build uses the unmodified X.Org release archives
+`xwayland-24.1.14` and `xorgproto-2024.1`. Their SHA-256 hashes are in
+`dependencies/xwayland-sources.sha256`; download URLs and build options are in
+`scripts/bootstrap-xwayland.sh`. Source license notices remain in the extracted
+archives. XWayland upstream: https://gitlab.freedesktop.org/xorg/xserver .
+This validation build disables glamor, GLX and DRI3 and is not a GPU acceptance
+result or a finished distribution package.

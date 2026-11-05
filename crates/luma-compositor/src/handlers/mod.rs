@@ -3,7 +3,7 @@ mod compositor;
 mod scaling;
 mod xdg_shell;
 
-use crate::Luma;
+use crate::{focus::KeyboardFocus, Luma};
 
 //
 // Wl Seat
@@ -17,11 +17,11 @@ use smithay::wayland::selection::data_device::{
     set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
     ServerDndGrabHandler,
 };
-use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::{delegate_data_device, delegate_output, delegate_seat};
 
 impl SeatHandler for Luma {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = KeyboardFocus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -36,10 +36,11 @@ impl SeatHandler for Luma {
     ) {
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyboardFocus>) {
         let dh = &self.display_handle;
-        let client = focused.and_then(|s| dh.get_client(s.id()).ok());
+        let client = focused.and_then(|s| dh.get_client(s.surface().id()).ok());
         set_data_device_focus(dh, seat, client);
+        self.update_activation(focused);
     }
 }
 
@@ -50,7 +51,44 @@ delegate_seat!(Luma);
 //
 
 impl SelectionHandler for Luma {
-    type SelectionUserData = ();
+    type SelectionUserData = smithay::xwayland::xwm::XwmId;
+
+    fn new_selection(
+        &mut self,
+        target: SelectionTarget,
+        source: Option<SelectionSource>,
+        _: Seat<Self>,
+    ) {
+        if target != SelectionTarget::Clipboard {
+            return;
+        }
+        self.clipboard_generation += 1;
+        if let Some(xwm) = self.xwm.as_mut() {
+            if let Err(error) = xwm.new_selection(target, source.map(|source| source.mime_types()))
+            {
+                tracing::warn!(%error, "Wayland to X11 clipboard offer failed");
+            }
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _: Seat<Self>,
+        owner: &Self::SelectionUserData,
+    ) {
+        if target != SelectionTarget::Clipboard {
+            return;
+        }
+        if let Some(xwm) = self.xwm.as_mut().filter(|xwm| xwm.id() == *owner) {
+            if let Err(error) = xwm.send_selection(target, mime_type, fd, self.loop_handle.clone())
+            {
+                tracing::warn!(%error, "X11 to Wayland clipboard transfer failed");
+            }
+        }
+    }
 }
 
 impl DataDeviceHandler for Luma {
