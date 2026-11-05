@@ -25,17 +25,20 @@ ApplicationWindow {
         Label { text: "A place to think."; font.pixelSize: 28; color: "#252b34" }
         Label { text: "Write something, and make it yours."; color: "#626977" }
         ScrollView {
+            focus: true
             Layout.fillWidth: true
             Layout.fillHeight: true
             TextArea {
                 id: editor
                 objectName: "editor"
+                focus: true
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
                 font.pixelSize: 18
                 wrapMode: TextEdit.Wrap
                 onTextChanged: probe.record(text)
                 onPreeditTextChanged: probe.preedit(preeditText)
+                onActiveFocusChanged: probe.focus(activeFocus)
             }
         }
     }

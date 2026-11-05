@@ -39,3 +39,22 @@ files remain in `/usr/share/doc` for those installed packages. No input method
 binary, dictionary or personal user data is redistributed here. Each test uses
 its own XDG directories and D-Bus session. The compositor's protocol delegation
 uses Smithay v0.7.0 with Luma's permission, popup placement and lifecycle policy.
+
+The M0 browser reference extracts unmodified Debian x11vnc 0.9.16-9,
+LibVNCServer/Client 0.9.14+dfsg-1+deb12u2, noVNC 1:1.3.0-1 and websockify
+0.10.0+dfsg1-4+b1 packages under `.local/remote`. Exact versions and SHA-256
+hashes are in `dependencies/remote-packages.*`; notices remain in the packages'
+`usr/share/doc` directories. No third-party binaries or JavaScript bundles are
+committed. Upstream projects: https://github.com/LibVNC/x11vnc ,
+https://github.com/LibVNC/libvncserver , https://github.com/novnc/noVNC and
+https://github.com/novnc/websockify .
+
+`remote/viewer.js` subclasses the pinned noVNC RFB class to negotiate lossless
+encodings and clear pending mouse/key state on focus loss. It uses private
+noVNC 1.3 members, so a version upgrade requires actual browser regression
+checks. `remote/gateway.py` subclasses websockify's request handler to add
+loopback authentication, origin checks and single-viewer input ownership.
+Playwright and Pillow are verification-only wheel dependencies with exact
+versions in `dependencies/remote-test-requirements.txt`; their original notices
+remain in the project virtual environment. Browser tests use the existing host
+Chromium with a new profile and retain the Chromium sandbox.

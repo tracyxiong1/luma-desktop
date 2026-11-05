@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""Real isolated Chromium -> authenticated RFB -> Smithay -> native Qt."""
+import base64
+import ctypes
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import secrets
+import socket
+import struct
+import subprocess
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+from PIL import Image, ImageChops
+from playwright.sync_api import sync_playwright
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+run = ROOT / '.local/verification' / f"remote-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
+                            '--with-remote', '--output-dir', str(run)], cwd=ROOT,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma output, lossless RFB',
+          'gpu_validation': False, 'user_pc_browser': 'not_tested', 'checks': []}
+session = browser = None
+browser_display_process = None
+browser_processes = []
+
+
+def record(name, **details):
+    result['checks'].append(dict(name=name, passed=True, **details))
+    print(name, flush=True)
+
+
+def manifest():
+    return json.loads((run / 'session.json').read_text())
+
+
+def client_state():
+    path = run / 'qt-ime.json'
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def http(path, *, token=None, origin=None, cookie=None, data=None):
+    base = manifest()['remote']['url'].rstrip('/')
+    headers = {}
+    if origin is not None:
+        headers['Origin'] = base if origin is True else origin
+    if cookie:
+        headers['Cookie'] = cookie
+    if data is not None or token is not None:
+        headers['Content-Type'] = 'application/json'
+        data = json.dumps(data if data is not None else {'token': token}).encode()
+    request = urllib.request.Request(base + path, headers=headers, data=data)
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return response.status, dict(response.headers), response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers), error.read()
+
+
+def websocket_status(cookie=None, origin=None):
+    port = manifest()['remote']['port']
+    with socket.create_connection(('127.0.0.1', port), timeout=3) as connection:
+        headers = ['GET /websocket?lease=' + str(uuid.uuid4()) + ' HTTP/1.1',
+                   f'Host: 127.0.0.1:{port}', 'Connection: Upgrade', 'Upgrade: websocket',
+                   'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==']
+        if cookie:
+            headers.append('Cookie: ' + cookie)
+        if origin:
+            headers.append('Origin: ' + origin)
+        connection.sendall(('\r\n'.join(headers) + '\r\n\r\n').encode())
+        return int(connection.recv(4096).split(b' ', 2)[1])
+
+
+def held_input():
+    # Read server state, independently of browser-side key tracking.
+    x11 = ctypes.CDLL('libX11.so.6')
+    pointer = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = pointer
+    x11.XDefaultRootWindow.argtypes = [pointer]
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XQueryKeymap.argtypes = [pointer, ctypes.c_void_p]
+    x11.XQueryPointer.argtypes = [pointer, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p,
+                                 ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                 ctypes.c_void_p, ctypes.c_void_p]
+    x11.XCloseDisplay.argtypes = [pointer]
+    display = x11.XOpenDisplay(session['display'].encode())
+    assert display
+    try:
+        keys = (ctypes.c_ubyte * 32)()
+        x11.XQueryKeymap(display, keys)
+        root, child = ctypes.c_ulong(), ctypes.c_ulong()
+        rx, ry, wx, wy = [ctypes.c_int() for _ in range(4)]
+        mask = ctypes.c_uint()
+        x11.XQueryPointer(display, x11.XDefaultRootWindow(display), ctypes.byref(root), ctypes.byref(child),
+                         ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask))
+        return {'keys': [key for key in range(8, 256) if keys[key // 8] & (1 << (key % 8))],
+                'buttons': mask.value & (256 | 512 | 1024)}
+    finally:
+        x11.XCloseDisplay(display)
+
+
+try:
+    def ready():
+        if process.poll() is not None:
+            raise AssertionError(process.communicate())
+        return (run / 'session.json').exists()
+    wait(ready, 'session startup', 40)
+    session = manifest()
+    os.environ['XAUTHORITY'] = session['xauthority']
+    base = session['remote']['url'].rstrip('/')
+    link = (run / 'remote-url').read_text().strip()
+    token = link.split('#token=', 1)[1]
+    assert (run / 'remote-url').stat().st_mode & 0o777 == 0o600
+    assert http('/session')[0] == 401
+    assert http('/session', token='wrong', origin=True)[0] == 403
+    assert http('/session', token='中文', origin=True)[0] == 403
+    assert http('/session', token=token, origin='https://example.invalid')[0] == 403
+    status, headers, _ = http('/session', token=token, origin=True)
+    assert status == 200
+    assert 'HttpOnly' in headers['Set-Cookie'] and 'SameSite=Strict' in headers['Set-Cookie']
+    cookie = headers['Set-Cookie'].split(';', 1)[0]
+    assert websocket_status(origin=base) == 403
+    assert websocket_status(cookie=cookie, origin='https://example.invalid') == 403
+    assert http('/novnc/%2e%2e/%2e%2e/%2e%2e/remote-url')[0] == 404
+    assert http('/gateway.py')[0] == 404
+    record('HTTP and WebSocket authentication, origin, private token and path boundaries')
+
+    browser_display = next(n for n in range(300, 400) if not Path(f'/tmp/.X11-unix/X{n}').exists()
+                           and not Path(f'/tmp/.X{n}-lock').exists())
+    browser_env = dict(os.environ, DISPLAY=f':{browser_display}', XAUTHORITY=str(run / 'browser-Xauthority'))
+    subprocess.run(['xauth', '-f', browser_env['XAUTHORITY'], 'add', browser_env['DISPLAY'],
+                    '.', secrets.token_hex(16)], check=True, capture_output=True)
+    with (run / 'browser-xvfb.log').open('wb') as log:
+        browser_display_process = subprocess.Popen(['Xvfb', browser_env['DISPLAY'], '-screen', '0',
+                                                     '1600x1200x24', '-nolisten', 'tcp', '-auth', browser_env['XAUTHORITY']],
+                                                    stdout=log, stderr=log, start_new_session=True)
+    wait(lambda: Path(f'/tmp/.X11-unix/X{browser_display}').exists(), 'separate browser display')
+
+    def focus_browser(title):
+        wait(lambda: subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^' + title,
+                                     'windowfocus', '--sync'], env=browser_env, capture_output=True).returncode == 0,
+             'real browser X focus: ' + title, 5)
+
+    def launch_browser(playwright):
+        # Playwright's normal launch enables focus emulation on its own CDP
+        # session, hiding real blur even from a second CDP session. Attach to
+        # our own new Chromium with no_defaults to test actual browser focus.
+        profile = run / f'browser-profile-{len(browser_processes)}'
+        with (run / f'browser-{len(browser_processes)}.log').open('wb') as log:
+            child = subprocess.Popen(['/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu',
+                                      '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+                                      '--disable-component-update', '--password-store=basic',
+                                      '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
+                                      '--window-size=1440,1040', 'about:blank'], env=browser_env,
+                                     stdout=log, stderr=log, start_new_session=True)
+        browser_processes.append(child)
+        wait(lambda: (profile / 'DevToolsActivePort').exists(), 'new browser debug endpoint')
+        port = int((profile / 'DevToolsActivePort').read_text().splitlines()[0])
+        return playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
+
+    with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
+        browser = launch_browser(playwright)
+        result['browser'] = browser.version
+        context = browser.contexts[0]
+        page = context.pages[0]
+        page.set_viewport_size({'width': 1440, 'height': 1040})
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        encodings = []
+        leases = []
+
+        def socket_opened(ws):
+            leases.append(ws.url.split('lease=', 1)[1])
+            def sent(frame):
+                if isinstance(frame, bytes) and len(frame) >= 4 and frame[0] == 2:
+                    count = struct.unpack('>H', frame[2:4])[0]
+                    if len(frame) == 4 + 4 * count:
+                        encodings.append(list(struct.unpack('>' + 'i' * count, frame[4:])))
+            ws.on('framesent', sent)
+        page.on('websocket', socket_opened)
+        page.goto(link)
+        page.locator('body[data-state="connected"]').wait_for()
+        page.locator('canvas').wait_for()
+        focus_browser('Luma Desktop')
+        result['browser_metrics'] = page.evaluate('({dpr: devicePixelRatio, width: innerWidth, height: innerHeight})')
+        assert result['browser_metrics']['dpr'] == 1
+        assert '#' not in page.url
+        assert page.evaluate('document.cookie') == ''
+        assert encodings and 7 not in encodings[-1]  # Tight may carry JPEG.
+        assert websocket_status(cookie=cookie, origin=base) == 409
+        record('real browser connection, lossless encoding negotiation and exclusive control', encodings=encodings[-1])
+
+        def window():
+            return next((w for w in control.state()['state']['windows'] if w['pid'] == session['demo_pid']), None)
+
+        def point(x, y):
+            canvas = page.locator('canvas')
+            box = canvas.bounding_box()
+            width = int(canvas.get_attribute('width'))
+            height = int(canvas.get_attribute('height'))
+            return box['x'] + x * box['width'] / width, box['y'] + y * box['height'] / height
+
+        def click(x, y):
+            page.mouse.click(*point(x, y))
+
+        def editor():
+            w = window()
+            scale = control.state()['state']['outputs'][0]['scale']
+            click((w['x'] + 100) * scale, (w['y'] + 180) * scale)
+
+        w = wait(window, 'Qt window')
+        editor()
+        # No added pause between first click and first key.
+        page.keyboard.type('browser-ascii', delay=50)
+        wait(lambda: client_state().get('text') == 'browser-ascii', 'complete first input')
+        record('first click followed immediately by complete ASCII input', text=client_state()['text'])
+        page.keyboard.press('Control+a')
+        page.keyboard.press('Backspace')
+        page.locator('#ime').click()
+        page.keyboard.type('nihao', delay=100)
+        wait(lambda: client_state().get('preedit', '').replace(' ', '') == 'nihao', 'remote Pinyin preedit')
+        popup = wait(lambda: window()['input_popups'], 'actual candidate buffer')[0]
+        page.wait_for_timeout(350)
+        page.screenshot(path=str(run / '01-browser-preedit.png'))
+        page.keyboard.press('Space')
+        wait(lambda: client_state().get('text') == '你好' and not client_state().get('preedit'), 'remote Chinese commit')
+        page.locator('#ime').click()
+        page.keyboard.type('-browser', delay=30)
+        wait(lambda: client_state().get('text') == '你好-browser', 'remote mixed input')
+        record('remote physical keys through native Pinyin, candidates and mixed text', popup=popup, text=client_state()['text'])
+
+        w = window()
+        page.mouse.move(*point(w['x'] + 220, w['y'] + 24))
+        page.mouse.down()
+        page.wait_for_timeout(100)
+        page.mouse.move(*point(w['x'] + 320, w['y'] + 84), steps=8)
+        page.mouse.up()
+        moved = wait(lambda: (g if (g := window())['x'] == w['x'] + 100 and g['y'] == w['y'] + 60 else None), 'remote window move')
+        record('remote pointer move', position=[moved['x'], moved['y']])
+
+        # Xvfb has no WM, so explicitly focus the second real browser window.
+        # Playwright bring_to_front alone does not change X focus here.
+        editor()
+        page.keyboard.down('Control')
+        page.mouse.move(*point(moved['x'] + 240, moved['y'] + 24))
+        page.mouse.down()
+        wait(lambda: held_input()['keys'] and held_input()['buttons'], 'server sees held input')
+        other = context.new_page()
+        other.set_content('<title>Luma Focus Test</title><p>Independent focus target</p>')
+        other.bring_to_front()
+        focus_browser('Luma Focus Test')
+        try:
+            wait(lambda: held_input() == {'keys': [], 'buttons': 0}, 'tab switch releases input')
+        except AssertionError:
+            result['focus_failure'] = {'held': held_input(), 'errors': errors,
+                                      'browser': page.evaluate('({focus:document.hasFocus(), hidden:document.hidden})')}
+            raise
+        page.bring_to_front()
+        focus_browser('Luma Desktop')
+        page.keyboard.up('Control')
+        page.mouse.up()
+        before = window()
+        page.mouse.move(*point(before['x'] + 280, before['y'] + 100))
+        page.wait_for_timeout(150)
+        assert (window()['x'], window()['y']) == (before['x'], before['y'])
+        other.close()
+        record('browser window focus loss releases remote modifiers and drag without replay')
+
+        editor()
+        page.keyboard.press('Control+End')
+        page.keyboard.type('-after-focus', delay=30)
+        expected = '你好-browser-after-focus'
+        wait(lambda: client_state()['text'] == expected, 'typing after focus loss')
+        identity = (window()['id'], window()['pid'])
+        old_lease = leases[-1]
+        page.locator('#reconnect').click()
+        page.locator('body[data-state="connected"]').wait_for()
+        assert leases[-1] != old_lease
+        assert http('/release', cookie=cookie, origin=True, data={'lease': old_lease})[0] == 409
+        assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+        editor()
+        page.keyboard.press('Control+End')
+        page.keyboard.type('-reconnected', delay=30)
+        expected += '-reconnected'
+        wait(lambda: client_state()['text'] == expected, 'input after reconnect')
+        record('reconnect preserves application and text; previous lease rejected')
+
+        page.set_viewport_size({'width': 900, 'height': 700})
+        page.locator('#fit').check()
+        page.wait_for_timeout(200)
+        assert page.locator('canvas').bounding_box()['width'] < 1280
+        editor()
+        page.keyboard.press('Control+End')
+        page.keyboard.type('-fit', delay=30)
+        expected += '-fit'
+        wait(lambda: client_state()['text'] == expected, 'fit viewport coordinate mapping')
+        record('resized browser viewport and fitted pointer coordinates')
+
+        page.set_viewport_size({'width': 1440, 'height': 1040})
+        page.locator('#fit').uncheck()
+        page.wait_for_timeout(200)
+        # Remove the blinking caret without modifying application text.
+        click(1200, 100)
+        def same_pixels():
+            source = capture(session['display'], session['xauthority'], run / '02-source.png')
+            data = page.locator('canvas').evaluate('(canvas) => canvas.toDataURL("image/png")')
+            decoded = Image.open(io.BytesIO(base64.b64decode(data.split(',', 1)[1]))).convert('RGB')
+            decoded.save(run / '03-decoded.png')
+            return source.size == decoded.size and ImageChops.difference(source, decoded).getbbox() is None
+        wait(same_pixels, 'exact static lossless pixels', 15)
+        page.screenshot(path=str(run / '04-browser.png'))
+        record('all 1280x800 static RGB pixels equal source', differing_pixels=0)
+
+        # Abruptly kill only this new browser, with a key and mouse button held.
+        editor()
+        page.keyboard.down('Control')
+        page.mouse.down()
+        wait(lambda: held_input()['keys'] and held_input()['buttons'], 'held before browser kill')
+        cdp = browser.new_browser_cdp_session()
+        info = cdp.send('SystemInfo.getProcessInfo')['processInfo']
+        browser_pid = next(int(item['id']) for item in info if item['type'] == 'browser')
+        command = Path(f'/proc/{browser_pid}/cmdline').read_bytes()
+        assert b'--remote-debugging-port=0' in command and b'--no-sandbox' not in command
+        assert browser_pid == browser_processes[-1].pid
+        os.kill(browser_pid, signal.SIGKILL)
+        wait(lambda: held_input() == {'keys': [], 'buttons': 0}, 'abrupt browser death releases input')
+        wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'connection released')
+        assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+        browser = launch_browser(playwright)
+        page = browser.contexts[0].pages[0]
+        page.set_viewport_size({'width': 1440, 'height': 1040})
+        page.goto(link)
+        page.locator('body[data-state="connected"]').wait_for()
+        editor()
+        page.keyboard.press('Control+End')
+        page.keyboard.type('-recovered', delay=30)
+        expected += '-recovered'
+        wait(lambda: client_state()['text'] == expected, 'fresh browser input')
+        record('abrupt browser death releases keys/buttons; fresh browser resumes same app')
+
+        old_gateway = manifest()['remote']['pid']
+        os.kill(old_gateway, signal.SIGKILL)
+        fresh = wait(lambda: (m if (m := manifest())['remote']['pid'] != old_gateway else None), 'gateway supervised restart')
+        assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+        link = (run / 'remote-url').read_text().strip()
+        assert link.split('#token=', 1)[1] != token
+        page.goto(link)
+        page.locator('body[data-state="connected"]').wait_for()
+        editor()
+        page.keyboard.press('Control+End')
+        page.keyboard.type('-transport', delay=30)
+        expected += '-transport'
+        wait(lambda: client_state()['text'] == expected, 'input after transport restart')
+        assert not errors, errors
+        record('gateway crash restarts transport with new token and preserves application')
+        browser.close()
+        browser = None
+    result['passed'] = True
+except Exception as error:
+    # Playwright errors may include the authentication fragment; redact it.
+    message = str(error)
+    for credential in (locals().get('token'), locals().get('link', '').partition('#token=')[2]):
+        if credential:
+            message = message.replace(credential, '<redacted>')
+    result.update(passed=False, error=message)
+    raise SystemExit(message) from None
+finally:
+    for child in browser_processes:
+        # Include orphaned descendants after the intentional browser SIGKILL.
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+    if browser_display_process and browser_display_process.poll() is None:
+        browser_display_process.terminate()
+        browser_display_process.wait(timeout=5)
+    if session:
+        current = manifest()
+        if process.poll() is None:
+            os.kill(session['session_pid'], signal.SIGTERM)
+    elif process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+    if session:
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            port_closed = probe.connect_ex(('127.0.0.1', current['remote']['port'])) != 0
+        owned_pids = [current[key] for key in ('session_pid', 'compositor_pid', 'shell_pid', 'demo_pid', 'ime_pid')]
+        owned_pids += current['remote_pids']
+        details = {'runtime_removed': not Path(session['runtime']).exists(),
+                   'credential_removed': not (run / 'remote-url').exists(), 'port_closed': port_closed,
+                   'owned_processes_gone': all(not Path(f'/proc/{pid}').exists() for pid in owned_pids)}
+        result['cleanup_details'] = details
+        cleaned = all(details.values())
+        result['cleanup'] = cleaned
+        if not cleaned:
+            result['passed'] = False
+    if run.exists():
+        (run / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
+    print(run)
+
+if not result.get('passed'):
+    raise SystemExit(1)

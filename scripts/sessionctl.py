@@ -9,7 +9,7 @@ import signal
 
 parser = argparse.ArgumentParser()
 parser.add_argument("session", type=Path)
-parser.add_argument("command", choices=["status", "stop", "restart-shell", "restart-ime"])
+parser.add_argument("command", choices=["status", "stop", "restart-shell", "restart-ime", "restart-remote"])
 args = parser.parse_args()
 manifest = json.loads((args.session / "session.json").read_text())
 process = Path(f"/proc/{manifest['session_pid']}")
@@ -25,5 +25,6 @@ if not valid:
 if args.command == "status":
     print(json.dumps(manifest, indent=2))
 else:
-    signals = {'stop': signal.SIGTERM, 'restart-shell': signal.SIGUSR1, 'restart-ime': signal.SIGUSR2}
+    signals = {'stop': signal.SIGTERM, 'restart-shell': signal.SIGUSR1, 'restart-ime': signal.SIGUSR2,
+               'restart-remote': signal.SIGRTMIN}
     os.kill(manifest["session_pid"], signals[args.command])

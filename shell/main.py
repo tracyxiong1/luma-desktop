@@ -100,17 +100,24 @@ class Probe(QObject):
     def __init__(self):
         super().__init__()
         self.text = self.preedit_text = ''
+        self.focused = False
 
     def record_ime(self):
         if os.environ.get('LUMA_IME_STATE_LOG'):
             destination = Path(os.environ['LUMA_IME_STATE_LOG'])
             temporary = destination.with_suffix('.tmp')
-            temporary.write_text(json.dumps({'text':self.text, 'preedit':self.preedit_text}, ensure_ascii=False))
+            temporary.write_text(json.dumps({'text':self.text, 'preedit':self.preedit_text,
+                                             'focused': self.focused}, ensure_ascii=False))
             temporary.replace(destination)
 
     @Slot(str)
     def preedit(self, text):
         self.preedit_text = text
+        self.record_ime()
+
+    @Slot(bool)
+    def focus(self, focused):
+        self.focused = focused
         self.record_ime()
 
     @Slot(str)

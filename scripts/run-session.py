@@ -37,7 +37,13 @@ def main():
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--with-remote", action="store_true")
     args = parser.parse_args()
+    if args.with_remote:
+        for required in ('usr/bin/x11vnc', 'usr/share/novnc/core/rfb.js',
+                         'usr/lib/python3/dist-packages/websockify/__init__.py'):
+            if not (ROOT / '.local/remote' / required).is_file():
+                raise RuntimeError('Run scripts/bootstrap-remote.sh before --with-remote')
     ime_versions = {}
     if args.with_ime:
         expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())
@@ -82,6 +88,7 @@ def main():
 
     restart_requested = False
     ime_restart_requested = False
+    remote_restart_requested = False
 
     def request_shell_restart(_signum, _frame):
         nonlocal restart_requested
@@ -91,10 +98,15 @@ def main():
         nonlocal ime_restart_requested
         ime_restart_requested = True
 
+    def request_remote_restart(_signum, _frame):
+        nonlocal remote_restart_requested
+        remote_restart_requested = True
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGUSR1, request_shell_restart)
     signal.signal(signal.SIGUSR2, request_ime_restart)
+    signal.signal(signal.SIGRTMIN, request_remote_restart)
     try:
         token = secrets.token_urlsafe(32)
         token_path = runtime / "control.token"
@@ -202,6 +214,58 @@ def main():
                                "--user-data-dir=" + str(run / "chromium-profile"),
                                "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
                               "chromium", app_env)
+        remote_processes = []
+        remote_generation = 0
+
+        def stop_remote():
+            for old in remote_processes:
+                if old.poll() is None:
+                    old.terminate()
+            for old in remote_processes:
+                try:
+                    old.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    old.kill()
+                    old.wait()
+                children.remove(old)
+            remote_processes.clear()
+            (run / 'remote-url').unlink(missing_ok=True)
+            try:
+                subprocess.run(['/usr/bin/python3', 'remote/input_state.py'], env=env,
+                               check=False, capture_output=True, timeout=3)
+            except subprocess.TimeoutExpired:
+                print('Private remote input reset timed out', file=sys.stderr)
+
+        def start_remote():
+            nonlocal remote_generation
+            remote_generation += 1
+            stop_remote()
+            rfb_socket = runtime / 'rfb.sock'
+            rfb_socket.unlink(missing_ok=True)
+            (run / 'remote.json').unlink(missing_ok=True)
+            (run / 'remote-url').unlink(missing_ok=True)
+            remote_env = dict(env)
+            remote_env.pop('LUMA_CONTROL_TOKEN', None)
+            remote_env.pop('WAYLAND_DISPLAY', None)
+            remote_env['XDG_SESSION_TYPE'] = 'x11'
+            remote_env['LD_LIBRARY_PATH'] = str(ROOT / '.local/remote/usr/lib/x86_64-linux-gnu') + ':' + env.get('LD_LIBRARY_PATH', '')
+            exporter = launch([str(ROOT / '.local/remote/usr/bin/x11vnc'), '-display', env['DISPLAY'],
+                               '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
+                               '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
+                               '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect', '-noxdamage', '-clear_all'],
+                              f'remote-exporter-{remote_generation}', remote_env)
+            remote_processes.append(exporter)
+            wait_until(rfb_socket.exists, [exporter])
+            gateway = launch(['/usr/bin/python3', 'remote/gateway.py', '--run', str(run),
+                              '--socket', str(rfb_socket), *(['--ime'] if args.with_ime else [])],
+                             f'remote-gateway-{remote_generation}', remote_env)
+            remote_processes.append(gateway)
+            wait_until(lambda: (run / 'remote.json').exists(), remote_processes)
+            subprocess.run(['xdotool', 'search', '--name', '^Luma Desktop$', 'windowfocus', '--sync'],
+                           env=env, check=True, capture_output=True)
+            return json.loads((run / 'remote.json').read_text())
+
+        remote_metadata = start_remote() if args.with_remote else None
         manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
@@ -212,6 +276,9 @@ def main():
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     "xwayland_pid": xwayland_pid,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions,
+                    "remote": remote_metadata, "remote_restarts": 0,
+                    "remote_status": "running" if remote_metadata else "disabled",
+                    "remote_pids": [p.pid for p in remote_processes],
                     "dbus_address": env.get('DBUS_SESSION_BUS_ADDRESS'),
                     "backend": "Xvfb + Mesa software / Smithay winit", "gpu_validation": False}
         def save_manifest():
@@ -228,6 +295,8 @@ def main():
         circuit_open = False
         ime_restarts = []
         ime_circuit_open = False
+        remote_restarts = []
+        remote_circuit_open = False
         while True:
             for process in (xvfb, compositor):
                 if process.poll() is not None:
@@ -282,6 +351,39 @@ def main():
             elif ime and ime.poll() is None and manifest['ime_status'] != 'running':
                 manifest['ime_status'] = 'running'
                 save_manifest()
+            if args.with_remote and remote_restart_requested:
+                remote_restart_requested = False
+                remote_restarts.clear()
+                remote_circuit_open = False
+                if remote_processes and remote_processes[-1].poll() is None:
+                    remote_processes[-1].terminate()
+                    try:
+                        remote_processes[-1].wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        remote_processes[-1].kill()
+                        remote_processes[-1].wait()
+            if args.with_remote and not remote_circuit_open and (not remote_processes or any(p.poll() is not None for p in remote_processes)):
+                now = time.monotonic()
+                remote_restarts = [stamp for stamp in remote_restarts if now - stamp < 10]
+                if len(remote_restarts) < 5:
+                    remote_restarts.append(now)
+                    try:
+                        manifest['remote'] = start_remote()
+                        manifest['remote_status'] = 'running'
+                    except (RuntimeError, TimeoutError, OSError) as error:
+                        # Remote transport failure must not end applications.
+                        manifest['remote_status'] = 'restart_limited'
+                        manifest['remote_error'] = type(error).__name__
+                        remote_circuit_open = True
+                        stop_remote()
+                    manifest['remote_restarts'] += 1
+                    manifest['remote_pids'] = [p.pid for p in remote_processes]
+                else:
+                    remote_circuit_open = True
+                    manifest['remote_status'] = 'restart_limited'
+                    stop_remote()
+                    manifest['remote_pids'] = []
+                save_manifest()
             time.sleep(0.1)
     except KeyboardInterrupt:
         return 0
@@ -315,6 +417,7 @@ def main():
                     path.unlink()
             except FileNotFoundError:
                 pass
+        (run / 'remote-url').unlink(missing_ok=True)
         shutil.rmtree(runtime)
 
 

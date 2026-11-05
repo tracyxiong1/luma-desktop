@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luma Desktop</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<header>
+  <strong><span class="mark">L</span> Luma</strong>
+  <span id="status" role="status">正在连接…</span>
+  <div class="actions">
+    <label><input id="fit" type="checkbox">适应窗口</label>
+    <button id="ime" disabled>中 / 英</button>
+    <button id="reconnect">重新连接</button>
+    <button id="disconnect" disabled>断开</button>
+  </div>
+</header>
+<main id="desktop" aria-label="Luma 桌面"></main>
+<footer>清晰模式 · 默认按原始画面尺寸显示。</footer>
+<script type="module" src="/viewer.js"></script>
+</html>

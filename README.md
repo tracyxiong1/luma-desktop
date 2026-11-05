@@ -41,7 +41,7 @@ scripts/run-session.sh --with-demo
 启动后输出独立会话目录，包含 `session.json`、`compositor.log`、`shell.log`、
 `demo.log`。测试使用自动选择的 `:100`—`:199` Xvfb 显示，不占用现有 `:1`。
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
-当前启动方式用于隔离功能验证，浏览器访问入口尚未实现。
+当前启动方式用于隔离功能验证，浏览器入口可按下文单独启用。
 
 GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生
 Wayland；X11 样例连接项目内构建的 XWayland 24.1.14，使用单独的 `:200`—`:299`
@@ -73,6 +73,42 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 核对版本；使用独立配置、词库数据和 D-Bus，不替换原有桌面输入法。X11 中文尚未接入。
 输入法意外退出会自动恢复，连续失败后停止重试，可用 `sessionctl.py <会话目录> restart-ime` 恢复。
 
+浏览器访问实验入口：
+
+```bash
+scripts/bootstrap-remote.sh
+scripts/run-session.sh --with-demo --with-ime --with-remote
+```
+
+会话目录中的 `remote.json` 记录本次 loopback 端口，`remote-url` 保存权限为 0600 的
+带认证链接。网关仅监听 `127.0.0.1`，一次允许一个控制浏览器；原有 noVNC 服务保持不变。
+在 devbox 本机浏览器打开该链接即可连接。在个人电脑上，通过已有 SSH 登录方式转发：
+
+```bash
+ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH 地址>
+```
+
+在个人电脑浏览器使用 `remote-url` 中的链接，将端口替换为 `18080`，保留 `#token=…`。
+认证后页面会移除地址栏中的 token。不要把该链接写入公开日志或提交到仓库。
+目前尚未在用户个人电脑验证 SSH 转发、客户端输入法或高 DPI；已验证的是 devbox 上的独立 Chromium。
+
+默认显示原始 1280×800 画面，勾选“适应窗口”可缩放浏览器画布；这不会改变远端输出尺寸。
+启用 `--with-ime` 后，在远端文本框内点击“中 / 英”，键入拼音并用空格提交。
+这是远端 Fcitx 路径，浏览器本机 IME 组合事件尚未接入。当前未提供远程音频、文件或剪贴板同步。
+
+浏览器关闭后应用继续运行；使用原链接重新连接。网关或导出进程退出时会重新启动传输，
+端口和认证链接随之更新，需重新读取 `remote-url`。10 秒内 5 次重启后停止重试；
+`restart-remote` 显式恢复并生成新链接。停止整个会话会删除链接并关闭其端口。
+
+```bash
+.local/venv/bin/python scripts/verify-remote.py
+/usr/bin/python3 scripts/verify-supervision.py --component remote
+/usr/bin/python3 scripts/sessionctl.py <会话目录> restart-remote
+```
+
+该入口使用 noVNC 无损 RFB 导出独立 Xvfb 上的 Luma Wayland 输出，作为 M0 静态清晰度参考。
+WebRTC、视频编码、网络故障矩阵、端到端延迟和 GPU 验收仍未完成。
+
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
 
@@ -101,5 +137,6 @@ cargo clippy --locked --all-targets -- -D warnings
 以及 [Qt 原生缓冲缩放](docs/verification/2026-11-06-m0-scaling.md)，
 新增 [GTK/Chromium/XWayland 兼容记录](docs/verification/2026-11-06-m0-compat.md)，
 以及 [原生中文输入与恢复](docs/verification/2026-11-06-m0-ime.md)，
+新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的部分能力；没有 GPU 性能、完整输入法/兼容矩阵或日常使用验收结论。
