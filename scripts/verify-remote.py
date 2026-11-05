@@ -41,6 +41,7 @@ result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma ou
           'gpu_validation': False, 'user_pc_browser': 'not_tested', 'checks': []}
 session = browser = None
 browser_display_process = None
+browser_display_lease = None
 browser_processes = []
 fault_proxy = None
 
@@ -150,16 +151,18 @@ try:
         fault_proxy = FaultProxy(session['remote']['port'])
         link = fault_proxy.url(link)
 
-    browser_display = next(n for n in range(300, 400) if not Path(f'/tmp/.X11-unix/X{n}').exists()
-                           and not Path(f'/tmp/.X{n}-lock').exists())
+    from display_lease import DisplayLease, wait_xserver
+    browser_display_lease = DisplayLease(300, 400)
+    browser_display = browser_display_lease.number
     browser_env = dict(os.environ, DISPLAY=f':{browser_display}', XAUTHORITY=str(run / 'browser-Xauthority'))
     subprocess.run(['xauth', '-f', browser_env['XAUTHORITY'], 'add', browser_env['DISPLAY'],
                     '.', secrets.token_hex(16)], check=True, capture_output=True)
     with (run / 'browser-xvfb.log').open('wb') as log:
         browser_display_process = subprocess.Popen(['Xvfb', browser_env['DISPLAY'], '-screen', '0',
                                                      '1600x1200x24', '-nolisten', 'tcp', '-auth', browser_env['XAUTHORITY']],
-                                                    stdout=log, stderr=log, start_new_session=True)
-    wait(lambda: Path(f'/tmp/.X11-unix/X{browser_display}').exists(), 'separate browser display')
+                                                    stdout=log, stderr=log, start_new_session=True,
+                                                    pass_fds=(browser_display_lease.fd,))
+    wait_xserver(browser_display_process, browser_display)
 
     def focus_browser(title):
         wait(lambda: subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^' + title,
@@ -632,6 +635,8 @@ finally:
     if browser_display_process and browser_display_process.poll() is None:
         browser_display_process.terminate()
         browser_display_process.wait(timeout=5)
+    if browser_display_lease:
+        browser_display_lease.close()
     if session:
         current = manifest()
         if process.poll() is None:

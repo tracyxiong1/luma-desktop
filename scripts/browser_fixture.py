@@ -6,24 +6,26 @@ import signal
 import subprocess
 
 from validation import wait
+from display_lease import DisplayLease, wait_xserver
 
 
 class BrowserFixture:
     def __init__(self, run, playwright, size=(1440, 1040)):
         self.children = []
         self.browser = None
+        self.display_lease = None
         try:
-            display = next(n for n in range(300, 400)
-                           if not Path(f'/tmp/.X11-unix/X{n}').exists()
-                           and not Path(f'/tmp/.X{n}-lock').exists())
+            self.display_lease = DisplayLease(300, 400)
+            display = self.display_lease.number
             self.env = dict(os.environ, DISPLAY=f':{display}', XAUTHORITY=str(run / 'browser-Xauthority'))
             subprocess.run(['xauth', '-f', self.env['XAUTHORITY'], 'add', self.env['DISPLAY'],
                             '.', secrets.token_hex(16)], check=True, capture_output=True)
             with (run / 'browser-xvfb.log').open('wb') as log:
                 self.children.append(subprocess.Popen(['Xvfb', self.env['DISPLAY'], '-screen', '0',
                                                        '3200x2400x24', '-nolisten', 'tcp', '-auth', self.env['XAUTHORITY']],
-                                                      stdout=log, stderr=log, start_new_session=True))
-            wait(lambda: Path(f'/tmp/.X11-unix/X{display}').exists(), 'measurement browser display')
+                                                      stdout=log, stderr=log, start_new_session=True,
+                                                      pass_fds=(self.display_lease.fd,)))
+            wait_xserver(self.children[-1], display)
             profile = run / 'browser-profile'
             with (run / 'browser.log').open('wb') as log:
                 self.children.append(subprocess.Popen([
@@ -64,3 +66,6 @@ class BrowserFixture:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
         self.children.clear()
+        if self.display_lease:
+            self.display_lease.close()
+            self.display_lease = None

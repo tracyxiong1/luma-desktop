@@ -45,6 +45,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 
 启动后输出独立会话目录，包含 `session.json`、`compositor.log`、`shell.log`、
 `demo.log`。测试使用自动选择的 `:100`—`:199` Xvfb 显示，不占用现有 `:1`。
+显示号通过同用户共享的独占锁预留；XWayland 使用 200–299，浏览器验证使用 300–399。
+并发启动与清理证据见 [显示号预留](docs/verification/2026-11-06-m0-display-leases.md)。
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
 当前启动方式用于隔离功能验证，浏览器入口可按下文单独启用。
 

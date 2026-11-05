@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from control_client import ControlClient
+from display_lease import DisplayLease, wait_xserver
 from qt_runtime import prepare as prepare_qt
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,11 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def wait_until(check, children, timeout=20):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
-        if check():
-            return
         for child in children:
             if child.poll() is not None:
                 raise RuntimeError(f"Process {child.args[0]} exited: {child.returncode}")
+        if check():
+            return
         time.sleep(0.05)
     raise TimeoutError("Session readiness timed out; see the session logs")
 
@@ -77,11 +78,14 @@ def main():
     xwayland_paths = {}
     xwayland_pid = xwayland_pidfd = None
 
-    def launch(argv, name, process_env=None):
+    display_leases = []
+
+    def launch(argv, name, process_env=None, pass_fds=()):
         log = (run / f"{name}.log").open("wb")
         try:
             process = subprocess.Popen(argv, env=process_env or env, cwd=ROOT,
-                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                       pass_fds=pass_fds)
         finally:
             log.close()
         children.append(process)
@@ -117,9 +121,9 @@ def main():
         token_path.write_text(token)
         token_path.chmod(0o600)
         env["LUMA_CONTROL_TOKEN"] = token
-        display = next(n for n in range(100, 200)
-                       if not Path(f"/tmp/.X11-unix/X{n}").exists()
-                       and not Path(f"/tmp/.X{n}-lock").exists())
+        display_lease = DisplayLease(100, 200)
+        display_leases.append(display_lease)
+        display = display_lease.number
         env["DISPLAY"] = f":{display}"
         env["XAUTHORITY"] = str(run / "Xauthority")
         subprocess.run(["xauth", "-f", env["XAUTHORITY"], "add", env["DISPLAY"],
@@ -129,13 +133,16 @@ def main():
         maximum_output = '3200x2400' if args.with_remote else '1280x800'
         env['LUMA_MAX_OUTPUT_SIZE'] = maximum_output
         xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", maximum_output + 'x24',
-                       "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb")
-        wait_until(lambda: Path(f"/tmp/.X11-unix/X{display}").exists(), [xvfb])
+                       "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
+                      pass_fds=(display_lease.fd,))
+        wait_xserver(xvfb, display)
         xdisplay = None
+        compositor_fds = ()
         if args.with_x11:
-            xdisplay = next(n for n in range(200, 300)
-                            if not Path(f"/tmp/.X11-unix/X{n}").exists()
-                            and not Path(f"/tmp/.X{n}-lock").exists())
+            xdisplay_lease = DisplayLease(200, 300)
+            display_leases.append(xdisplay_lease)
+            xdisplay = xdisplay_lease.number
+            compositor_fds = (xdisplay_lease.fd,)
             env["LUMA_XWAYLAND_AUTH"] = str(run / "Xwayland-authority")
             env["LUMA_XWAYLAND_DISPLAY"] = str(xdisplay)
             env["PATH"] = str(ROOT / "scripts/compat-bin") + ":" + env["PATH"]
@@ -143,7 +150,7 @@ def main():
             subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
-        compositor = launch([str(ROOT / "target/debug/luma-compositor")], "compositor")
+        compositor = launch([str(ROOT / "target/debug/luma-compositor")], "compositor", pass_fds=compositor_fds)
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
         ready = next(line for line in (run / "compositor.log").read_text().splitlines()
                      if line.startswith("LUMA_READY "))
@@ -437,6 +444,8 @@ def main():
                 pass
         (run / 'remote-url').unlink(missing_ok=True)
         shutil.rmtree(runtime)
+        for lease in display_leases:
+            lease.close()
 
 
 if __name__ == "__main__":
