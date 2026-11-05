@@ -23,4 +23,36 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 在独立测试会话中，逐步验证窗口管理、Qt/GTK/Chrome/XWayland 兼容、中文输入、2× 输出、Shell 重启和浏览器访问链路。现有 devbox 桌面作为对照环境保留。
 
-运行说明、实际完成范围和测试结果会随 M0 实现补充到仓库。
+## 构建和运行（当前 devbox）
+
+已验证主机为 veLinux 2 / Debian 12 兼容 x86_64。需要主机已有 C 编译器、
+pkg-config、Python 3.11 与 pip、Xvfb、xauth、xdotool、xwd、dbus-run-session、
+Mesa 软件渲染库；截图验证使用系统 Python Pillow。脚本不替换现有桌面或安装系统包。
+
+```bash
+scripts/bootstrap.sh
+scripts/build.sh
+scripts/run-session.sh --with-demo
+```
+
+依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
+原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
+
+启动后输出独立会话目录，包含 `session.json`、`compositor.log`、`shell.log`、
+`demo.log`。测试使用自动选择的 `:100`—`:199` Xvfb 显示，不占用现有 `:1`。
+每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
+当前启动方式用于隔离功能验证，浏览器访问入口尚未实现。
+
+```bash
+/usr/bin/python3 scripts/verify-smoke.py
+source scripts/env.sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+自动验证会启动真实合成器和 Qt Quick 客户端，检查显示、点击聚焦、键入、窗口移动与
+最小尺寸约束，并保存原始像素截图和 JSON 结果到 `.local/verification/`。
+
+当前证据见 [M0 首次运行记录](docs/verification/2026-11-06-m0-smoke.md)，
+持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
+这些检查只覆盖 M0 的一个切片；没有 GPU 性能、输入法、完整兼容矩阵或日常使用验收结论。

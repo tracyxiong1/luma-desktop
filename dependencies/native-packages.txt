@@ -1,0 +1,16 @@
+libegl-dev=1.6.0-1
+libegl1=1.6.0-1
+libgl-dev=1.6.0-1
+libgles-dev=1.6.0-1
+libgles1=1.6.0-1
+libgles2=1.6.0-1
+libglvnd0=1.6.0-1
+libglx-dev=1.6.0-1
+libwayland-bin=1.21.0-1
+libwayland-client0=1.21.0-1
+libwayland-cursor0=1.21.0-1
+libwayland-dev=1.21.0-1
+libwayland-egl1=1.21.0-1
+libwayland-server0=1.21.0-1
+libxkbcommon-dev=1.5.0-1
+libxkbcommon0=1.5.0-1
