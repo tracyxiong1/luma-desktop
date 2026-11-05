@@ -1,0 +1,77 @@
+use smithay::{
+    delegate_fractional_scale, delegate_viewporter,
+    output::Scale,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::Transform,
+    wayland::{
+        compositor::{send_surface_state, with_states},
+        fractional_scale::{with_fractional_scale, FractionalScaleHandler},
+    },
+};
+
+use crate::Luma;
+
+impl FractionalScaleHandler for Luma {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        self.send_scale(&surface);
+    }
+}
+
+impl Luma {
+    pub fn send_scale(&self, surface: &WlSurface) {
+        let scale = self
+            .space
+            .outputs()
+            .next()
+            .map(|output| output.current_scale().fractional_scale())
+            .unwrap_or(1.0);
+        with_states(surface, |states| {
+            with_fractional_scale(states, |state| state.set_preferred_scale(scale));
+            send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+        });
+    }
+
+    pub fn set_scale(&mut self, scale: f64) -> bool {
+        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) {
+            return false;
+        }
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return false;
+        };
+        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+        let windows: Vec<_> = self.space.elements().cloned().collect();
+        for window in windows {
+            // with_surfaces already holds the surface state lock. Use the
+            // supplied state rather than re-entering with_states here.
+            window.with_surfaces(|surface, states| {
+                with_fractional_scale(states, |state| state.set_preferred_scale(scale));
+                send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+            });
+            if self.is_shell(&window) {
+                continue;
+            }
+            if let (Some(output_geometry), Some(location)) = (
+                self.space.output_geometry(&output),
+                self.space.element_location(&window),
+            ) {
+                let size = window.geometry().size;
+                let position = (
+                    location
+                        .x
+                        .clamp(0, (output_geometry.size.w - size.w).max(0)),
+                    location
+                        .y
+                        .clamp(0, (output_geometry.size.h - size.h).max(0)),
+                );
+                self.space.map_element(window, position, false);
+            }
+        }
+        self.layout_shell();
+        self.space.refresh();
+        self.needs_redraw = true;
+        true
+    }
+}
+
+delegate_fractional_scale!(Luma);
+delegate_viewporter!(Luma);

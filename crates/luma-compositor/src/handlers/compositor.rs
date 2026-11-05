@@ -28,6 +28,10 @@ impl CompositorHandler for Luma {
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        self.send_scale(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         self.needs_redraw = true;
         on_commit_buffer_handler::<Self>(surface);

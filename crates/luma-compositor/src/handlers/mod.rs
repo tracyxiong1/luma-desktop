@@ -1,5 +1,6 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 mod compositor;
+mod scaling;
 mod xdg_shell;
 
 use crate::Luma;

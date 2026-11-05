@@ -10,6 +10,7 @@ use std::{
 
 use serde_json::{json, Value};
 use smithay::{
+    backend::renderer::{buffer_dimensions, utils::with_renderer_surface_state},
     desktop::Window,
     reexports::wayland_server::Resource,
     utils::SERIAL_COUNTER,
@@ -236,6 +237,16 @@ impl Control {
                             reply["rendered_frames"] = json!(state.rendered_frames);
                             reply["presented_windows"] = json!(state.presented_windows);
                         }
+                        "set_scale" => {
+                            if request["scale"]
+                                .as_f64()
+                                .is_some_and(|scale| state.set_scale(scale))
+                            {
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("unsupported_scale");
+                            }
+                        }
                         _ => {
                             reply["reason"] = json!("unsupported_command");
                         }
@@ -330,7 +341,11 @@ impl Luma {
                 let top = window.toplevel()?;
                 let id = self.window_ids.get(window)?;
                 let location = self.space.element_location(window)?;
-                let geometry = window.geometry();
+            let geometry = window.geometry();
+            let buffer = with_renderer_surface_state(top.wl_surface(), |state| {
+                let size = state.buffer().and_then(|buffer| buffer_dimensions(buffer));
+                json!({"width":size.map(|s| s.w), "height":size.map(|s| s.h), "scale":state.buffer_scale()})
+            });
                 let (app_id, title) = with_states(top.wl_surface(), |states| {
                     let attributes = states
                         .data_map
@@ -348,6 +363,7 @@ impl Luma {
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_shell(window) {"shell"} else {"application"},
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
+                "buffer":buffer,
                 "active":focused.as_ref() == Some(top.wl_surface())}),
                 )
             })

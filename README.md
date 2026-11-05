@@ -48,6 +48,7 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 
 ```bash
 /usr/bin/python3 scripts/lumactl.py <会话目录> snapshot
+/usr/bin/python3 scripts/lumactl.py <会话目录> set-scale 1.5
 /usr/bin/python3 scripts/sessionctl.py <会话目录> restart-shell
 /usr/bin/python3 scripts/sessionctl.py <会话目录> stop
 ```
@@ -56,6 +57,7 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 /usr/bin/python3 scripts/verify-smoke.py
 /usr/bin/python3 scripts/verify-recovery.py --cycles 100
 /usr/bin/python3 scripts/verify-supervision.py
+/usr/bin/python3 scripts/verify-scaling.py
 source scripts/env.sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -66,5 +68,6 @@ cargo clippy --locked --all-targets -- -D warnings
 
 当前证据见 [M0 首次运行记录](docs/verification/2026-11-06-m0-smoke.md) 和
 [100 次 Shell 恢复](docs/verification/2026-11-06-m0-recovery.md)，
+以及 [Qt 原生缓冲缩放](docs/verification/2026-11-06-m0-scaling.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的一个切片；没有 GPU 性能、输入法、完整兼容矩阵或日常使用验收结论。

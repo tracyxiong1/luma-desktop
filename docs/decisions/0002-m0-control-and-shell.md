@@ -24,6 +24,8 @@
    `accepted` 表示命令接收，最终状态以快照为准。
 5. `snapshot` 和 `metrics` 用于显式诊断。metrics 中的 frame 是提交计数，
    不能解释成 input-to-photon 或 GPU 时间。
+6. M0 单输出 `set_scale` 接受 1、1.25、1.5、2。快照包含逻辑窗口尺寸与实际缓冲尺寸；
+   客户端通过标准 fractional-scale/viewporter 协议更新。完整布局事务尚待实现。
 
 单请求上限 8 KiB、单连接输出队列上限 64 KiB、最多 16 个控制连接。
 非阻塞读写每轮有数量限制，慢客户端超过队列后断开，不阻塞显示线程。
