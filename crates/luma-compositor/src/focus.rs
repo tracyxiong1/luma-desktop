@@ -225,23 +225,7 @@ impl Luma {
         {
             return;
         }
-        let parent = if let Some(top) = window.toplevel() {
-            let parent_surface = top.parent();
-            parent_surface.and_then(|parent| {
-                self.space
-                    .elements()
-                    .find(|w| w.wl_surface().is_some_and(|s| *s == parent))
-                    .cloned()
-            })
-        } else {
-            let parent_id = window.x11_surface().and_then(|x| x.is_transient_for());
-            parent_id.and_then(|id| {
-                self.space
-                    .elements()
-                    .find(|w| w.x11_surface().is_some_and(|x| x.window_id() == id))
-                    .cloned()
-            })
-        };
+        let parent = self.refresh_window_parent(window);
         if let Some(parent) = parent {
             self.window_parents.insert(window.clone(), parent.clone());
             if let Some(parent_rect) = self.space.element_geometry(&parent) {
@@ -259,10 +243,15 @@ impl Luma {
             // A transient of an inactive app must not steal another app's focus.
             if self.active_window.as_ref() == Some(&parent) {
                 self.activate(window);
+            } else if let Some(active) = self.active_window.clone() {
+                // Mapping a background transient must not cover the foreground app.
+                self.raise_window_ancestors(&active);
+                self.layout_shell();
             }
         } else {
             self.activate(window);
         }
+        self.enforce_modal_focus();
     }
 
     pub fn remove_window(&mut self, window: &Window) {

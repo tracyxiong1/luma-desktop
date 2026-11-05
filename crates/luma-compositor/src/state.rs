@@ -64,6 +64,7 @@ pub struct Luma {
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub viewporter_state: ViewporterState,
     pub xdg_shell_state: XdgShellState,
+    pub _xdg_dialog_state: smithay::wayland::shell::xdg::dialog::XdgDialogState,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Luma>,
@@ -92,6 +93,8 @@ impl Luma {
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_dialog_state =
+            smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let mut seat_state = SeatState::new();
@@ -155,6 +158,7 @@ impl Luma {
             fractional_scale_manager_state,
             viewporter_state,
             xdg_shell_state,
+            _xdg_dialog_state: xdg_dialog_state,
             shm_state,
             output_manager_state,
             seat_state,
@@ -233,6 +237,7 @@ impl Luma {
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         self.space
             .element_under(pos)
+            .filter(|(window, _)| self.modal_target(window) == **window)
             .and_then(|(window, location)| {
                 window
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)

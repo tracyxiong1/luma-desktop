@@ -180,6 +180,8 @@ cargo clippy --locked --all-targets -- -D warnings
 [100 次 Shell 恢复](docs/verification/2026-11-06-m0-recovery.md)，
 以及 [Qt 原生缓冲缩放](docs/verification/2026-11-06-m0-scaling.md)，
 新增 [GTK/Chromium/XWayland 兼容记录](docs/verification/2026-11-06-m0-compat.md)，
+以及 [原生模态与兼容缺口](docs/verification/2026-11-06-m0-modal.md)：Qt/xdg-dialog 的父窗口阻塞、
+嵌套与恢复已有实际检查，GTK3/X11 的模态父窗口激活仍有已复现失败。
 以及 [原生中文输入与恢复](docs/verification/2026-11-06-m0-ime.md)，
 新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，
 以及 [Qt 输入顺序回归与修复](docs/verification/2026-11-06-m0-input-order.md)，

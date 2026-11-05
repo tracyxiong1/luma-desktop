@@ -60,6 +60,18 @@ impl XdgShellHandler for Luma {
         self.needs_redraw = true;
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        let window = self
+            .space
+            .elements()
+            .find(|w| w.toplevel() == Some(&surface))
+            .cloned();
+        if let Some(window) = window {
+            self.refresh_window_parent(&window);
+            self.enforce_modal_focus();
+        }
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));

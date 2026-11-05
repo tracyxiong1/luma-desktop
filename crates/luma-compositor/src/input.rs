@@ -60,6 +60,10 @@ impl Luma {
                 }
 
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+                    // Resolve before raising anything: a blocked parent click
+                    // must not become a click in the dialog newly placed above it.
+                    let location = pointer.current_location();
+                    let under = self.surface_under(location);
                     if let Some((window, _loc)) = self
                         .space
                         .element_under(pointer.current_location())
@@ -72,6 +76,15 @@ impl Luma {
                             .unwrap()
                             .set_focus(self, None, serial);
                     }
+                    pointer.motion(
+                        self,
+                        under,
+                        &MotionEvent {
+                            location,
+                            serial,
+                            time: event.time_msec(),
+                        },
+                    );
                 };
 
                 pointer.button(
@@ -84,6 +97,7 @@ impl Luma {
                     },
                 );
                 pointer.frame(self);
+                self.refresh_modal_pointer();
             }
             InputEvent::PointerAxis { event, .. } => {
                 let source = event.source();

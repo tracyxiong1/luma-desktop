@@ -1,0 +1,202 @@
+/* Test-only native Wayland client; deliberately does not filter modal input. */
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "xdg-shell-client.h"
+#include "xdg-dialog-client.h"
+
+struct window {
+    struct wl_surface *surface;
+    struct xdg_surface *xdg;
+    struct xdg_toplevel *top;
+    struct xdg_dialog_v1 *dialog;
+    struct wl_buffer *buffer;
+    unsigned keys, presses, releases;
+    int width, height;
+    bool active;
+};
+static struct window windows[4];
+static struct wl_display *display;
+static struct wl_compositor *compositor;
+static struct wl_shm *shm;
+static struct xdg_wm_base *wm;
+static struct xdg_wm_dialog_v1 *dialogs;
+static struct wl_keyboard *keyboard;
+static struct wl_pointer *pointer;
+static int keyboard_focus = -1, pointer_focus = -1, sequence;
+static const char *destination;
+
+static int index_of(struct wl_surface *surface) {
+    for (int i = 0; i < 4; i++) if (windows[i].surface == surface) return i;
+    return -1;
+}
+static void save(void) {
+    char temporary[4096];
+    if (snprintf(temporary, sizeof temporary, "%s.tmp", destination) >= (int)sizeof temporary) abort();
+    FILE *out = fopen(temporary, "w");
+    if (!out) abort();
+    fprintf(out, "{\"sequence\":%d,\"keyboard\":%d,\"pointer\":%d,\"windows\":[", sequence, keyboard_focus, pointer_focus);
+    for (int i = 0; i < 4; i++) {
+        fprintf(out, "%s{\"keys\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s}",
+                i ? "," : "", windows[i].keys, windows[i].presses, windows[i].releases,
+                windows[i].active ? "true" : "false");
+    }
+    fputs("]}\n", out); fclose(out);
+    if (rename(temporary, destination) != 0) abort();
+}
+static void keymap(void *d, struct wl_keyboard *k, uint32_t format, int fd, uint32_t size) {
+    (void)d; (void)k; (void)format; (void)size; close(fd);
+}
+static void key_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {
+    (void)d; (void)k; (void)serial; (void)keys; keyboard_focus = index_of(s); save();
+}
+static void key_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
+    (void)d; (void)k; (void)serial; (void)s; keyboard_focus = -1; save();
+}
+static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t code, uint32_t state) {
+    (void)d; (void)k; (void)serial; (void)time; (void)code;
+    if (keyboard_focus >= 0 && state == WL_KEYBOARD_KEY_STATE_PRESSED) windows[keyboard_focus].keys++;
+    save();
+}
+static void modifiers(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {
+    (void)d; (void)k; (void)s; (void)a; (void)b; (void)c; (void)g;
+}
+static void repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) {
+    (void)d; (void)k; (void)rate; (void)delay;
+}
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap=keymap, .enter=key_enter, .leave=key_leave, .key=key, .modifiers=modifiers, .repeat_info=repeat
+};
+static void pointer_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
+    (void)d; (void)p; (void)serial; (void)x; (void)y; pointer_focus = index_of(s); save();
+}
+static void pointer_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
+    (void)d; (void)p; (void)serial; (void)s; pointer_focus = -1; save();
+}
+static void motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    (void)d; (void)p; (void)time; (void)x; (void)y;
+}
+static void button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t code, uint32_t state) {
+    (void)d; (void)p; (void)serial; (void)time; (void)code;
+    if (pointer_focus >= 0) {
+        if (state == WL_POINTER_BUTTON_STATE_PRESSED) windows[pointer_focus].presses++;
+        else windows[pointer_focus].releases++;
+    }
+    save();
+}
+static void axis(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {
+    (void)d; (void)p; (void)time; (void)axis; (void)value;
+}
+static const struct wl_pointer_listener pointer_listener = {
+    .enter=pointer_enter, .leave=pointer_leave, .motion=motion, .button=button, .axis=axis
+};
+static void capabilities(void *d, struct wl_seat *seat, uint32_t caps) {
+    (void)d;
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard) {
+        keyboard = wl_seat_get_keyboard(seat); wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer) {
+        pointer = wl_seat_get_pointer(seat); wl_pointer_add_listener(pointer, &pointer_listener, NULL);
+    }
+}
+static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d; (void)seat; (void)name; }
+static const struct wl_seat_listener seat_listener = {.capabilities=capabilities, .name=seat_name};
+static void ping(void *d, struct xdg_wm_base *base, uint32_t serial) { (void)d; xdg_wm_base_pong(base, serial); }
+static const struct xdg_wm_base_listener wm_listener = {.ping=ping};
+static void global(void *d, struct wl_registry *registry, uint32_t id, const char *name, uint32_t version) {
+    (void)d; (void)version;
+    if (!strcmp(name,"wl_compositor")) compositor = wl_registry_bind(registry,id,&wl_compositor_interface,4);
+    else if (!strcmp(name,"wl_shm")) shm = wl_registry_bind(registry,id,&wl_shm_interface,1);
+    else if (!strcmp(name,"xdg_wm_base")) {
+        wm = wl_registry_bind(registry,id,&xdg_wm_base_interface,1); xdg_wm_base_add_listener(wm,&wm_listener,NULL);
+    } else if (!strcmp(name,"xdg_wm_dialog_v1")) dialogs = wl_registry_bind(registry,id,&xdg_wm_dialog_v1_interface,1);
+    else if (!strcmp(name,"wl_seat")) {
+        struct wl_seat *seat = wl_registry_bind(registry,id,&wl_seat_interface,4);
+        wl_seat_add_listener(seat,&seat_listener,NULL);
+    }
+}
+static void removed(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
+static const struct wl_registry_listener registry_listener = {.global=global, .global_remove=removed};
+static void configure(void *data, struct xdg_surface *surface, uint32_t serial) {
+    struct window *w = data;
+    xdg_surface_ack_configure(surface, serial);
+    wl_surface_attach(w->surface, w->buffer, 0, 0);
+    wl_surface_damage(w->surface, 0, 0, w->width, w->height);
+    wl_surface_commit(w->surface);
+}
+static const struct xdg_surface_listener surface_listener = {.configure=configure};
+static void top_configure(void *data, struct xdg_toplevel *top, int32_t width, int32_t height, struct wl_array *states) {
+    (void)top; (void)width; (void)height;
+    struct window *w = data; w->active = false; uint32_t *s;
+    wl_array_for_each(s, states) if (*s == XDG_TOPLEVEL_STATE_ACTIVATED) w->active = true;
+    save();
+}
+static void top_close(void *d, struct xdg_toplevel *top) { (void)d; (void)top; }
+static const struct xdg_toplevel_listener top_listener = {.configure=top_configure, .close=top_close};
+static void create(int id, int parent, int modal) {
+    if (id < 0 || id >= 4 || windows[id].surface || parent >= 4) abort();
+    struct window *w = &windows[id];
+    w->width = id < 2 ? 520 : 320;
+    w->height = id < 2 ? 360 : 200;
+    int fd = memfd_create("luma-modal-protocol", MFD_CLOEXEC);
+    const size_t size = (size_t)w->width * w->height * 4;
+    if (fd < 0 || ftruncate(fd, size) != 0) abort();
+    uint32_t *pixels = mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    if (pixels == MAP_FAILED) abort();
+    for (size_t i = 0; i < size/4; i++) pixels[i] = 0xff204060 + id * 0x00301008;
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm,fd,size);
+    w->buffer = wl_shm_pool_create_buffer(pool,0,w->width,w->height,w->width*4,WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool); munmap(pixels,size); close(fd);
+    w->surface = wl_compositor_create_surface(compositor);
+    w->xdg = xdg_wm_base_get_xdg_surface(wm,w->surface); xdg_surface_add_listener(w->xdg,&surface_listener,w);
+    w->top = xdg_surface_get_toplevel(w->xdg); xdg_toplevel_add_listener(w->top,&top_listener,w);
+    char title[64]; snprintf(title,sizeof title,"Luma Protocol %d",id);
+    xdg_toplevel_set_title(w->top,title); xdg_toplevel_set_app_id(w->top,"org.luma.ModalProtocol");
+    if (parent >= 0) xdg_toplevel_set_parent(w->top,windows[parent].top);
+    w->dialog = xdg_wm_dialog_v1_get_xdg_dialog(dialogs,w->top);
+    if (modal) xdg_dialog_v1_set_modal(w->dialog);
+    wl_surface_commit(w->surface);
+}
+int main(void) {
+    destination = getenv("LUMA_MODAL_PROTOCOL_LOG"); if (!destination) return 2;
+    display = wl_display_connect(NULL); if (!display) return 3;
+    struct wl_registry *registry = wl_display_get_registry(display);
+    wl_registry_add_listener(registry,&registry_listener,NULL);
+    if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !wm || !dialogs) return 4;
+    create(0,-1,0); save();
+    for (;;) {
+        while (wl_display_prepare_read(display) != 0) if (wl_display_dispatch_pending(display) < 0) return 5;
+        wl_display_flush(display);
+        struct pollfd fds[2] = {{wl_display_get_fd(display),POLLIN,0},{STDIN_FILENO,POLLIN,0}};
+        if (poll(fds,2,-1) < 0) return 6;
+        if (fds[0].revents & POLLIN) { if (wl_display_read_events(display) < 0) return 7; }
+        else wl_display_cancel_read(display);
+        if (wl_display_dispatch_pending(display) < 0) return 8;
+        if (fds[1].revents & (POLLIN|POLLHUP)) {
+            char line[128], op[32]; int id=0, value=0, modal=0;
+            if (!fgets(line,sizeof line,stdin)) break;
+            if (sscanf(line,"%31s %d %d %d",op,&id,&value,&modal) < 1) return 9;
+            if (id < 0 || id >= 4) return 10;
+            struct window *w = &windows[id];
+            if (!strcmp(op,"create")) create(id,value,modal);
+            else if (!strcmp(op,"parent")) xdg_toplevel_set_parent(w->top,value < 0 ? NULL : windows[value].top);
+            else if (!strcmp(op,"modal")) {
+                if (value) xdg_dialog_v1_set_modal(w->dialog); else xdg_dialog_v1_unset_modal(w->dialog);
+            } else if (!strcmp(op,"drop_hint")) { xdg_dialog_v1_destroy(w->dialog); w->dialog=NULL; }
+            else if (!strcmp(op,"quit")) break;
+            else return 11;
+            if (wl_display_roundtrip(display) < 0) return 12;
+            sequence++; save();
+        }
+    }
+    wl_display_disconnect(display);
+    return 0;
+}

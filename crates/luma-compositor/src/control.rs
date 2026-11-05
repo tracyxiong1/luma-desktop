@@ -375,16 +375,13 @@ impl Luma {
         {
             return;
         }
+        let window = self.modal_target(window);
+        let window = &window;
         if let Some(grab) = self.popup_grab.as_mut() {
             grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
         }
         self.release_popup_grab();
-        self.space.raise_element(window, true);
-        if let (Some(xwm), Some(x11)) = (self.xwm.as_mut(), window.x11_surface()) {
-            if let Err(error) = xwm.raise_window(x11) {
-                tracing::warn!(%error, "X11 stacking update failed");
-            }
-        }
+        self.raise_window_ancestors(window);
         let surface = KeyboardFocus::for_window(window);
         self.seat
             .get_keyboard()
@@ -478,6 +475,8 @@ impl Luma {
                 "role": if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
+                "modal_hint":self.modal_hint(window),
+                "blocked_by": (self.modal_target(window) != *window).then(|| self.window_ids.get(&self.modal_target(window))).flatten(),
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
                 "geometry_offset":{"x":geometry.loc.x,"y":geometry.loc.y},
                 "popup_count":smithay::desktop::PopupManager::popups_for_surface(&surface).count(),

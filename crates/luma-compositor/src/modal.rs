@@ -1,0 +1,164 @@
+//! Parent-scoped modality. App IDs and PIDs never imply a blocking relation.
+use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
+    delegate_xdg_dialog,
+    desktop::Window,
+    input::pointer::MotionEvent,
+    utils::SERIAL_COUNTER,
+    wayland::{
+        compositor::with_states,
+        seat::WaylandFocus,
+        shell::xdg::{dialog::XdgDialogHandler, ToplevelSurface, XdgToplevelSurfaceData},
+    },
+};
+
+use crate::Luma;
+
+impl XdgDialogHandler for Luma {
+    fn modal_changed(&mut self, _: ToplevelSurface, _: bool) {
+        self.enforce_modal_focus();
+    }
+}
+
+delegate_xdg_dialog!(Luma);
+
+impl Luma {
+    pub fn window_has_buffer(&self, window: &Window) -> bool {
+        window.wl_surface().is_some_and(|surface| {
+            with_renderer_surface_state(&surface, |state| state.buffer().is_some()).unwrap_or(false)
+        })
+    }
+
+    pub fn modal_hint(&self, window: &Window) -> bool {
+        if let Some(x11) = window.x11_surface() {
+            // Smithay 0.7 calls the _NET_WM_STATE_MODAL accessor is_popup.
+            return !x11.is_override_redirect() && x11.is_popup();
+        }
+        window.toplevel().is_some_and(|top| {
+            with_states(top.wl_surface(), |states| {
+                states
+                    .data_map
+                    .get::<XdgToplevelSurfaceData>()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .modal
+            })
+        })
+    }
+
+    /// Follow the topmost mapped modal child, then its own modal child.
+    /// A missing parent, hidden buffer or non-modal transient cannot block.
+    pub fn modal_target(&self, window: &Window) -> Window {
+        let mut target = window.clone();
+        let mut visited = vec![target.clone()];
+        loop {
+            let child = self.space.elements().rfind(|child| {
+                self.window_parents.get(*child) == Some(&target)
+                    && self.mapped_windows.contains(*child)
+                    && self.modal_hint(child)
+                    && self.window_has_buffer(child)
+                    && !visited.contains(*child)
+            });
+            let Some(child) = child else { break };
+            target = child.clone();
+            visited.push(target.clone());
+        }
+        target
+    }
+
+    pub fn refresh_window_parent(&mut self, window: &Window) -> Option<Window> {
+        let parent = if let Some(top) = window.toplevel() {
+            top.parent().and_then(|surface| {
+                self.space
+                    .elements()
+                    .find(|w| w.wl_surface().is_some_and(|s| *s == surface))
+                    .cloned()
+            })
+        } else {
+            window
+                .x11_surface()
+                .and_then(|x| x.is_transient_for())
+                .and_then(|id| {
+                    self.space
+                        .elements()
+                        .find(|w| w.x11_surface().is_some_and(|x| x.window_id() == id))
+                        .cloned()
+                })
+        };
+        // Defend against stale/cyclic X11 hints as well as parent replacement.
+        let mut ancestor = parent.clone();
+        let mut visited = vec![window.clone()];
+        while let Some(current) = ancestor {
+            if visited.contains(&current) {
+                self.window_parents.remove(window);
+                return None;
+            }
+            visited.push(current.clone());
+            ancestor = self.window_parents.get(&current).cloned();
+        }
+        if let Some(parent) = parent.as_ref() {
+            self.window_parents.insert(window.clone(), parent.clone());
+        } else {
+            self.window_parents.remove(window);
+        }
+        parent
+    }
+
+    pub fn enforce_modal_focus(&mut self) {
+        if let Some(active) = self.active_window.clone() {
+            let target = self.modal_target(&active);
+            if target != active {
+                self.activate(&target);
+            }
+        }
+        self.refresh_modal_pointer();
+        self.needs_redraw = true;
+    }
+
+    pub fn refresh_modal_pointer(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        // Complete an existing press/release pair before changing its target.
+        if pointer.is_grabbed() {
+            return;
+        }
+        let location = pointer.current_location();
+        let under = self.surface_under(location);
+        if pointer.current_focus() != under.as_ref().map(|(surface, _)| surface.clone()) {
+            pointer.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: self.start_time.elapsed().as_millis() as u32,
+                },
+            );
+            pointer.frame(self);
+        }
+    }
+
+    pub fn raise_window(&mut self, window: &Window) {
+        self.space.raise_element(window, false);
+        if let (Some(xwm), Some(x11)) = (self.xwm.as_mut(), window.x11_surface()) {
+            if let Err(error) = xwm.raise_window(x11) {
+                tracing::warn!(%error, "X11 stacking update failed");
+            }
+        }
+    }
+
+    pub fn raise_window_ancestors(&mut self, window: &Window) {
+        let mut chain = vec![window.clone()];
+        while let Some(parent) = self.window_parents.get(chain.last().unwrap()) {
+            if chain.contains(parent) {
+                break;
+            }
+            chain.push(parent.clone());
+        }
+        for window in chain.iter().rev() {
+            self.raise_window(window);
+        }
+    }
+}

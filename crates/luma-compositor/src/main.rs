@@ -9,6 +9,7 @@ mod handlers;
 mod grabs;
 mod ime_gate;
 mod input;
+mod modal;
 mod state;
 mod winit;
 mod xwayland;
