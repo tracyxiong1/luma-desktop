@@ -14,6 +14,29 @@ and Shiboken are downloaded as unmodified wheels into the local environment;
 their bundled notices remain with the distributions. Qt licensing information:
 https://doc.qt.io/qtforpython-6/licenses.html
 
+Luma builds a replacement **Qt Wayland Client 6.11.3** from the official QtBase
+source archive. The SDK archive supplies matching headers, CMake helpers and
+build tools; Core, Gui, DBus and QPA/shell plugins remain the pinned PySide wheel
+libraries. `scripts/bootstrap-qt-wayland.sh` contains the exact download URLs;
+`dependencies/qt-wayland-sources.sha256` locks both archives. The source SHA-256
+and SDK SHA-1 were also checked against Qt's published sidecars before locking.
+
+`dependencies/qt-wayland/0001-order-native-keys-before-ime.patch` changes native
+key delivery and completed pointer button frames so queued input keeps its order
+with synchronous IME edits. The patch is based on QtBase tag `v6.11.3`, file
+`src/plugins/platforms/wayland/qwaylandinputdevice.cpp`. Upstream:
+https://github.com/qt/qtbase/tree/v6.11.3/src/plugins/platforms/wayland .
+Qt's source SPDX notices are retained; the complete source LICENSES directory is
+copied beside the local library. The source archive and applied source stay
+available under `.local/`; no Qt binary is committed. Rebuilding/upgrading this
+private-API component requires the input and application regression checks.
+
+The module build uses Qt's original source list, protocol generation, private
+headers and symbol version script, with the small wrapper in
+`dependencies/qt-wayland/`. The launcher checks build-input and wheel hashes and
+selects the library only for its owned Qt processes. This does not patch host
+Qt, Fcitx, or independently installed third-party Qt applications.
+
 Native libraries are extracted from the host's configured Debian-compatible
 package repositories. Their copyright files remain under the local sysroot's
 `usr/share/doc`; package versions and hashes are recorded during bootstrap.

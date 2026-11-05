@@ -39,6 +39,8 @@ ApplicationWindow {
                 onTextChanged: probe.record(text)
                 onPreeditTextChanged: probe.preedit(preeditText)
                 onActiveFocusChanged: probe.focus(activeFocus)
+                onSelectionStartChanged: probe.selection(selectionStart, selectionEnd)
+                onSelectionEndChanged: probe.selection(selectionStart, selectionEnd)
             }
         }
     }

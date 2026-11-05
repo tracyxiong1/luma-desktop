@@ -25,7 +25,7 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 ## 构建和运行（当前 devbox）
 
-已验证主机为 veLinux 2 / Debian 12 兼容 x86_64。需要主机已有 C 编译器、
+已验证主机为 veLinux 2 / Debian 12 兼容 x86_64。需要主机已有 C/C++ 编译器、patch、
 pkg-config、Python 3.11 与 pip、Xvfb、xauth、xdotool、xwd、dbus-run-session、
 Mesa 软件渲染库；截图验证使用系统 Python Pillow。脚本不替换现有桌面或安装系统包。
 
@@ -37,6 +37,11 @@ scripts/run-session.sh --with-demo
 
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
+
+Luma 的 Qt Wayland Client 6.11.3 带输入顺序补丁，修复应用繁忙时鼠标释放撤销后续全选、
+以及输入法提交越过已排队删除的问题。`bootstrap.sh` 会从固定官方源码构建该组件，
+只供本项目的 Shell/Notes 使用。已有环境升级时先运行 `scripts/bootstrap-qt-wayland.sh`。
+启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
 
 启动后输出独立会话目录，包含 `session.json`、`compositor.log`、`shell.log`、
 `demo.log`。测试使用自动选择的 `:100`—`:199` Xvfb 显示，不占用现有 `:1`。
@@ -64,6 +69,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 ```bash
 scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 /usr/bin/python3 scripts/verify-ime.py
+/usr/bin/python3 scripts/verify-input-order.py --cycles 25
 /usr/bin/python3 scripts/verify-compat.py --with-ime
 /usr/bin/python3 scripts/verify-supervision.py --component ime
 ```
@@ -138,5 +144,6 @@ cargo clippy --locked --all-targets -- -D warnings
 新增 [GTK/Chromium/XWayland 兼容记录](docs/verification/2026-11-06-m0-compat.md)，
 以及 [原生中文输入与恢复](docs/verification/2026-11-06-m0-ime.md)，
 新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，
+以及 [Qt 输入顺序回归与修复](docs/verification/2026-11-06-m0-input-order.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的部分能力；没有 GPU 性能、完整输入法/兼容矩阵或日常使用验收结论。

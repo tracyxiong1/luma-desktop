@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from control_client import ControlClient
+from qt_runtime import prepare as prepare_qt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,7 +39,10 @@ def main():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
     parser.add_argument("--with-remote", action="store_true")
+    parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
+                        help="use upstream only to reproduce the Qt input-order regression")
     args = parser.parse_args()
+    qt_base_environment, qt_build = prepare_qt(os.environ, args.qt_wayland)
     if args.with_remote:
         for required in ('usr/bin/x11vnc', 'usr/share/novnc/core/rfb.js',
                          'usr/lib/python3/dist-packages/websockify/__init__.py'):
@@ -173,11 +177,13 @@ def main():
                     return state['input_method_pid'] == ime.pid and state['input_method_connected']
             wait_until(ime_ready, children)
             env['GTK_IM_MODULE'] = 'wayland'
-        shell_env = dict(env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
+        qt_env = dict(env)
+        qt_env['LD_LIBRARY_PATH'] = qt_base_environment['LD_LIBRARY_PATH']
+        shell_env = dict(qt_env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
         demo = None
         if args.with_demo:
-            demo_env = dict(env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
+            demo_env = dict(qt_env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
                             LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env)
@@ -271,6 +277,8 @@ def main():
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
+                    "qt_wayland": args.qt_wayland,
+                    "qt_build": qt_build,
                     "gtk_pid": gtk.pid if gtk else None, "chromium_pid": chromium.pid if chromium else None,
                     "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),

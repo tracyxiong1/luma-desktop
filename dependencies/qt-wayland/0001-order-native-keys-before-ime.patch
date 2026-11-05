@@ -1,0 +1,36 @@
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -941,12 +941,20 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_frame()
+ {
+-    if (mEventCompression.compressEvent()) {
++    const bool buttonEvent = mFrameData.event
++            && (mFrameData.event->type == QEvent::MouseButtonPress
++                || mFrameData.event->type == QEvent::MouseButtonRelease);
++    // A delayed release can otherwise undo a later keyboard selection. Keep
++    // compression for motion/scroll, but deliver completed button frames before
++    // subsequent keyboard or synchronous text-input protocol callbacks.
++    if (!buttonEvent && mEventCompression.compressEvent()) {
+         qCDebug(lcQpaWaylandInput) << "compressed pointer_frame event";
+         return;
+     }
+ 
+     flushFrameEvent();
++    if (buttonEvent)
++        QWindowSystemInterface::flushWindowSystemEvents();
+ }
+ 
+ void QWaylandInputDevice::Pointer::pointer_axis_source(uint32_t source)
+@@ -1351,6 +1359,11 @@
+ 
+         QWindowSystemInterface::handleExtendedKeyEvent(window, timestamp, type, key, modifiers,
+                 nativeScanCode, nativeVirtualKey, nativeModifiers, text, autorepeat, count);
++
++        // Text-input protocol callbacks deliver QInputMethodEvent synchronously.
++        // Deliver earlier native keys before the next Wayland callback, so an
++        // IME commit cannot overtake selection/deletion when the client stalls.
++        QWindowSystemInterface::flushWindowSystemEvents();
+     }
+ }
+ 
