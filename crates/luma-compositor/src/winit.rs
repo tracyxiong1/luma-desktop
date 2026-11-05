@@ -109,13 +109,24 @@ pub fn init_winit(
         state.output_max_size = (width.parse()?, height.parse()?);
     }
 
-    let (backend, winit) = winit::init_from_attributes(
+    let (mut backend, winit) = winit::init_from_attributes::<GlesRenderer>(
         smithay::reexports::winit::window::Window::default_attributes()
             .with_title("Luma Desktop")
             .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(
                 1280.0, 800.0,
             )),
     )?;
+
+    let egl = backend.renderer().egl_context().display();
+    state.render_backend = serde_json::json!({
+        "kind": "winit",
+        "damage_policy": "full_repaint",
+        "egl_version": egl.get_egl_version(),
+        "supports_damage": egl.supports_damage(),
+        "damage_extensions": egl.extensions().iter().filter(|name| matches!(name.as_str(),
+            "EGL_EXT_buffer_age" | "EGL_KHR_swap_buffers_with_damage" | "EGL_EXT_swap_buffers_with_damage"
+        )).collect::<Vec<_>>(),
+    });
 
     let mode = Mode {
         size: backend.window_size(),

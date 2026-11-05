@@ -251,6 +251,7 @@ impl Control {
                         "metrics" => {
                             reply["status"] = json!("accepted");
                             reply["rendered_frames"] = json!(state.rendered_frames);
+                            reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
                             reply["frame_trace"] = state.frame_trace.snapshot();

@@ -69,6 +69,7 @@ def main():
             fixture.stdin.write((command + '\n').encode())
             fixture.stdin.flush()
         with ControlClient(session['runtime']) as control:
+            result['render_backend'] = control.request('metrics')['render_backend']
             wait(lambda: any(w['pid'] == fixture.pid for w in control.state()['state']['windows']), 'native frame fixture')
             assert control.request('metrics')['frame_trace']['enabled'] is False
             assert control.request('trace_frames', enabled='yes')['reason'] == 'invalid_enabled'
