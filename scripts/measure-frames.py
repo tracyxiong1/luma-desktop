@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """CPU wall-time frame observations in the isolated software reference session."""
+import argparse
 import hashlib
 import json
 import math
@@ -31,12 +32,21 @@ def cpu_seconds(pid):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--seconds', type=float, default=5)
+    args = parser.parse_args()
+    if not 5 <= args.seconds <= 30:
+        parser.error('seconds must be in 5..30')
     run = ROOT / '.local/verification' / f"frames-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope': 'software winit CPU wall times; one animated native Qt window and Dock',
-              'gpu_validation': False, 'presentation_deadline_validation': False, 'cases': []}
+              'gpu_validation': False, 'presentation_deadline_validation': False, 'cases': [],
+              'requested_profile': args.profile, 'sample_seconds': args.seconds,
+              'load_average_before': list(os.getloadavg())}
     process = fixture = session = None
     try:
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-remote', '--output-dir', str(run)],
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-remote', '--profile', args.profile,
+                                    '--output-dir', str(run)],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -44,11 +54,14 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'frame session', 40)
         session = json.loads((run / 'session.json').read_text())
-        environment, _ = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
+        result['compositor_build'] = session['compositor_build']
+        assert result['compositor_build']['profile'] == args.profile
+        environment, qt_build = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
             QT_IM_MODULE='none', XDG_CONFIG_HOME=str(run / 'fixture-config'), XDG_CACHE_HOME=str(run / 'fixture-cache'),
             LUMA_FRAME_FIXTURE_LOG=str(run / 'fixture.json')), 'luma')
+        result['qt_build'] = qt_build
         with (run / 'frame-probe.log').open('wb') as log:
             fixture = subprocess.Popen([str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/frame_probe.py')],
                 env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
@@ -77,7 +90,7 @@ def main():
                 before_cpu = cpu_seconds(session['compositor_pid'])
                 started = time.monotonic()
                 polls = []
-                while time.monotonic() - started < 5:
+                while time.monotonic() - started < args.seconds:
                     trace = control.request('metrics')['frame_trace']
                     assert trace['enabled'] and trace['generation'] == generation
                     assert len(trace['samples']) <= trace['capacity'] == 128
@@ -146,7 +159,8 @@ def main():
             result['passed'] = result.get('passed', False) and result['cleanup']
         result['source_sha256'] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in
             [*sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')), Path(__file__), ROOT / 'tests/clients/frame_probe.py',
-             ROOT / 'tests/clients/RenderProbe.qml']}
+             ROOT / 'tests/clients/RenderProbe.qml', ROOT / 'scripts/run-session.py']}
+        result['load_average_after'] = list(os.getloadavg())
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
         print(run, flush=True)

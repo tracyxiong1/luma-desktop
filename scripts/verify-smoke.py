@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real X11 input -> Luma Wayland -> Qt, with native-pixel evidence."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -15,11 +16,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     run = ROOT / ".local" / "verification" / f"smoke-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    process = subprocess.Popen([str(ROOT / "scripts/run-session.sh"), "--with-demo", "--output-dir", str(run)],
+    process = subprocess.Popen([str(ROOT / "scripts/run-session.sh"), "--with-demo", "--profile", args.profile,
+                                "--output-dir", str(run)],
                                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                start_new_session=True)
     result = {"scope": "software-rendered nested Wayland + Qt Quick", "gpu_performance": "not_tested", "checks": []}
+    session = None
     try:
         def ready():
             if process.poll() is not None:
@@ -28,6 +34,8 @@ def main():
 
         wait(ready, "isolated session ready", 30)
         session = json.loads((run / "session.json").read_text())
+        result['compositor_build'] = session['compositor_build']
+        assert result['compositor_build']['profile'] == args.profile
         env = dict(os.environ, DISPLAY=session["display"], XAUTHORITY=session["xauthority"])
 
         def mouse(*args):
@@ -68,8 +76,6 @@ def main():
         result.update(passed=False, error=str(error))
         raise
     finally:
-        if run.exists():
-            (run / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         if process.poll() is None:
             # dbus-run-session execs a child Python session; terminate that owner,
             # whose finally block cleans up only its own process groups.
@@ -83,7 +89,16 @@ def main():
         except subprocess.TimeoutExpired:
             process.kill()
             process.communicate()
+        if session:
+            result['cleanup'] = (not Path(session['runtime']).exists()
+                                 and all(not Path(f'/proc/{session[key]}').exists()
+                                         for key in ('session_pid', 'compositor_pid', 'shell_pid', 'demo_pid')))
+            result['passed'] = result.get('passed', False) and result['cleanup']
+        if run.exists():
+            (run / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(run)
+    if not result.get('passed'):
+        raise SystemExit(result.get('error', 'Smoke validation or cleanup failed'))
 
 
 if __name__ == "__main__":

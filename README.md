@@ -35,6 +35,10 @@ scripts/build.sh
 scripts/run-session.sh --with-demo
 ```
 
+默认使用 debug 构建；优化构建使用 `scripts/build.sh --release`，随后运行
+`scripts/run-session.sh --profile release --with-demo`。会话清单记录所选 profile 和
+实际运行二进制的 SHA-256；启动器不会自动重建。
+
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
 
@@ -187,3 +191,5 @@ cargo clippy --locked --all-targets -- -D warnings
 可选的 compositor 帧观测默认关闭，通过私有控制口 `trace_frames` 启停；
 运行 `.local/venv/bin/python scripts/measure-frames.py` 可复现原生动画和容量检查。
 [帧观测结果](docs/verification/2026-11-06-m0-frames.md)只报告 CPU 墙钟时间，不替代 GPU/物理呈现验收。
+测量支持 `--profile release --seconds 8`；[debug/release 对照](docs/verification/2026-11-06-m0-build-profiles.md)
+包含四轮 1×/2× 动画数据和两个构建的实际 smoke 检查，尚未证明达到性能预算。

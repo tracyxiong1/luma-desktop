@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Own only the processes in a new isolated Luma validation session."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ def wait_until(check, children, timeout=20):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--with-demo", action="store_true")
     parser.add_argument("--with-gtk", action="store_true")
     parser.add_argument("--with-chromium", action="store_true")
@@ -43,6 +45,10 @@ def main():
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
     args = parser.parse_args()
+    compositor_binary = ROOT / 'target' / args.profile / 'luma-compositor'
+    if not compositor_binary.is_file():
+        parser.error('Build the selected compositor first with scripts/build.sh'
+                     + (' --release' if args.profile == 'release' else ''))
     qt_base_environment, qt_build = prepare_qt(os.environ, args.qt_wayland)
     if args.with_remote:
         for required in ('usr/bin/x11vnc', 'usr/share/novnc/core/rfb.js',
@@ -150,8 +156,11 @@ def main():
             subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
-        compositor = launch([str(ROOT / "target/debug/luma-compositor")], "compositor", pass_fds=compositor_fds)
+        compositor = launch([str(compositor_binary)], "compositor", pass_fds=compositor_fds)
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
+        with Path(f'/proc/{compositor.pid}/exe').open('rb') as executable:
+            compositor_build = {'profile': args.profile,
+                                'sha256': hashlib.file_digest(executable, 'sha256').hexdigest()}
         ready = next(line for line in (run / "compositor.log").read_text().splitlines()
                      if line.startswith("LUMA_READY "))
         env["WAYLAND_DISPLAY"] = ready.split()[1]
@@ -293,6 +302,7 @@ def main():
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
+                    "compositor_build": compositor_build,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,
                     "qt_build": qt_build,
