@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Real nonblocking sockets: backpressure, heartbeats and hostile framing."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import threading
+import time
+
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / '.local/remote/usr/lib/python3/dist-packages')]
+from transport import BoundedWebSocket, LIMITS, proxy
+
+run = ROOT / '.local/verification' / f"transport-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+run.mkdir(parents=True, mode=0o700)
+result = {'scope': 'real socket pairs; production budgets; no graphical or GPU claim',
+          'limits': LIMITS, 'checks': []}
+
+
+def frame(data, opcode=2, final=True, advertised=None):
+    size = len(data) if advertised is None else advertised
+    first = opcode | (128 if final else 0)
+    header = (bytes([first, 128 | size]) if size < 126 else
+              struct.pack('>BBH', first, 254, size) if size < 65536 else
+              struct.pack('>BBQ', first, 255, size))
+    mask = b'abcd'
+    return header + mask + bytes(byte ^ mask[index % 4] for index, byte in enumerate(data))
+
+
+def read_exact(connection, size):
+    parts = bytearray()
+    while len(parts) < size:
+        chunk = connection.recv(size - len(parts))
+        assert chunk, 'socket closed before expected frame'
+        parts.extend(chunk)
+    return bytes(parts)
+
+
+def read_frame(connection):
+    first, size = read_exact(connection, 2)
+    assert not size & 128
+    if size == 126:
+        size = struct.unpack('>H', read_exact(connection, 2))[0]
+    elif size == 127:
+        size = struct.unpack('>Q', read_exact(connection, 8))[0]
+    return first & 15, read_exact(connection, size)
+
+
+@contextmanager
+def connection(frontend_buffer=None):
+    client, frontend = socket.socketpair()
+    target, backend = socket.socketpair()
+    client.settimeout(6)
+    backend.settimeout(6)
+    websocket = BoundedWebSocket()
+    websocket.socket = frontend
+    websocket.client = False
+    stats = {}
+    def work():
+        try:
+            stats.update(proxy(websocket, target))
+        except Exception as error:
+            stats['unexpected'] = repr(error)
+        finally:
+            frontend.close()
+            target.close()
+    thread = threading.Thread(target=work)
+    thread.start()
+    try:
+        if frontend_buffer:
+            wait(lambda: not frontend.getblocking(), 'nonblocking frontend')
+            time.sleep(.05)
+            frontend.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, frontend_buffer)
+        yield client, backend, target, stats, thread
+    finally:
+        client.close()
+        backend.close()
+        thread.join(5)
+        assert not thread.is_alive(), 'transport did not stop'
+        assert 'unexpected' not in stats, stats
+
+
+def finished(thread, stats, expected):
+    thread.join(5)
+    assert not thread.is_alive(), 'deadline exceeded'
+    assert stats['reason'] in expected, stats
+    assert stats['peak_input_bytes'] <= LIMITS['input_bytes'], stats
+    assert stats['peak_output_bytes'] <= LIMITS['output_bytes'], stats
+    assert stats['peak_input_chunks'] <= LIMITS['queue_chunks'], stats
+    assert stats['peak_output_chunks'] <= LIMITS['queue_chunks'], stats
+
+
+def record(name, stats):
+    result['checks'].append(dict(name=name, passed=True, **stats))
+    print(name, flush=True)
+
+
+try:
+    with connection() as (client, backend, _, stats, thread):
+        original = bytes(range(256)) * 128
+        backend.sendall(original)
+        received = bytearray()
+        pings = 0
+        while pings < 3 or len(received) < len(original):
+            opcode, payload = read_frame(client)
+            if opcode == 9:
+                client.sendall(frame(payload, opcode=10))
+                pings += 1
+            else:
+                assert opcode == 2
+                received.extend(payload)
+        assert received == original
+        # A fragmented client message, with a ping between fragments.
+        client.sendall(frame(b'first', final=False) + frame(b'control', opcode=9)
+                       + frame(b'-last', opcode=0))
+        assert read_exact(backend, 10) == b'first-last'
+        opcode, payload = read_frame(client)
+        assert (opcode, payload) == (10, b'control')
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        assert stats['pong_count'] == 3
+        record('idle heartbeats, exact binary bytes, fragmented input and interleaved control', stats)
+
+    with connection(frontend_buffer=4096) as (client, backend, _, stats, thread):
+        original = bytes(range(256)) * 10000
+        writer = threading.Thread(target=backend.sendall, args=(original,))
+        writer.start()
+        # Send a control frame while the first data frame cannot fit in the
+        # real socket buffer. Its pong must wait without corrupting that data.
+        time.sleep(.05)
+        client.sendall(frame(b'control-during-data', opcode=9))
+        received = bytearray()
+        control_reply = False
+        while len(received) < len(original) or not control_reply:
+            opcode, payload = read_frame(client)
+            if opcode == 9:
+                client.sendall(frame(payload, opcode=10))
+            elif opcode == 10:
+                assert payload == b'control-during-data'
+                control_reply = True
+            else:
+                assert opcode == 2
+                received.extend(payload)
+                time.sleep(.04)
+        assert received == original
+        writer.join(2)
+        assert not writer.is_alive()
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        assert stats['pong_count'] >= 1
+        record('partial writes serialize data and control under sustained backpressure', stats)
+
+    with connection() as (client, _, _, stats, thread):
+        # Unsolicited/wrong pongs must not extend the deadline.
+        for _ in range(12):
+            if not thread.is_alive():
+                break
+            try:
+                client.sendall(frame(b'wrong nonce', opcode=10))
+            except OSError:
+                break
+            time.sleep(.4)
+        finished(thread, stats, {'pong_timeout'})
+        assert stats['pong_count'] == 0 and 3.9 <= stats['lifetime_s'] < 4.5
+        record('wrong pongs cannot keep an unreachable peer alive', stats)
+
+    for name, data, reason in (
+        ('oversized advertised frame rejected before payload', frame(b'', advertised=2**40), 'message_limit'),
+        ('fragment aggregate bounded before next payload', frame(b'a' * 40000, final=False)
+         + frame(b'', opcode=0, advertised=40000), 'message_limit'),
+        ('partial client frame expires', frame(b'x', advertised=100), 'message_timeout'),
+        ('control flood bounded', frame(b'ping', opcode=9) * 9, 'control_limit'),
+        ('decoded frame object queue bounded', frame(b'') * 65, 'frame_queue_limit'),
+    ):
+        with connection() as (client, _, _, stats, thread):
+            client.sendall(data)
+            finished(thread, stats, {reason})
+            assert stats['lifetime_s'] < 1.5
+            record(name, stats)
+
+    with connection() as (client, _, target, stats, thread):
+        wait(lambda: not target.getblocking(), 'nonblocking transport')
+        # Occupy the real downstream socket buffer before sending input.
+        time.sleep(.05)
+        while True:
+            try:
+                target.send(b'x' * 65536)
+            except BlockingIOError:
+                break
+        client.sendall(frame(b'held key event'))
+        finished(thread, stats, {'input_timeout'})
+        assert stats['discarded_input_bytes'] == len(b'held key event')
+        record('stalled downstream expires queued input', stats)
+
+    with connection() as (client, _, _, stats, thread):
+        try:
+            for _ in range(100):
+                client.sendall(frame(b'x' * 16384))
+        except OSError:
+            pass
+        finished(thread, stats, {'input_limit'})
+        record('input flood disconnects at bounded queue', stats)
+
+    with connection() as (_, backend, _, stats, thread):
+        try:
+            backend.sendall(b'x' * (4 * 1024 * 1024))
+        except OSError:
+            pass
+        finished(thread, stats, {'output_timeout', 'pong_timeout'})
+        assert stats['peak_output_bytes'] == LIMITS['output_bytes'], stats
+        assert stats['lifetime_s'] < 4.5
+        record('non-reading peer reaches output cap and expires without blocking', stats)
+    result['passed'] = True
+except Exception as error:
+    result.update(passed=False, error=repr(error))
+    raise
+finally:
+    (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(run)

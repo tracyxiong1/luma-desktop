@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real isolated Chromium -> authenticated RFB -> Smithay -> native Qt."""
+import argparse
 import base64
 import ctypes
 import io
@@ -22,9 +23,14 @@ from playwright.sync_api import sync_playwright
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
-run = ROOT / '.local/verification' / f"remote-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+parser = argparse.ArgumentParser()
+parser.add_argument('--network', action='store_true', help='also inject delay and directional blackholes')
+args = parser.parse_args()
+kind = 'remote-network' if args.network else 'remote'
+run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
                             '--with-remote', '--output-dir', str(run)], cwd=ROOT,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -33,6 +39,7 @@ result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma ou
 session = browser = None
 browser_display_process = None
 browser_processes = []
+fault_proxy = None
 
 
 def record(name, **details):
@@ -136,6 +143,10 @@ try:
     assert http('/gateway.py')[0] == 404
     record('HTTP and WebSocket authentication, origin, private token and path boundaries')
 
+    if args.network:
+        fault_proxy = FaultProxy(session['remote']['port'])
+        link = fault_proxy.url(link)
+
     browser_display = next(n for n in range(300, 400) if not Path(f'/tmp/.X11-unix/X{n}').exists()
                            and not Path(f'/tmp/.X{n}-lock').exists())
     browser_env = dict(os.environ, DISPLAY=f':{browser_display}', XAUTHORITY=str(run / 'browser-Xauthority'))
@@ -206,9 +217,12 @@ try:
 
         def point(x, y):
             canvas = page.locator('canvas')
-            box = canvas.bounding_box()
-            width = int(canvas.get_attribute('width'))
-            height = int(canvas.get_attribute('height'))
+            def sized():
+                dimensions = canvas.evaluate('(c) => ({width:c.width, height:c.height})')
+                box = canvas.bounding_box()
+                return (dimensions, box) if dimensions['width'] and dimensions['height'] and box else None
+            dimensions, box = wait(sized, 'decoded framebuffer dimensions')
+            width, height = dimensions['width'], dimensions['height']
             return box['x'] + x * box['width'] / width, box['y'] + y * box['height'] / height
 
         def click(x, y):
@@ -322,6 +336,70 @@ try:
         page.screenshot(path=str(run / '04-browser.png'))
         record('all 1280x800 static RGB pixels equal source', differing_pixels=0)
 
+        if fault_proxy:
+            for directions in (('up', 'down'), ('up',), ('down',)):
+                connection = fault_proxy.latest()
+                # Actual per-direction relay delay; this is heartbeat RTT,
+                # not a substitute for input-to-photon latency measurement.
+                connection['delay'] = .04
+                editor()
+                page.keyboard.press('Control+End')
+                page.keyboard.type('-rtt80', delay=30)
+                expected += '-rtt80'
+                wait(lambda: client_state()['text'] == expected, 'input through delayed relay')
+                page.wait_for_timeout(2500)
+                page.keyboard.down('Control')
+                page.mouse.down()
+                wait(lambda: held_input()['keys'] and held_input()['buttons'], 'held before blackhole')
+                old_page = page
+                old_lease = leases[-1]
+                started = time.monotonic()
+                connection['blocked'] = set(directions)
+                wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'blackhole lease deadline', 5)
+                elapsed = time.monotonic() - started
+                assert elapsed < 4.5, elapsed
+                assert held_input() == {'keys': [], 'buttons': 0}
+                stats = json.loads(http('/session', cookie=cookie)[2])['transport']['last']
+                assert stats['reason'] == 'pong_timeout', stats
+                assert stats['pong_count'] >= 2 and stats['max_pong_rtt_ms'] >= 70, stats
+                assert page.evaluate('document.body.dataset.state') == 'connected'
+                assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+                # Deliberately generate real input on the apparently connected
+                # old page AFTER its server lease is gone, and retain its bytes.
+                page.keyboard.up('Control')
+                page.mouse.up()
+                page.keyboard.type('STALE', delay=15)
+                wait(lambda: connection['queued_up'] > 100 and connection['server_eof'], 'retained old input')
+
+                page = context.new_page()
+                page.on('websocket', socket_opened)
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.set_viewport_size({'width': 1440, 'height': 1040})
+                page.goto(link)
+                page.locator('body[data-state="connected"]').wait_for()
+                focus_browser('Luma Desktop')
+                assert leases[-1] != old_lease
+                assert http('/release', cookie=cookie, origin=True, data={'lease': old_lease})[0] == 409
+                editor()
+                page.keyboard.press('Control+End')
+                page.keyboard.type('-fresh', delay=30)
+                expected += '-fresh'
+                wait(lambda: client_state()['text'] == expected, 'new lease input')
+                page.keyboard.down('Control')
+                wait(lambda: held_input()['keys'], 'new lease held modifier')
+                connection['blocked'] = set()
+                wait(lambda: connection['closed'], 'retire old TCP relay')
+                assert connection['late_write_attempted'] > 100
+                page.wait_for_timeout(250)
+                assert held_input()['keys'], 'old connection released new lease modifier'
+                page.keyboard.up('Control')
+                wait(lambda: held_input() == {'keys': [], 'buttons': 0}, 'new modifier release')
+                assert client_state()['text'] == expected and 'STALE' not in expected
+                old_page.close()
+                record('blackhole ' + '+'.join(directions) + ': release, app preservation, new lease, late input rejected',
+                       disconnect_s=round(elapsed, 4), transport=stats,
+                       delayed_old_bytes_attempted=connection['late_write_attempted'], injected_one_way_delay_ms=40)
+
         # Abruptly kill only this new browser, with a key and mouse button held.
         editor()
         page.keyboard.down('Control')
@@ -355,6 +433,9 @@ try:
         assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
         link = (run / 'remote-url').read_text().strip()
         assert link.split('#token=', 1)[1] != token
+        if fault_proxy:
+            fault_proxy.target_port = fresh['remote']['port']
+            link = fault_proxy.url(link)
         page.goto(link)
         page.locator('body[data-state="connected"]').wait_for()
         editor()
@@ -376,6 +457,11 @@ except Exception as error:
     result.update(passed=False, error=message)
     raise SystemExit(message) from None
 finally:
+    if fault_proxy:
+        try:
+            fault_proxy.close()
+        except Exception as error:
+            result.update(passed=False, proxy_cleanup_error=str(error))
     for child in browser_processes:
         # Include orphaned descendants after the intentional browser SIGKILL.
         try:

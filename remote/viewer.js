@@ -32,6 +32,7 @@ let rfb = null;
 let lease = null;
 let connected = false;
 let imeEnabled = false;
+let connectGeneration = 0;
 
 function state(name, text) {
   document.body.dataset.state = name;
@@ -41,20 +42,28 @@ function state(name, text) {
   ime.disabled = !connected || !imeEnabled;
 }
 
-async function connect() {
+async function connect(token = null) {
+  const generation = ++connectGeneration;
   reconnect.disabled = true;
+  state('connecting', '正在连接…');
   const previous = rfb;
   if (previous) {
+    rfb = null;
     await new Promise(resolve => {
       previous.addEventListener('disconnect', resolve, { once: true });
       previous.disconnect();
     });
   }
-  state('connecting', '正在连接…');
-  reconnect.disabled = true;
+  if (generation !== connectGeneration) return;
+  if (token) {
+    await fetch('/session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }) });
+    if (generation !== connectGeneration) return;
+  }
   let session;
   for (let attempt = 0; attempt < 20; attempt++) {
     session = await fetch('/session').then(r => r.json());
+    if (generation !== connectGeneration) return;
     if (!previous || !session.busy) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -118,15 +127,18 @@ window.addEventListener('blur', release);
 document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
 window.addEventListener('pagehide', () => { release(); rfb?.disconnect(); });
 
-try {
+async function connectFromLink() {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
   history.replaceState(null, '', location.pathname);
-  if (token) {
-    await fetch('/session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }) });
+  try {
+    await connect(token);
+  } catch {
+    state('failed', '无法连接，请检查会话是否仍在运行。');
+    reconnect.disabled = false;
   }
-  await connect();
-} catch {
-  state('failed', '无法连接，请检查会话是否仍在运行。');
-  reconnect.disabled = false;
 }
+// A restarted gateway can keep the same SSH forwarding/browser address.
+// Following its new credential link then changes only the fragment; modules
+// do not run again on that navigation.
+window.addEventListener('hashchange', connectFromLink);
+await connectFromLink();

@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import socket
 import sys
 import threading
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -19,9 +20,13 @@ if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.
 sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_state import release_input
+from transport import BoundedWebSocket, LIMITS, proxy
 
 
 class Handler(ProxyRequestHandler):
+    SocketClass = BoundedWebSocket
+    timeout = 5
+
     def log_message(self, _format, *_args):
         # Never put URLs, cookies, tokens or desktop input into logs.
         pass
@@ -62,9 +67,13 @@ class Handler(ProxyRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == '/session':
-            return self.json_response(200 if self.authenticated() else 401,
-                                      {'authenticated': self.authenticated(), 'busy': bool(self.server.lease),
-                                       'ime': self.server.ime})
+            authenticated = self.authenticated()
+            with self.server.state_lock:
+                state = {'authenticated': authenticated, 'busy': bool(self.server.lease),
+                         'ime': self.server.ime}
+                if authenticated:
+                    state['transport'] = {'limits': LIMITS, 'last': self.server.last_transport}
+            return self.json_response(200 if authenticated else 401, state)
         if path not in ('/', '/viewer.js', '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)
         super().do_GET()
@@ -114,6 +123,31 @@ class Handler(ProxyRequestHandler):
     def do_HEAD(self):
         self.send_error(405)
 
+    def new_websocket_client(self):
+        target = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        raw_socket = self.request.socket
+        try:
+            target.settimeout(1)
+            target.connect(self.server.unix_target)
+            raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            stats = proxy(self.request, target)
+        except OSError:
+            stats = {'reason': 'target_connect_error'}
+        finally:
+            target.close()
+            # Do not attempt a blocking WebSocket close handshake on a peer
+            # that may have vanished. No old queues survive this connection.
+            try:
+                raw_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            raw_socket.close()
+        with self.server.state_lock:
+            self.server.last_transport = stats
+        temporary = self.server.run / 'remote-transport.json.tmp'
+        temporary.write_text(json.dumps(stats, indent=2) + '\n')
+        temporary.replace(self.server.run / 'remote-transport.json')
+
     def handle_upgrade(self):
         url = urlsplit(self.path)
         if url.path != '/websocket' or not self.allowed_origin() or not self.authenticated():
@@ -142,13 +176,15 @@ def main():
     parser.add_argument('--ime', action='store_true')
     args = parser.parse_args()
     server = LibProxyServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
-                            web=str(ROOT / 'remote'), unix_target=args.socket, heartbeat=5)
+                            web=str(ROOT / 'remote'), unix_target=args.socket)
     server.daemon_threads = True
     server.secret = secrets.token_urlsafe(32)
     server.cookie_name = 'luma_session_' + str(server.server_address[1])
     server.connection_lock = threading.Lock()
     server.state_lock = threading.Lock()
     server.lease = None
+    server.last_transport = None
+    server.run = args.run
     server.ime = args.ime
     if not release_input():
         raise RuntimeError('Cannot reset private display input')

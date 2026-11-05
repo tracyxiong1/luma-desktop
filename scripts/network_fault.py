@@ -1,0 +1,127 @@
+"""Test-only loopback TCP relay; never changes host routes or firewall rules."""
+from collections import deque
+import select
+import socket
+import threading
+import time
+
+
+class FaultProxy:
+    def __init__(self, target_port):
+        self.target_port = target_port
+        self.listener = socket.socket()
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(16)
+        self.listener.settimeout(.1)
+        self.port = self.listener.getsockname()[1]
+        self.connections = []
+        self.threads = []
+        self.lock = threading.Lock()
+        self.stopped = threading.Event()
+        self.acceptor = threading.Thread(target=self.accept, daemon=True)
+        self.acceptor.start()
+
+    def url(self, link):
+        return f'http://127.0.0.1:{self.port}/' + ('#' + link.split('#', 1)[1] if '#' in link else '')
+
+    def accept(self):
+        while not self.stopped.is_set():
+            try:
+                client, _ = self.listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            thread = threading.Thread(target=self.relay, args=(client,), daemon=True)
+            self.threads.append(thread)
+            thread.start()
+
+    def latest(self):
+        with self.lock:
+            return next(item for item in reversed(self.connections) if item['websocket'] and not item['closed'])
+
+    def relay(self, client):
+        server = None
+        state = {'websocket': False, 'closed': False, 'blocked': set(), 'delay': 0,
+                 'queued_up': 0, 'queued_down': 0, 'late_write_attempted': 0, 'server_eof': False}
+        try:
+            client.settimeout(3)
+            request = bytearray()
+            while b'\r\n\r\n' not in request:
+                chunk = client.recv(4096)
+                if not chunk or len(request) > 65536:
+                    return
+                request.extend(chunk)
+            state['websocket'] = b'upgrade: websocket' in request.lower()
+            server = socket.create_connection(('127.0.0.1', self.target_port), timeout=3)
+            server.sendall(request)
+            with self.lock:
+                self.connections.append(state)
+            client.setblocking(False)
+            server.setblocking(False)
+            queues = {'up': deque(), 'down': deque()}
+            while not self.stopped.is_set():
+                now = time.monotonic()
+                blocked = set(state['blocked'])
+                reads = [client]
+                if not state['server_eof']:
+                    reads.append(server)
+                writes = []
+                for direction, destination in (('up', server), ('down', client)):
+                    queue = queues[direction]
+                    if queue and direction not in blocked and queue[0][1] <= now:
+                        # Keep the old browser socket alive during a blackhole,
+                        # even when the gateway has already closed its end.
+                        if not state['server_eof'] or not blocked:
+                            writes.append(destination)
+                readable, writable, _ = select.select(reads, writes, [], .01)
+                for direction, source in (('up', client), ('down', server)):
+                    if source not in readable:
+                        continue
+                    data = source.recv(65536)
+                    if not data:
+                        if direction == 'down' and blocked:
+                            state['server_eof'] = True
+                            continue
+                        return
+                    state['queued_' + direction] += len(data)
+                    if state['queued_' + direction] > 4 * 1024 * 1024:
+                        raise RuntimeError('test relay buffer limit')
+                    queues[direction].append((data, time.monotonic() + state['delay']))
+                for direction, destination in (('up', server), ('down', client)):
+                    if destination not in writable:
+                        continue
+                    data, due = queues[direction][0]
+                    if direction == 'up' and state['server_eof']:
+                        # Attempt the entire retained input, including typed
+                        # text, against the retired gateway TCP connection.
+                        data = b''.join(item[0] for item in queues[direction])
+                        state['late_write_attempted'] = len(data)
+                        destination.send(data)
+                        return
+                    sent = destination.send(data)
+                    state['queued_' + direction] -= sent
+                    if sent == len(data):
+                        queues[direction].popleft()
+                    else:
+                        queues[direction][0] = (data[sent:], due)
+                if state['server_eof'] and not blocked and not queues['up']:
+                    return
+        except OSError:
+            pass
+        except Exception as error:
+            state['error'] = repr(error)
+        finally:
+            state['closed'] = True
+            client.close()
+            if server:
+                server.close()
+
+    def close(self):
+        self.stopped.set()
+        self.listener.close()
+        self.acceptor.join(2)
+        for thread in self.threads:
+            thread.join(4)
+        assert all(not thread.is_alive() for thread in self.threads), 'fault proxy thread leak'
+        assert not any('error' in item for item in self.connections), self.connections

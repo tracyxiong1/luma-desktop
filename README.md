@@ -105,15 +105,23 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 浏览器关闭后应用继续运行；使用原链接重新连接。网关或导出进程退出时会重新启动传输，
 端口和认证链接随之更新，需重新读取 `remote-url`。10 秒内 5 次重启后停止重试；
 `restart-remote` 显式恢复并生成新链接。停止整个会话会删除链接并关闭其端口。
+固定 SSH 转发地址后，重新打开新认证链接也会重新认证，无需依赖端口变化触发网页刷新。
+
+网关每秒探测连接，3 秒收不到对应 pong 就结束连接并释放按键；输入/输出应用队列分别限制为
+64 KiB / 2 MiB，过期或超限时断开。应用继续运行，可重新连接。完整预算与适用边界见
+[网络故障验证](docs/verification/2026-11-06-m0-network.md)。
 
 ```bash
 .local/venv/bin/python scripts/verify-remote.py
+.local/venv/bin/python scripts/verify-remote.py --network
+.local/venv/bin/python scripts/verify-transport.py
 /usr/bin/python3 scripts/verify-supervision.py --component remote
 /usr/bin/python3 scripts/sessionctl.py <会话目录> restart-remote
 ```
 
 该入口使用 noVNC 无损 RFB 导出独立 Xvfb 上的 Luma Wayland 输出，作为 M0 静态清晰度参考。
-WebRTC、视频编码、网络故障矩阵、端到端延迟和 GPU 验收仍未完成。
+双向/单向网络黑洞及 80 ms 注入往返延迟已有功能证据；WebRTC、视频编码、完整网络故障矩阵、
+端到端延迟和 GPU 验收仍未完成。
 
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
@@ -145,5 +153,6 @@ cargo clippy --locked --all-targets -- -D warnings
 以及 [原生中文输入与恢复](docs/verification/2026-11-06-m0-ime.md)，
 新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，
 以及 [Qt 输入顺序回归与修复](docs/verification/2026-11-06-m0-input-order.md)，
+新增 [远程网络失联与缓冲限额](docs/verification/2026-11-06-m0-network.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的部分能力；没有 GPU 性能、完整输入法/兼容矩阵或日常使用验收结论。

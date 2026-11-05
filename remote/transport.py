@@ -1,0 +1,228 @@
+"""Bounded, deadline-driven transport for the pinned websockify 0.10 adapter.
+
+RFB is a byte stream: dropping individual queued updates would corrupt it.
+On expiry we terminate the connection, discard its queues, and let the
+gateway release its input lease. Desktop processes have a separate lifetime.
+"""
+from collections import deque
+import secrets
+import select
+import socket
+import struct
+import time
+
+from websockify.websockifyserver import CompatibleWebSocket
+from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
+
+LIMITS = {
+    'heartbeat_interval_s': 1.0,
+    'pong_timeout_s': 3.0,
+    'input_age_s': 1.0,
+    'output_age_s': 3.0,
+    'input_bytes': 64 * 1024,
+    'output_bytes': 2 * 1024 * 1024,
+    'message_bytes': 64 * 1024,
+    'control_frames': 8,
+    'queue_chunks': 128,
+}
+CHUNK = 64 * 1024
+
+
+class Expired(Exception):
+    """A fixed reason code; never includes desktop input or credentials."""
+
+
+class BoundedWebSocket(CompatibleWebSocket):
+    def __init__(self):
+        super().__init__()
+        self.pongs = deque()
+        self.expected_pong = None
+        self.ping_started = None
+        self.pong_count = 0
+        self.max_pong_rtt_ms = 0.0
+        self.message_started = None
+        self.fragment_bytes = 0
+        self.fragmenting = False
+
+    def handle_ping(self, data):
+        # All writes go through one scheduler. Calling upstream pong() here
+        # could interleave it with a partially written binary message.
+        if len(self.pongs) >= LIMITS['control_frames']:
+            raise Expired('control_limit')
+        self.pongs.append(data)
+
+    def handle_pong(self, data):
+        if self.expected_pong is not None and data == self.expected_pong:
+            self.max_pong_rtt_ms = max(self.max_pong_rtt_ms,
+                                      (time.monotonic() - self.ping_started) * 1000)
+            self.expected_pong = None
+            self.pong_count += 1
+
+    def _decode_hybi(self, buf):
+        # Check advertised length before upstream waits for/allocates a full
+        # frame. Account fragments when decoding, including still queued ones.
+        if buf and self.message_started is None:
+            self.message_started = time.monotonic()
+        if len(buf) < 2:
+            return None
+        opcode = buf[0] & 15
+        final = bool(buf[0] & 128)
+        size = buf[1] & 127
+        if buf[0] & 112 or not buf[1] & 128 or opcode not in (0, 2, 8, 9, 10):
+            raise Expired('frame_protocol')
+        if size == 126:
+            if len(buf) < 4:
+                return None
+            size = struct.unpack('>H', buf[2:4])[0]
+            if size < 126:
+                raise Expired('frame_protocol')
+        elif size == 127:
+            if len(buf) < 10:
+                return None
+            size = struct.unpack('>Q', buf[2:10])[0]
+            if size < 65536:
+                raise Expired('frame_protocol')
+        if opcode >= 8:
+            if not final or size > 125:
+                raise Expired('frame_protocol')
+        else:
+            if (opcode == 0) != self.fragmenting:
+                raise Expired('frame_protocol')
+            if size + self.fragment_bytes > LIMITS['message_bytes']:
+                raise Expired('message_limit')
+        frame = super()._decode_hybi(buf)
+        if frame:
+            if opcode < 8:
+                self.fragmenting = not final
+                self.fragment_bytes = self.fragment_bytes + size if not final else 0
+            if not self.fragmenting:
+                self.message_started = None
+        return frame
+
+    def _recv_frames(self):
+        result = super()._recv_frames()
+        # One upstream recv is 4096 bytes. Bound its decoded object queue too.
+        if len(self._recv_queue) > 64:
+            raise Expired('frame_queue_limit')
+        return result
+
+
+def proxy(websocket, target):
+    """Run one connection. Caller owns socket closure and input release."""
+    incoming, outgoing = deque(), deque()
+    input_size = output_size = 0
+    pending = None
+    pending_ping = None
+    started = time.monotonic()
+    next_ping = started + LIMITS['heartbeat_interval_s']
+    stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
+             'peak_input_chunks': 0, 'peak_output_chunks': 0}
+    websocket.setblocking(False)
+    target.setblocking(False)
+    # Kernel socket buffers are separate from the application queue budgets.
+    for connection in (websocket, target):
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, CHUNK)
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, CHUNK)
+
+    def check_deadlines(now):
+        if websocket.expected_pong is not None and now - websocket.ping_started >= LIMITS['pong_timeout_s']:
+            raise Expired('pong_timeout')
+        if incoming and now - incoming[0][1] >= LIMITS['input_age_s']:
+            raise Expired('input_timeout')
+        if outgoing and now - outgoing[0][1] >= LIMITS['output_age_s']:
+            raise Expired('output_timeout')
+        if websocket.message_started is not None and now - websocket.message_started >= LIMITS['input_age_s']:
+            raise Expired('message_timeout')
+
+    try:
+        while True:
+            now = time.monotonic()
+            check_deadlines(now)
+            if websocket.expected_pong is None and pending_ping is None and now >= next_ping:
+                pending_ping = secrets.token_bytes(16)
+                websocket.expected_pong = pending_ping
+                websocket.ping_started = now
+                next_ping = now + LIMITS['heartbeat_interval_s']
+            if pending is None:
+                if pending_ping is not None:
+                    pending = ('ping', pending_ping)
+                elif websocket.pongs:
+                    pending = ('pong', websocket.pongs[0])
+                elif outgoing:
+                    pending = ('data', outgoing[0][0])
+            reads = [websocket]
+            if output_size < LIMITS['output_bytes'] and len(outgoing) < LIMITS['queue_chunks']:
+                reads.append(target)
+            writes = ([websocket] if pending else []) + ([target] if incoming else [])
+            readable, writable, _ = select.select(reads, writes, [], 0 if websocket.pending() else .05)
+            check_deadlines(time.monotonic())
+
+            if websocket in readable or websocket.pending():
+                try:
+                    data = websocket.recvmsg()
+                    if data is None:
+                        raise Expired('peer_closed')
+                    if data:
+                        if input_size + len(data) > LIMITS['input_bytes'] or len(incoming) >= LIMITS['queue_chunks']:
+                            raise Expired('input_limit')
+                        incoming.append((data, time.monotonic()))
+                        input_size += len(data)
+                        stats['peak_input_bytes'] = max(stats['peak_input_bytes'], input_size)
+                        stats['peak_input_chunks'] = max(stats['peak_input_chunks'], len(incoming))
+                except WebSocketWantReadError:
+                    pass
+                except WebSocketWantWriteError:
+                    # Only upstream's close path writes from recvmsg(). Do not
+                    # wait for a dead peer to accept its close acknowledgement.
+                    raise Expired('peer_closed') from None
+                if websocket._received_close or websocket._sent_close:
+                    raise Expired('peer_closed')
+            check_deadlines(time.monotonic())
+
+            if target in writable:
+                data, received = incoming[0]
+                try:
+                    sent = target.send(data)
+                    if not sent:
+                        raise Expired('target_closed')
+                    input_size -= sent
+                    if sent == len(data):
+                        incoming.popleft()
+                    else:
+                        incoming[0] = (data[sent:], received)
+                except BlockingIOError:
+                    pass
+            if websocket in writable:
+                kind, data = pending
+                try:
+                    {'data': websocket.sendmsg, 'ping': websocket.ping, 'pong': websocket.pong}[kind](data)
+                    if kind == 'data':
+                        output_size -= len(outgoing.popleft()[0])
+                    elif kind == 'ping':
+                        pending_ping = None
+                    else:
+                        websocket.pongs.popleft()
+                    pending = None
+                except WebSocketWantWriteError:
+                    pass
+            if target in readable:
+                try:
+                    data = target.recv(min(CHUNK, LIMITS['output_bytes'] - output_size))
+                    if not data:
+                        raise Expired('target_closed')
+                    outgoing.append((data, time.monotonic()))
+                    output_size += len(data)
+                    stats['peak_output_bytes'] = max(stats['peak_output_bytes'], output_size)
+                    stats['peak_output_chunks'] = max(stats['peak_output_chunks'], len(outgoing))
+                except BlockingIOError:
+                    pass
+    except Expired as error:
+        stats['reason'] = str(error)
+    except OSError:
+        stats['reason'] = 'socket_error'
+    finally:
+        stats.update(lifetime_s=round(time.monotonic() - started, 4),
+                     pong_count=websocket.pong_count,
+                     max_pong_rtt_ms=round(websocket.max_pong_rtt_ms, 3),
+                     discarded_input_bytes=input_size, discarded_output_bytes=output_size)
+    return stats
