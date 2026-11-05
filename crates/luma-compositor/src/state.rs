@@ -1,5 +1,5 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
-use std::{ffi::OsString, sync::Arc};
+use std::{collections::HashMap, ffi::OsString, sync::Arc};
 
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
@@ -27,6 +27,12 @@ use crate::CalloopData;
 
 pub struct Luma {
     pub needs_redraw: bool,
+    pub control: Option<crate::control::Control>,
+    pub window_ids: HashMap<Window, u64>,
+    pub next_window_id: u64,
+    pub shell_pid: Option<i32>,
+    pub rendered_frames: u64,
+    pub presented_windows: Vec<u64>,
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
@@ -85,6 +91,12 @@ impl Luma {
 
         Self {
             needs_redraw: true,
+            control: None,
+            window_ids: HashMap::new(),
+            next_window_id: 1,
+            shell_pid: None,
+            rendered_frames: 0,
+            presented_windows: Vec::new(),
             start_time,
             display_handle: dh,
 

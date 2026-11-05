@@ -47,4 +47,3 @@ ApplicationWindow {
         onPressed: root.startSystemResize(Qt.RightEdge | Qt.BottomEdge)
     }
 }
-

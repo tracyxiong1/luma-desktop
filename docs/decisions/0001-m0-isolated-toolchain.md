@@ -19,4 +19,3 @@
 
 - https://github.com/Smithay/smithay/tree/v0.7.0/smallvil
 - https://doc.qt.io/qtforpython-6/gettingstarted.html
-

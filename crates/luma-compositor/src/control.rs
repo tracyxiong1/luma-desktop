@@ -1,0 +1,368 @@
+//! Bounded M0 control transport. Images remain on Wayland; Shell receives state only.
+use std::{
+    io::{self, Read, Write},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{json, Value};
+use smithay::{
+    desktop::Window,
+    reexports::wayland_server::Resource,
+    utils::SERIAL_COUNTER,
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+
+use crate::Luma;
+
+const MAX_MESSAGE: usize = 8192;
+const MAX_QUEUE: usize = 65536;
+const MAX_PEERS: usize = 16;
+
+struct Peer {
+    stream: UnixStream,
+    pid: i32,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    authenticated: bool,
+    subscribed: bool,
+    shell: bool,
+    closed: bool,
+    connected: Instant,
+}
+
+impl Peer {
+    fn queue(&mut self, message: &Value) {
+        let bytes = serde_json::to_vec(message).expect("JSON value is serializable");
+        if self.output.len() + bytes.len() + 1 > MAX_QUEUE {
+            self.closed = true;
+            return;
+        }
+        self.output.extend(bytes);
+        self.output.push(b'\n');
+    }
+
+    fn read(&mut self) -> Vec<Value> {
+        let mut bytes = [0; MAX_MESSAGE];
+        match self.stream.read(&mut bytes) {
+            Ok(0) => self.closed = true,
+            Ok(size) => self.input.extend_from_slice(&bytes[..size]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => self.closed = true,
+        }
+        let mut messages = Vec::new();
+        while let Some(end) = self.input.iter().position(|b| *b == b'\n') {
+            if end > MAX_MESSAGE || messages.len() >= 16 {
+                self.closed = true;
+                break;
+            }
+            match serde_json::from_slice(&self.input[..end]) {
+                Ok(message) => messages.push(message),
+                Err(_) => self.closed = true,
+            }
+            self.input.drain(..=end);
+        }
+        if self.input.len() > MAX_MESSAGE {
+            self.closed = true;
+        }
+        messages
+    }
+
+    fn flush(&mut self) {
+        if self.output.is_empty() {
+            return;
+        }
+        match self.stream.write(&self.output) {
+            Ok(0) => self.closed = true,
+            Ok(size) => {
+                self.output.drain(..size);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => self.closed = true,
+        }
+    }
+}
+
+pub struct Control {
+    listener: UnixListener,
+    token: String,
+    peers: Vec<Peer>,
+    epoch: String,
+    revision: u64,
+    model: Value,
+}
+
+impl Control {
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let path = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR")?).join("control.sock");
+        let token = std::env::var("LUMA_CONTROL_TOKEN")?;
+        if token.len() < 32 {
+            return Err("LUMA_CONTROL_TOKEN must contain at least 32 characters".into());
+        }
+        let listener = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            listener,
+            token,
+            peers: Vec::new(),
+            epoch: format!(
+                "{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+            ),
+            revision: 0,
+            model: Value::Null,
+        })
+    }
+
+    fn snapshot(&self) -> Value {
+        json!({"event":"snapshot", "version":1, "epoch":self.epoch, "revision":self.revision, "state":self.model})
+    }
+
+    fn refresh(&mut self, state: &Luma) {
+        let model = state.control_model();
+        if model != self.model {
+            self.model = model;
+            self.revision += 1;
+            let snapshot = self.snapshot();
+            for peer in &mut self.peers {
+                if peer.subscribed {
+                    peer.queue(&snapshot);
+                }
+            }
+        }
+    }
+
+    pub fn pump(&mut self, state: &mut Luma) {
+        // A bounded amount of local I/O per event-loop turn. No blocking waits,
+        // filesystem operations, threads or image serialization on the render path.
+        for _ in 0..8 {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if self.peers.len() >= MAX_PEERS {
+                        continue;
+                    }
+                    let Ok(credentials) = rustix::net::sockopt::socket_peercred(&stream) else {
+                        continue;
+                    };
+                    if credentials.uid != rustix::process::getuid()
+                        || stream.set_nonblocking(true).is_err()
+                    {
+                        continue;
+                    }
+                    self.peers.push(Peer {
+                        stream,
+                        pid: credentials.pid.as_raw_nonzero().get(),
+                        input: Vec::new(),
+                        output: Vec::new(),
+                        authenticated: false,
+                        subscribed: false,
+                        shell: false,
+                        closed: false,
+                        connected: Instant::now(),
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => {
+                    tracing::warn!(%error, "control accept failed");
+                    break;
+                }
+            }
+        }
+        self.refresh(state);
+        let snapshot = self.snapshot();
+        for peer in &mut self.peers {
+            if !peer.authenticated && peer.connected.elapsed() > Duration::from_secs(2) {
+                peer.closed = true;
+            }
+            for request in peer.read() {
+                if peer.closed {
+                    break;
+                }
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                let mut reply = json!({"event":"reply", "id":id, "epoch":self.epoch, "revision":self.revision, "status":"rejected"});
+                let command = request["command"].as_str().unwrap_or("");
+                if !peer.authenticated {
+                    if command == "hello"
+                        && request["version"] == 1
+                        && request["token"].as_str() == Some(&self.token)
+                    {
+                        peer.authenticated = true;
+                        reply["status"] = json!("accepted");
+                    } else {
+                        peer.closed = true;
+                        continue;
+                    }
+                } else if request["epoch"].as_str() != Some(&self.epoch) {
+                    reply["reason"] = json!("stale_epoch");
+                } else {
+                    match command {
+                        "subscribe" => {
+                            peer.subscribed = true;
+                            reply["status"] = json!("accepted");
+                            peer.queue(&snapshot);
+                        }
+                        "snapshot" => {
+                            reply["status"] = json!("accepted");
+                            peer.queue(&snapshot);
+                        }
+                        "register_shell"
+                            if state.shell_pid.is_none() || state.shell_pid == Some(peer.pid) =>
+                        {
+                            state.shell_pid = Some(peer.pid);
+                            peer.shell = true;
+                            state.layout_shell();
+                            reply["status"] = json!("accepted");
+                        }
+                        "activate" => {
+                            if let Some(window) = state
+                                .window_ids
+                                .iter()
+                                .find(|(_, id)| Some(**id) == request["window"].as_u64())
+                                .map(|(window, _)| window.clone())
+                            {
+                                state.activate(&window);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("unknown_window");
+                            }
+                        }
+                        "metrics" => {
+                            reply["status"] = json!("accepted");
+                            reply["rendered_frames"] = json!(state.rendered_frames);
+                            reply["presented_windows"] = json!(state.presented_windows);
+                        }
+                        _ => {
+                            reply["reason"] = json!("unsupported_command");
+                        }
+                    }
+                }
+                peer.queue(&reply);
+            }
+            peer.flush();
+        }
+        for peer in self.peers.iter().filter(|p| p.closed && p.shell) {
+            if state.shell_pid == Some(peer.pid) {
+                state.shell_pid = None;
+                state.needs_redraw = true;
+            }
+        }
+        self.peers.retain(|p| !p.closed);
+        self.refresh(state);
+    }
+}
+
+impl Luma {
+    pub fn window_pid(&self, window: &Window) -> Option<i32> {
+        window
+            .toplevel()?
+            .wl_surface()
+            .client()?
+            .get_credentials(&self.display_handle)
+            .ok()
+            .map(|c| c.pid)
+    }
+
+    pub fn is_shell(&self, window: &Window) -> bool {
+        self.shell_pid.is_some() && self.window_pid(window) == self.shell_pid
+    }
+
+    pub fn activate(&mut self, window: &Window) {
+        self.space.raise_element(window, true);
+        let surface = window.toplevel().map(|top| top.wl_surface().clone());
+        self.seat
+            .get_keyboard()
+            .unwrap()
+            .set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        for window in self.space.elements() {
+            if let Some(top) = window.toplevel() {
+                top.send_pending_configure();
+            }
+        }
+        self.layout_shell();
+        self.needs_redraw = true;
+    }
+
+    pub fn layout_shell(&mut self) {
+        let Some(geometry) = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|o| self.space.output_geometry(o))
+        else {
+            return;
+        };
+        let shells: Vec<_> = self
+            .space
+            .elements()
+            .filter(|w| self.is_shell(w))
+            .cloned()
+            .collect();
+        for window in shells {
+            let size = (520.min(geometry.size.w - 32).max(1), 88);
+            if let Some(top) = window.toplevel() {
+                top.with_pending_state(|s| s.size = Some(size.into()));
+                top.send_pending_configure();
+            }
+            self.space.map_element(
+                window.clone(),
+                (
+                    (geometry.size.w - size.0) / 2,
+                    geometry.size.h - size.1 - 16,
+                ),
+                false,
+            );
+            self.space.raise_element(&window, false);
+            self.needs_redraw = true;
+        }
+    }
+
+    fn control_model(&self) -> Value {
+        let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let windows: Vec<_> = self
+            .space
+            .elements()
+            .filter_map(|window| {
+                let top = window.toplevel()?;
+                let id = self.window_ids.get(window)?;
+                let location = self.space.element_location(window)?;
+                let geometry = window.geometry();
+                let (app_id, title) = with_states(top.wl_surface(), |states| {
+                    let attributes = states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap();
+                    (
+                        attributes.app_id.clone().unwrap_or_default(),
+                        attributes.title.clone().unwrap_or_default(),
+                    )
+                });
+                Some(
+                    json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
+                "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
+                "role": if self.is_shell(window) {"shell"} else {"application"},
+                "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
+                "active":focused.as_ref() == Some(top.wl_surface())}),
+                )
+            })
+            .collect();
+        let outputs: Vec<_> = self
+            .space
+            .outputs()
+            .filter_map(|output| {
+                let geometry = self.space.output_geometry(output)?;
+                Some(
+                    json!({"name":output.name(), "width":geometry.size.w, "height":geometry.size.h,
+                "scale":output.current_scale().fractional_scale()}),
+                )
+            })
+            .collect();
+        json!({"windows":windows, "outputs":outputs, "shell_connected":self.shell_pid.is_some()})
+    }
+}

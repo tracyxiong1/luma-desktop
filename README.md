@@ -43,8 +43,19 @@ scripts/run-session.sh --with-demo
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
 当前启动方式用于隔离功能验证，浏览器访问入口尚未实现。
 
+Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
+可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
+
+```bash
+/usr/bin/python3 scripts/lumactl.py <会话目录> snapshot
+/usr/bin/python3 scripts/sessionctl.py <会话目录> restart-shell
+/usr/bin/python3 scripts/sessionctl.py <会话目录> stop
+```
+
 ```bash
 /usr/bin/python3 scripts/verify-smoke.py
+/usr/bin/python3 scripts/verify-recovery.py --cycles 100
+/usr/bin/python3 scripts/verify-supervision.py
 source scripts/env.sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -53,6 +64,7 @@ cargo clippy --locked --all-targets -- -D warnings
 自动验证会启动真实合成器和 Qt Quick 客户端，检查显示、点击聚焦、键入、窗口移动与
 最小尺寸约束，并保存原始像素截图和 JSON 结果到 `.local/verification/`。
 
-当前证据见 [M0 首次运行记录](docs/verification/2026-11-06-m0-smoke.md)，
+当前证据见 [M0 首次运行记录](docs/verification/2026-11-06-m0-smoke.md) 和
+[100 次 Shell 恢复](docs/verification/2026-11-06-m0-recovery.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的一个切片；没有 GPU 性能、输入法、完整兼容矩阵或日常使用验收结论。

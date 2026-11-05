@@ -38,8 +38,24 @@ impl XdgShellHandler for Luma {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let count = self.space.elements().count() as i32;
         let window = Window::new_wayland_window(surface);
+        self.window_ids.insert(window.clone(), self.next_window_id);
+        self.next_window_id += 1;
         self.space
             .map_element(window, (80 + count * 60, 70 + count * 50), false);
+        self.layout_shell();
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let window = self
+            .space
+            .elements()
+            .find(|w| w.toplevel() == Some(&surface))
+            .cloned();
+        if let Some(window) = window {
+            self.space.unmap_elem(&window);
+            self.window_ids.remove(&window);
+        }
+        self.needs_redraw = true;
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {

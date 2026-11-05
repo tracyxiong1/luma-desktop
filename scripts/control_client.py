@@ -1,0 +1,50 @@
+"""Small synchronous client for the private M0 control socket."""
+import json
+from pathlib import Path
+import socket
+
+
+class ControlClient:
+    def __init__(self, runtime):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.settimeout(3)
+        self.socket.connect(str(Path(runtime) / "control.sock"))
+        self.reader = self.socket.makefile("rb")
+        self.sequence = 0
+        self.epoch = None
+        self.snapshot = None
+        reply = self.request("hello", version=1, token=(Path(runtime) / "control.token").read_text())
+        if reply["status"] != "accepted":
+            raise RuntimeError("Control authentication failed")
+        self.epoch = reply["epoch"]
+
+    def request(self, command, **values):
+        self.sequence += 1
+        message = dict(command=command, epoch=self.epoch, id=self.sequence)
+        message.update(values)
+        self.socket.sendall((json.dumps(message) + "\n").encode())
+        while True:
+            line = self.reader.readline(65537)
+            if not line or len(line) > 65536:
+                raise RuntimeError("Control socket closed or exceeded message limit")
+            reply = json.loads(line)
+            if reply.get("event") == "snapshot":
+                self.snapshot = reply
+            if reply.get("event") == "reply" and reply.get("id") == self.sequence:
+                return reply
+
+    def state(self):
+        reply = self.request("snapshot")
+        if reply["status"] != "accepted":
+            raise RuntimeError(reply)
+        return self.snapshot
+
+    def close(self):
+        self.reader.close()
+        self.socket.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

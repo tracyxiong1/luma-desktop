@@ -93,6 +93,7 @@ pub fn init_winit(
                         None,
                         None,
                     );
+                    state.layout_shell();
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
@@ -122,6 +123,12 @@ pub fn init_winit(
                         .unwrap();
                     }
                     backend.submit(Some(&[damage])).unwrap();
+                    state.rendered_frames += 1;
+                    state.presented_windows = state
+                        .space
+                        .elements()
+                        .filter_map(|window| state.window_ids.get(window).copied())
+                        .collect();
 
                     state.space.elements().for_each(|window| {
                         window.send_frame(

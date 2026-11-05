@@ -18,4 +18,3 @@ Native libraries are extracted from the host's configured Debian-compatible
 package repositories. Their copyright files remain under the local sysroot's
 `usr/share/doc`; package versions and hashes are recorded during bootstrap.
 No downloaded dependencies or host user data are committed to this repository.
-

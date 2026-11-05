@@ -47,22 +47,36 @@ def main():
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("SESSION_MANAGER", None)
     # Never inherit the user's desktop bus. A separate bus is added by the wrapper.
-    children, logs = [], []
+    children = []
 
     def launch(argv, name, process_env=None):
         log = (run / f"{name}.log").open("wb")
-        logs.append(log)
-        process = subprocess.Popen(argv, env=process_env or env, cwd=ROOT,
-                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            process = subprocess.Popen(argv, env=process_env or env, cwd=ROOT,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        finally:
+            log.close()
         children.append(process)
         return process
 
     def stop(_signum, _frame):
         raise KeyboardInterrupt
 
+    restart_requested = False
+
+    def request_shell_restart(_signum, _frame):
+        nonlocal restart_requested
+        restart_requested = True
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGUSR1, request_shell_restart)
     try:
+        token = secrets.token_urlsafe(32)
+        token_path = runtime / "control.token"
+        token_path.write_text(token)
+        token_path.chmod(0o600)
+        env["LUMA_CONTROL_TOKEN"] = token
         display = next(n for n in range(100, 200)
                        if not Path(f"/tmp/.X11-unix/X{n}").exists()
                        and not Path(f"/tmp/.X{n}-lock").exists())
@@ -78,23 +92,59 @@ def main():
         ready = next(line for line in (run / "compositor.log").read_text().splitlines()
                      if line.startswith("LUMA_READY "))
         env["WAYLAND_DISPLAY"] = ready.split()[1]
-        shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell")
+        shell_env = dict(env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
+        shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
         demo = None
         if args.with_demo:
             demo_env = dict(env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"))
+            demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env)
         manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
+                    "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "backend": "Xvfb + Mesa software / Smithay winit", "gpu_validation": False}
-        (run / "session.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        def save_manifest():
+            temporary = run / "session.json.tmp"
+            temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+            temporary.replace(run / "session.json")
+
+        manifest["shell_restarts"] = 0
+        save_manifest()
         print(str(run), flush=True)
+        restarts = []
+        circuit_open = False
         while True:
-            for process in children:
+            for process in (xvfb, compositor):
                 if process.poll() is not None:
-                    raise RuntimeError(f"Process {process.args[0]} exited: {process.returncode}")
-            time.sleep(0.2)
+                    raise RuntimeError(f"Core process {process.args[0]} exited: {process.returncode}")
+            if restart_requested:
+                restart_requested = False
+                restarts.clear()
+                circuit_open = False
+                if shell.poll() is None:
+                    shell.terminate()
+            if shell.poll() is not None and not circuit_open:
+                now = time.monotonic()
+                restarts = [stamp for stamp in restarts if now - stamp < 10]
+                if len(restarts) < 5:
+                    restarts.append(now)
+                    children.remove(shell)
+                    shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"],
+                                   f"shell-{manifest['shell_restarts'] + 1}", shell_env)
+                    manifest["shell_pid"] = shell.pid
+                    manifest["shell_restarts"] += 1
+                    manifest["shell_status"] = "restarting"
+                    save_manifest()
+                elif manifest.get("shell_status") != "restart_limited":
+                    circuit_open = True
+                    manifest["shell_status"] = "restart_limited"
+                    save_manifest()
+            elif shell.poll() is None and manifest.get("shell_status") != "running":
+                manifest["shell_status"] = "running"
+                save_manifest()
+            time.sleep(0.1)
     except KeyboardInterrupt:
         return 0
     finally:
@@ -107,8 +157,6 @@ def main():
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
-        for log in logs:
-            log.close()
         shutil.rmtree(runtime)
 
 

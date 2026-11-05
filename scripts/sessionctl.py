@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Control only a live session owner whose PID and start identity both match."""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("session", type=Path)
+parser.add_argument("command", choices=["status", "stop", "restart-shell"])
+args = parser.parse_args()
+manifest = json.loads((args.session / "session.json").read_text())
+process = Path(f"/proc/{manifest['session_pid']}")
+try:
+    ticks = (process / "stat").read_text().split(") ", 1)[1].split()[19]
+    argv = (process / "cmdline").read_bytes().split(b"\0")
+    valid = (process.stat().st_uid == os.getuid() and ticks == manifest["session_start_ticks"]
+             and any(argument.endswith(b"scripts/run-session.py") for argument in argv))
+except (OSError, KeyError):
+    valid = False
+if not valid:
+    raise SystemExit("Session owner is no longer running; no signal sent")
+if args.command == "status":
+    print(json.dumps(manifest, indent=2))
+else:
+    os.kill(manifest["session_pid"], signal.SIGTERM if args.command == "stop" else signal.SIGUSR1)
