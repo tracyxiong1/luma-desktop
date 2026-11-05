@@ -26,6 +26,10 @@ key delivery and completed pointer button frames so queued input keeps its order
 with synchronous IME edits. The patch is based on QtBase tag `v6.11.3`, file
 `src/plugins/platforms/wayland/qwaylandinputdevice.cpp`. Upstream:
 https://github.com/qt/qtbase/tree/v6.11.3/src/plugins/platforms/wayland .
+`0002-order-text-input-focus-activation.patch` changes `qwaylanddisplay.cpp` and
+`qwaylandtextinputv3.cpp`: publish keyboard focus before subsequent native keys,
+wait for a matching Qt focus before enabling text input, and avoid enabling an
+already enabled surface twice. Both patches are included in the build manifest.
 Qt's source SPDX notices are retained; the complete source LICENSES directory is
 copied beside the local library. The source archive and applied source stay
 available under `.local/`; no Qt binary is committed. Rebuilding/upgrading this

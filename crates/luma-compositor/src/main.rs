@@ -7,6 +7,7 @@ mod frame_trace;
 mod handlers;
 
 mod grabs;
+mod ime_gate;
 mod input;
 mod state;
 mod winit;
@@ -53,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_input_popups();
         data.cleanup_popup_grab();
         data.refresh_keyboard_grab();
+        data.refresh_ime_gate();
         if let Some(mut control) = data.control.take() {
             control.pump(data);
             data.control = Some(control);

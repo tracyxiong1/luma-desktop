@@ -1,0 +1,50 @@
+--- a/src/plugins/platforms/wayland/qwaylandtextinputv3.cpp
++++ b/src/plugins/platforms/wayland/qwaylandtextinputv3.cpp
+@@ -43,6 +43,15 @@
+ 
+ void QWaylandTextInputv3::enableSurface(struct ::wl_surface *surface)
+ {
++    // enter() may already have enabled this surface before the coalesced
++    // window-activation callback reaches the input context. Re-enabling it
++    // resets the IME and replaces its keyboard grab, discarding in-flight keys.
++    if (surface && m_enabledSurface == surface && m_enteredSurface == surface) {
++        m_focusedSurface = surface;
++        updateState(supportedQueries3, update_state_enter);
++        return;
++    }
++
+     if (m_enabledSurface)
+         qCWarning(qLcQpaWaylandTextInput()) << Q_FUNC_INFO << "Trying to enable" << surface << "but"
+                                             << m_enabledSurface << "is already enabled";
+@@ -105,7 +114,13 @@
+     m_contentPurpose = 0;
+     m_cursorRect = QRect();
+ 
+-    if (m_focusedSurface == surface) {
++    // m_focusedSurface survives a keyboard leave. Do not send enable while
++    // Qt still awaits its window-activation sync: an intervening reset/commit
++    // would activate the IME before a focus object can receive its events.
++    auto *window = QGuiApplication::focusWindow();
++    auto *platformWindow = window ? static_cast<QWaylandWindow *>(window->handle()) : nullptr;
++    if (m_focusedSurface == surface && QGuiApplication::focusObject()
++            && platformWindow && platformWindow->wlSurface() == surface) {
+         enable();
+         m_enabledSurface = surface;
+ 
+--- a/src/plugins/platforms/wayland/qwaylanddisplay.cpp
++++ b/src/plugins/platforms/wayland/qwaylanddisplay.cpp
+@@ -1024,6 +1024,14 @@
+         handleWindowDeactivated(mLastKeyboardFocus);
+ 
+     mLastKeyboardFocus = keyboardFocus;
++    if (keyboardFocus) {
++        // Keyboard enter is authoritative for subsequent native key events.
++        // A stalled client can receive enter and keys in one batch, before the
++        // sync callback; publish activation first so those keys have a Qt focus.
++        // Flushing also avoids losing an activation/deactivation queue pair.
++        handleWaylandSync();
++        QWindowSystemInterface::flushWindowSystemEvents();
++    }
+ }
+ 
+ void QWaylandDisplay::handleWindowDestroyed(QWaylandWindow *window)

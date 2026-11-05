@@ -70,6 +70,7 @@ pub struct Luma {
     pub popups: PopupManager,
     pub popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     pub ime_keyboard_grab: Option<smithay::wayland::input_method::InputMethodKeyboardGrab>,
+    pub ime_gate: crate::ime_gate::ImeGate,
 
     pub seat: Seat<Self>,
     pub xwayland_shell_state: XWaylandShellState,
@@ -159,6 +160,7 @@ impl Luma {
             popups,
             popup_grab: None,
             ime_keyboard_grab: None,
+            ime_gate: Default::default(),
             seat,
             xwayland_shell_state,
             xwm: None,

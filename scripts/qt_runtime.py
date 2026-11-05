@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = '6.11.3'
 PREFIX = ROOT / '.local/qt-wayland'
 PATCH = 'dependencies/qt-wayland/0001-order-native-keys-before-ime.patch'
-BUILD_INPUTS = (PATCH, 'dependencies/qt-wayland/CMakeLists.txt', 'dependencies/qt-wayland/.cmake.conf',
+FOCUS_PATCH = 'dependencies/qt-wayland/0002-order-text-input-focus-activation.patch'
+BUILD_INPUTS = (PATCH, FOCUS_PATCH, 'dependencies/qt-wayland/CMakeLists.txt', 'dependencies/qt-wayland/.cmake.conf',
                 'dependencies/qt-wayland-sources.sha256', 'dependencies/qt-build-packages.txt',
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
                 'shell/requirements.txt', 'scripts/bootstrap-qt-wayland.sh', 'scripts/qt_runtime.py')
@@ -51,9 +52,10 @@ def prepare(environment, mode):
             if manifest['inputs'] != inputs(libraries) or manifest['library_sha256'] != digest(library):
                 raise ValueError('build inputs or library changed')
         except (OSError, ValueError, KeyError) as error:
-            raise RuntimeError('Run scripts/bootstrap-qt-wayland.sh to rebuild the pinned Qt input-order fix') from error
+            raise RuntimeError('Run scripts/bootstrap-qt-wayland.sh to rebuild the pinned Qt input/focus fixes') from error
         search.insert(0, str(PREFIX / 'lib'))
         metadata['patch_sha256'] = digest(ROOT / PATCH)
+        metadata['focus_patch_sha256'] = digest(ROOT / FOCUS_PATCH)
     elif mode != 'upstream':
         raise ValueError('unknown Qt Wayland mode')
     metadata['library_sha256'] = digest(library)

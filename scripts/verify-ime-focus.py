@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Reproduce immediate remote IME toggling after focus/DPR changes.
+"""Verify immediate remote IME toggling after focus/DPR changes.
 
-Known failing diagnostic as of M0; a passing ordinary IME test does not replace it.
+Originally failed at cycle zero; keep the input sequence free of readiness waits.
 Only the owned fixture's input and optional Wayland protocol log are recorded.
 """
 import argparse
@@ -50,6 +50,7 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'IME focus diagnostic session', 40)
         session = json.loads((run / 'session.json').read_text())
+        result['qt_runtime'] = session['qt_build']
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
             browser = BrowserFixture(run, playwright)
             page = browser.page
@@ -70,6 +71,7 @@ def main():
             def click(x, y):
                 box = page.locator('canvas').bounding_box()
                 page.mouse.click(box['x'] + x, box['y'] + y)
+            expected = state()['text']
             for cycle in range(args.cycles):
                 dpr = 1 if cycle % 2 else 2
                 wire.clear()
@@ -87,15 +89,24 @@ def main():
                     wait(lambda: state()['preedit'].replace(' ', '') == 'nihao', 'Pinyin after refocus', 3)
                 except AssertionError:
                     result['failure'] = {'cycle': cycle, 'dpr': dpr, 'state': state(),
-                                         'wire_keys': wire.copy(), 'control': control.state()['state']}
+                                         'wire_keys': wire.copy(), 'control': control.state()['state'],
+                                         'metrics': control.request('metrics')}
                     raise
                 page.keyboard.press('Space')
-                wait(lambda: not state()['preedit'], 'Chinese commit')
+                expected += '你好'
+                wait(lambda: not state()['preedit'] and state()['text'] == expected, 'exact Chinese commit')
                 page.locator('#ime').click()
                 page.keyboard.type('x', delay=30)
-                wait(lambda: state()['text'].endswith('x'), 'English restored')
-                result['cycles'].append({'cycle': cycle, 'dpr': dpr, 'passed': True})
+                expected += 'x'
+                wait(lambda: state()['text'] == expected, 'exact English text restored')
+                result['cycles'].append({'cycle': cycle, 'dpr': dpr, 'passed': True, 'text_length': len(expected)})
                 print('cycle', cycle, flush=True)
+            result['metrics'] = control.request('metrics')
+            gate = result['metrics']['ime_gate']
+            assert gate['pending_keys'] == gate['suppressed_keys'] == result['metrics']['keyboard_pressed_count'] == 0
+            assert not result['metrics']['keyboard_ctrl']
+            assert gate['counters']['timeout'] == gate['counters']['overflow'] == 0, gate
+            result['final_text'] = state()['text']
             browser.close()
             browser = None
         result['passed'] = True

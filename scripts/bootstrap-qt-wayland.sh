@@ -37,6 +37,8 @@ export PATH="$LUMA_ROOT/.local/sysroot/usr/bin:$PATH"
 tar -xf .local/downloads/qtbase-everywhere-src-6.11.3.tar.xz -C .local
 patch --batch --fuzz=0 -p1 -d .local/qtbase-everywhere-src-6.11.3 \
     < dependencies/qt-wayland/0001-order-native-keys-before-ime.patch
+patch --batch --fuzz=0 -p1 -d .local/qtbase-everywhere-src-6.11.3 \
+    < dependencies/qt-wayland/0002-order-text-input-focus-activation.patch
 .local/qt-build-tools/usr/bin/cmake -S dependencies/qt-wayland -B .local/qt-wayland-final-build -G Ninja \
     -DCMAKE_PREFIX_PATH="$LUMA_ROOT/.local/qt-sdk;$LUMA_ROOT/.local/sysroot/usr;$LUMA_ROOT/.local/qt-build-tools/usr" \
     -DCMAKE_INSTALL_PREFIX="$LUMA_ROOT/.local/qt-wayland" -DCMAKE_BUILD_TYPE=Release \

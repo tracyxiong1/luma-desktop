@@ -4,10 +4,7 @@ use smithay::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
         KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     },
-    input::{
-        keyboard::FilterResult,
-        pointer::{AxisFrame, ButtonEvent, MotionEvent},
-    },
+    input::pointer::{AxisFrame, ButtonEvent, MotionEvent},
     utils::SERIAL_COUNTER,
 };
 
@@ -18,17 +15,11 @@ impl Luma {
         self.needs_redraw = true;
         match event {
             InputEvent::Keyboard { event, .. } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time_msec(&event);
-
-                self.seat.get_keyboard().unwrap().input::<(), _>(
-                    self,
-                    event.key_code(),
-                    event.state(),
-                    serial,
-                    time,
-                    |_, _, _| FilterResult::Forward,
-                );
+                self.receive_key(crate::ime_gate::KeyEvent {
+                    code: event.key_code(),
+                    state: event.state(),
+                    time: Event::time_msec(&event),
+                });
             }
             InputEvent::PointerMotion { .. } => {}
             InputEvent::PointerMotionAbsolute { event, .. } => {
@@ -63,6 +54,10 @@ impl Luma {
                 let button = event.button_code();
 
                 let button_state = event.state();
+
+                if button_state == ButtonState::Pressed {
+                    self.cancel_ime_gate_for_pointer();
+                }
 
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
                     if let Some((window, _loc)) = self

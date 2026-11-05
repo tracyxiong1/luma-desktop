@@ -178,6 +178,7 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for Luma {
             state, client, resource, request, data, display, init,
         );
         if connected {
+            state.ime_gate.ime_epoch += 1;
             state.input_method_connected = true;
         }
     }
@@ -193,8 +194,12 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        let grabbed = matches!(&request, zwp_input_method_v2::Request::GrabKeyboard { .. });
         <InputMethodManagerState as Dispatch<ZwpInputMethodV2, InputMethodUserData<Self>, Self>>::request(
             state, client, resource, request, data, display, init);
+        if grabbed {
+            state.ime_gate.grab_generation += 1;
+        }
     }
 
     fn destroyed(
@@ -204,6 +209,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         data: &InputMethodUserData<Self>,
     ) {
         state.input_method_connected = false;
+        state.ime_gate.ime_epoch += 1;
         if let Some(text_input) = state.seat.user_data().get::<TextInputHandle>() {
             text_input.with_active_text_input(|input, _| input.preedit_string(None, 0, 0));
             text_input.done(false);

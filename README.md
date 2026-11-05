@@ -38,8 +38,8 @@ scripts/run-session.sh --with-demo
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
 
-Luma 的 Qt Wayland Client 6.11.3 带输入顺序补丁，修复应用繁忙时鼠标释放撤销后续全选、
-以及输入法提交越过已排队删除的问题。`bootstrap.sh` 会从固定官方源码构建该组件，
+Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用繁忙时鼠标释放撤销后续全选、
+输入法提交越过已排队删除，以及重新聚焦时重复启用输入法的问题。`bootstrap.sh` 会从固定官方源码构建该组件，
 只供本项目的 Shell/Notes 使用。已有环境升级时先运行 `scripts/bootstrap-qt-wayland.sh`。
 启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
 
@@ -103,8 +103,9 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 当前最小逻辑尺寸为 640×480，最大物理尺寸为 3200×2400。实际支持范围与证据见
 [DPR 和动态输出验证](docs/verification/2026-11-06-m0-remote-display.md)。
 启用 `--with-ime` 后，在远端文本框内点击“中 / 英”，键入拼音并用空格提交。
-快速重新聚焦后立即点击“中 / 英”存在已复现的时序问题，尚未修复；见
-[输入法焦点缺口](docs/verification/2026-11-06-m0-ime-focus.md)。
+快速重新聚焦后立即切换已通过 40 轮及 9 项故障检查；实现与范围见
+[输入法焦点修复](docs/verification/2026-11-06-m0-ime-focus.md)。
+尚未就绪的切换按键最多等待 1 秒、暂存 128 个事件；达到限额后回退普通按键，中文切换不作保证。
 这是远端 Fcitx 路径，浏览器本机 IME 组合事件尚未接入。当前未提供远程音频、文件或剪贴板同步。
 
 浏览器关闭后应用继续运行；使用原链接重新连接。网关或导出进程退出时会重新启动传输，
@@ -159,6 +160,8 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 /usr/bin/python3 scripts/verify-recovery.py --cycles 100
 /usr/bin/python3 scripts/verify-supervision.py
 /usr/bin/python3 scripts/verify-scaling.py
+.local/venv/bin/python scripts/verify-ime-focus.py --cycles 40
+.local/venv/bin/python scripts/verify-ime-gate.py
 source scripts/env.sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings

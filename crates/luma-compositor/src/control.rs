@@ -254,6 +254,10 @@ impl Control {
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
                             reply["frame_trace"] = state.frame_trace.snapshot();
+                            reply["ime_gate"] = state.ime_gate.snapshot();
+                            let keyboard = state.seat.get_keyboard().unwrap();
+                            reply["keyboard_pressed_count"] = json!(keyboard.pressed_keys().len());
+                            reply["keyboard_ctrl"] = json!(keyboard.modifier_state().ctrl);
                         }
                         "trace_frames" => {
                             if let Some(enabled) = request["enabled"].as_bool() {

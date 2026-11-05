@@ -67,12 +67,14 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
         keys: Vec<KeysymHandle<'_>>,
         serial: Serial,
     ) {
+        data.ime_gate.focus_changed();
         match self {
             Self::Wayland(surface) => KeyboardTarget::enter(surface, seat, data, keys, serial),
             Self::X11(_, window) => KeyboardTarget::enter(&**window, seat, data, keys, serial),
         }
     }
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial) {
+        data.ime_gate.focus_changed();
         match self {
             Self::Wayland(surface) => KeyboardTarget::leave(surface, seat, data, serial),
             Self::X11(_, window) => KeyboardTarget::leave(&**window, seat, data, serial),
