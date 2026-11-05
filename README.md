@@ -137,6 +137,11 @@ scripts/bootstrap-video.sh
 .local/venv/bin/python scripts/measure-encoding.py
 ```
 
+现有无损链路的交互测量使用浏览器 `keydown` 到解码画布像素的同一时钟差值，
+包含经过校准的带宽/传播延迟代理。运行 `.local/venv/bin/python scripts/measure-latency.py`，
+结果与端点限制见 [输入到画布测量](docs/verification/2026-11-06-m0-latency.md)。
+这项测量不覆盖物理显示，不能替代完整 input-to-photon 验收。
+
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
 

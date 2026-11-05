@@ -7,8 +7,10 @@ import time
 
 
 class FaultProxy:
-    def __init__(self, target_port):
+    def __init__(self, target_port, *, delay=0, bits_per_second=None):
         self.target_port = target_port
+        self.delay = delay
+        self.bits_per_second = bits_per_second
         self.listener = socket.socket()
         self.listener.bind(('127.0.0.1', 0))
         self.listener.listen(16)
@@ -42,10 +44,13 @@ class FaultProxy:
 
     def relay(self, client):
         server = None
-        state = {'websocket': False, 'closed': False, 'blocked': set(), 'delay': 0,
-                 'queued_up': 0, 'queued_down': 0, 'late_write_attempted': 0, 'server_eof': False}
+        state = {'websocket': False, 'closed': False, 'blocked': set(), 'delay': self.delay,
+                 'bits_per_second': self.bits_per_second,
+                 'queued_up': 0, 'queued_down': 0, 'sent_up': 0, 'sent_down': 0,
+                 'late_write_attempted': 0, 'server_eof': False}
         try:
             client.settimeout(3)
+            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             request = bytearray()
             while b'\r\n\r\n' not in request:
                 chunk = client.recv(4096)
@@ -54,12 +59,14 @@ class FaultProxy:
                 request.extend(chunk)
             state['websocket'] = b'upgrade: websocket' in request.lower()
             server = socket.create_connection(('127.0.0.1', self.target_port), timeout=3)
+            server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             server.sendall(request)
             with self.lock:
                 self.connections.append(state)
             client.setblocking(False)
             server.setblocking(False)
             queues = {'up': deque(), 'down': deque()}
+            available_at = {'up': 0, 'down': 0}
             while not self.stopped.is_set():
                 now = time.monotonic()
                 blocked = set(state['blocked'])
@@ -74,20 +81,34 @@ class FaultProxy:
                         # even when the gateway has already closed its end.
                         if not state['server_eof'] or not blocked:
                             writes.append(destination)
-                readable, writable, _ = select.select(reads, writes, [], .01)
+                timeout = .01
+                for direction, queue in queues.items():
+                    if queue and direction not in blocked and queue[0][1] > now:
+                        timeout = min(timeout, queue[0][1] - now)
+                readable, writable, _ = select.select(reads, writes, [], timeout)
                 for direction, source in (('up', client), ('down', server)):
                     if source not in readable:
                         continue
                     data = source.recv(65536)
                     if not data:
-                        if direction == 'down' and blocked:
+                        if direction == 'down':
                             state['server_eof'] = True
                             continue
                         return
                     state['queued_' + direction] += len(data)
                     if state['queued_' + direction] > 4 * 1024 * 1024:
                         raise RuntimeError('test relay buffer limit')
-                    queues[direction].append((data, time.monotonic() + state['delay']))
+                    # Serialize at a declared per-direction bit rate before
+                    # adding propagation delay. Small chunks bound pacing
+                    # bursts; no host traffic controls are changed.
+                    rate = state['bits_per_second']
+                    if rate:
+                        for offset in range(0, len(data), 4096):
+                            part = data[offset:offset + 4096]
+                            available_at[direction] = max(time.monotonic(), available_at[direction]) + len(part) * 8 / rate
+                            queues[direction].append((part, available_at[direction] + state['delay']))
+                    else:
+                        queues[direction].append((data, time.monotonic() + state['delay']))
                 for direction, destination in (('up', server), ('down', client)):
                     if destination not in writable:
                         continue
@@ -101,11 +122,12 @@ class FaultProxy:
                         return
                     sent = destination.send(data)
                     state['queued_' + direction] -= sent
+                    state['sent_' + direction] += sent
                     if sent == len(data):
                         queues[direction].popleft()
                     else:
                         queues[direction][0] = (data[sent:], due)
-                if state['server_eof'] and not blocked and not queues['up']:
+                if state['server_eof'] and not blocked and not queues['up'] and not queues['down']:
                     return
         except OSError:
             pass
