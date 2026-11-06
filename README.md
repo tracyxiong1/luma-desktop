@@ -189,6 +189,8 @@ cargo clippy --locked --all-targets -- -D warnings
 [X11 模态](docs/verification/2026-11-06-m0-modal-x11.md)8 项通过，原生 GTK3 撤销 parent 仍有失败；
 [GTK 输入过渡期修复](docs/verification/2026-11-06-m0-ime-transition.md)
 已消除已复现的旧 IME grab 前缀丢失路径，完整输入矩阵仍未验收。
+[原始窗口生命周期](docs/verification/2026-11-06-m0-window-lifecycle.md)14 项通过：保留角色的空 buffer 隐藏与重显、
+父关系转接，以及拖动时隐藏/销毁的取消；运行 `python3 scripts/verify-modal-protocol.py` 可复现。
 以及 [原生中文输入与恢复](docs/verification/2026-11-06-m0-ime.md)，
 新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，
 以及 [Qt 输入顺序回归与修复](docs/verification/2026-11-06-m0-input-order.md)，
