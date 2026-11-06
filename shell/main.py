@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import secrets
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -10,10 +11,11 @@ from qt_runtime import preload_python_gui
 
 preload_python_gui()
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, QUrl, Property, Signal, QTimer, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, SIGNAL, QUrl, Property, Signal, QTimer, Qt
+from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
+import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, identity_string
 
@@ -202,6 +204,8 @@ class ApplicationDirectory(QObject):
 
 class Desktop(QObject):
     changed = Signal()
+    rootFocusChanged = Signal()
+    dockRootEntered = Signal()
 
     def __init__(self):
         super().__init__()
@@ -222,6 +226,11 @@ class Desktop(QObject):
         self.pending = {}
         self.buffer = bytearray()
         self._switcher_ui = {}
+        self._root_window = None
+        self._root_identity = None
+        self._root_focused = False
+        self._focus_in_shell_family = False
+        QGuiApplication.instance().focusWindowChanged.connect(self.focus_window_changed)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._directory = ApplicationDirectory(self.token, self)
         self._directory.changed.connect(self.directory_changed)
@@ -238,6 +247,62 @@ class Desktop(QObject):
     @Property(QObject, constant=True)
     def directory(self):
         return self._directory
+
+    @Property(bool, notify=rootFocusChanged)
+    def rootFocused(self):
+        return self._root_focused
+
+    @Property('QVariantMap', notify=changed)
+    def dockKeyboard(self):
+        # Core state is diagnostic only. Its asynchronous delivery must never
+        # acquire Qt focus or reset a choice made by a newer native input.
+        if self.last_snapshot:
+            return self.last_snapshot['state'].get('dock_keyboard', {})
+        return {}
+
+    def bind_root_window(self, window):
+        identity = secrets.token_hex(16)
+        self._root_identity = identity
+        self._root_window = window
+        # PySide can invalidate a retained wrapper when a native popup closes,
+        # while this C++ window remains alive. Keep identity on the QObject,
+        # not on a wrapper or a native address that could later be reused.
+        window.setProperty('_luma_dock_root_identity', identity)
+        QObject.connect(window, SIGNAL('destroyed(QObject*)'), self,
+                        lambda _destroyed: self.root_window_destroyed(identity))
+        self.focus_window_changed(QGuiApplication.focusWindow())
+
+    def root_window_destroyed(self, identity):
+        if identity != self._root_identity:
+            return
+        self._root_identity = None
+        self._root_window = None
+        self.focus_window_changed(QGuiApplication.focusWindow())
+
+    def is_root_window(self, window):
+        return (self._root_identity is not None and isinstance(window, QWindow)
+                and shiboken6.isValid(window)
+                and window.property('_luma_dock_root_identity') == self._root_identity)
+
+    def focus_window_changed(self, window):
+        root_focused = self.is_root_window(window)
+        in_family = False
+        current = window
+        while self._root_identity is not None and current is not None and shiboken6.isValid(current):
+            if self.is_root_window(current):
+                self._root_window = current
+                in_family = True
+                break
+            parent = current.parent()
+            current = parent if isinstance(parent, QWindow) else current.transientParent()
+        entered_root = root_focused and not self._focus_in_shell_family
+        self._focus_in_shell_family = in_family
+        if self._root_focused != root_focused:
+            self._root_focused = root_focused
+            self.rootFocusChanged.emit()
+        if entered_root:
+            self.dockRootEntered.emit()
+        self.record_state()
 
     @Property('QVariantMap', notify=changed)
     def switcher(self):
@@ -347,6 +412,7 @@ class Desktop(QObject):
                 launches=self._directory.launches, application_service_ready=self._directory.ready,
                 catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
+                shell_root_focused=self._root_focused,
                 dock_actions=self._dock_actions.snapshot())
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
@@ -582,6 +648,8 @@ def main():
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):
         return 1
+    if desktop:
+        desktop.bind_root_window(engine.rootObjects()[0])
     return app.exec()
 
 

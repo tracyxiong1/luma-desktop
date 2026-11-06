@@ -349,7 +349,34 @@ impl Luma {
         }
     }
 
+    /// Only for the trusted Dock escape after claiming all currently held host
+    /// keys, with no pointer/popup or non-IME keyboard grab. Never dispatch a
+    /// queued or synthetic release into a Shell control or the returning app.
+    pub(crate) fn drain_dock_keyboard_seat(&mut self, time: u32) {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        keyboard.unset_grab(self);
+        keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+        self.discard_pending_ime_keys();
+        // Their real releases are consumed by SystemKeys, so no suppression
+        // entry may survive to eat the next fresh press in the application.
+        self.ime_gate.suppressed.clear();
+        let mut held = keyboard.pressed_keys();
+        held.extend(keyboard.forwarded_pressed_keys());
+        for code in held {
+            keyboard.input::<(), _>(
+                self,
+                code,
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                |_, _, _| FilterResult::Forward,
+            );
+        }
+    }
+
     pub fn release_host_keys(&mut self) {
+        let dock_return = self.dock_return_on_host_loss();
+        self.cancel_dock_keyboard();
         self.shell_input.revoke();
         self.shell_input_delivery = None;
         self.cancel_pending_activation();
@@ -357,6 +384,18 @@ impl Luma {
             return;
         }
         self.cancel_switcher_input();
+        if let Some(target) = dock_return {
+            if let Some(grab) = self.popup_grab.as_mut() {
+                grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+            }
+            self.release_popup_grab();
+            self.drain_dock_keyboard_seat(self.start_time.elapsed().as_millis() as u32);
+            self.system_keys.reset();
+            if let Some(target) = target {
+                self.restore_remote_focus(target);
+            }
+            return;
+        }
         self.discard_pending_ime_keys();
         let held = self.seat.get_keyboard().unwrap().pressed_keys();
         for code in held {

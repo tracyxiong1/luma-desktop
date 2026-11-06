@@ -193,6 +193,20 @@ impl Luma {
             return false;
         }
 
+        if pressed && event.code.raw() == 9 && self.dock_escape_ready(event) {
+            // Do not carry held Space (or its later real release) into the app.
+            // A queued Super prefix is cancelled too. Its release is consumed
+            // below, so no claimed-prefix state may be left waiting for it.
+            self.system_keys.prefix.clear();
+            self.system_keys.gesture = false;
+            self.system_keys.passthrough = false;
+            self.system_keys
+                .consumed
+                .extend(self.system_keys.physical.iter().copied());
+            self.leave_dock_keyboard(event);
+            return true;
+        }
+
         let fresh_logo = pressed
             && logo(event.code)
             && self.system_keys.physical.iter().all(|key| logo(*key))
@@ -204,6 +218,26 @@ impl Luma {
             {
                 self.flush_system_prefix();
             }
+            return true;
+        }
+        if pressed
+            && logo_down
+            && !self.system_keys.prefix.is_empty()
+            && event.code.raw() == 72 // Super+F6 (evdev KEY_F6 + XKB offset)
+            && self.system_keys.physical.iter().all(|key| logo(*key) || *key == event.code)
+            && self.shell_input.fresh_key_press(event, self.capture_shell_input_origin())
+            && self.system_keys.prefix.iter().all(|prefix| {
+                logo(prefix.code)
+                    && self.shell_input.fresh_key_press(*prefix, self.capture_shell_input_origin())
+            })
+            && self.dock_entry_ready()
+        {
+            // Claim before set_focus: its synchronous callback cancels prefix
+            // queues, and neither shortcut edge may enter XKB or the IME.
+            self.system_keys.prefix.clear();
+            self.system_keys.gesture = true;
+            self.system_keys.consumed.insert(event.code);
+            self.enter_dock_keyboard(event);
             return true;
         }
         if pressed

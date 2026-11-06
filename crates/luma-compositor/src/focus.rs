@@ -148,6 +148,7 @@ impl Luma {
         self.shell_popup_focus
             .as_ref()
             .map(|saved| saved.target.clone())
+            .or_else(|| self.retiring_dock_target())
             .or_else(|| {
                 self.seat
                     .get_keyboard()?
@@ -166,7 +167,7 @@ impl Luma {
         }
     }
 
-    fn window_for_keyboard_focus(&self, focus: &KeyboardFocus) -> Option<Window> {
+    pub(crate) fn window_for_keyboard_focus(&self, focus: &KeyboardFocus) -> Option<Window> {
         use smithay::{desktop::find_popup_root_surface, wayland::compositor::get_parent};
         let mut surface = focus.surface().clone();
         if let Some(popup) = self.popups.find_popup(&surface) {
@@ -186,7 +187,7 @@ impl Luma {
             .cloned()
     }
 
-    fn popup_return_target_valid(&self, window: &Window) -> bool {
+    pub(crate) fn popup_return_target_valid(&self, window: &Window) -> bool {
         window.alive()
             && self.window_ids.contains_key(window)
             && self.mapped_windows.contains(window)
@@ -202,6 +203,9 @@ impl Luma {
 
     /// Call only after both grabs have been accepted, before changing focus.
     pub fn remember_shell_popup_focus(&mut self, shell: &Window, popup: &WlSurface) {
+        if self.remember_dock_popup(shell, popup) {
+            return;
+        }
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
         if self.is_shell(shell) {
             if let Some(saved) = self.shell_popup_focus.as_mut().filter(|saved| {
@@ -240,6 +244,7 @@ impl Luma {
     }
 
     pub fn invalidate_popup_return(&mut self, window: &Window) {
+        self.invalidate_dock_return(window);
         if self
             .shell_popup_focus
             .as_ref()
@@ -359,6 +364,7 @@ impl Luma {
     }
 
     pub fn update_activation(&mut self, focused: Option<&KeyboardFocus>) {
+        self.update_dock_keyboard_focus(focused);
         if self
             .shell_popup_focus
             .as_ref()

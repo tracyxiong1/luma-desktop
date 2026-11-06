@@ -34,6 +34,7 @@ impl Luma {
         if let Some(target) = self.remote_focus_target() {
             self.remote_return_target = Some(target);
         }
+        self.cancel_dock_keyboard();
         self.cancel_switcher_input();
         self.cancel_pending_activation();
         self.shell_popup_focus = None;

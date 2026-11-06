@@ -17,6 +17,66 @@ ApplicationWindow {
         return -1
     }
     readonly property var selectedEntry: selectedIndex >= 0 ? switcherState.entries[selectedIndex] : ({})
+    function dockControls() {
+        const controls = [launcherButton, switchApps, switchWindows]
+        for (let i = 0; i < dockRepeater.count; ++i) {
+            const item = dockRepeater.itemAt(i)
+            if (item) controls.push(item.activationButton, item.chooserButton)
+        }
+        return controls.filter(control => control.visible && control.enabled)
+    }
+    function cancelDockPresses() {
+        for (let i = 0; i < dockRepeater.count; ++i) {
+            const item = dockRepeater.itemAt(i)
+            if (item) item.activationButton.cancelActivation()
+        }
+    }
+    function moveDockFocus(current, direction) {
+        if (!desktop.rootFocused || switcherState.active) return false
+        const controls = dockControls()
+        if (!controls.length) return false
+        const index = controls.indexOf(current)
+        const next = index < 0 ? (direction < 0 ? controls.length - 1 : 0)
+            : (index + direction + controls.length) % controls.length
+        const control = controls[next]
+        if (control.dockEntry) {
+            const point = control.mapToItem(dockApplications.contentItem, 0, 0)
+            const right = point.x + control.width
+            let position = dockApplications.contentX
+            if (point.x < position) position = point.x
+            else if (right > position + dockApplications.width) position = right - dockApplications.width
+            dockApplications.contentX = Math.max(0, Math.min(position,
+                Math.max(0, dockApplications.contentWidth - dockApplications.width)))
+        }
+        control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+        return true
+    }
+    function handleDockKey(control, event) {
+        // Qt's repeat release is not the end of a physical Space gesture.
+        if (event.key === Qt.Key_Space && event.isAutoRepeat) {
+            event.accepted = true
+            return
+        }
+        let direction = 0
+        if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+            if (event.key === Qt.Key_Tab) direction = event.modifiers & Qt.ShiftModifier ? -1 : 1
+            else if (event.key === Qt.Key_Backtab || event.key === Qt.Key_Left) direction = -1
+            else if (event.key === Qt.Key_Right) direction = 1
+        }
+        event.accepted = direction !== 0 && moveDockFocus(control, direction)
+    }
+    Connections {
+        target: desktop
+        function onDockRootEntered() {
+            // Only the real window-focus edge enters the Dock. A late control
+            // snapshot never moves local focus, even while the root is active.
+            if (desktop.rootFocused)
+                launcherButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+        function onRootFocusChanged() {
+            if (!desktop.rootFocused) shellWindow.cancelDockPresses()
+        }
+    }
     function buttonGeometry(button, shown) {
         const point = button.mapToItem(shellWindow.contentItem, 0, 0)
         return {x: point.x, y: point.y, width: button.width, height: button.height,
@@ -30,11 +90,22 @@ ApplicationWindow {
                 window_count: item.applicationInfo.window_count,
                 geometry: buttonGeometry(item, !switcherState.active)})
         }
+        const controls = dockControls().map(control => {
+            const geometry = buttonGeometry(control, true)
+            const area = buttonGeometry(dockApplications, !switcherState.active)
+            return {key: control.dockKey, name: control.Accessible.name,
+                focused: desktop.rootFocused && control.activeFocus,
+                in_view: !control.dockEntry || (geometry.x >= area.x
+                    && geometry.x + geometry.width <= area.x + area.width), geometry: geometry}
+        })
         desktop.recordSwitcherUi({active: switcherState.active, mode: switcherState.mode,
             generation: switcherState.generation, selected: switcherState.selected,
             name: selectedEntry.name || "", position: selectedIndex + 1,
             count: switcherState.entries.length, truncated: switcherState.truncated,
             scopeText: switcherScope.text, dock_buttons: dockButtons,
+            root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
+            dock_focus: (controls.find(control => control.focused) || {}).key || "",
+            dock_controls: controls,
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
             buttons: {launcher: buttonGeometry(launcherButton, true),
                 apps: buttonGeometry(switchApps, !switcherState.active),
@@ -49,6 +120,49 @@ ApplicationWindow {
     }
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
+
+    component DockFocusRing: Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        z: 2
+        radius: 8
+        color: "transparent"
+        border.width: 2
+        border.color: "#244fc5"
+        visible: desktop.rootFocused && parent.activeFocus
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: 6
+            color: "transparent"
+            border.width: 1
+            border.color: "white"
+        }
+    }
+    component DockButton: Button {
+        id: dockButton
+        property string dockKey: ""
+        property bool dockEntry: false
+        focusPolicy: Qt.StrongFocus
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => shellWindow.handleDockKey(dockButton, event)
+        Keys.onReleased: event => {
+            event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
+        }
+        DockFocusRing {}
+    }
+    component DockToolButton: ToolButton {
+        id: dockToolButton
+        property string dockKey: ""
+        property bool dockEntry: false
+        focusPolicy: Qt.StrongFocus
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => shellWindow.handleDockKey(dockToolButton, event)
+        Keys.onReleased: event => {
+            event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
+        }
+        DockFocusRing {}
+    }
 
     component SwitcherButton: Button {
         Layout.preferredHeight: 54
@@ -71,8 +185,9 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.margins: 16
             spacing: 16
-            Button {
+            DockButton {
                 id: launcherButton
+                dockKey: "launcher"
                 Layout.preferredWidth: 54
                 Layout.preferredHeight: 54
                 text: "L"
@@ -326,26 +441,26 @@ ApplicationWindow {
                 Layout.maximumWidth: 58
                 Layout.preferredHeight: 54
                 spacing: 4
-                Button {
+                DockButton {
                     id: switchApps
+                    dockKey: "apps"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 25
                     text: "Apps"
                     font.pixelSize: 11
                     padding: 0
-                    focusPolicy: Qt.NoFocus
                     Accessible.name: "Switch applications"
                     Accessible.description: "Preview recently used applications"
                     onClicked: desktop.startSwitcher("applications")
                 }
-                Button {
+                DockButton {
                     id: switchWindows
+                    dockKey: "windows"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 25
                     text: "Windows"
                     font.pixelSize: 11
                     padding: 0
-                    focusPolicy: Qt.NoFocus
                     Accessible.name: "Switch windows in current application"
                     Accessible.description: "Preview windows belonging to the active application"
                     onClicked: desktop.startSwitcher("windows")
@@ -370,10 +485,14 @@ ApplicationWindow {
                             id: applicationEntry
                             required property var applicationInfo
                             required property string applicationTarget
+                            property alias activationButton: applicationButton
+                            property alias chooserButton: windowChooser
                             height: 54
                             width: 120
-                            Button {
+                            DockButton {
                                 id: applicationButton
+                                dockKey: "application:" + applicationInfo.id
+                                dockEntry: true
                                 anchors.fill: parent
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 text: (applicationInfo.launch_state === "starting" ? "… " : applicationInfo.launch_state === "failed" ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
@@ -383,15 +502,6 @@ ApplicationWindow {
                                 property string activationHandle: ""
                                 property bool directoryPress: false
                                 property string pressedDirectoryName: ""
-                                Keys.priority: Keys.BeforeItem
-                                // Repeat releases must not complete or cancel
-                                // the original physical Space gesture.
-                                Keys.onPressed: event => {
-                                    event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
-                                }
-                                Keys.onReleased: event => {
-                                    event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
-                                }
                                 function cancelActivation() {
                                     if (activationHandle.length)
                                         desktop.cancelDockActivation(activationHandle)
@@ -443,6 +553,7 @@ ApplicationWindow {
                                     }
                                 }
                                 onCanceled: cancelActivation()
+                                onActiveFocusChanged: if (!activeFocus) cancelActivation()
                                 onVisibleChanged: if (!visible) cancelActivation()
                                 onEnabledChanged: if (!enabled) cancelActivation()
                                 Component.onDestruction: cancelActivation()
@@ -466,8 +577,10 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            ToolButton {
+                            DockToolButton {
                                 id: windowChooser
+                                dockKey: "chooser:" + applicationInfo.id
+                                dockEntry: true
                                 anchors.right: parent.right
                                 height: parent.height
                                 width: 28

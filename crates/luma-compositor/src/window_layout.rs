@@ -244,7 +244,8 @@ impl Luma {
             && self.window_has_buffer(window)
             && self.foreground_fullscreen().is_none_or(|full| {
                 self.is_window_descendant(window, &full)
-                    || (self.switcher.active && self.is_shell(window))
+                    || ((self.switcher.active || self.dock_keyboard_active())
+                        && self.is_shell(window))
             })
     }
 
@@ -257,7 +258,7 @@ impl Luma {
             .rev()
             .filter(|w| {
                 self.is_window_descendant(w, &fullscreen)
-                    || (self.switcher.active && self.is_shell(w))
+                    || ((self.switcher.active || self.dock_keyboard_active()) && self.is_shell(w))
             })
             .find_map(|w| {
                 let location = self.space.element_location(w)? - w.geometry().loc;

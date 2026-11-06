@@ -289,6 +289,7 @@ impl Control {
                                     state.shell_pid = Some(registration.pid);
                                     peer.shell = true;
                                     if fresh {
+                                        state.cancel_dock_keyboard();
                                         state.layout_shell();
                                     }
                                     reply["status"] = json!("accepted");
@@ -499,6 +500,7 @@ impl Control {
             if peer.closed && peer.shell && state.shell_identity.closed(peer.id).is_some() {
                 state.shell_input.revoke();
                 state.shell_input_delivery = None;
+                state.cancel_dock_keyboard();
                 state.cancel_pending_activation();
                 state.shell_pid = None;
                 state.shell_popup_focus = None;
@@ -596,6 +598,7 @@ impl Luma {
             return ActionState::Failed;
         }
         self.shell_popup_focus = None;
+        self.cancel_dock_keyboard();
         self.restore_minimized(window);
         if self.group_is_restoring(window) {
             self.pending_activation = Some(PendingActivation {
@@ -764,6 +767,7 @@ impl Luma {
             })
             .collect();
         let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+            "dock_keyboard":self.dock_keyboard_snapshot(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});

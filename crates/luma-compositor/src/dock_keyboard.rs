@@ -1,0 +1,254 @@
+//! A trusted host shortcut lends keyboard focus to the real Shell surface.
+//!
+//! The return intent never becomes a client token or a snapshot-driven focus
+//! command. Popup navigation retains the same origin and actual resources.
+use crate::{focus::KeyboardFocus, ime_gate::KeyEvent, shell_input::InputOrigin, Luma};
+use smithay::{
+    desktop::Window,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{IsAlive, SERIAL_COUNTER},
+    wayland::{input_method::InputMethodKeyboardGrab, seat::WaylandFocus},
+};
+
+const MAX_POPUPS: usize = 64;
+
+struct DockFocus {
+    origin: InputOrigin,
+    shell: Window,
+    surface: WlSurface,
+    target: Option<Window>,
+    order: u64,
+    popups: Vec<WlSurface>,
+}
+
+impl DockFocus {
+    fn contains(&self, focus: &KeyboardFocus) -> bool {
+        focus.surface() == &self.surface || self.popups.contains(focus.surface())
+    }
+}
+
+#[derive(Default)]
+pub struct DockKeyboard {
+    current: Option<DockFocus>,
+    generation: u64,
+}
+
+impl Luma {
+    /// Safe from a seat focus callback: no seat/IME locks or input dispatch.
+    pub(crate) fn cancel_dock_keyboard(&mut self) {
+        if self.dock_keyboard.current.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    fn dock_context_valid(&self, saved: &DockFocus) -> bool {
+        self.capture_shell_input_origin() == Some(saved.origin)
+            && self.focus_choice_order() == saved.order
+            && saved.surface.alive()
+            && self.is_shell(&saved.shell)
+            && self.mapped_windows.contains(&saved.shell)
+            && saved
+                .shell
+                .wl_surface()
+                .is_some_and(|s| *s == saved.surface)
+    }
+
+    pub(crate) fn dock_keyboard_active(&self) -> bool {
+        self.dock_keyboard
+            .current
+            .as_ref()
+            .is_some_and(|saved| self.dock_context_valid(saved))
+    }
+
+    pub(crate) fn dock_keyboard_snapshot(&self) -> serde_json::Value {
+        let saved = self
+            .dock_keyboard
+            .current
+            .as_ref()
+            .filter(|s| self.dock_context_valid(s));
+        serde_json::json!({
+            "active": saved.is_some(),
+            "generation": self.dock_keyboard.generation.to_string(),
+            "shell_window": saved.and_then(|s| self.window_ids.get(&s.shell)),
+            "return_window": saved.and_then(|s| s.target.as_ref()).and_then(|w| self.window_ids.get(w)),
+        })
+    }
+
+    pub(crate) fn update_dock_keyboard_focus(&mut self, focused: Option<&KeyboardFocus>) {
+        if self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+            !self.dock_context_valid(saved) || !focused.is_some_and(|f| saved.contains(f))
+        }) {
+            self.cancel_dock_keyboard();
+        }
+    }
+
+    pub(crate) fn invalidate_dock_return(&mut self, window: &Window) {
+        if self
+            .dock_keyboard
+            .current
+            .as_ref()
+            .is_some_and(|saved| &saved.shell == window || saved.target.as_ref() == Some(window))
+        {
+            self.cancel_dock_keyboard();
+        }
+    }
+
+    /// Called only for an accepted Shell popup grab, before seat focus changes.
+    /// Never copy this return intent into the older unscoped popup return path.
+    pub(crate) fn remember_dock_popup(&mut self, shell: &Window, popup: &WlSurface) -> bool {
+        let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let belongs = self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+            &saved.shell == shell
+                && self.dock_context_valid(saved)
+                && focused.as_ref().is_some_and(|f| saved.contains(f))
+        });
+        if !belongs {
+            return false;
+        }
+        let saved = self.dock_keyboard.current.as_mut().unwrap();
+        saved
+            .popups
+            .retain(|s| s.alive() || focused.as_ref().is_some_and(|f| f.surface() == s));
+        if !saved.popups.contains(popup) {
+            if saved.popups.len() >= MAX_POPUPS {
+                self.cancel_dock_keyboard();
+            } else {
+                saved.popups.push(popup.clone());
+            }
+        }
+        self.shell_popup_focus = None;
+        true
+    }
+
+    /// Quarantine has already made input_source() None. Preserve only the app
+    /// resource for the existing neutral resume path, never the Dock authority.
+    pub(crate) fn retiring_dock_target(&self) -> Option<Window> {
+        self.dock_keyboard
+            .current
+            .as_ref()
+            .filter(|saved| {
+                self.shell_identity.current() == Some(saved.origin.shell)
+                    && saved.surface.alive()
+                    && self.is_shell(&saved.shell)
+            })
+            .and_then(|saved| saved.target.clone())
+    }
+
+    /// Host focus loss revokes the borrowed seat, including when it had no
+    /// original app. Copy only that app's resource for neutral focus restoration.
+    pub(crate) fn dock_return_on_host_loss(&self) -> Option<Option<Window>> {
+        self.dock_keyboard
+            .current
+            .as_ref()
+            .filter(|saved| self.dock_context_valid(saved))
+            .map(|saved| saved.target.clone())
+    }
+
+    fn dock_seat_ready(&self) -> bool {
+        self.popup_grab.is_none()
+            && self.pressed_pointer_buttons.is_empty()
+            && self.seat.get_pointer().is_some_and(|p| !p.is_grabbed())
+            && self.seat.get_keyboard().is_some_and(|k| {
+                !k.is_grabbed()
+                    || k.with_grab(|_, g| g.downcast_ref::<InputMethodKeyboardGrab>().is_some())
+                        .unwrap_or(false)
+            })
+    }
+
+    /// The caller has validated and claimed the complete fresh Super prefix.
+    /// Do not borrow focus through somebody else's popup or interactive grab.
+    pub(crate) fn dock_entry_ready(&self) -> bool {
+        self.remote_input.allows_input()
+            && !self.switcher.active
+            && self.dock_seat_ready()
+            && self.space.elements().any(|w| {
+                self.is_shell(w)
+                    && self.mapped_windows.contains(w)
+                    && self.space.element_location(w).is_some()
+                    && self.window_has_buffer(w)
+            })
+            && self.dock_keyboard.generation < u64::MAX
+    }
+
+    pub(crate) fn enter_dock_keyboard(&mut self, event: KeyEvent) {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let focused = keyboard.current_focus();
+        if self.dock_keyboard.current.as_ref().is_some_and(|s| {
+            self.dock_context_valid(s)
+                && focused.as_ref().is_some_and(|f| f.surface() == &s.surface)
+        }) {
+            // Already there: keep the user's local navigation and generation.
+            let mut saved = self.dock_keyboard.current.take().unwrap();
+            self.discard_pending_ime_keys();
+            self.note_input_focus_choice(event.gesture);
+            saved.order = self.focus_choice_order();
+            self.dock_keyboard.current = Some(saved);
+            return;
+        }
+        let shell = self
+            .space
+            .elements()
+            .find(|w| {
+                self.is_shell(w)
+                    && self.mapped_windows.contains(w)
+                    && self.space.element_location(w).is_some()
+                    && self.window_has_buffer(w)
+            })
+            .cloned()
+            .unwrap();
+        let surface = shell.wl_surface().unwrap().into_owned();
+        let target = focused
+            .as_ref()
+            .and_then(|f| self.window_for_keyboard_focus(f))
+            .filter(|w| self.popup_return_target_valid(w));
+        self.discard_pending_ime_keys();
+        self.note_input_focus_choice(event.gesture);
+        self.shell_popup_focus = None;
+        self.dock_keyboard.generation += 1; // readiness checked exhaustion
+        self.dock_keyboard.current = Some(DockFocus {
+            origin: event.origin.unwrap(),
+            shell: shell.clone(),
+            surface: surface.clone(),
+            target,
+            order: self.focus_choice_order(),
+            popups: Vec::new(),
+        });
+        self.layout_shell();
+        keyboard.set_focus(
+            self,
+            Some(KeyboardFocus::Wayland(surface)),
+            SERIAL_COUNTER.next_serial(),
+        );
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn dock_escape_ready(&self, event: KeyEvent) -> bool {
+        self.dock_seat_ready()
+            && self
+                .shell_input
+                .fresh_key_press(event, self.capture_shell_input_origin())
+            && self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+                self.dock_context_valid(saved)
+                    && self
+                        .seat
+                        .get_keyboard()
+                        .and_then(|k| k.current_focus())
+                        .is_some_and(|f| f.surface() == &saved.surface)
+            })
+    }
+
+    /// The caller drains all held host keys. Clear the old seat without giving
+    /// synthetic releases to either Shell controls or the returning application.
+    pub(crate) fn leave_dock_keyboard(&mut self, event: KeyEvent) {
+        let saved = self.dock_keyboard.current.take().unwrap();
+        self.note_input_focus_choice(event.gesture);
+        self.drain_dock_keyboard_seat(event.time);
+        if let Some(target) = saved.target.filter(|w| self.popup_return_target_valid(w)) {
+            let target = self.modal_target(&target);
+            if self.popup_return_target_valid(&target) {
+                self.activate(&target);
+            }
+        }
+        self.needs_redraw = true;
+    }
+}

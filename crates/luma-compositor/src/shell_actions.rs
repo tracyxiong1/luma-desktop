@@ -221,6 +221,7 @@ impl Luma {
     // Explicit physical choices retain their original entry order. Passive
     // popup restoration calls activate() without inventing a new input order.
     pub(crate) fn note_input_focus_choice(&mut self, edge: Option<GestureEdge<InputOrigin>>) {
+        self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         if let Some(edge) = edge {
             self.shell_actions.note_focus_choice(edge.entry_order());
@@ -230,11 +231,13 @@ impl Luma {
     /// an unsupported button advances that counter. It may cancel older work
     /// without gaining a receipt or fabricating an authority-bearing edge.
     pub(crate) fn note_host_pointer_focus_choice(&mut self) {
+        self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         self.shell_actions
             .note_focus_choice(self.shell_input.last_order());
     }
     pub(crate) fn note_control_focus_choice(&mut self) {
+        self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         self.shell_actions.focus_order = self
             .shell_actions
@@ -246,6 +249,10 @@ impl Luma {
         self.capture_shell_input_origin() == Some(authority.origin)
             && authority.started.elapsed() < HOST_TTL
             && self.shell_actions.focus_order == authority.order
+    }
+
+    pub(crate) fn focus_choice_order(&self) -> u64 {
+        self.shell_actions.focus_order
     }
 
     pub(crate) fn refresh_shell_actions(&mut self) {
@@ -358,6 +365,7 @@ impl Luma {
         if let Actor::NativeAccessibility { invocation } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
         }
+        self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         self.shell_actions.focus_order = order;
         let authority = ActivationAuthority {

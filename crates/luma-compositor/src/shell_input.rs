@@ -199,6 +199,23 @@ pub struct ShellInput {
 }
 
 impl ShellInput {
+    /// A system shortcut must use the original fresh host edge, including after
+    /// SystemKeys was reset while GestureTracker retained physical held slots.
+    pub(crate) fn fresh_key_press(
+        &self,
+        event: crate::ime_gate::KeyEvent,
+        current: Option<InputOrigin>,
+    ) -> bool {
+        event.state == KeyState::Pressed
+            && event.origin == current
+            && event.gesture.is_some_and(|edge| {
+                edge.phase() == EdgePhase::Press
+                    && edge.kind() == GestureKind::Key
+                    && edge.code() == event.code.raw().saturating_sub(8)
+                    && self.gestures.inspect(edge, current, Instant::now()).is_ok()
+            })
+    }
+
     pub fn revoke(&mut self) {
         self.gestures.cancel_all();
         self.revoked = self.revoked.saturating_add(self.receipts.len() as u64);
@@ -610,5 +627,101 @@ impl Dispatch<LumaShellPointerV1, ()> for Luma {
     }
     fn destroyed(state: &mut Self, _: ClientId, feed: &LumaShellPointerV1, _: &()) {
         state.shell_input.remove_feed(&feed.id());
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use crate::ime_gate::KeyEvent;
+
+    fn origin(generation: u64) -> InputOrigin {
+        InputOrigin {
+            source: InputSource::Native,
+            shell: ShellRegistration {
+                peer_id: 1,
+                pid: 42,
+                generation,
+            },
+        }
+    }
+
+    fn key(
+        input: &mut ShellInput,
+        origin: Option<InputOrigin>,
+        code: u32,
+        pressed: bool,
+    ) -> KeyEvent {
+        KeyEvent {
+            code: (code + 8).into(),
+            state: if pressed {
+                KeyState::Pressed
+            } else {
+                KeyState::Released
+            },
+            time: 0,
+            origin,
+            gesture: input.observe(origin, GestureKind::Key, code, pressed),
+        }
+    }
+
+    #[test]
+    fn host_reset_cannot_promote_a_retained_held_key_to_a_new_shortcut() {
+        let mut input = ShellInput::default();
+        let source = Some(origin(1));
+        let first = key(&mut input, source, 125, true);
+        assert!(input.fresh_key_press(first, source));
+        input.revoke(); // SystemKeys may reset; physical host ownership does not.
+        assert!(!input.fresh_key_press(first, source));
+        let repeated = key(&mut input, source, 125, true);
+        assert!(!input.fresh_key_press(repeated, source));
+        let released = key(&mut input, source, 125, false);
+        assert!(!input.fresh_key_press(released, source));
+        let fresh = key(&mut input, source, 125, true);
+        assert!(input.fresh_key_press(fresh, source));
+    }
+
+    #[test]
+    fn a_new_registration_cannot_relabel_a_prefix_or_synthetic_key() {
+        let mut input = ShellInput::default();
+        let old = key(&mut input, Some(origin(1)), 125, true);
+        let current = Some(origin(2));
+        let f6 = key(&mut input, current, 64, true);
+        assert!(input.fresh_key_press(f6, current));
+        assert!(!input.fresh_key_press(old, current));
+        assert!(!input.fresh_key_press(
+            KeyEvent {
+                origin: current,
+                ..old
+            },
+            current
+        ));
+        assert!(!input.fresh_key_press(
+            KeyEvent {
+                gesture: None,
+                ..f6
+            },
+            current
+        ));
+        assert!(!input.fresh_key_press(
+            KeyEvent {
+                code: 73u32.into(),
+                ..f6
+            },
+            current
+        ));
+    }
+
+    #[test]
+    fn neutral_keys_and_repeats_cannot_enter_the_dock() {
+        let mut input = ShellInput::default();
+        let neutral = key(&mut input, None, 64, true);
+        assert!(!input.fresh_key_press(neutral, None));
+        input.physical_cleanup_complete();
+        let source = Some(origin(1));
+        let fresh = key(&mut input, source, 64, true);
+        assert!(input.fresh_key_press(fresh, source));
+        let repeat = key(&mut input, source, 64, true);
+        assert!(!input.fresh_key_press(repeat, source));
     }
 }
