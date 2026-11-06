@@ -94,6 +94,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 ```bash
 scripts/bootstrap-remote.sh
+scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter
 scripts/run-session.sh --with-demo --with-ime --with-remote
 ```
 
@@ -119,14 +120,16 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 尚未就绪的切换按键最多等待 1 秒、暂存 128 个事件；达到限额后回退普通按键，中文切换不作保证。
 这是远端 Fcitx 路径，浏览器本机 IME 组合事件尚未接入。当前未提供远程音频、文件或剪贴板同步。
 
-浏览器关闭后应用继续运行；使用原链接重新连接。网关或导出进程退出时会重新启动传输，
-端口和认证链接随之更新，需重新读取 `remote-url`。10 秒内 5 次重启后停止重试；
-`restart-remote` 显式恢复并生成新链接。停止整个会话会删除链接并关闭其端口。
+浏览器关闭后应用继续运行；使用原链接重新连接。新连接须等待核心确认旧输入已经结束，
+等待期间页面暂停操作。网关退出时仅重启网关，保留同一导出器；端口和认证链接更新，需重新读取 `remote-url`。
+10 秒内 5 次重启后停止重试，`restart-remote` 可显式恢复网关并生成新链接。
+导出器退出、来源校验失败或监督连接丢失后，本会话远程输入永久关闭，应用继续保留；
+`restart-remote` 不能解除该状态，需要另启会话继续远程操作。停止整个会话会删除链接并关闭其端口。
 更新 SSH 转发的远端端口并保持本地地址后，重新打开新认证链接也会重新认证，无需依赖地址变化触发网页刷新。
 
-网关每秒探测连接，3 秒收不到对应 pong 就结束连接并释放按键；输入/输出应用队列分别限制为
-64 KiB / 2 MiB，过期或超限时断开。应用继续运行，可重新连接。完整预算与适用边界见
-[网络故障验证](docs/verification/2026-11-06-m0-network.md)。
+网关每秒探测连接，3 秒收不到对应 pong 就停止转发并申请核心退役；输入/输出应用队列分别限制为
+64 KiB / 2 MiB，过期或超限时断开。应用继续运行；核心确认终止边界后才开放下一连接。当前交接顺序与预算回归见
+[远程输入交接验证](docs/verification/2026-11-06-m1-remote-input-integration.md)，早期网络结果保留于[原始记录](docs/verification/2026-11-06-m0-network.md)。
 浏览器另外检查同一连接的往返与画面解码进度；失联后暂停操作并显示重新连接入口。
 静态桌面、单向/双向黑洞、导出器冻结和同页恢复已通过真实浏览器检查。
 x11vnc 自动速率探测导致的重连等待已修复；证据及未覆盖范围见
@@ -136,7 +139,9 @@ x11vnc 自动速率探测导致的重连等待已修复；证据及未覆盖范�
 .local/venv/bin/python scripts/verify-remote.py
 .local/venv/bin/python scripts/verify-remote.py --network
 .local/venv/bin/python scripts/verify-remote.py --display
+.local/venv/bin/python scripts/verify-remote-input-integration.py
 .local/venv/bin/python scripts/verify-transport.py
+python3 scripts/verify-remote-owner.py
 /usr/bin/python3 scripts/verify-supervision.py --component remote
 /usr/bin/python3 scripts/sessionctl.py <会话目录> restart-remote
 ```
@@ -196,11 +201,14 @@ Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前�
 包括 IME 等待队列、健康远程取消、全屏、缩放与长标题消息预算。
 [Fcitx 在途键修复](docs/verification/2026-11-06-m1-ime-inflight.md)阻止新焦点握手前的旧虚拟键回送，
 普通键/Shift 专项、预算拒绝、Shell 重启及相关回归共 78 项和浏览器中文重新聚焦 40 轮通过。
-多布局、跨空间、完整异步输入法矩阵和断链旧输入仍待验证。
+多布局、跨空间和完整异步输入法矩阵仍待验证；默认链路的断链旧输入切片见下。
 [核心远程租约专项](docs/verification/2026-11-06-m1-remote-input-core.md)新增显式 source、连接 owner、
 输入退役与终止标记门禁；65 项运行检查及 24 项状态测试通过，包含冻结 Fcitx 的真实旧英文/中文回送阻断。
-该入口尚未接到默认远程 launcher；受控 exporter 的 modifier 构建另有 28 项独立检查，
-不能把两组独立通过视为浏览器断链后的完整交接保证。接口与后续接线见[核心协议](docs/tasks/m1-remote-input-core.md)。
+默认远程 launcher 现使用固定三补丁 exporter、持久 gateway owner 与父进程监督连接。
+完整接线已用真实下游旧输入队列、网关崩溃、导出器死亡与旧 HTTP 请求验证；
+范围、失败历史及剩余边界见[远程输入交接验证](docs/verification/2026-11-06-m1-remote-input-integration.md)。
+固定 `us(altgr-intl)` 映射下的受限 modifier 路径可用；持久 lock/latch 或映射变化会拒绝交接，尚无原会话恢复策略。
+接口见[核心协议](docs/tasks/m1-remote-input-core.md)，source 替换及 Shell 跨租约迟到命令仍未验收。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。
