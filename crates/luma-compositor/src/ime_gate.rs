@@ -33,6 +33,7 @@ pub struct KeyEvent {
     pub code: Keycode,
     pub state: KeyState,
     pub time: u32,
+    pub origin: Option<crate::shell_input::InputOrigin>,
 }
 
 struct Pending {
@@ -191,13 +192,28 @@ impl Luma {
         if stale_ime {
             keyboard.unset_grab(self);
         }
-        self.seat.get_keyboard().unwrap().input::<(), _>(
-            self,
-            event.code,
-            event.state,
-            SERIAL_COUNTER.next_serial(),
-            event.time,
-            |_, _, _| FilterResult::Forward,
+        let serial = SERIAL_COUNTER.next_serial();
+        self.with_shell_input_delivery(
+            crate::shell_input::InputDelivery {
+                origin: event.origin,
+                event: crate::shell_input::InputEvent {
+                    kind: crate::shell_input::InputKind::Key,
+                    serial: serial.into(),
+                    code: event.code.raw().saturating_sub(8),
+                    state: u32::from(event.state == KeyState::Pressed),
+                    time: event.time,
+                },
+            },
+            |state| {
+                keyboard.input::<(), _>(
+                    state,
+                    event.code,
+                    event.state,
+                    serial,
+                    event.time,
+                    |_, _, _| FilterResult::Forward,
+                );
+            },
         );
     }
 
@@ -343,6 +359,7 @@ impl Luma {
                 code,
                 state: KeyState::Released,
                 time: self.start_time.elapsed().as_millis() as u32,
+                origin: None,
             });
         }
         self.ime_gate.suppressed.clear();
@@ -383,7 +400,12 @@ impl Luma {
                     // A modifier may already have reached the application before
                     // the gate started. Deliver its real release and clear XKB.
                     if held.remove(&event.code) {
-                        self.forward_key(event);
+                        // Cancellation cleanup must not authorize a new action
+                        // if the receiving focus has changed in the meantime.
+                        self.forward_key(KeyEvent {
+                            origin: None,
+                            ..event
+                        });
                     }
                 }
             }

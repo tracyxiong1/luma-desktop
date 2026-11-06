@@ -23,7 +23,7 @@ use smithay::{delegate_data_device, delegate_output, delegate_seat};
 
 impl SeatHandler for Luma {
     type KeyboardFocus = KeyboardFocus;
-    type PointerFocus = WlSurface;
+    type PointerFocus = crate::pointer_focus::PointerFocus;
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Luma> {

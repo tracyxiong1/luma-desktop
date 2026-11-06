@@ -313,7 +313,7 @@ fn check_grab(
 
     let (focus, _) = start_data.focus.as_ref()?;
     // If the focus was for a different surface, ignore the request.
-    if !focus.id().same_client_as(&surface.id()) {
+    if !focus.0.id().same_client_as(&surface.id()) {
         return None;
     }
 

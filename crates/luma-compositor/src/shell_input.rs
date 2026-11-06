@@ -1,0 +1,487 @@
+//! Private, immutable key/button receipts at the actual Wayland delivery point.
+//!
+//! This first slice issues and revokes receipts. Shell action consumption is
+//! not connected yet; emitting metadata alone does not close the delayed-action
+//! failure. No receipt is minted for synthetic releases or IME virtual input.
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+use crate::{remote_input::InputSource, shell_identity::ShellRegistration, Luma};
+use serde_json::{json, Value};
+use smithay::{
+    backend::input::{ButtonState, KeyState},
+    input::{
+        keyboard::KeyboardHandle,
+        pointer::{ButtonEvent, PointerHandle},
+        Seat,
+    },
+    reexports::wayland_server::{
+        backend::{ClientId, ObjectId},
+        protocol::{wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_surface::WlSurface},
+        Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
+    },
+    utils::Serial,
+};
+
+mod protocol {
+    #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
+    #![allow(
+        non_upper_case_globals,
+        non_snake_case,
+        unused_imports,
+        missing_docs,
+        clippy::all
+    )]
+    use smithay::reexports::wayland_server::{self, protocol::*};
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocols/luma-shell-input-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_server_code!("../../protocols/luma-shell-input-v1.xml");
+}
+use protocol::{
+    luma_shell_input_manager_v1::{self, LumaShellInputManagerV1},
+    luma_shell_keyboard_v1::{self, LumaShellKeyboardV1},
+    luma_shell_pointer_v1::{self, LumaShellPointerV1},
+};
+
+const MAX_FEEDS: usize = 64;
+const MAX_CLIENT_FEEDS: usize = 4;
+const MAX_RECEIPTS: usize = 256;
+const RECEIPT_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputOrigin {
+    source: InputSource,
+    shell: ShellRegistration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    Key,
+    Button,
+}
+
+/// Present only around the synchronous seat input call; actual target handlers
+/// must match the entire event before issuing a receipt. Nested calls restore
+/// the outer context; queues store InputOrigin, not this transient frame.
+#[derive(Clone, Copy, Debug)]
+pub struct InputDelivery {
+    pub origin: Option<InputOrigin>,
+    pub event: InputEvent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputEvent {
+    pub kind: InputKind,
+    pub serial: u32,
+    pub code: u32,
+    pub state: u32,
+    pub time: u32,
+}
+
+#[derive(Clone)]
+enum Feed {
+    Keyboard(Weak<LumaShellKeyboardV1>, WlKeyboard),
+    Pointer(Weak<LumaShellPointerV1>, WlPointer),
+}
+impl Feed {
+    fn id(&self) -> ObjectId {
+        match self {
+            Self::Keyboard(feed, _) => feed.id(),
+            Self::Pointer(feed, _) => feed.id(),
+        }
+    }
+    fn device_id(&self) -> ObjectId {
+        match self {
+            Self::Keyboard(_, device) => device.id(),
+            Self::Pointer(_, device) => device.id(),
+        }
+    }
+    fn alive(&self) -> bool {
+        match self {
+            Self::Keyboard(feed, device) => device.is_alive() && feed.upgrade().is_ok(),
+            Self::Pointer(feed, device) => device.is_alive() && feed.upgrade().is_ok(),
+        }
+    }
+    fn belongs_to(&self, seat: &Seat<Luma>) -> bool {
+        // A resource can hold the right handle but never join the delivery
+        // list (for example when sending its initial keymap fails). Inspect
+        // the exact list the delegate uses. Its mutex is separate from the
+        // keyboard/pointer internal mutex held by this callback; the iterator
+        // drops its guard here, before we delegate the standard input event.
+        match self {
+            Self::Keyboard(_, device) => Self::keyboard_belongs_to(device, seat),
+            Self::Pointer(_, device) => Self::pointer_belongs_to(device, seat),
+        }
+    }
+    fn keyboard_belongs_to(device: &WlKeyboard, seat: &Seat<Luma>) -> bool {
+        let (Some(handle), Some(client)) = (
+            KeyboardHandle::<Luma>::from_resource(device),
+            device.client(),
+        ) else {
+            return false;
+        };
+        Some(&handle) == seat.get_keyboard().as_ref()
+            && handle
+                .client_keyboards(&client)
+                .any(|known| known == *device)
+    }
+    fn pointer_belongs_to(device: &WlPointer, seat: &Seat<Luma>) -> bool {
+        let (Some(handle), Some(client)) = (
+            PointerHandle::<Luma>::from_resource(device),
+            device.client(),
+        ) else {
+            return false;
+        };
+        Some(&handle) == seat.get_pointer().as_ref()
+            && handle
+                .client_pointers(&client)
+                .any(|known| known == *device)
+    }
+    fn kind(&self) -> InputKind {
+        match self {
+            Self::Keyboard(..) => InputKind::Key,
+            Self::Pointer(..) => InputKind::Button,
+        }
+    }
+    fn send(&self, surface: &WlSurface, event: InputEvent, receipt: u64) {
+        let hi = (receipt >> 32) as u32;
+        let lo = receipt as u32;
+        match self {
+            Self::Keyboard(feed, _) => {
+                if let Ok(feed) = feed.upgrade() {
+                    feed.input(surface, event.serial, event.code, event.state, hi, lo);
+                }
+            }
+            Self::Pointer(feed, _) => {
+                if let Ok(feed) = feed.upgrade() {
+                    feed.input(surface, event.serial, event.code, event.state, hi, lo);
+                }
+            }
+        }
+    }
+}
+
+struct Receipt {
+    id: u64,
+    feed: ObjectId,
+    surface: WlSurface,
+    origin: InputOrigin,
+    event: InputEvent,
+    created: Instant,
+}
+
+#[derive(Default)]
+pub struct ShellInput {
+    feeds: Vec<Feed>,
+    receipts: VecDeque<Receipt>,
+    last_id: u64,
+    revoked: u64,
+    evicted: u64,
+    exhausted: bool,
+}
+
+impl ShellInput {
+    pub fn revoke(&mut self) {
+        self.revoked = self.revoked.saturating_add(self.receipts.len() as u64);
+        self.receipts.clear();
+    }
+
+    fn prune(&mut self, current: Option<InputOrigin>, seat: &Seat<Luma>) {
+        self.feeds
+            .retain(|feed| feed.alive() && feed.belongs_to(seat));
+        let before = self.receipts.len();
+        self.receipts.retain(|receipt| {
+            Some(receipt.origin) == current
+                && receipt.surface.is_alive()
+                && receipt.created.elapsed() < RECEIPT_TTL
+                && self.feeds.iter().any(|feed| feed.id() == receipt.feed)
+        });
+        self.revoked = self
+            .revoked
+            .saturating_add((before - self.receipts.len()) as u64);
+    }
+
+    fn remove_feed(&mut self, id: &ObjectId) {
+        self.feeds.retain(|feed| feed.id() != *id);
+        let before = self.receipts.len();
+        self.receipts.retain(|receipt| receipt.feed != *id);
+        self.revoked = self
+            .revoked
+            .saturating_add((before - self.receipts.len()) as u64);
+    }
+
+    fn can_bind(&self, device: &ObjectId) -> Result<(), luma_shell_input_manager_v1::Error> {
+        use luma_shell_input_manager_v1::Error;
+        if self.feeds.iter().any(|feed| feed.device_id() == *device) {
+            return Err(Error::DuplicateFeed);
+        }
+        if self.feeds.len() >= MAX_FEEDS
+            || self
+                .feeds
+                .iter()
+                .filter(|feed| feed.device_id().same_client_as(device))
+                .count()
+                >= MAX_CLIENT_FEEDS
+        {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+
+    fn issue(
+        &mut self,
+        surface: &WlSurface,
+        delivery: InputDelivery,
+        current: Option<InputOrigin>,
+        seat: &Seat<Luma>,
+    ) {
+        self.prune(current, seat);
+        let Some(origin) = delivery.origin.filter(|origin| Some(*origin) == current) else {
+            return;
+        };
+        let event = delivery.event;
+        for feed in self.feeds.iter().filter(|feed| {
+            feed.kind() == event.kind && feed.device_id().same_client_as(&surface.id())
+        }) {
+            let Some(id) = self.last_id.checked_add(1) else {
+                self.exhausted = true;
+                break;
+            };
+            self.last_id = id;
+            if self.receipts.len() == MAX_RECEIPTS {
+                self.receipts.pop_front();
+                self.evicted = self.evicted.saturating_add(1);
+            }
+            self.receipts.push_back(Receipt {
+                id,
+                feed: feed.id(),
+                surface: surface.clone(),
+                origin,
+                event,
+                created: Instant::now(),
+            });
+            feed.send(surface, event, id);
+        }
+    }
+
+    pub fn snapshot(&mut self, current: Option<InputOrigin>, seat: &Seat<Luma>) -> Value {
+        self.prune(current, seat);
+        json!({
+            "action_enforcement": false,
+            "feeds": self.feeds.len(), "pending_receipts": self.receipts.len(),
+            "receipt_limit": MAX_RECEIPTS, "ttl_ms": RECEIPT_TTL.as_millis(),
+            "issued": self.last_id, "revoked": self.revoked, "evicted": self.evicted, "exhausted": self.exhausted,
+            "last": self.receipts.back().map(|receipt| json!({
+                "receipt": receipt.id.to_string(), "surface": receipt.surface.id().protocol_id(),
+                "feed": receipt.feed.protocol_id(), "source": receipt.origin.source,
+                "shell_generation": receipt.origin.shell.generation.to_string(),
+                "kind": if receipt.event.kind == InputKind::Key { "key" } else { "button" },
+                "serial": receipt.event.serial, "code": receipt.event.code,
+                "state": receipt.event.state, "time": receipt.event.time,
+            })),
+        })
+    }
+}
+
+pub fn init(display: &DisplayHandle) {
+    display.create_global::<Luma, LumaShellInputManagerV1, _>(1, ());
+}
+
+impl Luma {
+    pub fn capture_shell_input_origin(&self) -> Option<InputOrigin> {
+        Some(InputOrigin {
+            source: self.remote_input.input_source()?,
+            shell: self.shell_identity.current()?,
+        })
+    }
+
+    pub fn with_shell_input_delivery(
+        &mut self,
+        event: InputDelivery,
+        deliver: impl FnOnce(&mut Self),
+    ) {
+        let previous = self.shell_input_delivery.replace(event);
+        deliver(self);
+        self.shell_input_delivery = previous;
+    }
+
+    fn issue_shell_delivery(
+        &mut self,
+        seat: &Seat<Self>,
+        surface: &WlSurface,
+        expected: InputEvent,
+    ) {
+        if seat != &self.seat || !surface.is_alive() {
+            return;
+        }
+        let Some(event) = self
+            .shell_input_delivery
+            .filter(|delivery| delivery.event == expected)
+        else {
+            return;
+        };
+        let current = self.capture_shell_input_origin();
+        let Some(origin) = current.filter(|current| event.origin == Some(*current)) else {
+            return;
+        };
+        let pid = surface
+            .client()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .map(|credentials| credentials.pid);
+        if pid != Some(origin.shell.pid) {
+            return;
+        }
+        self.shell_input.issue(surface, event, current, seat);
+    }
+
+    pub fn issue_shell_key(
+        &mut self,
+        seat: &Seat<Self>,
+        surface: &WlSurface,
+        code: u32,
+        state: KeyState,
+        serial: Serial,
+        time: u32,
+    ) {
+        self.issue_shell_delivery(
+            seat,
+            surface,
+            InputEvent {
+                kind: InputKind::Key,
+                serial: serial.into(),
+                code,
+                state: u32::from(state == KeyState::Pressed),
+                time,
+            },
+        );
+    }
+
+    pub fn issue_shell_button(
+        &mut self,
+        seat: &Seat<Self>,
+        surface: &WlSurface,
+        event: &ButtonEvent,
+    ) {
+        self.issue_shell_delivery(
+            seat,
+            surface,
+            InputEvent {
+                kind: InputKind::Button,
+                serial: event.serial.into(),
+                code: event.button,
+                state: u32::from(event.state == ButtonState::Pressed),
+                time: event.time,
+            },
+        );
+    }
+}
+
+impl GlobalDispatch<LumaShellInputManagerV1, ()> for Luma {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<LumaShellInputManagerV1>,
+        _: &(),
+        data: &mut DataInit<'_, Self>,
+    ) {
+        data.init(resource, ());
+    }
+}
+
+impl Dispatch<LumaShellInputManagerV1, ()> for Luma {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        manager: &LumaShellInputManagerV1,
+        request: luma_shell_input_manager_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        data: &mut DataInit<'_, Self>,
+    ) {
+        use luma_shell_input_manager_v1::{Error, Request};
+        let current = state.capture_shell_input_origin();
+        state.shell_input.prune(current, &state.seat);
+        match request {
+            Request::GetKeyboard { id, keyboard } => {
+                let valid = keyboard.is_alive()
+                    && keyboard.id().same_client_as(&manager.id())
+                    && Feed::keyboard_belongs_to(&keyboard, &state.seat);
+                let result = if valid {
+                    state.shell_input.can_bind(&keyboard.id())
+                } else {
+                    Err(Error::InvalidDevice)
+                };
+                let feed = data.init(id, ());
+                match result {
+                    Ok(()) => state
+                        .shell_input
+                        .feeds
+                        .push(Feed::Keyboard(feed.downgrade(), keyboard)),
+                    Err(error) => {
+                        manager.post_error(error, "invalid or duplicate Shell input feed")
+                    }
+                }
+            }
+            Request::GetPointer { id, pointer } => {
+                let valid = pointer.is_alive()
+                    && pointer.id().same_client_as(&manager.id())
+                    && Feed::pointer_belongs_to(&pointer, &state.seat);
+                let result = if valid {
+                    state.shell_input.can_bind(&pointer.id())
+                } else {
+                    Err(Error::InvalidDevice)
+                };
+                let feed = data.init(id, ());
+                match result {
+                    Ok(()) => state
+                        .shell_input
+                        .feeds
+                        .push(Feed::Pointer(feed.downgrade(), pointer)),
+                    Err(error) => {
+                        manager.post_error(error, "invalid or duplicate Shell input feed")
+                    }
+                }
+            }
+            Request::Destroy => {}
+        }
+    }
+}
+
+impl Dispatch<LumaShellKeyboardV1, ()> for Luma {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        feed: &LumaShellKeyboardV1,
+        _: luma_shell_keyboard_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        state.shell_input.remove_feed(&feed.id());
+    }
+    fn destroyed(state: &mut Self, _: ClientId, feed: &LumaShellKeyboardV1, _: &()) {
+        state.shell_input.remove_feed(&feed.id());
+    }
+}
+impl Dispatch<LumaShellPointerV1, ()> for Luma {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        feed: &LumaShellPointerV1,
+        _: luma_shell_pointer_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        state.shell_input.remove_feed(&feed.id());
+    }
+    fn destroyed(state: &mut Self, _: ClientId, feed: &LumaShellPointerV1, _: &()) {
+        state.shell_input.remove_feed(&feed.id());
+    }
+}

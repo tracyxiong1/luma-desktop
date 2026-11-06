@@ -12,6 +12,17 @@ const SUPERVISED_ENV: &str = "LUMA_REMOTE_INPUT_SUPERVISED";
 const TERMINAL_KEY: u32 = 201;
 const MAX_BROWSER_LEASE: usize = 64;
 
+/// Immutable authority inside this RemoteInput instance. Its exporter source is
+/// fixed for the entire compositor epoch; generations never wrap or reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum InputSource {
+    Native,
+    Remote {
+        owner_generation: u64,
+        lease_generation: u64,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputEffect {
     None,
@@ -134,6 +145,23 @@ impl RemoteInput {
 
     pub fn allows_input(&self) -> bool {
         matches!(self.phase, Phase::Disabled | Phase::Active)
+    }
+
+    /// Capture at host receipt, before any prefix, IME or client queue. Never
+    /// use this method to assign a newer source to an already queued event.
+    pub fn input_source(&self) -> Option<InputSource> {
+        match self.phase {
+            Phase::Disabled => Some(InputSource::Native),
+            Phase::Active => {
+                let owner = self.owner.as_ref()?;
+                let lease = self.lease.as_ref()?;
+                (owner.generation == lease.owner_generation).then_some(InputSource::Remote {
+                    owner_generation: owner.generation,
+                    lease_generation: lease.generation,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Authorize a gateway action against its live lease without mutating it.
@@ -561,6 +589,71 @@ mod tests {
         assert_eq!(input.marker(TERMINAL_KEY, false), (true, InputEffect::None));
         assert_eq!(input.phase, Phase::Fenced);
         assert!(!input.allows_input());
+    }
+
+    #[test]
+    fn captured_source_is_absent_during_retirement_and_distinct_after_reacquire() {
+        assert_eq!(
+            RemoteInput::default().input_source(),
+            Some(InputSource::Native)
+        );
+        assert_eq!(remote().input_source(), None);
+        let mut input = active();
+        let old = input.input_source().unwrap();
+        assert_eq!(
+            send(&mut input, "remote_input_begin_retire", &identity()),
+            (Ok(()), InputEffect::Quarantine)
+        );
+        assert_eq!(input.input_source(), None);
+        terminal(&mut input);
+        assert_eq!(input.input_source(), None);
+        let mut next = identity();
+        next["previous_terminal"] = json!(1);
+        next["browser_lease"] = json!("browser-b");
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &next),
+            (Ok(()), InputEffect::Resume)
+        );
+        assert_eq!(
+            input.input_source(),
+            Some(InputSource::Remote {
+                owner_generation: 1,
+                lease_generation: 2
+            })
+        );
+        assert_ne!(input.input_source(), Some(old));
+        assert_eq!(input.block("source_died"), InputEffect::Quarantine);
+        assert_eq!(input.input_source(), None);
+    }
+
+    #[test]
+    fn captured_source_never_survives_owner_eof_and_rebind() {
+        let mut input = active();
+        let old = input.input_source().unwrap();
+        assert_eq!(input.owner_closed(PEER), InputEffect::Quarantine);
+        assert_eq!(input.input_source(), None);
+        terminal(&mut input);
+        assert_eq!(
+            input.command(PEER + 1, PID, "register_remote_owner", &identity()),
+            (Ok(()), InputEffect::None)
+        );
+        assert_eq!(input.input_source(), None);
+        let mut next = identity();
+        next["owner_generation"] = json!(2);
+        next["previous_terminal"] = json!(1);
+        next["browser_lease"] = json!("browser-b");
+        assert_eq!(
+            input.command(PEER + 1, PID, "remote_input_acquire", &next),
+            (Ok(()), InputEffect::Resume)
+        );
+        assert_eq!(
+            input.input_source(),
+            Some(InputSource::Remote {
+                owner_generation: 2,
+                lease_generation: 2
+            })
+        );
+        assert_ne!(input.input_source(), Some(old));
     }
 
     #[test]

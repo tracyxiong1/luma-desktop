@@ -73,6 +73,7 @@ def source_hashes():
     for directory, patterns in [('remote', ('*.py', '*.js', '*.html', '*.css')),
                                 ('shell', ('*.py', '*.qml')),
                                 ('crates/luma-compositor/src', ('*.rs',)),
+                                ('protocols', ('*.xml',)),
                                 ('dependencies/smithay', ('*.json', '*.patch')),
                                 ('dependencies/qt-wayland', ('*.txt', '*.conf', '*.patch')),
                                 ('dependencies/remote-exporter', ('*.py', '*.c', '*.patch'))]:

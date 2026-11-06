@@ -112,7 +112,7 @@ impl Luma {
         let pointer = self.seat.get_pointer()?;
         let grab = pointer.grab_start_data()?;
         // Require the actual pointer grab to belong to this window, not another X11 client.
-        if grab.focus.as_ref().map(|(s, _)| s) != surface.wl_surface().as_ref() {
+        if grab.focus.as_ref().map(|(s, _)| &s.0) != surface.wl_surface().as_ref() {
             return None;
         }
         Some((window, grab))

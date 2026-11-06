@@ -28,6 +28,9 @@ impl Luma {
             _ if !self.remote_input.allows_input() => return,
             _ => {}
         }
+        // Freeze authority before any focus, prefix or IME side effect. The
+        // corresponding queue entries retain this value until actual delivery.
+        let origin = self.capture_shell_input_origin();
         self.needs_redraw = true;
         match event {
             InputEvent::Keyboard { event, .. } => {
@@ -35,6 +38,7 @@ impl Luma {
                     code: event.key_code(),
                     state: event.state(),
                     time: Event::time_msec(&event),
+                    origin,
                 });
             }
             InputEvent::PointerMotion { .. } => {}
@@ -139,13 +143,27 @@ impl Luma {
                     );
                 };
 
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button,
-                        state: button_state,
-                        serial,
-                        time: event.time_msec(),
+                self.with_shell_input_delivery(
+                    crate::shell_input::InputDelivery {
+                        origin,
+                        event: crate::shell_input::InputEvent {
+                            kind: crate::shell_input::InputKind::Button,
+                            serial: serial.into(),
+                            code: button,
+                            state: u32::from(button_state == ButtonState::Pressed),
+                            time: event.time_msec(),
+                        },
+                    },
+                    |state| {
+                        pointer.button(
+                            state,
+                            &ButtonEvent {
+                                button,
+                                state: button_state,
+                                serial,
+                                time: event.time_msec(),
+                            },
+                        )
                     },
                 );
                 pointer.frame(self);

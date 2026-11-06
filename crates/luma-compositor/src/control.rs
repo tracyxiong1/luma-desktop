@@ -385,6 +385,8 @@ impl Control {
                         }
                         "metrics" => {
                             reply["status"] = json!("accepted");
+                            let origin = state.capture_shell_input_origin();
+                            reply["shell_input"] = state.shell_input.snapshot(origin, &state.seat);
                             reply["shell_registration"] = state
                                 .shell_identity
                                 .current()
@@ -474,6 +476,7 @@ impl Control {
             // Release an EOF we have already observed before processing a
             // later connection's one-shot Shell registration in this turn.
             if peer.closed && peer.shell && state.shell_identity.closed(peer.id).is_some() {
+                state.shell_input.revoke();
                 state.shell_pid = None;
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();

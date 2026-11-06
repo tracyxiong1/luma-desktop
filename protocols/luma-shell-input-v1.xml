@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="luma_shell_input_v1">
+  <copyright>
+    Copyright 2026 Luma Desktop contributors
+    SPDX-License-Identifier: MIT
+  </copyright>
+  <interface name="luma_shell_input_manager_v1" version="1">
+    <description summary="private input receipts for the registered Luma Shell">
+      This private protocol associates an immutable receipt with one actual
+      wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
+      an action. The compositor must validate and consume the receipt using the
+      current control connection, compositor epoch and original input authority.
+
+      A feed may be created before Shell control registration. Only the current
+      Shell receives receipts, and input queued before its registration cannot
+      acquire the new registration's authority. Unknown or unmatched input has
+      no receipt. Clients must never substitute the latest serial or receipt.
+
+      Put a feed on the same dispatch queue as its corresponding input device.
+      One live feed per device is permitted. Releasing a device or destroying a
+      feed invalidates its outstanding receipts. Destroying the manager leaves
+      its feeds alive. This version only describes physical key/button events;
+      it does not assign origins to IME, accessibility, shortcuts or gestures.
+    </description>
+    <enum name="error">
+      <entry name="invalid_device" value="0" summary="device is not on the supported seat or owned by this client"/>
+      <entry name="duplicate_feed" value="1" summary="this device already has a live feed"/>
+      <entry name="limit" value="2" summary="too many live feeds"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_keyboard">
+      <arg name="id" type="new_id" interface="luma_shell_keyboard_v1"/>
+      <arg name="keyboard" type="object" interface="wl_keyboard"/>
+    </request>
+    <request name="get_pointer">
+      <arg name="id" type="new_id" interface="luma_shell_pointer_v1"/>
+      <arg name="pointer" type="object" interface="wl_pointer"/>
+    </request>
+  </interface>
+  <interface name="luma_shell_keyboard_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <event name="input">
+      <description summary="receipt immediately preceding the matching keyboard key">
+        Matches the bound wl_keyboard's next key by actual focused surface,
+        serial, evdev code (without the XKB offset) and wl_keyboard.key_state.
+        The nonzero 64-bit receipt is receipt_hi times 2^32 plus receipt_lo.
+        Matching consumes this metadata exactly once; a mismatch discards it.
+        Preserve the value through all later queues. Serial/time are not unique
+        authority identities and a repeated or synthetic key must not obtain a
+        newer receipt. There is no fallback when this event is absent.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="serial" type="uint"/>
+      <arg name="code" type="uint"/>
+      <arg name="state" type="uint"/>
+      <arg name="receipt_hi" type="uint"/>
+      <arg name="receipt_lo" type="uint"/>
+    </event>
+  </interface>
+  <interface name="luma_shell_pointer_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <event name="input">
+      <description summary="receipt immediately preceding the matching pointer button">
+        Matches the bound wl_pointer's next button by actual focused surface,
+        serial, Linux button code and wl_pointer.button_state. Receipt encoding
+        and one-time matching follow luma_shell_keyboard_v1.input. Preserve the
+        receipt in pointer frame storage before any callback or queued dispatch.
+        Press and release receipts describe separate events; an old press and a
+        new release do not constitute one authorized gesture.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="serial" type="uint"/>
+      <arg name="code" type="uint"/>
+      <arg name="state" type="uint"/>
+      <arg name="receipt_hi" type="uint"/>
+      <arg name="receipt_lo" type="uint"/>
+    </event>
+  </interface>
+</protocol>

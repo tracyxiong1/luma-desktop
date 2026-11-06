@@ -110,6 +110,14 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
     ) {
         match self {
             Self::Wayland(surface) => {
+                data.issue_shell_key(
+                    seat,
+                    surface,
+                    key.raw_code().raw().saturating_sub(8),
+                    state,
+                    serial,
+                    time,
+                );
                 KeyboardTarget::key(surface, seat, data, key, state, serial, time)
             }
             Self::X11(_, window) => {
@@ -575,7 +583,7 @@ impl Luma {
                     .start_data()
                     .focus
                     .as_ref()
-                    .is_some_and(|(s, _)| belongs(s))
+                    .is_some_and(|(s, _)| belongs(&s.0))
                     || grab
                         .downcast_ref::<MoveSurfaceGrab>()
                         .is_some_and(|g| g.window.as_ref() == Some(window))

@@ -12,7 +12,6 @@ use smithay::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
             Display, DisplayHandle,
         },
     },
@@ -59,6 +58,8 @@ pub struct Luma {
     pub active_window: Option<Window>,
     pub next_window_id: u64,
     pub shell_identity: crate::shell_identity::ShellIdentity,
+    pub shell_input: crate::shell_input::ShellInput,
+    pub shell_input_delivery: Option<crate::shell_input::InputDelivery>,
     pub shell_pid: Option<i32>,
     pub rendered_frames: u64,
     pub render_backend: serde_json::Value,
@@ -104,6 +105,7 @@ impl Luma {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         crate::gtk_shell::init(&dh);
+        crate::shell_input::init(&dh);
         let input_method_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
         crate::handlers::text_input::init(&dh, input_method_pid.clone());
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -168,6 +170,8 @@ impl Luma {
             active_window: None,
             next_window_id: 1,
             shell_identity: Default::default(),
+            shell_input: Default::default(),
+            shell_input_delivery: None,
             shell_pid: None,
             rendered_frames: 0,
             render_backend: serde_json::Value::Null,
@@ -263,13 +267,13 @@ impl Luma {
     pub fn surface_under(
         &self,
         pos: Point<f64, Logical>,
-    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+    ) -> Option<(crate::pointer_focus::PointerFocus, Point<f64, Logical>)> {
         self.window_under(pos)
             .filter(|(window, _)| self.modal_target(window) == **window)
             .and_then(|(window, location)| {
                 window
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                    .map(|(s, p)| (s, (p + location).to_f64()))
+                    .map(|(s, p)| (s.into(), (p + location).to_f64()))
             })
     }
 }

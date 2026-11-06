@@ -1,5 +1,5 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
-use crate::Luma;
+use crate::{pointer_focus::PointerFocus, Luma};
 use smithay::{
     desktop::Window,
     input::pointer::{
@@ -8,7 +8,6 @@ use smithay::{
         GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData as PointerGrabStartData,
         MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point},
 };
 
@@ -24,7 +23,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         &mut self,
         data: &mut Luma,
         handle: &mut PointerInnerHandle<'_, Luma>,
-        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        _focus: Option<(PointerFocus, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
         // While the grab is active, no client has pointer focus
@@ -57,7 +56,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         &mut self,
         data: &mut Luma,
         handle: &mut PointerInnerHandle<'_, Luma>,
-        focus: Option<(WlSurface, Point<f64, Logical>)>,
+        focus: Option<(PointerFocus, Point<f64, Logical>)>,
         event: &RelativeMotionEvent,
     ) {
         handle.relative_motion(data, focus, event);

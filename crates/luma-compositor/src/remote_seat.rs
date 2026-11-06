@@ -25,6 +25,9 @@ impl Luma {
 
     fn quarantine_remote_seat(&mut self) {
         debug_assert!(!self.remote_input.allows_input());
+        // Revoke before synthesized releases, popup cleanup or the retire ACK.
+        self.shell_input.revoke();
+        self.shell_input_delivery = None;
         if let Some(target) = self.remote_focus_target() {
             self.remote_return_target = Some(target);
         }
