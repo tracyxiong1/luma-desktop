@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Loopback-only authenticated access to one private Luma output."""
 import argparse
+from dataclasses import dataclass, field
 import hmac
 from http.cookies import CookieError, SimpleCookie
 import json
@@ -12,6 +13,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,9 +22,30 @@ if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.
 sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
-from input_state import release_input
+from input_owner import InputOwner, OwnerError
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
-from control_client import ControlClient
+
+
+@dataclass
+class Connection:
+    browser_lease: str
+    stop: threading.Event = field(default_factory=threading.Event)
+    done: threading.Event = field(default_factory=threading.Event)
+    lease: object = None
+    socket: object = None
+
+
+def stop_connection(server, connection):
+    connection.stop.set()
+    with server.state_lock:
+        lease, raw_socket = connection.lease, connection.socket
+    if lease is not None:
+        server.input_owner.mark_retiring(lease, 'client_disconnect')
+    if raw_socket is not None:
+        try:
+            raw_socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 class Handler(ProxyRequestHandler):
@@ -66,26 +89,35 @@ class Handler(ProxyRequestHandler):
         self.send_header('Content-Security-Policy', "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
         super().end_headers()
 
+    def lease_connection(self, browser_lease):
+        with self.server.state_lock:
+            connection = self.server.connection
+            if (connection is None or connection.browser_lease != browser_lease or
+                    connection.stop.is_set() or connection.lease is None):
+                raise OwnerError('stale_connection', 409)
+            return connection
+
     def do_GET(self):
         url = urlsplit(self.path)
         path = url.path
         if path == '/output':
             lease = parse_qs(url.query).get('lease', [''])[0]
-            with self.server.state_lock:
-                if not self.authenticated() or not lease or lease != self.server.lease:
-                    return self.json_response(409, {'error': 'stale_connection'})
-                try:
-                    with ControlClient(self.server.runtime) as control:
-                        output = control.state()['state']['outputs'][0]
-                except (OSError, RuntimeError, IndexError):
-                    return self.json_response(503, {'error': 'output_unavailable'})
+            if not self.authenticated():
+                return self.json_response(409, {'error': 'stale_connection'})
+            try:
+                connection = self.lease_connection(lease)
+                output = self.server.input_owner.output(connection.lease)
+            except OwnerError as error:
+                return self.json_response(error.status, {'error': error.reason})
             return self.json_response(200, {'output': output, 'scales': [1, 1.25, 1.5, 2]})
         if path == '/session':
             authenticated = self.authenticated()
+            input_state = self.server.input_owner.refresh() if authenticated else {}
             with self.server.state_lock:
-                state = {'authenticated': authenticated, 'busy': bool(self.server.lease),
+                state = {'authenticated': authenticated, 'busy': self.server.connection is not None,
                          'ime': self.server.ime}
                 if authenticated:
+                    state.update(input_state)
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
@@ -101,7 +133,7 @@ class Handler(ProxyRequestHandler):
             if not 0 < size <= 2048:
                 return self.json_response(413, {'error': 'size'})
             data = json.loads(self.rfile.read(size))
-        except (ValueError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             return self.json_response(400, {'error': 'request'})
         if not isinstance(data, dict):
             return self.json_response(400, {'error': 'request'})
@@ -111,45 +143,27 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(403, {'error': 'authentication'})
             return self.json_response(200, {'authenticated': True},
                 self.server.cookie_name + '=' + self.server.secret + '; HttpOnly; SameSite=Strict; Path=/')
-        if self.path == '/release' and self.authenticated():
+        if self.path in ('/release', '/disconnect') and self.authenticated():
             with self.server.state_lock:
-                if data.get('lease') != self.server.lease or not self.server.lease:
-                    return self.json_response(409, {'error': 'stale_connection'})
-                ok = release_input()
-            return self.json_response(200 if ok else 503, {'released': ok})
-        if self.path == '/disconnect' and self.authenticated():
-            with self.server.state_lock:
-                if data.get('lease') != self.server.lease or not self.server.lease:
-                    return self.json_response(409, {'error': 'stale_connection'})
-                self.server.cancelled_lease = self.server.lease
-                if self.server.active_socket is not None:
-                    try:
-                        self.server.active_socket.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-            # The connection owner discards its queues and releases input
-            # before releasing the exclusive lease. release_input() first
-            # waits for core cancellation; this is not a downstream drain of
-            # bytes already accepted by the exporter or its X connection.
-            return self.json_response(202, {'disconnecting': True})
-        if self.path == '/output' and self.authenticated():
-            with self.server.state_lock:
-                if data.get('lease') != self.server.lease or not self.server.lease:
-                    return self.json_response(409, {'error': 'stale_connection'})
-                sequence = data.get('sequence')
-                if type(sequence) is not int or not 0 < sequence < 2**53:
-                    return self.json_response(400, {'error': 'sequence'})
-                if sequence <= self.server.output_sequence:
-                    return self.json_response(409, {'error': 'stale_configuration'})
+                connection = self.server.connection
+                matches = connection is not None and connection.browser_lease == data.get('lease')
+            if matches:
                 try:
-                    with ControlClient(self.server.runtime) as control:
-                        reply = control.request('configure_output', width=data.get('width'),
-                                                height=data.get('height'), scale=data.get('scale'))
-                except (OSError, RuntimeError):
-                    return self.json_response(503, {'error': 'output_unavailable'})
-                if reply['status'] != 'accepted':
-                    return self.json_response(400, {'error': 'unsupported_output_configuration'})
-                self.server.output_sequence = sequence
+                    stop_connection(self.server, connection)
+                except OwnerError as error:
+                    return self.json_response(error.status, {'error': error.reason})
+            elif connection is not None or not self.server.input_owner.retained(data.get('lease')):
+                return self.json_response(409, {'error': 'stale_connection'})
+            # This is an intent ACK. The pump alone retires and closes target;
+            # /session distinguishes browser closure from a completed fence.
+            return self.json_response(202, {'disconnecting': True, **self.server.input_owner.status()})
+        if self.path == '/output' and self.authenticated():
+            try:
+                connection = self.lease_connection(data.get('lease'))
+                reply = self.server.input_owner.configure_output(connection.lease, data.get('sequence'),
+                    data.get('width'), data.get('height'), data.get('scale'))
+            except OwnerError as error:
+                return self.json_response(error.status, {'error': error.reason})
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
 
@@ -173,23 +187,47 @@ class Handler(ProxyRequestHandler):
         self.send_error(405)
 
     def new_websocket_client(self):
+        connection = self.connection_context
         target = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         raw_socket = self.request.socket
+        owner = self.server.input_owner
+        lease = None
+        stats = {'reason': 'client_disconnect'}
         try:
             with self.server.state_lock:
-                self.server.active_socket = raw_socket
-                cancelled = self.server.cancelled_lease == self.server.lease
-            if cancelled:
-                stats = {'reason': 'client_disconnect'}
-            else:
+                connection.socket = raw_socket
+            if not connection.stop.is_set() and not self.server.stopping.is_set():
+                # Only a completed WebSocket upgrade can allocate a barrier.
+                # No exporter connection or browser byte precedes this ACK.
+                lease = owner.acquire(connection.browser_lease)
+                with self.server.state_lock:
+                    connection.lease = lease
                 target.settimeout(1)
                 target.connect(self.server.unix_target)
+                owner.verify_target(target)
                 raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                stats = proxy(self.request, target)
+                stats = proxy(self.request, target, lambda: connection.stop.is_set() or
+                              self.server.stopping.is_set() or not owner.pump_allowed(lease))
+        except OwnerError as error:
+            stats = {'reason': error.reason}
         except OSError:
             stats = {'reason': 'target_connect_error'}
         finally:
+            self.server.record_event('pump_stopped', browser_lease=connection.browser_lease,
+                               reason=stats['reason'])
+            if lease is not None:
+                try:
+                    owner.begin_retire(lease, stats['reason'])
+                    stats['retire_acknowledged'] = True
+                except OwnerError as error:
+                    # An unavailable controller never certifies a normal drain.
+                    # Closing its owner connection leaves the core fenced from
+                    # future grants until the actual old terminal is observed.
+                    owner.fail(error.reason)
+                    stats.update(retire_acknowledged=False, retire_error=error.reason)
             target.close()
+            if lease is not None:
+                stats['input'] = owner.target_closed(lease)
             # Do not attempt a blocking WebSocket close handshake on a peer
             # that may have vanished. No old queues survive this connection.
             try:
@@ -197,6 +235,8 @@ class Handler(ProxyRequestHandler):
             except OSError:
                 pass
             raw_socket.close()
+            with self.server.state_lock:
+                connection.socket = None
         with self.server.state_lock:
             self.server.last_transport = stats
         temporary = self.server.run / 'remote-transport.json.tmp'
@@ -213,17 +253,23 @@ class Handler(ProxyRequestHandler):
             return self.send_error(400)
         if not self.server.connection_lock.acquire(blocking=False):
             return self.send_error(409)
+        connection = None
         try:
+            readiness = self.server.input_owner.refresh()
+            if self.server.stopping.is_set() or not readiness['input_ready'] or readiness['input_state'] != 'fenced':
+                return self.json_response(409 if readiness['input_state'] in ('active', 'draining', 'fenced') else 503,
+                                          {'error': 'input_unavailable', **readiness})
+            connection = Connection(lease)
+            self.connection_context = connection
             with self.server.state_lock:
-                self.server.lease = lease
-                self.server.cancelled_lease = None
-                self.server.output_sequence = 0
+                self.server.connection = connection
             super().handle_upgrade()
         finally:
-            with self.server.state_lock:
-                release_input()
-                self.server.active_socket = None
-                self.server.lease = None
+            if connection is not None:
+                with self.server.state_lock:
+                    if self.server.connection is connection:
+                        self.server.connection = None
+                connection.done.set()
             self.server.connection_lock.release()
 
 
@@ -231,8 +277,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--socket', required=True)
+    parser.add_argument('--source-epoch', required=True)
+    parser.add_argument('--exporter-pid', type=int, required=True)
+    parser.add_argument('--exporter-start-ticks', required=True)
     parser.add_argument('--ime', action='store_true')
     args = parser.parse_args()
+    if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
+        parser.error('Invalid remote source or exporter process identity')
     server = LibProxyServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
                             web=str(ROOT / 'remote'), unix_target=args.socket)
     server.daemon_threads = True
@@ -240,22 +291,47 @@ def main():
     server.cookie_name = 'luma_session_' + str(server.server_address[1])
     server.connection_lock = threading.Lock()
     server.state_lock = threading.Lock()
-    server.lease = None
-    server.cancelled_lease = None
-    server.active_socket = None
+    server.connection = None
+    server.stopping = threading.Event()
     server.last_transport = None
     server.run = args.run
     server.runtime = os.environ['XDG_RUNTIME_DIR']
-    server.output_sequence = 0
     server.ime = args.ime
-    if not release_input():
-        raise RuntimeError('Cannot reset private display input')
+    record_lock = threading.Lock()
+    def record(name, **values):
+        entry = dict(values)
+        entry.update(event=name, monotonic_ns=time.monotonic_ns(), gateway_pid=os.getpid(),
+                     source_epoch=args.source_epoch)
+        try:
+            with record_lock:
+                if name == 'source_fault':
+                    fault = dict(source_epoch=args.source_epoch, exporter_pid=args.exporter_pid,
+                                 exporter_start_ticks=args.exporter_start_ticks, gateway_pid=os.getpid(),
+                                 reason=values['reason'])
+                    temporary = args.run / f'remote-source-fault.{os.getpid()}.tmp'
+                    temporary.write_text(json.dumps(fault) + '\n')
+                    temporary.replace(args.run / 'remote-source-fault.json')
+                with (args.run / 'remote-input.jsonl').open('a') as stream:
+                    stream.write(json.dumps(entry, separators=(',', ':')) + '\n')
+        except OSError:
+            # Diagnostics must never interrupt the ordered socket cleanup.
+            print('Remote input diagnostic write failed', file=sys.stderr, flush=True)
+    # websockify reserves `record` for traffic recording. Keep diagnostics on a
+    # distinct attribute so opening a connection never enables that facility.
+    server.record_event = record
+    server.input_owner = InputOwner(server.runtime, args.source_epoch, args.exporter_pid,
+                                    args.exporter_start_ticks, record)
+    if (args.run / 'remote-source-fault.json').exists():
+        server.input_owner.fail('source_fault_recorded')
     base_url = 'http://127.0.0.1:' + str(server.server_address[1])
     link = args.run / 'remote-url'
     link.write_text(base_url + '/#token=' + server.secret + '\n')
     link.chmod(0o600)
     metadata = {'url': base_url + '/', 'port': server.server_address[1], 'pid': os.getpid(),
-                'url_file': str(link), 'transport': 'lossless RFB over authenticated loopback WebSocket'}
+                'url_file': str(link), 'transport': 'lossless RFB over authenticated loopback WebSocket',
+                'source_epoch': args.source_epoch, 'exporter_pid': args.exporter_pid,
+                'exporter_start_ticks': args.exporter_start_ticks,
+                **server.input_owner.status()}
     temporary = args.run / 'remote.json.tmp'
     temporary.write_text(json.dumps(metadata, indent=2) + '\n')
     temporary.replace(args.run / 'remote.json')
@@ -271,7 +347,18 @@ def main():
         pass
     finally:
         link.unlink(missing_ok=True)
-        release_input()
+        server.stopping.set()
+        with server.state_lock:
+            connection = server.connection
+        if connection is not None:
+            try:
+                stop_connection(server, connection)
+            except OwnerError:
+                pass
+            connection.done.wait(2.5)
+        server.input_owner.close()
+        if connection is not None:
+            connection.done.wait(.25)
         server.server_close()
 
 

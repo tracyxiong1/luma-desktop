@@ -1,0 +1,387 @@
+"""One gateway-owned control connection and one bounded remote input lease.
+
+Control requests are serialized across HTTP/pump threads. A stopped pump may
+release its browser objects while this coordinator keeps the terminal barrier;
+only an exact core reply can make a subsequent connection eligible.
+"""
+from contextlib import contextmanager
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import threading
+import time
+
+
+CONTROL_TIMEOUT = 3.0
+TERMINAL_WAIT = 3.0
+MAX_REPLY = 65536
+
+
+class OwnerError(Exception):
+    """A fixed public reason, without credentials or desktop input."""
+
+    def __init__(self, reason, status=503):
+        super().__init__(reason)
+        self.reason, self.status = reason, status
+
+
+@dataclass(frozen=True)
+class Lease:
+    source_epoch: str
+    owner_generation: int
+    browser_lease: str
+    lease_generation: int
+    previous_terminal: int
+    expected_terminal: int
+
+    def command_fields(self):
+        return {name: getattr(self, name) for name in
+                ('source_epoch', 'owner_generation', 'browser_lease', 'lease_generation')}
+
+    def matches(self, state):
+        return (all(state.get(name) == getattr(self, name) for name in
+                    ('source_epoch', 'browser_lease', 'lease_generation',
+                     'previous_terminal', 'expected_terminal')) and
+                state.get('lease_owner_generation') == self.owner_generation)
+
+
+class InputOwner:
+    def __init__(self, runtime, source_epoch, exporter_pid, exporter_start_ticks, event=None):
+        if not re.fullmatch(r'[0-9a-fA-F]{32}', source_epoch):
+            raise ValueError('Invalid remote source epoch')
+        if exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', exporter_start_ticks):
+            raise ValueError('Invalid exporter process identity')
+        self.source_epoch = source_epoch
+        self.exporter_pid = exporter_pid
+        self.exporter_start_ticks = exporter_start_ticks
+        self._event = event or (lambda *_args, **_values: None)
+        self._request_lock, self._state_lock = threading.Lock(), threading.Lock()
+        self._socket = None
+        self._buffer = bytearray()
+        self._sequence = 0
+        self._epoch = None
+        self._snapshot = None
+        self._remote = {}
+        self._owner = None
+        self._lease = None
+        self._acquiring = False
+        self._retiring = False
+        self._retire_reason = None
+        self._terminal_deadline = None
+        self._failure = None
+        self._closing = False
+        self._output_sequence = 0
+        try:
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._socket = connection
+            connection.settimeout(CONTROL_TIMEOUT)
+            connection.connect(str(Path(runtime) / 'control.sock'))
+            with self._serial() as deadline:
+                reply = self._rpc('hello', deadline, version=1,
+                                  token=(Path(runtime) / 'control.token').read_text())
+                if reply.get('status') != 'accepted' or not isinstance(reply.get('epoch'), str):
+                    raise OwnerError('control_authentication_failed')
+                self._epoch = reply['epoch']
+                self._refresh(deadline)
+        except BaseException:
+            self.fail('control_unavailable')
+            raise
+
+    @contextmanager
+    def _serial(self, blocking=True):
+        deadline = time.monotonic() + CONTROL_TIMEOUT
+        acquired = self._request_lock.acquire(timeout=CONTROL_TIMEOUT) if blocking else self._request_lock.acquire(False)
+        if not acquired:
+            raise OwnerError('control_busy')
+        try:
+            yield deadline
+        finally:
+            self._request_lock.release()
+
+    def fail(self, reason):
+        # shutdown wakes an in-progress recv in another handler. No reconnect,
+        # makefile buffer, inherited descriptor, or unbounded join is involved.
+        with self._state_lock:
+            self._failure = self._failure or reason
+            connection, self._socket = self._socket, None
+        if connection is not None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            connection.close()
+            self._event('owner_closed', reason=reason)
+
+    def close(self):
+        with self._state_lock:
+            self._closing = True
+        self.fail('gateway_stopping')
+
+    def stopping(self):
+        with self._state_lock:
+            return bool(self._failure or self._closing)
+
+    def pump_allowed(self, lease):
+        with self._state_lock:
+            return (lease is self._lease and not self._retiring and not self._failure and not self._closing and
+                    self._remote.get('phase') == 'active')
+
+    def retained(self, browser_lease):
+        with self._state_lock:
+            return self._lease is not None and self._lease.browser_lease == browser_lease
+
+    def _rpc(self, command, deadline, **values):
+        with self._state_lock:
+            connection = self._socket
+        if connection is None:
+            raise OwnerError('control_unavailable')
+        self._sequence += 1
+        sequence = self._sequence
+        request = dict(command=command, id=sequence, epoch=self._epoch, **values)
+        try:
+            def budget():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError()
+                connection.settimeout(left)
+            budget()
+            connection.sendall((json.dumps(request, separators=(',', ':')) + '\n').encode())
+            while True:
+                while b'\n' not in self._buffer:
+                    if len(self._buffer) > MAX_REPLY:
+                        raise ValueError()
+                    budget()
+                    data = connection.recv(min(16384, MAX_REPLY + 1 - len(self._buffer)))
+                    if not data:
+                        raise EOFError()
+                    self._buffer.extend(data)
+                end = self._buffer.index(b'\n')
+                if end > MAX_REPLY:
+                    raise ValueError()
+                reply = json.loads(self._buffer[:end])
+                del self._buffer[:end + 1]
+                if not isinstance(reply, dict) or (self._epoch is not None and reply.get('epoch') != self._epoch):
+                    raise ValueError()
+                if reply.get('event') == 'snapshot' and command == 'snapshot':
+                    self._snapshot = reply
+                elif reply.get('event') == 'reply' and type(reply.get('id')) is int and reply['id'] == sequence:
+                    return reply
+                else:
+                    raise ValueError()
+        except (OSError, EOFError, ValueError, RecursionError):
+            self.fail('control_unavailable')
+            raise OwnerError('control_unavailable') from None
+
+    def _store(self, reply):
+        value = reply.get('remote_input')
+        if (not isinstance(value, dict) or value.get('enabled') is not True or
+                value.get('source_epoch') != self.source_epoch or
+                value.get('phase') not in ('active', 'draining', 'fenced', 'blocked') or
+                any(type(value.get(key)) is not int or value[key] < 0 for key in
+                    ('terminal_count', 'owner_generation', 'lease_generation'))):
+            self.fail('source_state_mismatch')
+            raise OwnerError('source_state_mismatch')
+        with self._state_lock:
+            old = self._remote
+            owner = self._owner
+        if (value['terminal_count'] < old.get('terminal_count', 0) or
+                (owner is not None and (value.get('owner_peer_id'), value.get('owner_pid'),
+                                       value['owner_generation']) != owner)):
+            self.fail('remote_owner_mismatch')
+            raise OwnerError('remote_owner_mismatch')
+        complete = False
+        with self._state_lock:
+            self._remote = dict(value)
+            if self._retiring and value['phase'] == 'fenced':
+                if (self._lease is None or not self._lease.matches(value) or value.get('marker_down') is not False or
+                        value['terminal_count'] != self._lease.expected_terminal):
+                    invalid = True
+                else:
+                    invalid = False
+                    self._retiring = False
+                    self._terminal_deadline = None
+                    self._retire_reason = None
+                    complete = True
+            else:
+                invalid = False
+        if invalid:
+            self.fail('terminal_identity_mismatch')
+            raise OwnerError('terminal_identity_mismatch')
+        if complete:
+            self._event('core_fence_seen', remote_input=value)
+        return value
+
+    def _refresh(self, deadline):
+        reply = self._rpc('remote_input_status', deadline)
+        if reply.get('status') != 'accepted':
+            self.fail('control_status_rejected')
+            raise OwnerError('control_status_rejected')
+        value = self._store(reply)
+        with self._state_lock:
+            register = self._owner is None and not self._closing and not self._failure
+        if register and value['phase'] == 'fenced' and value.get('owner_peer_id') is None:
+            reply = self._rpc('register_remote_owner', deadline, source_epoch=self.source_epoch)
+            value = self._store(reply)
+            if reply.get('status') == 'accepted':
+                if value.get('owner_pid') != os.getpid() or type(value.get('owner_peer_id')) is not int:
+                    self.fail('remote_owner_mismatch')
+                    raise OwnerError('remote_owner_mismatch')
+                with self._state_lock:
+                    self._owner = (value['owner_peer_id'], value['owner_pid'], value['owner_generation'])
+                self._event('owner_registered', remote_input=value)
+            elif reply.get('reason') not in ('remote_owner_in_use', 'remote_input_not_fenced', 'remote_input_blocked'):
+                self.fail('remote_owner_rejected')
+                raise OwnerError('remote_owner_rejected')
+        return value
+
+    def refresh(self):
+        if not self.stopping():
+            try:
+                with self._serial(blocking=False) as deadline:
+                    self._refresh(deadline)
+            except OwnerError:
+                pass
+        return self.status()
+
+    def status(self):
+        with self._state_lock:
+            value = dict(self._remote)
+            phase = value.get('phase', 'unavailable')
+            reason = value.get('blocked_reason')
+            if self._failure or self._closing:
+                phase, reason = 'unavailable', self._failure or 'gateway_stopping'
+            elif self._retiring:
+                phase = 'draining' if phase != 'blocked' else phase
+                reason = reason or ('terminal_wait_timeout' if self._terminal_deadline is not None and
+                                    time.monotonic() >= self._terminal_deadline else self._retire_reason)
+            elif self._owner is None:
+                reason = reason or 'previous_owner_pending'
+            ready = (self._owner is not None and not self._acquiring and not self._retiring and not self._failure and
+                     not self._closing and phase in ('active', 'fenced'))
+            return {'input_state': phase, 'input_ready': ready, 'reason': reason,
+                    'remote_input': value}
+
+    def acquire(self, browser_lease):
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', browser_lease):
+            raise OwnerError('invalid_browser_lease', 400)
+        with self._serial() as deadline:
+            value = self._refresh(deadline)
+            with self._state_lock:
+                owner = self._owner
+                unavailable = self._retiring or self._closing or self._failure
+                if unavailable or owner is None or value['phase'] != 'fenced':
+                    raise OwnerError('remote_input_not_fenced', 409)
+                # Revoke the old HTTP context before releasing this lock for
+                # the new acquire RPC. A delayed old disconnect cannot set the
+                # retiring flag while the new grant is being acknowledged.
+                self._lease = None
+                self._acquiring = True
+            try:
+                reply = self._rpc('remote_input_acquire', deadline, source_epoch=self.source_epoch,
+                                  owner_generation=owner[2], browser_lease=browser_lease,
+                                  previous_terminal=value['terminal_count'])
+                current = self._store(reply)
+                if reply.get('status') != 'accepted':
+                    raise OwnerError(reply.get('reason', 'remote_acquire_rejected'), 409)
+                lease = Lease(self.source_epoch, owner[2], browser_lease, current['lease_generation'],
+                              value['terminal_count'], value['terminal_count'] + 1)
+                if (current['phase'] != 'active' or current.get('allows_input') is not True or not lease.matches(current) or
+                        current['lease_generation'] <= value['lease_generation'] or current.get('marker_down') is not False):
+                    self.fail('remote_lease_mismatch')
+                    raise OwnerError('remote_lease_mismatch')
+                with self._state_lock:
+                    self._lease = lease
+                    self._output_sequence = 0
+                    self._retire_reason = None
+            finally:
+                with self._state_lock:
+                    self._acquiring = False
+            self._event('lease_acquired', remote_input=current)
+            return lease
+
+    def mark_retiring(self, lease, reason):
+        with self._state_lock:
+            if lease is not self._lease:
+                raise OwnerError('stale_connection', 409)
+            self._retiring = True
+            self._retire_reason = self._retire_reason or reason
+
+    def begin_retire(self, lease, reason):
+        self.mark_retiring(lease, reason)
+        with self._serial() as deadline:
+            reply = self._rpc('remote_input_begin_retire', deadline, **lease.command_fields())
+            value = self._store(reply)
+            if (reply.get('status') != 'accepted' or not lease.matches(value) or
+                    value['phase'] not in ('draining', 'fenced')):
+                self.fail('retirement_rejected')
+                raise OwnerError('retirement_rejected')
+            self._event('core_quarantined', remote_input=value)
+            return value
+
+    def target_closed(self, lease):
+        with self._state_lock:
+            if lease is not self._lease:
+                raise OwnerError('stale_connection', 409)
+            if self._retiring:
+                self._terminal_deadline = time.monotonic() + TERMINAL_WAIT
+        self._event('target_closed', **lease.command_fields())
+        # One observation only; no sleeping handler or per-poll worker remains.
+        # /session and the next admission attempt keep checking the same fence.
+        return self.refresh()
+
+    def _active(self, lease):
+        with self._state_lock:
+            valid = (lease is self._lease and not self._retiring and not self._failure and not self._closing and
+                     self._remote.get('phase') == 'active' and lease.matches(self._remote))
+        if not valid:
+            raise OwnerError('stale_connection', 409)
+
+    def configure_output(self, lease, sequence, width, height, scale):
+        if type(sequence) is not int or not 0 < sequence < 2**53:
+            raise OwnerError('sequence', 400)
+        with self._serial() as deadline:
+            self._active(lease)
+            if sequence <= self._output_sequence:
+                raise OwnerError('stale_configuration', 409)
+            reply = self._rpc('configure_output', deadline, **lease.command_fields(),
+                              width=width, height=height, scale=scale)
+            if reply.get('status') != 'accepted':
+                reason = reply.get('reason', 'unsupported_output_configuration')
+                raise OwnerError(reason, 400 if reason == 'unsupported_output_configuration' else 409)
+            # A simultaneous stop may invalidate the HTTP result, never transfer
+            # this command or its sequence to a subsequent lease.
+            self._active(lease)
+            self._output_sequence = sequence
+            return reply
+
+    def output(self, lease):
+        with self._serial() as deadline:
+            self._active(lease)
+            self._snapshot = None
+            reply = self._rpc('snapshot', deadline)
+            try:
+                if reply.get('status') != 'accepted':
+                    raise KeyError()
+                output = self._snapshot['state']['outputs'][0]
+            except (KeyError, TypeError, IndexError):
+                raise OwnerError('output_unavailable') from None
+            self._active(lease)
+            return output
+
+    def verify_target(self, target):
+        try:
+            pid, uid, _gid = struct.unpack('3i', target.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+            valid = (pid == self.exporter_pid and uid == os.getuid() and
+                     fields[19] == self.exporter_start_ticks and fields[0] not in ('Z', 'X'))
+        except (OSError, ValueError, IndexError, struct.error):
+            valid = False
+        if not valid:
+            self._event('source_fault', reason='exporter_identity_mismatch')
+            self.fail('exporter_identity_mismatch')
+            raise OwnerError('exporter_identity_mismatch')
+        self._event('exporter_connected', pid=pid, start_ticks=fields[19])

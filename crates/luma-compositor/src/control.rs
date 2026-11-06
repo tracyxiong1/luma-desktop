@@ -252,6 +252,8 @@ impl Control {
                 } else {
                     match command {
                         "register_remote_owner"
+                        | "register_remote_supervisor"
+                        | "remote_input_source_failed"
                         | "remote_input_acquire"
                         | "remote_input_begin_retire"
                         | "remote_input_status" => {

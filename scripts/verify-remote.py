@@ -42,15 +42,21 @@ process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo',
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma output, lossless RFB',
           'gpu_validation': False, 'user_pc_browser': 'not_tested', 'checks': []}
+result['reference_processes'] = {str(pid): Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[19]
+                                 for pid in (4011, 4870)}
+result['remote_directory_files'] = sorted(path.name for path in (ROOT / 'remote').iterdir() if path.is_file())
 source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
                 ROOT / 'remote/index.html', ROOT / 'remote/style.css', Path(__file__),
                 ROOT / 'scripts/network_fault.py', ROOT / 'scripts/verify-transport.py',
                 ROOT / 'scripts/verify-x11vnc-reconnect.py',
                 ROOT / 'scripts/run-session.py', ROOT / 'scripts/application_model.py',
+                ROOT / 'scripts/remote_exporter.py', ROOT / 'scripts/control_client.py',
+                ROOT / 'dependencies/remote-exporter/source.json',
                 ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'dependencies/smithay/source.json',
                 *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
 source_paths += [path for name in ('desktop_catalog.py', 'application_service.py')
                  if (path := ROOT / 'scripts' / name).exists()]
+source_paths += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
 result['sources'] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                      for path in source_paths}
 result['git_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
@@ -183,15 +189,24 @@ try:
     with Path(f"/proc/{session['compositor_pid']}/exe").open('rb') as executable:
         result['running_binary_sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
     assert result['running_binary_sha256'] == result['binary']['sha256']
-    exporter_pid = next(pid for pid in session['remote_pids']
-                        if str(ROOT / '.local/remote/usr/bin/x11vnc').encode()
-                        in Path(f'/proc/{pid}/cmdline').read_bytes())
+    exporter_identity = session['remote_exporter']
+    exporter_pid = exporter_identity['pid']
+    assert exporter_pid in session['remote_pids']
+    assert exporter_identity['source_epoch'] == session['remote_input_source']
+    assert Path(f'/proc/{exporter_pid}/stat').read_text().rsplit(') ', 1)[1].split()[19] == exporter_identity['start_ticks']
     exporter_argv = Path(f'/proc/{exporter_pid}/cmdline').read_bytes().decode().rstrip('\0').split('\0')
     assert exporter_argv[exporter_argv.index('-speeds') + 1] == '0,100000,1'
     with Path(f'/proc/{exporter_pid}/exe').open('rb') as executable:
         exporter_sha = hashlib.file_digest(executable, 'sha256').hexdigest()
+    assert exporter_sha == exporter_identity['binary_sha256']
+    loaded_vnc = {str(Path(line.split()[-1]).resolve()) for line in Path(f'/proc/{exporter_pid}/maps').read_text().splitlines()
+                  if '/' in line and 'libvnc' in line}
+    assert loaded_vnc == set(exporter_identity['loaded_libraries'])
+    assert all(hashlib.sha256(Path(path).read_bytes()).hexdigest() == expected
+               for path, expected in exporter_identity['loaded_libraries'].items())
     result['exporter'] = {'pid': exporter_pid, 'argv': exporter_argv,
                           'running_binary_sha256': exporter_sha,
+                          'source_identity': exporter_identity,
                           'speeds_are_scheduling_hints_not_measurements': True}
     os.environ['XAUTHORITY'] = session['xauthority']
     base = session['remote']['url'].rstrip('/')
@@ -700,7 +715,8 @@ try:
                 assert page.locator('#desktop').evaluate('(node) => node.inert')
                 assert held_input() == {'keys': [], 'buttons': 0}
                 stats = json.loads(http('/session', cookie=cookie)[2])['transport']['last']
-                assert stats['reason'] in ('pong_timeout', 'peer_closed', 'socket_error'), stats
+                assert stats['reason'] in ('pong_timeout', 'peer_closed', 'socket_error', 'client_disconnect'), stats
+                assert stats['retire_acknowledged'] is True, stats
                 assert stats['pong_count'] >= 2 and stats['max_pong_rtt_ms'] >= 70, stats
                 assert stats['browser_probe_count'] >= 2, stats
                 if http_blackhole:
@@ -749,8 +765,8 @@ try:
                        http_control_blackholed=http_blackhole,
                        delayed_old_bytes_attempted=connection['late_write_attempted'], injected_one_way_delay_ms=40)
 
-            exporter = next(pid for pid in manifest()['remote_pids']
-                            if str(ROOT / '.local/remote/usr/bin/x11vnc').encode() in Path(f'/proc/{pid}/cmdline').read_bytes())
+            exporter = manifest()['remote_exporter']['pid']
+            assert exporter == exporter_pid
             result['stage'] = 'frozen-exporter'
             editor()
             page.keyboard.press('Control+End')
@@ -771,15 +787,27 @@ try:
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
             page.screenshot(path=str(run / 'lost-exporter.png'))
             wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'frozen exporter lease retired')
+            draining = json.loads(http('/session', cookie=cookie)[2])
+            assert draining['input_state'] == 'draining' and draining['input_ready'] is False, draining
+            old_generation = draining['remote_input']['lease_generation']
             reconnect_started = time.monotonic()
             page.locator('#reconnect').click()
-            page.locator('body[data-state="lost"]').wait_for(timeout=10000)
-            handshake_elapsed = time.monotonic() - reconnect_started
-            assert page.evaluate('document.body.dataset.healthReason') == 'connect_timeout'
-            assert page.locator('#reconnect').is_enabled()
+            page.locator('body[data-state="draining"]').wait_for(timeout=3000)
+            wait(lambda: page.locator('#reconnect').is_enabled(), 'draining wait offers reconnect', 7.5)
+            wait_elapsed = time.monotonic() - reconnect_started
+            assert page.evaluate('document.body.dataset.state') == 'draining'
+            still_draining = json.loads(http('/session', cookie=cookie)[2])
+            assert not still_draining['busy'] and not still_draining['input_ready'], still_draining
+            assert still_draining['remote_input']['phase'] == 'draining', still_draining
+            assert still_draining['remote_input']['lease_generation'] == old_generation, still_draining
+            assert still_draining['remote_input']['terminal_count'] < still_draining['remote_input']['expected_terminal']
+            assert websocket_status(cookie=cookie, origin=base) == 409
             os.kill(exporter, signal.SIGCONT)
             suspended_exporter = None
-            wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'frozen exporter lease retired')
+            ready_input = wait(lambda: (value if (value := json.loads(http('/session', cookie=cookie)[2]))['input_ready']
+                                       and not value['busy'] else None), 'resumed exporter terminal acknowledged')
+            assert ready_input['remote_input']['phase'] == 'fenced'
+            assert ready_input['remote_input']['terminal_count'] == draining['remote_input']['expected_terminal']
             page.locator('#reconnect').click()
             page.locator('body[data-state="connected"]').wait_for()
             editor()
@@ -789,7 +817,8 @@ try:
             wait(lambda: client_state()['text'] == expected, 'input after exporter resume and explicit reconnect')
             record('frozen exporter detected despite healthy HTTP and WebSocket echo; same app resumes after explicit reconnect',
                    browser_loss_s=round(elapsed, 4), websocket_echoes_while_exporter_stopped=echoes,
-                   blocked_rfb_handshake_s=round(handshake_elapsed, 4),
+                   blocked_reconnect_wait_s=round(wait_elapsed, 4),
+                   no_new_lease_before_terminal=True,
                    already_delivered_downstream_input='not_covered')
 
         # Abruptly kill only this new browser, with a key and mouse button held.
@@ -824,6 +853,7 @@ try:
         result['stage'] = 'gateway-crash'
         os.kill(old_gateway, signal.SIGKILL)
         fresh = wait(lambda: (m if (m := manifest())['remote']['pid'] != old_gateway else None), 'gateway supervised restart')
+        assert fresh['remote_exporter'] == exporter_identity
         assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
         link = (run / 'remote-url').read_text().strip()
         assert link.split('#token=', 1)[1] != token
@@ -924,13 +954,15 @@ finally:
     if session:
         with socket.socket() as probe:
             probe.settimeout(1)
-            port_closed = probe.connect_ex(('127.0.0.1', current['remote']['port'])) != 0
+            remote_metadata = current.get('remote') or session.get('remote')
+            port_closed = remote_metadata is None or probe.connect_ex(('127.0.0.1', remote_metadata['port'])) != 0
         owned_pids = [current[key] for key in ('session_pid', 'compositor_pid', 'shell_pid', 'demo_pid', 'ime_pid')]
         owned_pids += current['remote_pids']
         details = {'runtime_removed': not Path(session['runtime']).exists(),
                    'credential_removed': not (run / 'remote-url').exists(), 'port_closed': port_closed,
                    'owned_processes_gone': all(not Path(f'/proc/{pid}').exists() for pid in owned_pids)}
         result['cleanup_details'] = details
+        result['session_exit_code'] = process.returncode
         cleaned = all(details.values())
         result['cleanup'] = cleaned
         if not cleaned:
@@ -939,6 +971,23 @@ finally:
         result['source_changes'] = [name for name, digest in result['sources'].items()
                                     if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest]
         result['sources_unchanged'] = not result['source_changes']
+        result['reference_processes_unchanged'] = all(Path(f'/proc/{pid}/stat').exists() and
+            Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[19] == ticks
+            for pid, ticks in result['reference_processes'].items())
+        result['remote_directory_files_end'] = sorted(path.name for path in (ROOT / 'remote').iterdir() if path.is_file())
+        result['remote_directory_unchanged'] = result['remote_directory_files'] == result['remote_directory_files_end']
+        if session:
+            result['core_artifact_unchanged'] = hashlib.sha256((ROOT / 'target/debug/luma-compositor').read_bytes()).hexdigest() == result.get('running_binary_sha256')
+        if 'exporter_identity' in locals():
+            paths = {exporter_identity['binary']: exporter_identity['binary_sha256'],
+                     exporter_identity['build_manifest']: exporter_identity['build_manifest_sha256'],
+                     **exporter_identity['loaded_libraries']}
+            result['exporter_artifacts_unchanged'] = all(Path(path).is_file() and
+                hashlib.sha256(Path(path).read_bytes()).hexdigest() == expected for path, expected in paths.items())
+        result['passed'] = bool(result.get('passed') and result['sources_unchanged'] and
+            result['remote_directory_unchanged'] and
+            result['reference_processes_unchanged'] and result.get('core_artifact_unchanged') and
+            result.get('exporter_artifacts_unchanged') and process.returncode == 0)
         (run / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
     print(run)
 

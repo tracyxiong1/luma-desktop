@@ -1,43 +1,158 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
+
+sys.dont_write_bytecode = True
 
 from control_client import ControlClient
 from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def identity(pid):
+    try:
+        process = Path('/proc') / str(pid)
+        ticks = process.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[19]
+    except OSError:
+        return None
+    try:
+        executable = str(process.joinpath('exe').readlink())
+    except OSError:
+        executable = None
+    return dict(start_ticks=ticks, executable=executable)
+
+
+def still_owned(pid, before):
+    current = identity(pid)
+    return current is not None and current['start_ticks'] == before['start_ticks']
+
+
+def references():
+    result = {'processes': {str(pid): identity(pid) for pid in (4011, 4870)}, 'paths': {}}
+    for name in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock'):
+        path = Path(name)
+        if path.exists():
+            stat = path.stat()
+            result['paths'][name] = [stat.st_dev, stat.st_ino, stat.st_uid]
+        else:
+            result['paths'][name] = None
+    return result
+
+
+def source_hashes():
+    names = ('scripts/verify-supervision.py', 'scripts/run-session.sh', 'scripts/run-session.py',
+             'scripts/remote_exporter.py', 'scripts/control_client.py', 'scripts/sessionctl.py',
+             'scripts/display_lease.py', 'scripts/application_model.py', 'scripts/application_service.py',
+             'scripts/application_process.py', 'scripts/desktop_catalog.py', 'scripts/qt_runtime.py',
+             'shell/main.py', 'shell/Shell.qml', 'shell/Probe.qml', 'remote/gateway.py', 'remote/input_owner.py',
+             'remote/input_state.py', 'remote/transport.py', 'dependencies/remote-exporter/source.json',
+             'dependencies/remote-exporter/build.py', 'scripts/bootstrap-remote-exporter.sh',
+             'dependencies/smithay/source.json', 'Cargo.lock')
+    paths = [ROOT / name for name in names if (ROOT / name).is_file()]
+    paths += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
+    paths += sorted((ROOT / 'dependencies/remote-exporter/patches').glob('*.patch'))
+    return {str(path.relative_to(ROOT)): digest(path) for path in paths}
+
 parser = argparse.ArgumentParser()
 parser.add_argument('--component', choices=['shell', 'ime', 'remote'], default='shell')
 args = parser.parse_args()
 component = args.component
 run = ROOT / ".local/verification" / f"supervision-{component}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 flags = ['--with-' + component] if component in ('ime', 'remote') else []
+result = {"component": component, "checks": [], "passed": False,
+          "command": [sys.executable, *sys.argv], "source_sha256": source_hashes(),
+          "reference_before": references(), "observations": []}
+owned = {}
+original = None
+
+def remember_tree(pid):
+    value = identity(pid)
+    if value is None:
+        return
+    owned[pid] = value
+    try:
+        children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+    except OSError:
+        return
+    for child in children:
+        remember_tree(int(child))
+
 process = subprocess.Popen([str(ROOT / "scripts/run-session.sh"), "--with-demo", *flags, "--output-dir", str(run)],
                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-result = {"component": component, "checks": []}
 try:
     wait(lambda: (run / "session.json").exists(), "session", 30)
     manifest = lambda: json.loads((run / "session.json").read_text())
     original = manifest()
+    remember_tree(process.pid)
+    actual_core = digest(f'/proc/{original["compositor_pid"]}/exe')
+    assert actual_core == original['compositor_build']['sha256']
+    result['core'] = dict(pid=original['compositor_pid'], actual_exe_sha256=actual_core,
+                          build=original['compositor_build'])
+    result['session'] = dict(runtime=original['runtime'], display=original['display'],
+                            session_pid=original['session_pid'])
+    remote_identity = original.get('remote_exporter') if component == 'remote' else None
+
+    def observe_remote(label):
+        if component != 'remote':
+            return
+        state = manifest()
+        assert state['remote_input_source'] == original['remote_input_source']
+        assert state['remote_exporter'] == remote_identity
+        assert identity(remote_identity['pid'])['start_ticks'] == remote_identity['start_ticks']
+        assert digest(f'/proc/{remote_identity["pid"]}/exe') == remote_identity['binary_sha256']
+        endpoint = Path(remote_identity['rfb_socket'])
+        stat = endpoint.stat()
+        assert (stat.st_dev, stat.st_ino) == (remote_identity['rfb_socket_dev'], remote_identity['rfb_socket_inode'])
+        result['observations'].append(dict(label=label, monotonic=time.monotonic(),
+            gateway_pid=(state.get('remote') or {}).get('pid'), status=state['remote_status'],
+            restarts=state['remote_restarts'], exporter_pid=remote_identity['pid'],
+            source_epoch=state['remote_input_source'], rfb_socket_inode=stat.st_ino))
+        remember_tree(process.pid)
+
+    if remote_identity is not None:
+        result['exporter'] = remote_identity
+        result['exporter_build_manifest_sha256'] = digest(remote_identity['build_manifest'])
+        assert result['exporter_build_manifest_sha256'] == remote_identity['build_manifest_sha256']
+        mapped = Path(f'/proc/{remote_identity["pid"]}/maps').read_text()
+        libraries = {str(Path(line.split()[-1]).resolve()): digest(line.split()[-1])
+                     for line in mapped.splitlines() if '/' in line and 'libvnc' in line}
+        assert libraries == remote_identity['loaded_libraries']
+        result['actual_exporter_libraries'] = libraries
+        assert original['remote_restart_requests'] == 0
+        assert original['remote_restart_request_outcome'] is None
+        observe_remote('initial')
     def component_pid(state=None):
         state = state or manifest()
-        return state['remote']['pid'] if component == 'remote' else state[component + '_pid']
+        return (state.get('remote') or {}).get('pid') if component == 'remote' else state[component + '_pid']
     with ControlClient(original["runtime"]) as control:
         def component_ready():
             if component == 'remote':
-                if manifest()['remote_status'] != 'running':
+                current = manifest()
+                if current['remote_status'] != 'running' or current.get('remote') is None:
                     return False
                 try:
-                    urllib.request.urlopen(manifest()['remote']['url'] + 'session', timeout=1)
+                    with urllib.request.urlopen(current['remote']['url'] + 'session', timeout=1):
+                        return False
                 except urllib.error.HTTPError as error:
-                    return error.code == 401
+                    accepted = error.code == 401
+                    error.close()
+                    return accepted
                 except OSError:
                     return False
                 return False
@@ -48,17 +163,41 @@ try:
                        for w in control.state()["state"]["windows"])
 
         wait(component_ready, component + ' ready')
+        killed_at = []
         for cycle in range(6):
             previous = component_pid()
+            assert previous is not None
+            remember_tree(process.pid)
+            observe_remote(f'before_kill_{cycle + 1}')
+            killed_at.append(time.monotonic())
             os.kill(previous, signal.SIGKILL)
             if cycle < 5:
-                wait(lambda: component_pid() != previous, "limited automatic restart", 3)
+                wait(lambda: component_pid() is not None and component_pid() != previous, "limited automatic restart", 3)
                 wait(component_ready, 'new ' + component + ' ready', 3)
+                assert manifest()[component + '_restarts'] == cycle + 1
+                remember_tree(process.pid)
+                observe_remote(f'automatic_restart_{cycle + 1}')
             else:
                 wait(lambda: manifest()[component + '_status'] == "restart_limited", "circuit breaker", 3)
         stopped = manifest()
+        result['kill_monotonic'] = killed_at
+        # The same unchanged 5-in-10-second budget must actually be exercised.
+        if component == 'remote':
+            assert killed_at[-1] - killed_at[0] < 10
+            assert stopped['remote'] is None
+            assert stopped['remote_pids'] == [remote_identity['pid']]
+            observe_remote('restart_limited')
         # The circuit must remain open after the rolling rate window expires.
-        time.sleep(10.2)
+        if component == 'remote':
+            end = time.monotonic() + 10.2
+            while time.monotonic() < end:
+                state = manifest()
+                assert state['remote_status'] == 'restart_limited' and component_pid(state) is None
+                assert state['remote_restarts'] == 5
+                observe_remote('circuit_open')
+                time.sleep(.1)
+        else:
+            time.sleep(10.2)
         assert component_pid() == component_pid(stopped)
         assert manifest()[component + '_restarts'] == 5
         windows = control.state()["state"]["windows"]
@@ -83,10 +222,21 @@ os.execv(sys.argv[1], [sys.argv[1], 'revoke', str(fd)])
             assert 'zwp_input_method_manager_v2' in revoked.stdout and 'zwp_virtual_keyboard_manager_v1' in revoked.stdout
             wait(lambda: control.state()['state']['input_method_pid'] == 0, 'input method grant revoked')
             result['checks'].append({'name': 'closing_authenticated_grant_disconnects_existing_Wayland_client', 'passed': True})
+        requests_before = manifest().get('remote_restart_requests')
         subprocess.run(["/usr/bin/python3", "scripts/sessionctl.py", str(run), 'restart-' + component], cwd=ROOT, check=True)
+        if component == 'remote':
+            wait(lambda: manifest()['remote_restart_requests'] == requests_before + 1,
+                 'explicit remote restart request acknowledged', 3)
+            assert manifest()['remote_restart_request_outcome'] == 'gateway_restart_requested'
+            result['explicit_request'] = dict(before=requests_before,
+                acknowledged=manifest()['remote_restart_requests'],
+                outcome=manifest()['remote_restart_request_outcome'])
         wait(component_ready, 'explicit ' + component + ' recovery', 5)
         assert manifest()[component + '_restarts'] == 6
         assert manifest()["compositor_pid"] == original["compositor_pid"]
+        assert digest(f'/proc/{original["compositor_pid"]}/exe') == actual_core
+        remember_tree(process.pid)
+        observe_remote('explicit_restart_complete')
         result["checks"].append({"name": "explicit_restart_preserves_core", "passed": True})
     subprocess.run(["/usr/bin/python3", "scripts/sessionctl.py", str(run), "stop"], cwd=ROOT, check=True)
     assert process.wait(timeout=12) == 0
@@ -99,16 +249,67 @@ os.execv(sys.argv[1], [sys.argv[1], 'revoke', str(fd)])
     result["checks"].append({"name": "stale_session_cannot_signal_reused_pid", "passed": True})
     result["passed"] = True
 except Exception as error:
-    result.update(passed=False, error=str(error))
+    result.update(passed=False, error=str(error), traceback=traceback.format_exc())
     raise
 finally:
-    if run.exists():
-        (run / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-    if process.poll() is None:
-        os.killpg(process.pid, signal.SIGTERM)
+    forced = []
+    cleanup_errors = []
     try:
-        process.communicate(timeout=12)
+        if process.poll() is None:
+            if (run / 'session.json').exists():
+                subprocess.run(['/usr/bin/python3', 'scripts/sessionctl.py', str(run), 'stop'],
+                               cwd=ROOT, capture_output=True, timeout=3)
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        cleanup_errors.append(str(error))
+    try:
+        stdout, stderr = process.communicate(timeout=12)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
+        forced.append(process.pid)
+        os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()
+    # A failed supervisor must not leave its separately grouped children behind.
+    for pid, before in owned.items():
+        if still_owned(pid, before):
+            forced.append(pid)
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+    deadline = time.monotonic() + 3
+    remaining = []
+    while True:
+        remaining = [pid for pid, before in owned.items() if still_owned(pid, before)]
+        if not remaining or time.monotonic() >= deadline:
+            break
+        time.sleep(.05)
+    for pid in remaining:
+        if still_owned(pid, owned[pid]):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    remaining = [pid for pid, before in owned.items() if still_owned(pid, before)]
+    run.mkdir(parents=True, exist_ok=True)
+    (run / 'launcher-stdout.log').write_bytes(stdout)
+    (run / 'launcher-stderr.log').write_bytes(stderr)
+    result['source_sha256_end'] = source_hashes()
+    result['sources_unchanged'] = result['source_sha256_end'] == result['source_sha256']
+    result['reference_after'] = references()
+    result['reference_unchanged'] = result['reference_after'] == result['reference_before']
+    display_number = original['display'].removeprefix(':') if original else None
+    result['cleanup'] = dict(supervisor_exit=process.returncode, owned_processes=owned,
+        remaining_pids=remaining, forced_pids=forced, errors=cleanup_errors,
+        runtime_removed=original is not None and not Path(original['runtime']).exists(),
+        display_socket_removed=display_number is not None and not Path('/tmp/.X11-unix/X' + display_number).exists(),
+        display_lock_removed=display_number is not None and not Path('/tmp/.X' + display_number + '-lock').exists(),
+        remote_url_removed=not (run / 'remote-url').exists())
+    cleanup = result['cleanup']
+    result['passed'] = (result.get('passed', False) and result['sources_unchanged'] and result['reference_unchanged'] and
+                        process.returncode == 0 and not remaining and not forced and not cleanup_errors and cleanup['runtime_removed'] and
+                        cleanup['display_socket_removed'] and cleanup['display_lock_removed'])
+    (run / 'result.json').write_text(json.dumps(result, indent=2) + "\n")
     print(run)
+    if not result['passed'] and sys.exc_info()[0] is None:
+        raise SystemExit(1)

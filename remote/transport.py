@@ -149,7 +149,7 @@ class BoundedWebSocket(CompatibleWebSocket):
             raise
 
 
-def proxy(websocket, target):
+def proxy(websocket, target, cancelled=lambda: False):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -167,6 +167,8 @@ def proxy(websocket, target):
         connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, CHUNK)
 
     def check_deadlines(now):
+        if cancelled():
+            raise Expired('client_disconnect')
         if websocket.expected_pong is not None and now - websocket.ping_started >= LIMITS['pong_timeout_s']:
             raise Expired('pong_timeout')
         if incoming and now - incoming[0][1] >= LIMITS['input_age_s']:

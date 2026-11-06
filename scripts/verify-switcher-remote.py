@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
 import signal
 import socket
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from application_model import SessionApplications, install_fixture_entry
 from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
 from validation import wait
@@ -26,12 +28,49 @@ from validation import wait
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def process_start(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[19]
+    except FileNotFoundError:
+        return None
+
+
+def path_identity(path):
+    try:
+        value = path.stat()
+        return [value.st_dev, value.st_ino, value.st_uid]
+    except FileNotFoundError:
+        return None
+
+
+def remote_directory():
+    return {path.name: digest(path) for path in sorted((ROOT / 'remote').iterdir()) if path.is_file()}
+
+
 def main():
     run = ROOT / '.local/verification' / f'switcher-remote-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    build = ROOT / '.local' / ('build-' + run.name)
     sources = [Path(__file__), ROOT / 'scripts/run-session.py', ROOT / 'scripts/control_client.py',
+               ROOT / 'Cargo.toml', ROOT / 'Cargo.lock', ROOT / 'scripts/run-session.sh',
+               ROOT / 'scripts/env.sh', ROOT / 'scripts/remote_exporter.py', ROOT / 'scripts/qt_runtime.py',
+               ROOT / 'scripts/application_model.py', ROOT / 'scripts/application_service.py',
+               ROOT / 'scripts/application_process.py', ROOT / 'scripts/desktop_catalog.py',
+               ROOT / 'scripts/display_lease.py', ROOT / 'scripts/validation.py',
+               ROOT / 'scripts/verify-switcher-input.py', ROOT / 'scripts/x11_test_client.py',
+               ROOT / 'scripts/capture.py', ROOT / 'tests/clients/modal_protocol.c',
+               ROOT / 'scripts/bootstrap-remote-exporter.sh',
                ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'shell/Probe.qml',
                ROOT / 'tests/clients/gtk_probe.py', ROOT / 'dependencies/smithay/source.json',
                *sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
+               *sorted((ROOT / 'remote').glob('*.html')), *sorted((ROOT / 'remote').glob('*.css')),
+               *sorted((ROOT / 'dependencies/remote-exporter').rglob('*.json')),
+               *sorted((ROOT / 'dependencies/remote-exporter').rglob('*.py')),
+               *sorted((ROOT / 'dependencies/remote-exporter').rglob('*.patch')),
                *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
                *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
     result = dict(scope='healthy, continuously connected RFB cancellation before synthetic keyup',
@@ -39,10 +78,15 @@ def main():
                   gpu_validation=False, checks=[],
                   unverified=['broken stream cancellation', 'old input already in exporter/kernel queues',
                               'cross-stream drain', 'browser reserved shortcuts and non-US layouts'],
-                  source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+                  source_sha256={str(p.relative_to(ROOT)): digest(p)
                                  for p in sources},
+                  reference_processes={str(pid): process_start(pid) for pid in (4011, 4870)},
+                  remote_directory_before=remote_directory(),
                   git_head=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
     process = session = browser = browser_lease = control = None
+    exporter_identity = None
+    display_paths = {}
+    forced_kills = []
     owned = []
     frames, requests, leases, errors = [], [], [], []
 
@@ -50,10 +94,10 @@ def main():
         result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
-    def child(argv, name, env, pass_fds=()):
+    def child(argv, name, env, pass_fds=(), stdin=None):
         with (run / (name + '.log')).open('wb') as log:
             item = subprocess.Popen(argv, env=env, stdout=log, stderr=log,
-                                    start_new_session=True, pass_fds=pass_fds)
+                                    start_new_session=True, pass_fds=pass_fds, stdin=stdin)
         owned.append(item)
         return item
 
@@ -77,6 +121,9 @@ def main():
             x11.XCloseDisplay(display)
 
     try:
+        build_fixture = runpy.run_path(str(ROOT / 'scripts/verify-switcher-input.py'))['build_fixture']
+        fixture_binary, protocol_sources = build_fixture(build)
+        result.update(fixture_binary_sha256=digest(fixture_binary), protocol_sha256=protocol_sources)
         process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk',
                                     '--with-ime', '--with-remote', '--output-dir', str(run)], cwd=ROOT,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -86,11 +133,31 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'private session manifest', 40)
         session = json.loads((run / 'session.json').read_text())
+        (run / 'verification-script.py').write_bytes(Path(__file__).read_bytes())
+        assert session['display'] != ':1'
+        core_number = session['display'].split(':', 1)[1].split('.', 1)[0]
+        for path in (Path('/tmp/.X11-unix', 'X' + core_number), Path('/tmp', '.X' + core_number + '-lock')):
+            if (identity := path_identity(path)) is not None:
+                display_paths[path] = identity
         result['session'] = {key: session[key] for key in ('display', 'compositor_pid', 'demo_pid', 'gtk_pid')}
         result['binary'] = session['compositor_build']
         with Path(f"/proc/{session['compositor_pid']}/exe").open('rb') as exe:
             result['running_binary_sha256'] = hashlib.file_digest(exe, 'sha256').hexdigest()
         assert result['running_binary_sha256'] == result['binary']['sha256']
+        exporter_identity = session['remote_exporter']
+        exporter_pid = exporter_identity['pid']
+        assert exporter_pid in session['remote_pids']
+        assert exporter_identity['source_epoch'] == session['remote_input_source']
+        assert process_start(exporter_pid) == exporter_identity['start_ticks']
+        exporter_sha = digest(Path(f'/proc/{exporter_pid}/exe'))
+        assert exporter_sha == exporter_identity['binary_sha256']
+        loaded_vnc = {str(Path(line.split()[-1]).resolve())
+                      for line in Path(f'/proc/{exporter_pid}/maps').read_text().splitlines()
+                      if '/' in line and 'libvnc' in line}
+        assert loaded_vnc == set(exporter_identity['loaded_libraries'])
+        assert all(digest(path) == expected for path, expected in exporter_identity['loaded_libraries'].items())
+        result['exporter'] = dict(source_identity=exporter_identity, running_binary_sha256=exporter_sha,
+                                 loaded_libraries=sorted(loaded_vnc))
         os.environ['XAUTHORITY'] = session['xauthority']
         assert x_state()['f24'] == 202
         core_env = Path(f"/proc/{session['compositor_pid']}/environ").read_bytes().split(b'\0')
@@ -105,6 +172,10 @@ def main():
                       'tcp', '-auth', browser_env['XAUTHORITY']], 'browser-xvfb', browser_env,
                      pass_fds=(browser_lease.fd,))
         wait_xserver(xvfb, browser_lease.number)
+        for path in (Path('/tmp/.X11-unix', 'X' + str(browser_lease.number)),
+                     Path('/tmp', '.X' + str(browser_lease.number) + '-lock')):
+            if (identity := path_identity(path)) is not None:
+                display_paths[path] = identity
         profile = run / 'browser-profile'
         chromium = child(['/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
                           '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
@@ -283,37 +354,110 @@ def main():
             wait(lambda: gtk()['text'] == 'confirmed-again', 'normal new target text after repeated cancellations')
             record('normal keyup still confirms after blur/hidden cancellations', keys=key_sequence(start), gtk=gtk(), metrics=clean())
 
-            # Missing core acknowledgement must not produce XTest releases.
+            # Current /release retires the whole producer lease. It must not
+            # use an independent XTest writer to synthesize old key releases.
             editor(); preview()
             held = x_state()['keys']; assert 133 in held
-            rejected = subprocess.run(['/usr/bin/python3', 'remote/input_state.py'], cwd=ROOT,
-                env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'],
-                         XDG_RUNTIME_DIR=str(run / 'absent-control-runtime')), capture_output=True, timeout=5)
-            assert rejected.returncode != 0 and x_state()['keys'] == held and state()['switcher']['active']
             active_lease = leases[-1]
+            before_retire = control.request('metrics')['remote_input']
+            assert before_retire['phase'] == 'active' and before_retire['browser_lease'] == active_lease
+            before_retire_text = qt()['text']
             def post(path, connection_lease):
                 return page.evaluate('''async ({path,lease}) => {
                   const r = await fetch(path, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lease})});
                   return {status:r.status,body:await r.json()};
                 }''', dict(path=path, lease=connection_lease))
             reply = post('/release', active_lease)
-            assert reply['status'] == 200
-            wait(lambda: not state()['switcher']['active'], 'acknowledged core cancellation')
-            assert window(session['demo_pid'])['active']
-            record('XTest releases require accepted core cancellation; this does not certify cross-stream draining',
-                   rejected_returncode=rejected.returncode, held_before_ack=held, reply=reply, metrics=clean())
+            assert reply['status'] == 202
+            def retired():
+                remote = control.request('metrics')['remote_input']
+                return remote if remote['phase'] == 'fenced' else None
+            after_retire = wait(retired, 'actual exporter terminal fences the released lease')
+            assert after_retire['browser_lease'] == active_lease
+            assert after_retire['lease_generation'] == before_retire['lease_generation']
+            assert after_retire['terminal_count'] == before_retire['expected_terminal']
+            assert not after_retire['marker_down'] and not after_retire['allows_input']
+            assert not state()['switcher']['active'] and not any(w['active'] for w in state()['windows'])
+            assert qt()['text'] == before_retire_text
+            record('release retires the held-Super lease and real exporter terminal fences it before reconnect',
+                   held_before_retire=held, reply=reply, before=before_retire,
+                   after=after_retire, metrics=clean())
             page.keyboard.up('Meta')
 
             page.locator('#reconnect').click()
             page.locator('body[data-state="connected"]').wait_for()
             assert leases[-1] != active_lease
+            new_remote = control.request('metrics')['remote_input']
+            assert new_remote['browser_lease'] == leases[-1] and new_remote['phase'] == 'active'
+            assert new_remote['previous_terminal'] == after_retire['terminal_count']
+            assert new_remote['lease_generation'] > after_retire['lease_generation']
             editor(); _, _, current_preview = preview()
             stale = [post(path, active_lease) for path in ('/release', '/disconnect')]
             assert all(reply['status'] == 409 for reply in stale)
             assert state()['switcher']['active'] and state()['switcher']['generation'] == current_preview['generation']
             page.keyboard.press('Escape'); page.keyboard.up('Meta')
             wait(lambda: not state()['switcher']['active'], 'current generation explicit Escape')
-            record('stale lease release/disconnect requests cannot cancel a new preview', responses=stale, metrics=clean())
+            record('stale lease release/disconnect requests cannot cancel a new preview',
+                   responses=stale, remote_input=new_remote, metrics=clean())
+
+            # The existing native protocol fixture creates two independent
+            # roots under one app_id. Actual browser events choose the second;
+            # its wl_keyboard listener records the resulting native focus.
+            environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
+                               WAYLAND_DISPLAY=session['wayland_display'],
+                               DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+                               LUMA_MODAL_PROTOCOL_LOG=str(run / 'protocol.json'), WAYLAND_DEBUG='client')
+            for name in ('DISPLAY', 'LUMA_CONTROL_TOKEN'):
+                environment.pop(name, None)
+            fixture = child([str(fixture_binary)], 'protocol', environment, stdin=subprocess.PIPE)
+            result['running_fixture_sha256'] = digest(Path(f'/proc/{fixture.pid}/exe'))
+            assert result['running_fixture_sha256'] == result['fixture_binary_sha256']
+            def native():
+                assert fixture.poll() is None, fixture.returncode
+                try:
+                    return json.loads((run / 'protocol.json').read_text())
+                except FileNotFoundError:
+                    return {}
+            def root(index):
+                return next((w for w in state()['windows'] if w['pid'] == fixture.pid and
+                             w['title'] == f'Luma Protocol {index}' and w['mapped']), None)
+            wait(lambda: root(0) and native().get('windows'), 'first native root')
+            fixture.stdin.write(b'create 1 -1 0\n'); fixture.stdin.flush()
+            wait(lambda: native().get('sequence') == 1 and root(1), 'second native root')
+            install_fixture_entry(run / 'data', 'org.luma.SwitcherProbe.desktop', 'Switcher Probe', [fixture_binary])
+            model = SessionApplications(data_home=run / 'data')
+            model.track(fixture, 'org.luma.SwitcherProbe.desktop', 'switcher-remote',
+                        'Switcher Probe', ['org.luma.ModalProtocol'])
+            model.update(control)
+            wait(lambda: root(0)['application'] == root(1)['application'], 'session-owned two-root application')
+            model.save(run / 'protocol-application-launch.json')
+            assert control.request('activate', window=root(1)['id'])['status'] == 'accepted'
+            wait(lambda: root(1)['active'] and native()['keyboard'] == 1, 'actual second native root focus')
+            before_native = native()
+            start = len(frames)
+            page.keyboard.down('Meta'); page.keyboard.down('Backquote')
+            grave_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
+                                 'browser same-application preview')
+            assert grave_preview['mode'] == 'windows'
+            assert {entry['window'] for entry in grave_preview['entries']} == {root(0)['id'], root(1)['id']}
+            chosen = next(entry for entry in grave_preview['entries'] if entry['id'] == grave_preview['selected'])
+            assert chosen['window'] == root(0)['id']
+            assert root(1)['active'] and native()['keyboard'] == 1
+            page.keyboard.up('Meta')
+            wait(lambda: not state()['switcher']['active'] and root(0)['active'] and native()['keyboard'] == 0,
+                 'browser Meta release confirms the other native root')
+            page.keyboard.up('Backquote')
+            grave_metrics = clean()
+            assert [w['keys'] for w in native()['windows']] == [w['keys'] for w in before_native['windows']]
+            page.evaluate('0')
+            events = key_sequence(start)
+            assert any(event['keysym'] == 0x60 and event['down'] for event in events), events
+            assert not any(event['keysym'] == 0xffd5 for event in events), events
+            record('real browser Super+grave selects only same-app roots and late grave keyup stays consumed',
+                   preview=grave_preview, before=before_native, after=native(), keys=events, metrics=grave_metrics)
+            fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
+            fixture.wait(timeout=5)
+            assert fixture.returncode == 0
             result['lifecycle'] = page.evaluate('inputLifecycle')
             result['errors'] = errors
             assert not errors
@@ -349,6 +493,7 @@ def main():
             try:
                 item.wait(timeout=5)
             except subprocess.TimeoutExpired:
+                forced_kills.append(item.pid)
                 os.killpg(item.pid, signal.SIGKILL); item.wait()
         if browser_lease:
             browser_lease.close()
@@ -358,8 +503,13 @@ def main():
             try:
                 process.communicate(timeout=20)
             except subprocess.TimeoutExpired:
+                forced_kills.append(process.pid)
                 os.killpg(process.pid, signal.SIGKILL); process.communicate()
-        details = {'owned_browser_processes_gone': all(not Path(f'/proc/{p.pid}').exists() for p in owned)}
+        result['session_exit_code'] = process.returncode if process else None
+        result['forced_kills'] = forced_kills
+        details = {'owned_client_processes_gone': all(not Path(f'/proc/{p.pid}').exists() for p in owned),
+                   'display_paths_removed': all(path_identity(path) != old for path, old in display_paths.items()),
+                   'no_forced_kills': not forced_kills}
         if session:
             pids = [session[key] for key in ('session_pid', 'compositor_pid', 'shell_pid', 'demo_pid', 'gtk_pid', 'ime_pid')]
             pids += session['remote_pids']
@@ -374,7 +524,24 @@ def main():
         result['source_changes'] = [name for name, digest in result['source_sha256'].items()
                                     if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest]
         result['sources_unchanged'] = not result['source_changes']
-        result['passed'] = result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
+        result['reference_processes_unchanged'] = all(process_start(int(pid)) == ticks and ticks is not None
+                                                     for pid, ticks in result['reference_processes'].items())
+        result['protocol_sources_unchanged'] = all(digest(ROOT / name) == expected
+                                                 for name, expected in result.get('protocol_sha256', {}).items())
+        result['core_artifact_unchanged'] = digest(ROOT / 'target/debug/luma-compositor') == result.get('running_binary_sha256')
+        result['remote_directory_after'] = remote_directory()
+        result['remote_directory_unchanged'] = result['remote_directory_before'] == result['remote_directory_after']
+        if exporter_identity:
+            paths = {exporter_identity['binary']: exporter_identity['binary_sha256'],
+                     exporter_identity['build_manifest']: exporter_identity['build_manifest_sha256'],
+                     **exporter_identity['loaded_libraries']}
+            result['exporter_artifacts_unchanged'] = all(Path(path).is_file() and digest(path) == expected
+                                                        for path, expected in paths.items())
+        result['passed'] = bool(result.get('passed', False) and result['cleanup'] and result['sources_unchanged'] and
+                                result['reference_processes_unchanged'] and result['protocol_sources_unchanged'] and
+                                result['remote_directory_unchanged'] and
+                                result['core_artifact_unchanged'] and result.get('exporter_artifacts_unchanged') and
+                                result['session_exit_code'] == 0)
         if run.exists():
             (run / 'input-frames.json').write_text(json.dumps(frames, indent=2) + '\n')
             (run / 'http-requests.json').write_text(json.dumps(requests, indent=2) + '\n')

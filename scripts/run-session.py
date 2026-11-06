@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import shutil
@@ -19,6 +20,7 @@ from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService
 from display_lease import DisplayLease, wait_xserver
 from qt_runtime import prepare as prepare_qt
+from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,20 +46,31 @@ def main():
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
-    parser.add_argument("--with-remote", action="store_true")
+    remote_mode = parser.add_mutually_exclusive_group()
+    remote_mode.add_argument("--with-remote", action="store_true")
+    remote_mode.add_argument("--remote-input-source",
+                             help="test-only 32-hex source with a parent supervisor, without exporter/gateway")
+    parser.add_argument("--remote-exporter-build", type=Path,
+                        help="locked exporter build; default: .local/remote-exporter")
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
     args = parser.parse_args()
+    if args.remote_input_source is not None and not re.fullmatch(r'[0-9a-fA-F]{32}', args.remote_input_source):
+        parser.error('--remote-input-source must be exactly 32 hexadecimal characters')
+    if args.remote_exporter_build is not None and not args.with_remote:
+        parser.error('--remote-exporter-build requires --with-remote')
     compositor_binary = ROOT / 'target' / args.profile / 'luma-compositor'
     if not compositor_binary.is_file():
         parser.error('Build the selected compositor first with scripts/build.sh'
                      + (' --release' if args.profile == 'release' else ''))
     qt_base_environment, qt_build = prepare_qt(os.environ, args.qt_wayland)
+    exporter_build = None
     if args.with_remote:
-        for required in ('usr/bin/x11vnc', 'usr/share/novnc/core/rfb.js',
+        for required in ('usr/share/novnc/core/rfb.js',
                          'usr/lib/python3/dist-packages/websockify/__init__.py'):
             if not (ROOT / '.local/remote' / required).is_file():
                 raise RuntimeError('Run scripts/bootstrap-remote.sh before --with-remote')
+        exporter_build = ExporterBuild(args.remote_exporter_build or ROOT / '.local/remote-exporter')
     ime_versions = {}
     if args.with_ime:
         expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())
@@ -84,8 +97,20 @@ def main():
     env.pop("SESSION_MANAGER", None)
     # Native sessions must not consume F24 as a private remote control marker.
     env.pop("LUMA_REMOTE_CANCEL_KEY", None)
+    env.pop("LUMA_REMOTE_INPUT_SOURCE", None)
+    env.pop("LUMA_REMOTE_INPUT_SUPERVISED", None)
+    source_epoch = secrets.token_hex(16) if args.with_remote else args.remote_input_source
+    if source_epoch is not None:
+        env['LUMA_REMOTE_INPUT_SOURCE'] = source_epoch
+        env['LUMA_REMOTE_INPUT_SUPERVISED'] = '1'
     # Never inherit the user's desktop bus. A separate bus is added by the wrapper.
     children = []
+    supervisor = None
+    supervisor_metadata = None
+    remote_source_failed = False
+    exporter = gateway = None
+    exporter_identity = None
+    manifest = None
     xwayland_paths = {}
     xwayland_pid = xwayland_pidfd = None
 
@@ -103,6 +128,28 @@ def main():
             log.close()
         children.append(process)
         return process
+
+    def persist_supervisor():
+        if supervisor_metadata is not None:
+            temporary = run / 'remote-supervisor.json.tmp'
+            temporary.write_text(json.dumps(supervisor_metadata, indent=2) + '\n')
+            temporary.replace(run / 'remote-supervisor.json')
+
+    def fail_remote_source(reason):
+        nonlocal remote_source_failed
+        remote_source_failed = True
+        failure = dict(reason=reason, acknowledged=False, monotonic=time.monotonic())
+        try:
+            failure['remote_input'] = supervisor.source_failed(reason)
+            failure['acknowledged'] = True
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+            # The invalid supervisor connection is closed by its owner. Core
+            # supervisor EOF blocks input; this is not an acknowledged fence.
+            failure['error'] = type(error).__name__
+            print(f'Remote source failure was not acknowledged: {error}', file=sys.stderr)
+        supervisor_metadata['source_failures'].append(failure)
+        persist_supervisor()
+        return failure['acknowledged']
 
     def stop(_signum, _frame):
         raise KeyboardInterrupt
@@ -149,8 +196,8 @@ def main():
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
                       pass_fds=(display_lease.fd,))
         wait_xserver(xvfb, display)
-        if args.with_remote:
-            subprocess.run(['/usr/bin/python3', 'remote/input_state.py', '--configure-cancel-key'],
+        if source_epoch is not None:
+            subprocess.run(['/usr/bin/python3', 'remote/input_state.py', '--configure-remote-keys'],
                            env=env, check=True, capture_output=True, timeout=3)
             env['LUMA_REMOTE_CANCEL_KEY'] = '202'
         xdisplay = None
@@ -169,6 +216,13 @@ def main():
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor = launch([str(compositor_binary)], "compositor", pass_fds=compositor_fds)
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
+        if source_epoch is not None:
+            # This socket must be created in the compositor's actual parent.
+            # It remains private to this process and is never passed to children.
+            supervisor = RemoteSupervisor(runtime, source_epoch)
+            supervisor_metadata = dict(source_epoch=source_epoch, registered=True,
+                                       registration=supervisor.snapshot, source_failures=[])
+            persist_supervisor()
         with Path(f'/proc/{compositor.pid}/exe').open('rb') as executable:
             compositor_build = {'profile': args.profile,
                                 'sha256': hashlib.file_digest(executable, 'sha256').hexdigest()}
@@ -269,62 +323,122 @@ def main():
         application_model_worker = threading.Thread(target=application_service.serve,
             args=(application_model_stop,), daemon=True, name='luma-applications')
         application_model_worker.start()
-        remote_processes = []
         remote_generation = 0
+        gateway_pids = set()
+        remote_environment = None
+        rfb_socket = runtime / 'rfb.sock'
 
-        def stop_remote():
-            for old in remote_processes:
-                if old.poll() is None:
-                    old.terminate()
-            for old in remote_processes:
+        def remote_pids():
+            return [process.pid for process in (exporter, gateway) if process is not None and process.poll() is None]
+
+        def stop_gateway():
+            nonlocal gateway
+            if gateway is not None:
+                if gateway.poll() is None:
+                    gateway.terminate()
                 try:
-                    old.wait(timeout=3)
+                    gateway.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    old.kill()
-                    old.wait()
-                children.remove(old)
-            remote_processes.clear()
+                    gateway.kill()
+                    gateway.wait()
+                if gateway in children:
+                    children.remove(gateway)
+                gateway = None
             (run / 'remote-url').unlink(missing_ok=True)
-            try:
-                subprocess.run(['/usr/bin/python3', 'remote/input_state.py'], env=env,
-                               check=False, capture_output=True, timeout=3)
-            except subprocess.TimeoutExpired:
-                print('Private remote input reset timed out', file=sys.stderr)
-
-        def start_remote():
-            nonlocal remote_generation
-            remote_generation += 1
-            stop_remote()
-            rfb_socket = runtime / 'rfb.sock'
-            rfb_socket.unlink(missing_ok=True)
             (run / 'remote.json').unlink(missing_ok=True)
-            (run / 'remote-url').unlink(missing_ok=True)
-            remote_env = dict(env)
-            remote_env.pop('LUMA_CONTROL_TOKEN', None)
-            remote_env.pop('WAYLAND_DISPLAY', None)
-            remote_env['XDG_SESSION_TYPE'] = 'x11'
-            remote_env['LD_LIBRARY_PATH'] = str(ROOT / '.local/remote/usr/lib/x86_64-linux-gnu') + ':' + env.get('LD_LIBRARY_PATH', '')
-            exporter = launch([str(ROOT / '.local/remote/usr/bin/x11vnc'), '-display', env['DISPLAY'],
+            if manifest is not None:
+                manifest['remote'] = None
+
+        def start_exporter():
+            nonlocal exporter, exporter_identity, remote_environment
+            if exporter is not None or rfb_socket.exists():
+                raise RuntimeError('Cannot replace an exporter within an existing source epoch')
+            remote_environment = {key: value for key, value in env.items()
+                                  if not key.startswith(('LUMA_FENCE_', 'X11VNC_')) and key not in (
+                                      'LUMA_CONTROL_TOKEN', 'WAYLAND_DISPLAY', 'LD_PRELOAD',
+                                      'MAX_KEYREPEAT', 'MODTWEAK_LOWEST')}
+            remote_environment.update(XDG_SESSION_TYPE='x11', LD_LIBRARY_PATH=str(exporter_build.libdir),
+                                      LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
+            exporter = launch([str(exporter_build.binary), '-display', env['DISPLAY'],
                                '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
                                '-id', host_window, '-xrandr', 'resize',
                                '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
-                               # Avoid x11vnc's blocking auto-rate probe on the private Unix socket.
-                               # Scheduling hints only; these are not measured end-to-end rates.
+                               # Scheduling hints only; not measured end-to-end rates.
                                '-speeds', '0,100000,1',
-                               '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect', '-noxdamage', '-clear_all'],
-                              f'remote-exporter-{remote_generation}', remote_env)
-            remote_processes.append(exporter)
+                               '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect',
+                               '-noxdamage', '-clear_all', '-noadd_keysyms', '-noremote'],
+                              'remote-exporter-1', remote_environment)
             wait_until(rfb_socket.exists, [exporter])
-            gateway = launch(['/usr/bin/python3', 'remote/gateway.py', '--run', str(run),
-                              '--socket', str(rfb_socket), *(['--ime'] if args.with_ime else [])],
-                             f'remote-gateway-{remote_generation}', remote_env)
-            remote_processes.append(gateway)
-            wait_until(lambda: (run / 'remote.json').exists(), remote_processes)
-            subprocess.run(['xdotool', 'search', '--name', '^Luma Desktop$', 'windowfocus', '--sync'],
-                           env=env, check=True, capture_output=True)
-            return json.loads((run / 'remote.json').read_text())
+            exporter_identity = exporter_build.verify_process(exporter, rfb_socket, source_epoch)
 
-        remote_metadata = start_remote() if args.with_remote else None
+        def start_gateway():
+            nonlocal gateway, remote_generation
+            stop_gateway()
+            current = exporter_build.verify_process(exporter, rfb_socket, source_epoch)
+            if current != exporter_identity:
+                raise SourceFailure('source_identity_mismatch', 'Exporter identity changed; refusing gateway restart')
+            remote_generation += 1
+            gateway = launch(['/usr/bin/python3', 'remote/gateway.py', '--run', str(run),
+                              '--socket', str(rfb_socket), '--source-epoch', source_epoch,
+                              '--exporter-pid', str(exporter.pid),
+                              '--exporter-start-ticks', exporter_identity['start_ticks'],
+                              *(['--ime'] if args.with_ime else [])],
+                             f'remote-gateway-{remote_generation}', remote_environment)
+            gateway_pids.add(gateway.pid)
+            # This is HTTP readiness only. The core may still be draining an
+            # old owner, so the browser must use the gateway's live /session.
+            wait_until(lambda: (run / 'remote.json').exists(), [exporter, gateway])
+            metadata = json.loads((run / 'remote.json').read_text())
+            expected = dict(pid=gateway.pid, source_epoch=source_epoch, exporter_pid=exporter.pid,
+                            exporter_start_ticks=exporter_identity['start_ticks'])
+            if any(str(metadata.get(key)) != str(value) for key, value in expected.items()):
+                raise RuntimeError('Gateway readiness metadata does not match this source')
+            subprocess.run(['xdotool', 'windowfocus', '--sync', host_window],
+                           env=env, check=True, capture_output=True)
+            return metadata
+
+        def reported_source_fault():
+            path = run / 'remote-source-fault.json'
+            if exporter_identity is None or not path.exists():
+                return None
+            try:
+                with path.open('rb') as stream:
+                    data = stream.read(4097)
+                if len(data) > 4096:
+                    return None
+                fault = json.loads(data)
+                if not isinstance(fault, dict):
+                    return None
+                expected = dict(source_epoch=source_epoch, exporter_pid=exporter_identity['pid'],
+                                exporter_start_ticks=exporter_identity['start_ticks'],
+                                reason='exporter_identity_mismatch')
+                if (any(str(fault.get(key)) != str(value) for key, value in expected.items()) or
+                        type(fault.get('gateway_pid')) is not int or fault['gateway_pid'] not in gateway_pids):
+                    return None
+                return fault
+            except (OSError, ValueError):
+                return None
+
+        remote_metadata = None
+        initial_remote_status = 'disabled'
+        initial_remote_error = None
+        if args.with_remote:
+            try:
+                start_exporter()
+                remote_metadata = start_gateway()
+                initial_remote_status = 'running'
+            except (RuntimeError, TimeoutError, OSError, ValueError, subprocess.SubprocessError) as error:
+                initial_remote_error = type(error).__name__
+                stop_gateway()
+                if isinstance(error, SourceFailure) or exporter_identity is None or exporter.poll() is not None:
+                    reason = (error.reason if isinstance(error, SourceFailure) else
+                              'exporter_exited' if exporter is not None and exporter.poll() is not None else
+                              'source_configuration_changed')
+                    fail_remote_source(reason)
+                    initial_remote_status = 'source_blocked'
+                else:
+                    initial_remote_status = 'restart_limited'
+                print(f'Remote startup failed; preserving applications: {error}', file=sys.stderr)
         manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
                     "host_window": int(host_window), "max_output_size": maximum_output,
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
@@ -340,8 +454,11 @@ def main():
                     "xwayland_pid": xwayland_pid,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions,
                     "remote": remote_metadata, "remote_restarts": 0,
-                    "remote_status": "running" if remote_metadata else "disabled",
-                    "remote_pids": [p.pid for p in remote_processes],
+                    "remote_restart_requests": 0, "remote_restart_request_outcome": None,
+                    "remote_status": initial_remote_status, "remote_error": initial_remote_error,
+                    "remote_input_source": source_epoch, "remote_supervisor": supervisor_metadata,
+                    "remote_exporter": exporter_identity,
+                    "remote_pids": remote_pids(),
                     "dbus_address": env.get('DBUS_SESSION_BUS_ADDRESS'),
                     "backend": "Xvfb + Mesa software / Smithay winit", "gpu_validation": False}
         def save_manifest():
@@ -359,7 +476,7 @@ def main():
         ime_restarts = []
         ime_circuit_open = False
         remote_restarts = []
-        remote_circuit_open = False
+        remote_circuit_open = initial_remote_status in ('restart_limited', 'source_blocked')
         while True:
             for process in (xvfb, compositor):
                 if process.poll() is not None:
@@ -414,43 +531,90 @@ def main():
             elif ime and ime.poll() is None and manifest['ime_status'] != 'running':
                 manifest['ime_status'] = 'running'
                 save_manifest()
+            if supervisor is not None and not remote_source_failed:
+                try:
+                    supervisor.check_connection()
+                except (OSError, RuntimeError) as error:
+                    remote_source_failed = True
+                    remote_circuit_open = True
+                    stop_gateway()
+                    manifest['remote_status'] = 'source_blocked'
+                    manifest['remote_error'] = 'supervisor_connection_lost'
+                    manifest['remote_pids'] = remote_pids()
+                    supervisor_metadata['connection_error'] = str(error)
+                    persist_supervisor()
+                    save_manifest()
+            if args.with_remote and exporter is not None and exporter.poll() is not None and not remote_source_failed:
+                # Never create another producer for this core/source. Acknowledged
+                # blocking is the guarantee boundary, not our 100 ms poll period.
+                fail_remote_source('exporter_exited')
+                stop_gateway()
+                remote_circuit_open = True
+                manifest['remote_status'] = 'source_blocked'
+                manifest['remote_exporter_exit_code'] = exporter.returncode
+                manifest['remote_pids'] = remote_pids()
+                save_manifest()
+            if args.with_remote and not remote_source_failed:
+                fault = reported_source_fault()
+                if fault is not None:
+                    fail_remote_source('source_identity_mismatch')
+                    stop_gateway()
+                    remote_circuit_open = True
+                    manifest['remote_status'] = 'source_blocked'
+                    manifest['remote_source_fault'] = fault
+                    manifest['remote_pids'] = remote_pids()
+                    save_manifest()
             if args.with_remote and remote_restart_requested:
                 remote_restart_requested = False
-                remote_restarts.clear()
-                remote_circuit_open = False
-                if remote_processes and remote_processes[-1].poll() is None:
-                    remote_processes[-1].terminate()
-                    try:
-                        remote_processes[-1].wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        remote_processes[-1].kill()
-                        remote_processes[-1].wait()
-            if args.with_remote and not remote_circuit_open and (not remote_processes or any(p.poll() is not None for p in remote_processes)):
+                manifest['remote_restart_requests'] += 1
+                manifest['remote_restart_request_outcome'] = (
+                    'source_blocked' if remote_source_failed else 'gateway_restart_requested')
+                if not remote_source_failed:
+                    remote_restarts.clear()
+                    remote_circuit_open = False
+                    stop_gateway()
+                save_manifest()
+            if args.with_remote and not remote_source_failed and not remote_circuit_open and (gateway is None or gateway.poll() is not None):
                 now = time.monotonic()
                 remote_restarts = [stamp for stamp in remote_restarts if now - stamp < 10]
                 if len(remote_restarts) < 5:
                     remote_restarts.append(now)
                     try:
-                        manifest['remote'] = start_remote()
+                        manifest['remote'] = start_gateway()
                         manifest['remote_status'] = 'running'
-                    except (RuntimeError, TimeoutError, OSError) as error:
-                        # Remote transport failure must not end applications.
+                        manifest['remote_error'] = None
+                    except (RuntimeError, TimeoutError, OSError, ValueError, subprocess.SubprocessError) as error:
+                        # Gateway restart must preserve the exporter and apps.
                         manifest['remote_status'] = 'restart_limited'
                         manifest['remote_error'] = type(error).__name__
                         remote_circuit_open = True
-                        stop_remote()
+                        stop_gateway()
+                        if isinstance(error, SourceFailure) or exporter.poll() is not None:
+                            fail_remote_source(error.reason if isinstance(error, SourceFailure) else 'exporter_exited')
+                            manifest['remote_status'] = 'source_blocked'
                     manifest['remote_restarts'] += 1
-                    manifest['remote_pids'] = [p.pid for p in remote_processes]
                 else:
                     remote_circuit_open = True
                     manifest['remote_status'] = 'restart_limited'
-                    stop_remote()
-                    manifest['remote_pids'] = []
+                    stop_gateway()
+                manifest['remote_pids'] = remote_pids()
                 save_manifest()
             time.sleep(0.1)
     except KeyboardInterrupt:
         return 0
     finally:
+        if supervisor is not None:
+            try:
+                fail_remote_source('session_shutdown')
+                if manifest is not None:
+                    manifest['remote_status'] = 'source_blocked'
+                    save_manifest()
+            except Exception as error:
+                print(f'Remote supervisor shutdown failed: {error}', file=sys.stderr)
+            finally:
+                # Closing only after the request preserves the distinction
+                # between accepted quarantine and supervisor-loss fallback.
+                supervisor.close()
         application_model_stop.set()
         if application_model_worker is not None:
             application_model_worker.join(timeout=7)

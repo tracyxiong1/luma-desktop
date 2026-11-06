@@ -8,6 +8,7 @@
 use serde_json::{json, Value};
 
 const SOURCE_ENV: &str = "LUMA_REMOTE_INPUT_SOURCE";
+const SUPERVISED_ENV: &str = "LUMA_REMOTE_INPUT_SUPERVISED";
 const TERMINAL_KEY: u32 = 201;
 const MAX_BROWSER_LEASE: usize = 64;
 
@@ -64,6 +65,9 @@ struct Lease {
 #[derive(Debug, Default)]
 pub struct RemoteInput {
     source_epoch: Option<String>,
+    supervisor_required: bool,
+    supervisor_expected_pid: Option<i32>,
+    supervisor_peer_id: Option<u64>,
     phase: Phase,
     owner: Option<Owner>,
     owner_generation: u64,
@@ -76,11 +80,41 @@ pub struct RemoteInput {
 
 impl RemoteInput {
     pub fn from_env() -> Result<Self, &'static str> {
-        match std::env::var(SOURCE_ENV) {
-            Ok(source) => Self::from_source(source),
-            Err(std::env::VarError::NotPresent) => Ok(Self::default()),
-            Err(std::env::VarError::NotUnicode(_)) => Err("invalid_remote_input_source"),
+        let source = match std::env::var(SOURCE_ENV) {
+            Ok(source) => Some(source),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => return Err("invalid_remote_input_source"),
+        };
+        let required = match std::env::var(SUPERVISED_ENV) {
+            Ok(value) if value == "1" => true,
+            Err(std::env::VarError::NotPresent) => false,
+            _ => return Err("invalid_remote_input_supervision"),
+        };
+        // Capture the actual parent once. A request cannot nominate another
+        // supervisor, and later process reparenting cannot transfer authority.
+        let parent_pid = rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get());
+        Self::configured(source, required, parent_pid)
+    }
+
+    fn configured(
+        source: Option<String>,
+        supervisor_required: bool,
+        parent_pid: Option<i32>,
+    ) -> Result<Self, &'static str> {
+        let Some(source) = source else {
+            return if supervisor_required {
+                Err("remote_supervisor_requires_source")
+            } else {
+                Ok(Self::default())
+            };
+        };
+        let mut input = Self::from_source(source)?;
+        input.supervisor_required = supervisor_required;
+        input.supervisor_expected_pid = parent_pid.filter(|pid| *pid > 0);
+        if supervisor_required && input.supervisor_expected_pid.is_none() {
+            return Err("remote_supervisor_parent_unavailable");
         }
+        Ok(input)
     }
 
     fn from_source(source: String) -> Result<Self, &'static str> {
@@ -141,6 +175,10 @@ impl RemoteInput {
             "phase": self.phase.name(),
             "allows_input": self.allows_input(),
             "source_epoch": self.source_epoch,
+            "supervisor_required": self.supervisor_required,
+            "supervisor_expected_pid": self.supervisor_expected_pid,
+            "supervisor_peer_id": self.supervisor_peer_id,
+            "supervisor_pid": self.supervisor_peer_id.and(self.supervisor_expected_pid),
             "owner_peer_id": self.owner.as_ref().map(|owner| owner.peer_id),
             "owner_pid": self.owner.as_ref().map(|owner| owner.pid),
             "owner_generation": self.owner_generation,
@@ -170,12 +208,24 @@ impl RemoteInput {
         }
         if !matches!(
             command,
-            "register_remote_owner" | "remote_input_acquire" | "remote_input_begin_retire"
+            "register_remote_owner"
+                | "remote_input_acquire"
+                | "remote_input_begin_retire"
+                | "register_remote_supervisor"
+                | "remote_input_source_failed"
         ) {
             return (Err("unknown_remote_input_command"), InputEffect::None);
         }
         if !self.enabled() {
             return (Err("remote_input_disabled"), InputEffect::None);
+        }
+        // A trusted supervisor may retry a failure notification after an ACK
+        // was lost. Validate its authority even when the source is blocked.
+        if command == "remote_input_source_failed" {
+            if request.get("source_epoch").and_then(Value::as_str) != self.source_epoch.as_deref() {
+                return (Err("source_epoch_mismatch"), InputEffect::None);
+            }
+            return self.source_failed(peer_id, pid, request);
         }
         if self.phase == Phase::Blocked {
             return (Err("remote_input_blocked"), InputEffect::None);
@@ -184,11 +234,56 @@ impl RemoteInput {
             return (Err("source_epoch_mismatch"), InputEffect::None);
         }
         match command {
+            "register_remote_supervisor" => self.register_supervisor(peer_id, pid),
             "register_remote_owner" => self.register_owner(peer_id, pid),
             "remote_input_acquire" => self.acquire(peer_id, pid, request),
             "remote_input_begin_retire" => self.begin_retire(peer_id, pid, request),
             _ => unreachable!("remote input command was checked above"),
         }
+    }
+
+    fn register_supervisor(
+        &mut self,
+        peer_id: u64,
+        pid: i32,
+    ) -> (Result<(), &'static str>, InputEffect) {
+        if pid <= 0 || self.supervisor_expected_pid != Some(pid) {
+            return (Err("remote_supervisor_pid_mismatch"), InputEffect::None);
+        }
+        if let Some(current) = self.supervisor_peer_id {
+            return if current == peer_id {
+                (Ok(()), InputEffect::None)
+            } else {
+                (Err("remote_supervisor_in_use"), InputEffect::None)
+            };
+        }
+        if self.phase != Phase::Fenced {
+            return (Err("remote_input_not_fenced"), InputEffect::None);
+        }
+        self.supervisor_peer_id = Some(peer_id);
+        (Ok(()), InputEffect::None)
+    }
+
+    fn source_failed(
+        &mut self,
+        peer_id: u64,
+        pid: i32,
+        request: &Value,
+    ) -> (Result<(), &'static str>, InputEffect) {
+        if pid <= 0
+            || self.supervisor_expected_pid != Some(pid)
+            || self.supervisor_peer_id != Some(peer_id)
+        {
+            return (Err("remote_supervisor_mismatch"), InputEffect::None);
+        }
+        let reason = match request.get("reason").and_then(Value::as_str) {
+            Some("exporter_exited") => "exporter_exited",
+            Some("session_shutdown") => "session_shutdown",
+            Some("source_identity_mismatch") => "source_identity_mismatch",
+            Some("source_configuration_changed") => "source_configuration_changed",
+            _ => return (Err("invalid_remote_source_failure"), InputEffect::None),
+        };
+        (Ok(()), self.block(reason))
     }
 
     fn register_owner(
@@ -250,6 +345,9 @@ impl RemoteInput {
     ) -> (Result<(), &'static str>, InputEffect) {
         if !self.matches_owner(peer_id, pid, request) {
             return (Err("remote_owner_mismatch"), InputEffect::None);
+        }
+        if self.supervisor_required && self.supervisor_peer_id.is_none() {
+            return (Err("remote_supervisor_not_registered"), InputEffect::None);
         }
         let Some(browser_lease) = Self::browser_lease(request) else {
             return (Err("invalid_browser_lease"), InputEffect::None);
@@ -367,22 +465,29 @@ impl RemoteInput {
         (true, InputEffect::None)
     }
 
-    /// Closing the controlling peer revokes its authority, but cannot certify
-    /// that exporter input has stopped. Keep the last lease until its marker.
+    /// Closing the owner revokes its authority, but cannot certify that exporter
+    /// input stopped. Losing the trusted supervisor permanently blocks the
+    /// source because subsequent exporter failure can no longer be certified.
     pub fn owner_closed(&mut self, peer_id: u64) -> InputEffect {
+        let effect = if self.supervisor_peer_id == Some(peer_id) {
+            self.supervisor_peer_id = None;
+            self.block("remote_supervisor_closed")
+        } else {
+            InputEffect::None
+        };
         if !self
             .owner
             .as_ref()
             .is_some_and(|owner| owner.peer_id == peer_id)
         {
-            return InputEffect::None;
+            return effect;
         }
         self.owner = None;
         if self.phase == Phase::Active {
             self.phase = Phase::Draining;
             InputEffect::Quarantine
         } else {
-            InputEffect::None
+            effect
         }
     }
 
@@ -1031,5 +1136,279 @@ mod tests {
         );
         rebound["lease_generation"] = json!(3);
         assert_eq!(input.authorize_owner(PEER + 1, PID, &rebound), Ok(()));
+    }
+
+    const SUPERVISOR: u64 = 20;
+    const PARENT_PID: i32 = 456;
+
+    fn supervised() -> RemoteInput {
+        RemoteInput::configured(Some(SOURCE.to_owned()), true, Some(PARENT_PID)).unwrap()
+    }
+
+    fn supervised_registered() -> RemoteInput {
+        let mut input = supervised();
+        assert_eq!(
+            input.command(
+                SUPERVISOR,
+                PARENT_PID,
+                "register_remote_supervisor",
+                &identity()
+            ),
+            (Ok(()), InputEffect::None)
+        );
+        assert_eq!(
+            send(&mut input, "register_remote_owner", &identity()),
+            (Ok(()), InputEffect::None)
+        );
+        input
+    }
+
+    fn failure(reason: &str) -> Value {
+        json!({"source_epoch": SOURCE, "reason": reason})
+    }
+
+    #[test]
+    fn supervision_requires_a_source_and_a_real_parent_without_changing_native_mode() {
+        assert_eq!(
+            RemoteInput::configured(None, true, Some(PARENT_PID)).unwrap_err(),
+            "remote_supervisor_requires_source"
+        );
+        for parent in [None, Some(0), Some(-1)] {
+            assert_eq!(
+                RemoteInput::configured(Some(SOURCE.to_owned()), true, parent).unwrap_err(),
+                "remote_supervisor_parent_unavailable"
+            );
+        }
+        let native = RemoteInput::configured(None, false, Some(PARENT_PID)).unwrap();
+        assert!(native.allows_input());
+        assert!(native.snapshot()["supervisor_expected_pid"].is_null());
+        let raw = RemoteInput::configured(Some(SOURCE.to_owned()), false, None).unwrap();
+        assert!(!raw.supervisor_required);
+        assert_eq!(raw.phase, Phase::Fenced);
+    }
+
+    #[test]
+    fn owner_cannot_acquire_before_required_supervisor_is_bound() {
+        let mut input = supervised();
+        send(&mut input, "register_remote_owner", &identity())
+            .0
+            .unwrap();
+        let before = input.snapshot();
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &identity()),
+            (Err("remote_supervisor_not_registered"), InputEffect::None)
+        );
+        assert_eq!(input.snapshot(), before);
+        input
+            .command(
+                SUPERVISOR,
+                PARENT_PID,
+                "register_remote_supervisor",
+                &identity(),
+            )
+            .0
+            .unwrap();
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &identity()),
+            (Ok(()), InputEffect::Resume)
+        );
+        assert_eq!(input.snapshot()["supervisor_required"], true);
+        assert_eq!(input.snapshot()["supervisor_expected_pid"], PARENT_PID);
+        assert_eq!(input.snapshot()["supervisor_pid"], PARENT_PID);
+        assert_eq!(input.snapshot()["supervisor_peer_id"], SUPERVISOR);
+    }
+
+    #[test]
+    fn supervisor_authority_comes_from_parent_credentials_and_one_connection() {
+        let mut input = supervised();
+        let mut spoofed = identity();
+        spoofed["supervisor_pid"] = json!(PARENT_PID);
+        for pid in [0, PID, PARENT_PID + 1] {
+            assert_eq!(
+                input.command(SUPERVISOR, pid, "register_remote_supervisor", &spoofed),
+                (Err("remote_supervisor_pid_mismatch"), InputEffect::None)
+            );
+        }
+        assert!(input.supervisor_peer_id.is_none());
+        input = supervised_registered();
+        send(&mut input, "remote_input_acquire", &identity())
+            .0
+            .unwrap();
+        let before = input.snapshot();
+        assert_eq!(
+            input.command(
+                SUPERVISOR,
+                PARENT_PID,
+                "register_remote_supervisor",
+                &identity()
+            ),
+            (Ok(()), InputEffect::None)
+        );
+        assert_eq!(
+            input.command(
+                SUPERVISOR + 1,
+                PARENT_PID,
+                "register_remote_supervisor",
+                &identity()
+            ),
+            (Err("remote_supervisor_in_use"), InputEffect::None)
+        );
+        assert_eq!(input.owner_closed(SUPERVISOR + 1), InputEffect::None);
+        assert_eq!(input.snapshot(), before);
+    }
+
+    #[test]
+    fn untrusted_source_failure_and_invalid_reason_cannot_quarantine_input() {
+        let mut input = supervised_registered();
+        send(&mut input, "remote_input_acquire", &identity())
+            .0
+            .unwrap();
+        let before = input.snapshot();
+        for (peer, pid) in [(PEER, PID), (SUPERVISOR + 1, PARENT_PID), (SUPERVISOR, PID)] {
+            assert_eq!(
+                input.command(
+                    peer,
+                    pid,
+                    "remote_input_source_failed",
+                    &failure("exporter_exited")
+                ),
+                (Err("remote_supervisor_mismatch"), InputEffect::None)
+            );
+        }
+        let mut wrong_source = failure("exporter_exited");
+        wrong_source["source_epoch"] = json!("ffffffffffffffffffffffffffffffff");
+        assert_eq!(
+            input.command(
+                SUPERVISOR,
+                PARENT_PID,
+                "remote_input_source_failed",
+                &wrong_source
+            ),
+            (Err("source_epoch_mismatch"), InputEffect::None)
+        );
+        for reason in [Value::Null, json!(""), json!("reset"), json!(true)] {
+            let mut request = failure("");
+            request["reason"] = reason;
+            assert_eq!(
+                input.command(
+                    SUPERVISOR,
+                    PARENT_PID,
+                    "remote_input_source_failed",
+                    &request
+                ),
+                (Err("invalid_remote_source_failure"), InputEffect::None)
+            );
+        }
+        assert_eq!(input.snapshot(), before);
+        assert!(input.allows_input());
+    }
+
+    #[test]
+    fn trusted_source_failure_is_permanent_and_retries_preserve_the_first_reason() {
+        for reason in [
+            "exporter_exited",
+            "session_shutdown",
+            "source_identity_mismatch",
+            "source_configuration_changed",
+        ] {
+            let mut input = supervised_registered();
+            send(&mut input, "remote_input_acquire", &identity())
+                .0
+                .unwrap();
+            assert_eq!(
+                input.command(
+                    SUPERVISOR,
+                    PARENT_PID,
+                    "remote_input_source_failed",
+                    &failure(reason)
+                ),
+                (Ok(()), InputEffect::Quarantine)
+            );
+            for retry in [reason, "session_shutdown"] {
+                assert_eq!(
+                    input.command(
+                        SUPERVISOR,
+                        PARENT_PID,
+                        "remote_input_source_failed",
+                        &failure(retry)
+                    ),
+                    (Ok(()), InputEffect::None)
+                );
+            }
+            assert_eq!(
+                input.command(
+                    SUPERVISOR + 1,
+                    PARENT_PID,
+                    "remote_input_source_failed",
+                    &failure(reason)
+                ),
+                (Err("remote_supervisor_mismatch"), InputEffect::None)
+            );
+            assert_eq!(input.blocked_reason, Some(reason));
+            assert_eq!(input.owner_closed(SUPERVISOR), InputEffect::None);
+            assert_eq!(input.blocked_reason, Some(reason));
+            assert!(!input.allows_input());
+        }
+    }
+
+    #[test]
+    fn supervisor_eof_blocks_fenced_active_and_draining_without_losing_lease_identity() {
+        for phase in [Phase::Fenced, Phase::Active, Phase::Draining] {
+            let mut input = supervised_registered();
+            if phase != Phase::Fenced {
+                send(&mut input, "remote_input_acquire", &identity())
+                    .0
+                    .unwrap();
+            }
+            if phase == Phase::Draining {
+                send(&mut input, "remote_input_begin_retire", &identity())
+                    .0
+                    .unwrap();
+            }
+            let expected = input.snapshot()["expected_terminal"].clone();
+            assert_eq!(input.owner_closed(SUPERVISOR), InputEffect::Quarantine);
+            assert_eq!(input.owner_closed(SUPERVISOR), InputEffect::None);
+            assert_eq!(input.phase, Phase::Blocked);
+            assert_eq!(input.blocked_reason, Some("remote_supervisor_closed"));
+            assert!(input.snapshot()["supervisor_peer_id"].is_null());
+            assert!(input.snapshot()["supervisor_pid"].is_null());
+            assert_eq!(input.snapshot()["supervisor_expected_pid"], PARENT_PID);
+            assert_eq!(input.snapshot()["expected_terminal"], expected);
+            assert_eq!(input.marker(TERMINAL_KEY, true), (true, InputEffect::None));
+            assert_eq!(input.marker(TERMINAL_KEY, false), (true, InputEffect::None));
+            assert_eq!(
+                input.command(
+                    SUPERVISOR + 1,
+                    PARENT_PID,
+                    "register_remote_supervisor",
+                    &identity()
+                ),
+                (Err("remote_input_blocked"), InputEffect::None)
+            );
+            assert_eq!(
+                send(&mut input, "remote_input_acquire", &identity()),
+                (Err("remote_input_blocked"), InputEffect::None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_owner_and_supervisor_connection_revokes_both_on_eof() {
+        let mut input = supervised();
+        for command in [
+            "register_remote_supervisor",
+            "register_remote_owner",
+            "remote_input_acquire",
+        ] {
+            input
+                .command(SUPERVISOR, PARENT_PID, command, &identity())
+                .0
+                .unwrap();
+        }
+        assert_eq!(input.owner_closed(SUPERVISOR), InputEffect::Quarantine);
+        assert!(input.owner.is_none());
+        assert!(input.supervisor_peer_id.is_none());
+        assert_eq!(input.phase, Phase::Blocked);
+        assert_eq!(input.snapshot()["lease_owner_generation"], 1);
     }
 }

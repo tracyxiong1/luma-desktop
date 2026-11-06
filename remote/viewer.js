@@ -157,7 +157,11 @@ async function connect(token = null) {
     for (let attempt = 0; attempt < 50; attempt++) {
       session = await request('/session').then(r => r.json());
       if (!current()) return;
-      if (!previousLease || !session.busy) break;
+      document.body.dataset.inputState = session.input_state || 'unavailable';
+      document.body.dataset.inputReady = String(session.input_ready === true);
+      if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) ||
+          (!session.busy && session.input_ready) || (session.busy && !previousLease)) break;
+      state('draining', '正在结束上一次连接，确认完成后才能继续操作…');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     if (!session.authenticated) {
@@ -165,8 +169,20 @@ async function connect(token = null) {
       reconnect.disabled = false;
       return;
     }
+    if (session.input_state === 'blocked' || session.input_state === 'unavailable') {
+      state('blocked', session.input_state === 'blocked'
+        ? '远程输入已关闭，当前桌面不能重新接受远程操作。应用仍在运行。'
+        : '远程输入控制不可用，操作已暂停。应用仍在运行。');
+      reconnect.disabled = false;
+      return;
+    }
     if (session.busy) {
       state('busy', '此桌面已在另一个窗口连接，请先断开。');
+      reconnect.disabled = false;
+      return;
+    }
+    if (!session.input_ready) {
+      state('draining', '旧连接尚未结束，操作仍已暂停。请稍后重新连接。');
       reconnect.disabled = false;
       return;
     }

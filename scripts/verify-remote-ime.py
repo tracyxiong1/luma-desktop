@@ -60,6 +60,7 @@ def source_hashes():
              'scripts/env.sh', 'scripts/launch-ime.py', 'scripts/application_model.py',
              'scripts/application_service.py', 'scripts/application_process.py', 'scripts/desktop_catalog.py',
              'scripts/control_client.py', 'scripts/display_lease.py', 'scripts/qt_runtime.py', 'scripts/capture.py',
+             'scripts/remote_exporter.py', 'remote/input_state.py',
              'shell/main.py', 'shell/Probe.qml', 'shell/Shell.qml', 'tests/clients/gtk_probe.py',
              'Cargo.toml', 'Cargo.lock', 'dependencies/ime-host-packages.tsv', 'dependencies/smithay/source.json']
     paths = [ROOT / name for name in names]
@@ -135,8 +136,9 @@ def main():
         for name in list(environment):
             if name.startswith(('LUMA_', 'DBUS_', 'AT_SPI_')) or name in ('DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'SESSION_MANAGER'):
                 environment.pop(name, None)
-        environment.update(LUMA_REMOTE_INPUT_SOURCE=source, WAYLAND_DEBUG='server', LUMA_IME_WAYLAND_DEBUG='client')
-        command = [str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-ime', '--output-dir', str(run)]
+        environment.update(WAYLAND_DEBUG='server', LUMA_IME_WAYLAND_DEBUG='client')
+        command = [str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-ime',
+                   '--remote-input-source', source, '--output-dir', str(run)]
         result['session_command'] = command
         process = subprocess.Popen(command, env=environment, cwd=ROOT, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True)
@@ -164,7 +166,6 @@ def main():
         for path in (Path('/tmp/.X11-unix/X' + number), Path('/tmp/.X' + number + '-lock')):
             info = path.stat(); display_paths[path] = (info.st_dev, info.st_ino, info.st_uid)
         host_environment = dict(environment, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
-        subprocess.run(['xmodmap', '-e', 'keycode 201 = F23'], env=host_environment, check=True, capture_output=True)
         injection = Input(session['display'], session['xauthority'], event)
         injection.focus(session['host_window'])
         assert injection.code('F23') == 201
@@ -179,6 +180,8 @@ def main():
         wait(lambda: window('qt') and window('gtk') and (run / 'gtk-geometry.json').exists(), 'both real application windows')
         initial = remote()
         assert initial['phase'] == 'fenced' and not initial['allows_input'] and initial['terminal_count'] == 0
+        assert initial['source_epoch'] == source == session['remote_input_source']
+        assert initial['supervisor_required'] and initial['supervisor_pid'] == session['session_pid']
         registration = request(owner, 'register_remote_owner', source_epoch=source)
         assert registration['status'] == 'accepted'
         owner_generation = registration['remote_input']['owner_generation']
@@ -481,6 +484,7 @@ def main():
             result['core_artifact_unchanged'] = digest(ROOT / 'target/debug/luma-compositor') == result['running_core_sha256']
             result['qt_library_unchanged'] = digest(ROOT / '.local/qt-wayland/lib/libQt6WaylandClient.so.6.11.3') == session['qt_build']['library_sha256']
         result['passed'] = (result.get('passed', False) and result['sources_unchanged'] and result['reference_processes_unchanged']
+                            and result.get('core_artifact_unchanged', False) and result.get('qt_library_unchanged', False)
                             and not remaining and result['cleanup']['runtime_removed'] and result['cleanup']['display_paths_removed'])
         save()
         print(json.dumps({'directory': str(run), 'passed': result['passed'], 'checks': len(result['checks']),
