@@ -58,6 +58,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 并发启动与清理证据见 [显示号预留](docs/verification/2026-11-06-m0-display-leases.md)。
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
 当前启动方式用于隔离功能验证，浏览器入口可按下文单独启用。
+原生验证需要较大画布时，可添加 `--max-output-size 3200x2400`；默认仍为1280×800。
+该选项与 `--with-remote` 互斥，远程会话自行预留3200×2400并要求建立真实远程输入租约。
 
 GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生
 Wayland；X11 样例连接项目内构建的 XWayland 24.1.14，使用单独的 `:200`—`:299`
@@ -209,6 +211,8 @@ Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前�
 范围、失败历史及剩余边界见[远程输入交接验证](docs/verification/2026-11-06-m1-remote-input-integration.md)。
 固定 `us(altgr-intl)` 映射下的受限 modifier 路径可用；持久 lock/latch 或映射变化会拒绝交接，尚无原会话恢复策略。
 接口见[核心协议](docs/tasks/m1-remote-input-core.md)。[Shell 跨租约迟到命令](docs/verification/2026-11-06-m1-shell-input-lease.md)已确认仍会改变新连接焦点，正在按[原始输入归属任务](docs/tasks/m1-shell-input-authority.md)修复；source 替换仍未验收。
+[唯一 Shell 控制连接与恢复](docs/verification/2026-11-06-m1-shell-registration.md)已实现并通过真实登记/原生辅助技术及恢复回归。
+[Qt 输入来源原型](docs/verification/2026-11-06-m1-qt-input-receipt-prototype.md)验证主要Quick携带路径，Shortcut仍有两项失败；两项前置工作均不代表跨租约故障已修复。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。
