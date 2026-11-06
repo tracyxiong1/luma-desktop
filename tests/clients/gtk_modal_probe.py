@@ -27,6 +27,10 @@ class ModalProbe(Probe):
         elif request['op'] == 'prepare_parent':
             self.independent = Gtk.ApplicationWindow(application=self, title='Luma GTK Independent')
             self.independent.set_default_size(300, 220)
+            if request.get('layout') == 'maximize':
+                self.independent.maximize()
+            elif request.get('layout') == 'fullscreen':
+                self.independent.fullscreen()
             self.independent.show_all()
         elif request['op'] == 'replace_parent':
             self.dialog.set_transient_for(self.independent)

@@ -63,6 +63,9 @@ https://github.com/Smithay/smithay/blob/v0.7.0/src/input/keyboard/mod.rs .
 `0003-x11-iconify-lifecycle.patch` adds managed client/frame iconification,
 ignores WM-originated unmap events while retaining client withdrawal, handles
 MapWindow deiconification, and keeps remapped clients unique in the root lists.
+`0004-x11-layout-state.patch` reads initial maximize/fullscreen states and exposes
+independent horizontal/vertical state requests and setters, including EWMH
+add/remove/toggle in either atom slot. Override-redirect clients remain unmanaged.
 `dependencies/smithay/source.json` pins the official
 crate archive and patch SHA-256 values. The archive checksum is the same one previously
 locked by Cargo. Upstream source:

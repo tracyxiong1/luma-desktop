@@ -23,6 +23,8 @@ def main():
     parser.add_argument('window', type=lambda value: int(value, 0))
     parser.add_argument('action', choices=['remove', 'add', 'toggle', 'invalid'])
     parser.add_argument('--slot', type=int, choices=[1, 2], default=1)
+    parser.add_argument('--state', choices=['modal', 'fullscreen', 'horizontal', 'vertical'], default='modal')
+    parser.add_argument('--second', choices=['modal', 'fullscreen', 'horizontal', 'vertical'])
     args = parser.parse_args()
     x11 = C.CDLL('libX11.so.6')
     x11.XOpenDisplay.argtypes = [C.c_char_p]; x11.XOpenDisplay.restype = C.c_void_p
@@ -41,7 +43,12 @@ def main():
         event.client.message_type = x11.XInternAtom(display, b'_NET_WM_STATE', 0)
         event.client.format = 32
         event.client.data.l[0] = {'remove': 0, 'add': 1, 'toggle': 2, 'invalid': 99}[args.action]
-        event.client.data.l[args.slot] = x11.XInternAtom(display, b'_NET_WM_STATE_MODAL', 0)
+        atoms = {'modal': 'MODAL', 'fullscreen': 'FULLSCREEN', 'horizontal': 'MAXIMIZED_HORZ', 'vertical': 'MAXIMIZED_VERT'}
+        def atom(name):
+            return x11.XInternAtom(display, ('_NET_WM_STATE_' + atoms[name]).encode(), 0)
+        event.client.data.l[args.slot] = atom(args.state)
+        if args.second:
+            event.client.data.l[3 - args.slot] = atom(args.second)
         event.client.data.l[3] = 1
         if not x11.XSendEvent(display, x11.XDefaultRootWindow(display), 0,
                              (1 << 19) | (1 << 20), C.byref(event)):

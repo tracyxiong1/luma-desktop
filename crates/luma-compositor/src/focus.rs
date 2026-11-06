@@ -249,6 +249,9 @@ impl Luma {
             .x11_surface()
             .is_some_and(|x| x.is_override_redirect())
         {
+            // Menus keep their X11 coordinates and focus policy, but belong to
+            // their transient parent's fullscreen scene from their first buffer.
+            self.refresh_window_parent(window);
             return;
         }
         let parent = self.refresh_window_parent(window);

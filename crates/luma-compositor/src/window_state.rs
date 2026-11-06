@@ -100,8 +100,12 @@ impl Luma {
                         self.minimized_windows.insert(window.clone(), location);
                         continue;
                     }
-                    let _ = x11.configure(Rectangle::new(location, window.geometry().size));
-                    self.restoring_windows.insert(window, location);
+                    self.restoring_windows.insert(window.clone(), location);
+                    if self.window_layouts.contains_key(&window) {
+                        self.configure_window_layout(&window);
+                    } else {
+                        let _ = x11.configure(Rectangle::new(location, window.geometry().size));
+                    }
                     continue;
                 }
                 self.space.map_element(window.clone(), location, false);
@@ -162,6 +166,7 @@ impl Luma {
         self.space.element_geometry(window).or_else(|| {
             self.minimized_windows
                 .get(window)
+                .or_else(|| self.restoring_windows.get(window))
                 .map(|location| Rectangle::new(*location, window.geometry().size))
         })
     }

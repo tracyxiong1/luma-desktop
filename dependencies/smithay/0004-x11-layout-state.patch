@@ -1,0 +1,205 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -343,6 +343,14 @@
+     fn unmaximize_request(&mut self, xwm: XwmId, window: X11Surface) {
+         let _ = (xwm, window);
+     }
++    /// Window requests independent horizontal and vertical maximization states.
++    fn maximize_axes_request(&mut self, xwm: XwmId, window: X11Surface, horizontal: bool, vertical: bool) {
++        if horizontal && vertical {
++            self.maximize_request(xwm, window);
++        } else if !horizontal && !vertical {
++            self.unmaximize_request(xwm, window);
++        }
++    }
+     /// Window requests to be fullscreened.
+     fn fullscreen_request(&mut self, xwm: XwmId, window: X11Surface) {
+         let _ = (xwm, window);
+@@ -1509,7 +1517,7 @@
+         Event::MapRequest(r) => {
+             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == r.window).cloned() {
+                 if surface.state.lock().unwrap().mapped_onto.is_none() {
+-                    surface.update_initial_modal()?;
++                    surface.update_initial_state()?;
+                     // we reparent windows, because a lot of stuff expects, that we do
+                     let geo = conn.get_geometry(r.window)?.reply()?;
+                     let win = r.window;
+@@ -2420,45 +2428,32 @@
+                                 state.modal_request(xwm_id, surface.clone(), modal);
+                             }
+                         }
+-                        match &data[1..=2] {
+-                            &[x, y]
+-                                if (x == maximize_horz && y == maximize_vert)
+-                                    || (x == maximize_vert && y == maximize_horz) =>
+-                            {
+-                                match data[0] {
+-                                    0 => {
+-                                        if surface.is_maximized() {
+-                                            state.unmaximize_request(xwm_id, surface)
+-                                        }
+-                                    }
+-                                    1 => {
+-                                        if !surface.is_maximized() {
+-                                            state.maximize_request(xwm_id, surface)
+-                                        }
+-                                    }
+-                                    2 => {
+-                                        if surface.is_maximized() {
+-                                            state.unmaximize_request(xwm_id, surface)
+-                                        } else {
+-                                            state.maximize_request(xwm_id, surface)
+-                                        }
+-                                    }
+-                                    _ => {}
+-                                }
++                        if surface.is_override_redirect() || data[0] > 2 {
++                            return Ok(());
++                        }
++                        let update = |current: bool| match data[0] {
++                            0 => false,
++                            1 => true,
++                            _ => !current,
++                        };
++                        let (mut horizontal, mut vertical) = surface.maximized_axes();
++                        let horizontal_requested = data[1..=2].contains(&maximize_horz);
++                        let vertical_requested = data[1..=2].contains(&maximize_vert);
++                        if horizontal_requested {
++                            horizontal = update(horizontal);
++                        }
++                        if vertical_requested {
++                            vertical = update(vertical);
++                        }
++                        if horizontal_requested || vertical_requested {
++                            state.maximize_axes_request(xwm_id, surface.clone(), horizontal, vertical);
++                        }
++                        if data[1..=2].contains(&fullscreen_atom) {
++                            if update(surface.is_fullscreen()) {
++                                state.fullscreen_request(xwm_id, surface);
++                            } else {
++                                state.unfullscreen_request(xwm_id, surface);
+                             }
+-                            actions if actions.contains(&fullscreen_atom) => match data[0] {
+-                                0 => state.unfullscreen_request(xwm_id, surface),
+-                                1 => state.fullscreen_request(xwm_id, surface),
+-                                2 => {
+-                                    if surface.is_fullscreen() {
+-                                        state.unfullscreen_request(xwm_id, surface)
+-                                    } else {
+-                                        state.fullscreen_request(xwm_id, surface)
+-                                    }
+-                                }
+-                                _ => {}
+-                            },
+-                            _ => {}
+                         }
+                     }
+                 }
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -448,11 +448,16 @@
+         res.or_else(|| self.min_size())
+     }
+ 
+-    /// Returns if the window is in the maximized state
++    /// Returns the independent horizontal and vertical maximization states.
++    pub fn maximized_axes(&self) -> (bool, bool) {
++        let state = self.state.lock().unwrap();
++        (state.net_state.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_HORZ),
++         state.net_state.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_VERT))
++    }
++
++    /// Returns if the window is maximized on both axes.
+     pub fn is_maximized(&self) -> bool {
+-        let state = self.state.lock().unwrap();
+-        state.net_state.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_HORZ)
+-            && state.net_state.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_VERT)
++        self.maximized_axes() == (true, true)
+     }
+ 
+     /// Returns if the window is in the fullscreen state
+@@ -495,24 +500,22 @@
+     ///
+     /// Allows the client to reflect this state in their UI.
+     pub fn set_maximized(&self, maximized: bool) -> Result<(), ConnectionError> {
+-        if maximized {
+-            self.change_net_state(
+-                &[
+-                    self.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+-                    self.atoms._NET_WM_STATE_MAXIMIZED_VERT,
+-                ],
+-                &[],
+-            )?;
+-        } else {
+-            self.change_net_state(
+-                &[],
+-                &[
+-                    self.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+-                    self.atoms._NET_WM_STATE_MAXIMIZED_VERT,
+-                ],
+-            )?;
+-        }
+-        Ok(())
++        self.set_maximized_axes(maximized, maximized)
++    }
++
++    /// Set horizontal and vertical maximization independently, preserving other states.
++    pub fn set_maximized_axes(&self, horizontal: bool, vertical: bool) -> Result<(), ConnectionError> {
++        let mut add = Vec::new();
++        let mut remove = Vec::new();
++        for (atom, enabled) in [(self.atoms._NET_WM_STATE_MAXIMIZED_HORZ, horizontal),
++                                (self.atoms._NET_WM_STATE_MAXIMIZED_VERT, vertical)] {
++            if enabled {
++                add.push(atom);
++            } else {
++                remove.push(atom);
++            }
++        }
++        self.change_net_state(&add, &remove)
+     }
+ 
+     /// Sets the window as fullscreen or not.
+@@ -548,33 +551,22 @@
+         }
+     }
+ 
+-    /// Read the client's modal hint before accepting a withdrawn window's map.
++    /// Read supported client states before accepting a withdrawn window's map.
+     /// Live state changes use _NET_WM_STATE client messages instead.
+-    pub(super) fn update_initial_modal(&self) -> Result<(), ConnectionError> {
++    pub(super) fn update_initial_state(&self) -> Result<(), ConnectionError> {
+         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let modal = match conn
+-            .get_property(
+-                false,
+-                self.window,
+-                self.atoms._NET_WM_STATE,
+-                AtomEnum::ATOM,
+-                0,
+-                1024,
+-            )?
++        let allowed = [self.atoms._NET_WM_STATE_MODAL, self.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
++                       self.atoms._NET_WM_STATE_MAXIMIZED_VERT, self.atoms._NET_WM_STATE_FULLSCREEN];
++        let initial = match conn
++            .get_property(false, self.window, self.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 1024)?
+             .reply_unchecked()
+         {
+-            Ok(Some(reply)) => reply
+-                .value32()
+-                .is_some_and(|mut values| values.any(|atom| atom == self.atoms._NET_WM_STATE_MODAL)),
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => false,
++            Ok(Some(reply)) => reply.value32().into_iter().flatten()
++                .filter(|atom| allowed.contains(atom)).collect(),
++            Ok(None) | Err(ConnectionError::ParseError(_)) => HashSet::new(),
+             Err(error) => return Err(error),
+         };
+-        let mut state = self.state.lock().unwrap();
+-        if modal {
+-            state.net_state.insert(self.atoms._NET_WM_STATE_MODAL);
+-        } else {
+-            state.net_state.remove(&self.atoms._NET_WM_STATE_MODAL);
+-        }
++        self.state.lock().unwrap().net_state = initial;
+         Ok(())
+     }
+ 

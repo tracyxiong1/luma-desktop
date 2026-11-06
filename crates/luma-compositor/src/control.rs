@@ -527,8 +527,10 @@ impl Luma {
                 "restoring":self.restoring_windows.contains_key(window),
                 "visible":self.window_is_presented(window),
                 "maximized":self.window_is_maximized(window),
+                "maximized_horizontal": self.window_is_maximized(window) || self.x11_applied_layout(window).0.0,
+                "maximized_vertical": self.window_is_maximized(window) || self.x11_applied_layout(window).0.1,
                 "fullscreen":self.window_is_fullscreen(window),
-                "layout_pending":self.window_layouts.get(window).is_some_and(|s| s.pending.is_some()),
+                "layout_pending":self.window_layouts.get(window).is_some_and(|s| s.pending.is_some() || s.x11.as_ref().is_some_and(|x| x.pending.is_some())),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
             })

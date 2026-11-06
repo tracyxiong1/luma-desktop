@@ -15,6 +15,10 @@
     {
       "path": "dependencies/smithay/0003-x11-iconify-lifecycle.patch",
       "sha256": "4a09786478370f3748b81d366168017058cb49bc561776030981901d795a7258"
+    },
+    {
+      "path": "dependencies/smithay/0004-x11-layout-state.patch",
+      "sha256": "64d50c3b00c061190ec14639ec1e0254551c4e5de759ac8d053538600a992477"
     }
   ]
 }

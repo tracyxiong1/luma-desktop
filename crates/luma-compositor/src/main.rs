@@ -15,6 +15,7 @@ mod state;
 mod window_layout;
 mod window_state;
 mod winit;
+mod x11_layout;
 mod xwayland;
 
 use smithay::reexports::{

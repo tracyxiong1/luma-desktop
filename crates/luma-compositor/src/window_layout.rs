@@ -1,4 +1,4 @@
-//! Native floating, work-area fill and fullscreen geometry transactions.
+//! Floating, work-area fill and fullscreen geometry transactions.
 use smithay::{
     desktop::{space::SpaceElement, Window},
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -13,10 +13,11 @@ pub const DOCK_MARGIN: i32 = 16;
 
 #[derive(Clone, Default)]
 pub struct WindowLayout {
-    pub maximized: bool,
+    pub maximized: (bool, bool),
     pub fullscreen: bool,
     pub floating: Option<Rectangle<i32, Logical>>,
     pub pending: Option<Serial>,
+    pub x11: Option<crate::x11_layout::X11Layout>,
 }
 
 impl Luma {
@@ -38,7 +39,7 @@ impl Luma {
             top.current_state()
                 .states
                 .contains(xdg_toplevel::State::Maximized)
-        })
+        }) || self.x11_applied_layout(window).0 == (true, true)
     }
 
     pub fn window_is_fullscreen(&self, window: &Window) -> bool {
@@ -46,33 +47,39 @@ impl Luma {
             top.current_state()
                 .states
                 .contains(xdg_toplevel::State::Fullscreen)
-        })
+        }) || self.x11_applied_layout(window).1
     }
 
     pub fn window_is_constrained(&self, window: &Window) -> bool {
         self.window_layouts
             .get(window)
-            .is_some_and(|s| s.maximized || s.fullscreen)
+            .is_some_and(|s| s.maximized.0 || s.maximized.1 || s.fullscreen)
             || self.window_is_maximized(window)
+            || self.x11_applied_layout(window).0 != (false, false)
             || self.window_is_fullscreen(window)
     }
 
     /// A configure is sent even for repeated requests, as required by xdg-shell.
     pub fn set_window_layout(&mut self, window: &Window, command: &str) -> bool {
-        if window.toplevel().is_none() || self.is_shell(window) || self.output_rect().is_none() {
+        if window
+            .x11_surface()
+            .is_some_and(|x| x.is_override_redirect())
+            || self.is_shell(window)
+            || self.output_rect().is_none()
+        {
             return false;
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
         match command {
-            "maximize" => layout.maximized = true,
-            "unmaximize" => layout.maximized = false,
+            "maximize" => layout.maximized = (true, true),
+            "unmaximize" => layout.maximized = (false, false),
             "fullscreen" => layout.fullscreen = true,
             "unfullscreen" => layout.fullscreen = false,
             _ => return false,
         }
-        if (layout.maximized || layout.fullscreen)
+        if (layout.maximized.0 || layout.maximized.1 || layout.fullscreen)
             && layout.floating.is_none()
-            && self.mapped_windows.contains(window)
+            && (self.mapped_windows.contains(window) || window.x11_surface().is_some())
         {
             layout.floating = self.retained_geometry(window);
         }
@@ -83,19 +90,23 @@ impl Luma {
     }
 
     pub fn configure_window_layout(&mut self, window: &Window) {
+        if window.x11_surface().is_some() {
+            self.configure_x11_layout(window);
+            return;
+        }
         let Some(top) = window.toplevel() else { return };
         let Some(layout) = self.window_layouts.get(window).cloned() else {
             return;
         };
         let rect = if layout.fullscreen {
             self.output_rect()
-        } else if layout.maximized {
+        } else if layout.maximized == (true, true) {
             self.work_area()
         } else {
             layout.floating
         };
         top.with_pending_state(|state| {
-            if layout.maximized {
+            if layout.maximized == (true, true) {
                 state.states.set(xdg_toplevel::State::Maximized);
             } else {
                 state.states.unset(xdg_toplevel::State::Maximized);
@@ -114,6 +125,10 @@ impl Luma {
     }
 
     pub fn apply_window_layout(&mut self, window: &Window) {
+        if window.x11_surface().is_some() {
+            self.apply_x11_layout(window);
+            return;
+        }
         let Some(top) = window.toplevel() else { return };
         let Some(layout) = self.window_layouts.get(window).cloned() else {
             return;
@@ -158,7 +173,7 @@ impl Luma {
                 self.space.map_element(window.clone(), location, false);
             }
         }
-        if latest_committed && !layout.maximized && !layout.fullscreen {
+        if latest_committed && layout.maximized == (false, false) && !layout.fullscreen {
             self.window_layouts.remove(window);
         } else if latest_committed {
             self.window_layouts.get_mut(window).unwrap().pending = None;
@@ -188,10 +203,11 @@ impl Luma {
 
     /// Only the foreground application's fullscreen tree replaces the desktop.
     pub fn foreground_fullscreen(&self) -> Option<Window> {
-        let mut top = self
-            .space
-            .elements()
-            .rfind(|w| !self.is_shell(w) && self.mapped_windows.contains(*w))?;
+        let mut top = self.space.elements().rfind(|w| {
+            !self.is_shell(w)
+                && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
+                && self.mapped_windows.contains(*w)
+        })?;
         let mut visited = Vec::new();
         loop {
             if self.window_is_fullscreen(top) {

@@ -72,6 +72,9 @@ impl XWaylandShellHandler for Luma {
     fn surface_associated(&mut self, _: XwmId, _: WlSurface, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
             self.handle_first_map(&window);
+            // The first buffer can precede its X11 association; it needs the same
+            // layout application as a later wl_surface commit.
+            self.apply_window_layout(&window);
         }
         self.needs_redraw = true;
     }
@@ -100,6 +103,9 @@ impl Luma {
 
     fn x11_grab(&self, surface: &X11Surface) -> Option<(Window, GrabStartData<Self>)> {
         let window = self.x11_window(surface)?;
+        if self.window_is_constrained(&window) || self.space.element_location(&window).is_none() {
+            return None;
+        }
         let pointer = self.seat.get_pointer()?;
         let grab = pointer.grab_start_data()?;
         // Require the actual pointer grab to belong to this window, not another X11 client.
@@ -189,6 +195,30 @@ impl XwmHandler for Luma {
         }
     }
 
+    fn maximize_axes_request(
+        &mut self,
+        _: XwmId,
+        surface: X11Surface,
+        horizontal: bool,
+        vertical: bool,
+    ) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.set_x11_maximized_axes(&window, (horizontal, vertical));
+        }
+    }
+
+    fn fullscreen_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.set_window_layout(&window, "fullscreen");
+        }
+    }
+
+    fn unfullscreen_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.set_window_layout(&window, "unfullscreen");
+        }
+    }
+
     fn modal_request(&mut self, _: XwmId, surface: X11Surface, modal: bool) {
         if let Err(error) = surface.set_modal(modal) {
             tracing::warn!(%error, "X11 modal state update failed");
@@ -221,7 +251,17 @@ impl XwmHandler for Luma {
         let count = self.space.elements().count() as i32;
         let location = (80 + (count % 4) * 60, 70 + (count % 4) * 50).into();
         let _ = surface.configure(Rectangle::new(location, surface.geometry().size));
-        self.insert_x11(surface, location);
+        let initial_axes = surface.maximized_axes();
+        let initial_fullscreen = surface.is_fullscreen();
+        self.insert_x11(surface.clone(), location);
+        if let Some(window) = self.x11_window(&surface) {
+            if initial_axes != (false, false) {
+                self.set_x11_maximized_axes(&window, initial_axes);
+            }
+            if initial_fullscreen {
+                self.set_window_layout(&window, "fullscreen");
+            }
+        }
     }
     fn mapped_override_redirect_window(&mut self, _: XwmId, surface: X11Surface) {
         let location = surface.geometry().loc;
@@ -250,6 +290,12 @@ impl XwmHandler for Luma {
         h: Option<u32>,
         _: Option<Reorder>,
     ) {
+        if let Some(window) = self.x11_window(&surface) {
+            if self.window_layouts.contains_key(&window) {
+                let _ = surface.configure(self.x11_layout_geometry(&window));
+                return;
+            }
+        }
         let mut geometry = surface.geometry();
         if let Some(width) = w {
             geometry.size.w = width.clamp(1, u16::MAX.into()) as i32;
@@ -267,6 +313,10 @@ impl XwmHandler for Luma {
         _: Option<u32>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
+            if self.window_layouts.contains_key(&window) {
+                self.x11_layout_configured(&window, geometry);
+                return;
+            }
             if let Some(location) = self
                 .minimized_windows
                 .get_mut(&window)
