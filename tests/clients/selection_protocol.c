@@ -1,0 +1,463 @@
+/* Test-only byte-exact Wayland selection client. Use only a private Luma session. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "xdg-shell-client.h"
+
+#define MAX_SENDS 16
+#define IO_BUDGET (256 * 1024)
+struct offer {
+    struct wl_data_offer *object;
+    char **mimes;
+    size_t count;
+    struct offer *next;
+};
+struct source {
+    struct wl_data_source *object;
+    char *mime;
+    void *mapping;
+    size_t size;
+    unsigned generation, users;
+    bool cancelled;
+    struct source *next;
+};
+struct send_job {
+    int fd;
+    struct source *source;
+    uint64_t id, bytes, size;
+    unsigned generation;
+    bool active, done, blocked;
+    char error[160];
+};
+static struct wl_display *display;
+static struct wl_compositor *compositor;
+static struct wl_shm *shm;
+static struct wl_seat *seat;
+static struct wl_keyboard *keyboard;
+static struct wl_pointer *pointer;
+static struct xdg_wm_base *wm;
+static struct wl_data_device_manager *manager;
+static struct wl_data_device *device;
+static struct wl_surface *surface;
+static struct xdg_surface *xdg;
+static struct xdg_toplevel *top;
+static struct wl_buffer *buffer;
+static struct offer *offers, *selection;
+static struct source *sources, *current_source;
+static struct send_job sends[MAX_SENDS];
+static int receive_fd = -1, output_fd = -1, receive_capacity;
+static bool running = true, ready, keyboard_focus, pointer_focus, active;
+static bool receiving, reading, receive_eof;
+static uint32_t input_serial;
+static unsigned seq, sync_seq, offer_generation, source_generation;
+static uint64_t receive_bytes, send_bytes, send_completed, send_id, blocked_events;
+static char command_error[160], receive_error[160];
+static const char *log_path;
+
+static void json_string(FILE *out, const char *text) {
+    fputc('"', out);
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == '"' || *p == '\\') fprintf(out, "\\%c", *p);
+        else if (*p < 32) fprintf(out, "\\u%04x", *p);
+        else fputc(*p, out);
+    }
+    fputc('"', out);
+}
+static void save(void) {
+    char temporary[4096];
+    if (snprintf(temporary, sizeof temporary, "%s.tmp", log_path) >= (int)sizeof temporary) abort();
+    FILE *out = fopen(temporary, "w");
+    if (!out) abort();
+    unsigned sending = 0; bool blocked = false;
+    for (int i = 0; i < MAX_SENDS; i++) {
+        sending += sends[i].active;
+        blocked |= sends[i].active && sends[i].blocked;
+    }
+    fprintf(out, "{\"seq\":%u,\"sync_seq\":%u,\"ready\":%s,\"active\":%s,"
+            "\"keyboard_focus\":%s,\"input_serial\":%u,\"offer_generation\":%u,\"mimes\":[",
+            seq, sync_seq, ready ? "true" : "false", active ? "true" : "false",
+            keyboard_focus ? "true" : "false", input_serial, offer_generation);
+    if (selection) for (size_t i = 0; i < selection->count; i++) {
+        if (i) fputc(',', out);
+        json_string(out, selection->mimes[i]);
+    }
+    fprintf(out, "],\"receive\":{\"pipe_capacity\":%d,\"bytes\":%" PRIu64 ",\"eof\":%s,\"reading\":%s,\"active\":%s,\"error\":",
+            receive_capacity, receive_bytes, receive_eof ? "true" : "false", reading ? "true" : "false", receiving ? "true" : "false");
+    json_string(out, receive_error);
+    fprintf(out, "},\"source\":{\"generation\":%u,\"offered\":%s,\"mime\":", source_generation,
+            current_source && !current_source->cancelled ? "true" : "false");
+    json_string(out, current_source ? current_source->mime : "");
+    fprintf(out, ",\"size\":%zu},\"send\":{\"bytes\":%" PRIu64 ",\"active\":%u,\"completed\":%" PRIu64
+            ",\"blocked\":%s,\"blocked_events\":%" PRIu64 ",\"transfers\":[",
+            current_source ? current_source->size : 0, send_bytes, sending, send_completed,
+            blocked ? "true" : "false", blocked_events);
+    bool first = true;
+    for (int i = 0; i < MAX_SENDS; i++) if (sends[i].id) {
+        struct send_job *job = &sends[i];
+        fprintf(out, "%s{\"id\":%" PRIu64 ",\"source_generation\":%u,\"bytes\":%" PRIu64
+                ",\"size\":%" PRIu64 ",\"active\":%s,\"done\":%s,\"blocked\":%s,\"error\":",
+                first ? "" : ",", job->id, job->generation, job->bytes, job->size,
+                job->active ? "true" : "false", job->done ? "true" : "false", job->blocked ? "true" : "false");
+        json_string(out, job->error); fputc('}', out); first = false;
+    }
+    fputs("]},\"command_error\":", out); json_string(out, command_error); fputs("}\n", out);
+    if (fclose(out) != 0 || rename(temporary, log_path) != 0) abort();
+}
+static int nonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+static void receive_close(void) {
+    if (receive_fd >= 0) close(receive_fd);
+    if (output_fd >= 0) close(output_fd);
+    receive_fd = output_fd = -1; receiving = reading = false;
+}
+static void receive_pump(void) {
+    unsigned char bytes[65536]; size_t budget = IO_BUDGET;
+    while (receiving && reading && budget) {
+        ssize_t size = read(receive_fd, bytes, budget < sizeof bytes ? budget : sizeof bytes);
+        if (size < 0 && errno == EINTR) continue;
+        if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (size <= 0) {
+            if (size == 0) receive_eof = true;
+            else snprintf(receive_error, sizeof receive_error, "read: %s", strerror(errno));
+            receive_close(); break;
+        }
+        size_t offset = 0;
+        while (offset < (size_t)size) {
+            ssize_t written = write(output_fd, bytes + offset, (size_t)size - offset);
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) {
+                snprintf(receive_error, sizeof receive_error, "file write: %s", strerror(errno));
+                receive_close(); break;
+            }
+            offset += (size_t)written; receive_bytes += (uint64_t)written;
+        }
+        budget -= (size_t)size;
+    }
+}
+static void source_release(struct source *source) {
+    if (!source->cancelled || source->users) return;
+    struct source **entry = &sources;
+    while (*entry && *entry != source) entry = &(*entry)->next;
+    if (*entry) *entry = source->next;
+    if (current_source == source) current_source = NULL;
+    if (source->mapping) munmap(source->mapping, source->size);
+    free(source->mime); free(source);
+}
+static void send_close(struct send_job *job, bool done) {
+    close(job->fd); job->fd = -1; job->active = job->blocked = false; job->done = done;
+    if (done) send_completed++;
+    struct source *source = job->source; job->source = NULL;
+    source->users--; source_release(source);
+}
+static void send_pump(struct send_job *job) {
+    size_t budget = IO_BUDGET;
+    while (job->active && job->bytes < job->size && budget) {
+        size_t amount = (size_t)(job->size - job->bytes);
+        if (amount > budget) amount = budget;
+        ssize_t written = write(job->fd, (const unsigned char *)job->source->mapping + job->bytes, amount);
+        if (written < 0 && errno == EINTR) continue;
+        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!job->blocked) blocked_events++;
+            job->blocked = true; break;
+        }
+        if (written <= 0) {
+            snprintf(job->error, sizeof job->error, "write: %s", strerror(errno));
+            send_close(job, false); break;
+        }
+        job->bytes += (uint64_t)written; send_bytes += (uint64_t)written;
+        budget -= (size_t)written; job->blocked = false;
+    }
+    if (job->active && job->bytes == job->size) send_close(job, true);
+}
+static void source_target(void *data, struct wl_data_source *object, const char *mime) {
+    (void)data; (void)object; (void)mime;
+}
+static void source_send(void *data, struct wl_data_source *object, const char *mime, int fd) {
+    (void)object; struct source *source = data; struct send_job *job = NULL;
+    for (int i = 0; i < MAX_SENDS; i++) if (!sends[i].active && (!job || sends[i].id < job->id)) job = &sends[i];
+    if (!job || strcmp(mime, source->mime) || nonblocking(fd) < 0) {
+        close(fd); snprintf(command_error, sizeof command_error, "send rejected: capacity, MIME or FD error"); save(); return;
+    }
+    *job = (struct send_job){.fd=fd, .source=source, .id=++send_id, .size=source->size,
+                             .generation=source->generation, .active=true};
+    source->users++; send_pump(job); save();
+}
+static void source_cancelled(void *data, struct wl_data_source *object) {
+    struct source *source = data;
+    wl_data_source_destroy(object); source->object = NULL; source->cancelled = true;
+    source_release(source); save();
+}
+static const struct wl_data_source_listener source_listener = {
+    .target=source_target, .send=source_send, .cancelled=source_cancelled
+};
+static void offer_mime(void *data, struct wl_data_offer *object, const char *mime) {
+    (void)object; struct offer *offer = data;
+    if (offer->count >= 1024) { snprintf(command_error, sizeof command_error, "offer exceeds fixture capacity"); return; }
+    char **values = realloc(offer->mimes, (offer->count + 1) * sizeof *values);
+    if (!values) abort();
+    offer->mimes = values; offer->mimes[offer->count++] = strdup(mime);
+    if (!offer->mimes[offer->count - 1]) abort();
+}
+static const struct wl_data_offer_listener offer_listener = {.offer=offer_mime};
+static void device_offer(void *data, struct wl_data_device *object, struct wl_data_offer *value) {
+    (void)data; (void)object;
+    struct offer *offer = calloc(1, sizeof *offer); if (!offer) abort();
+    offer->object = value; offer->next = offers; offers = offer;
+    wl_data_offer_add_listener(value, &offer_listener, offer);
+}
+static void destroy_offer(struct offer *offer) {
+    struct offer **entry = &offers;
+    while (*entry && *entry != offer) entry = &(*entry)->next;
+    if (*entry) *entry = offer->next;
+    wl_data_offer_destroy(offer->object);
+    for (size_t i = 0; i < offer->count; i++) free(offer->mimes[i]);
+    free(offer->mimes); free(offer);
+}
+static void device_selection(void *data, struct wl_data_device *object, struct wl_data_offer *value) {
+    (void)data; (void)object;
+    struct offer *next = value ? wl_data_offer_get_user_data(value) : NULL;
+    if (selection && selection != next) destroy_offer(selection);
+    selection = next; offer_generation++; save();
+}
+static void device_enter(void *d, struct wl_data_device *v, uint32_t s, struct wl_surface *w,
+                         wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *o) {
+    (void)d; (void)v; (void)s; (void)w; (void)x; (void)y; (void)o;
+}
+static void device_leave(void *d, struct wl_data_device *v) { (void)d; (void)v; }
+static void device_motion(void *d, struct wl_data_device *v, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+    (void)d; (void)v; (void)t; (void)x; (void)y;
+}
+static void device_drop(void *d, struct wl_data_device *v) { (void)d; (void)v; }
+static const struct wl_data_device_listener device_listener = {
+    .data_offer=device_offer, .enter=device_enter, .leave=device_leave,
+    .motion=device_motion, .drop=device_drop, .selection=device_selection
+};
+static void keymap(void *d, struct wl_keyboard *k, uint32_t f, int fd, uint32_t size) {
+    (void)d; (void)k; (void)f; (void)size; close(fd);
+}
+static void key_enter(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *w, struct wl_array *keys) {
+    (void)d; (void)k; (void)s; (void)keys; keyboard_focus = w == surface; save();
+}
+static void key_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *w) {
+    (void)d; (void)k; (void)s; (void)w; keyboard_focus = false; input_serial = 0; save();
+}
+static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t code, uint32_t state) {
+    (void)d; (void)k; (void)t; (void)code;
+    if (keyboard_focus && state == WL_KEYBOARD_KEY_STATE_PRESSED) input_serial = serial;
+    save();
+}
+static void modifiers(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {
+    (void)d; (void)k; (void)s; (void)a; (void)b; (void)c; (void)g;
+}
+static void repeat(void *d, struct wl_keyboard *k, int32_t r, int32_t t) { (void)d; (void)k; (void)r; (void)t; }
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap=keymap, .enter=key_enter, .leave=key_leave, .key=key, .modifiers=modifiers, .repeat_info=repeat
+};
+static void pointer_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *w, wl_fixed_t x, wl_fixed_t y) {
+    (void)d; (void)p; (void)s; (void)x; (void)y; pointer_focus = w == surface;
+}
+static void pointer_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *w) {
+    (void)d; (void)p; (void)s; (void)w; pointer_focus = false;
+}
+static void motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+    (void)d; (void)p; (void)t; (void)x; (void)y;
+}
+static void button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t state) {
+    (void)d; (void)p; (void)t; (void)b;
+    if (pointer_focus && state == WL_POINTER_BUTTON_STATE_PRESSED) input_serial = s;
+    save();
+}
+static void axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
+    (void)d; (void)p; (void)t; (void)a; (void)v;
+}
+static const struct wl_pointer_listener pointer_listener = {
+    .enter=pointer_enter, .leave=pointer_leave, .motion=motion, .button=button, .axis=axis
+};
+static void capabilities(void *d, struct wl_seat *value, uint32_t caps) {
+    (void)d;
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard) {
+        keyboard = wl_seat_get_keyboard(value); wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer) {
+        pointer = wl_seat_get_pointer(value); wl_pointer_add_listener(pointer, &pointer_listener, NULL);
+    }
+}
+static void seat_name(void *d, struct wl_seat *s, const char *name) { (void)d; (void)s; (void)name; }
+static const struct wl_seat_listener seat_listener = {.capabilities=capabilities, .name=seat_name};
+static void ping(void *d, struct xdg_wm_base *base, uint32_t serial) { (void)d; xdg_wm_base_pong(base, serial); }
+static const struct xdg_wm_base_listener wm_listener = {.ping=ping};
+static uint32_t capped(uint32_t value, uint32_t maximum) { return value < maximum ? value : maximum; }
+static void global(void *d, struct wl_registry *registry, uint32_t id, const char *name, uint32_t version) {
+    (void)d;
+    if (!strcmp(name, "wl_compositor")) compositor = wl_registry_bind(registry, id, &wl_compositor_interface, capped(version, 4));
+    else if (!strcmp(name, "wl_shm")) shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
+    else if (!strcmp(name, "xdg_wm_base")) {
+        wm = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1); xdg_wm_base_add_listener(wm, &wm_listener, NULL);
+    } else if (!strcmp(name, "wl_seat")) {
+        seat = wl_registry_bind(registry, id, &wl_seat_interface, capped(version, 4));
+        wl_seat_add_listener(seat, &seat_listener, NULL);
+    } else if (!strcmp(name, "wl_data_device_manager")) {
+        /* Version 1 avoids DND action events; this fixture only handles clipboard. */
+        manager = wl_registry_bind(registry, id, &wl_data_device_manager_interface, 1);
+    }
+}
+static void removed(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
+static const struct wl_registry_listener registry_listener = {.global=global, .global_remove=removed};
+static void configured(void *d, struct xdg_surface *value, uint32_t serial) {
+    (void)d; xdg_surface_ack_configure(value, serial);
+    wl_surface_attach(surface, buffer, 0, 0); wl_surface_damage(surface, 0, 0, 360, 240);
+    wl_surface_commit(surface); ready = true; save();
+}
+static const struct xdg_surface_listener surface_listener = {.configure=configured};
+static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *states) {
+    (void)d; (void)t; (void)w; (void)h; uint32_t *state; active = false;
+    wl_array_for_each(state, states) if (*state == XDG_TOPLEVEL_STATE_ACTIVATED) active = true;
+    save();
+}
+static void top_close(void *d, struct xdg_toplevel *t) { (void)d; (void)t; running = false; }
+static const struct xdg_toplevel_listener top_listener = {.configure=top_configure, .close=top_close};
+static void sync_done(void *data, struct wl_callback *callback, uint32_t serial) {
+    (void)serial; sync_seq = (unsigned)(uintptr_t)data; wl_callback_destroy(callback); save();
+}
+static const struct wl_callback_listener sync_listener = {.done=sync_done};
+static bool has_mime(const char *mime) {
+    if (selection) for (size_t i = 0; i < selection->count; i++) if (!strcmp(mime, selection->mimes[i])) return true;
+    return false;
+}
+static void command(char *line) {
+    char *words[5], *context = NULL; size_t count = 0;
+    for (char *word = strtok_r(line, " \t\r", &context); word && count < 5; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
+    seq++; command_error[0] = 0;
+    if (!count) snprintf(command_error, sizeof command_error, "empty command");
+    else if (!strcmp(words[0], "receive") && count == 4) {
+        if (receiving) snprintf(command_error, sizeof command_error, "receive already active; cancel first");
+        else if (!has_mime(words[1])) snprintf(command_error, sizeof command_error, "MIME absent from current offer");
+        else if (strcmp(words[3], "0") && strcmp(words[3], "1")) snprintf(command_error, sizeof command_error, "paused must be 0 or 1");
+        else {
+            struct stat statbuf; int fds[2];
+            output_fd = open(words[2], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NONBLOCK, 0600);
+            if (output_fd < 0 || fstat(output_fd, &statbuf) < 0 || !S_ISREG(statbuf.st_mode) || pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) {
+                snprintf(command_error, sizeof command_error, "cannot open receive file or pipe"); receive_close();
+            } else {
+                receive_fd = fds[0]; receive_capacity = fcntl(receive_fd, F_GETPIPE_SZ); receiving = true; reading = !strcmp(words[3], "0");
+                receive_bytes = 0; receive_eof = false; receive_error[0] = 0;
+                wl_data_offer_receive(selection->object, words[1], fds[1]); close(fds[1]);
+            }
+        }
+    } else if (!strcmp(words[0], "read") && count == 1) {
+        if (receiving) reading = true; else snprintf(command_error, sizeof command_error, "no active receive");
+    } else if (!strcmp(words[0], "pause") && count == 1) {
+        if (receiving) reading = false; else snprintf(command_error, sizeof command_error, "no active receive");
+    } else if (!strcmp(words[0], "cancel") && count == 1) receive_close();
+    else if (!strcmp(words[0], "offer") && count == 3) {
+        if (!keyboard_focus || !input_serial) snprintf(command_error, sizeof command_error, "offer requires a real focused key/button press");
+        else {
+            struct stat statbuf; int fd = open(words[2], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+            if (fd < 0 || fstat(fd, &statbuf) < 0 || !S_ISREG(statbuf.st_mode) || statbuf.st_size < 0 || (uintmax_t)statbuf.st_size > SIZE_MAX) {
+                if (fd >= 0) close(fd);
+                snprintf(command_error, sizeof command_error, "offer requires a readable regular file");
+            } else {
+                size_t size = (size_t)statbuf.st_size;
+                void *mapping = size ? mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0) : NULL; close(fd);
+                if (mapping == MAP_FAILED) snprintf(command_error, sizeof command_error, "mmap: %s", strerror(errno));
+                else {
+                    struct source *value = calloc(1, sizeof *value); if (!value) abort();
+                    value->mime = strdup(words[1]); if (!value->mime) abort();
+                    value->mapping = mapping; value->size = size; value->generation = ++source_generation;
+                    value->next = sources; sources = current_source = value;
+                    value->object = wl_data_device_manager_create_data_source(manager);
+                    wl_data_source_add_listener(value->object, &source_listener, value);
+                    wl_data_source_offer(value->object, value->mime);
+                    wl_data_device_set_selection(device, value->object, input_serial);
+                }
+            }
+        }
+    } else if (!strcmp(words[0], "sync") && count == 1) {
+        struct wl_callback *callback = wl_display_sync(display);
+        wl_callback_add_listener(callback, &sync_listener, (void *)(uintptr_t)seq);
+    } else if (!strcmp(words[0], "quit") && count == 1) running = false;
+    else snprintf(command_error, sizeof command_error, "invalid command or arguments");
+    save();
+}
+int main(void) {
+    log_path = getenv("LUMA_SELECTION_PROTOCOL_LOG");
+    if (!log_path || !getenv("WAYLAND_DISPLAY") || !getenv("XDG_RUNTIME_DIR")) return 2;
+    signal(SIGPIPE, SIG_IGN);
+    if (nonblocking(STDIN_FILENO) < 0) return 2;
+    display = wl_display_connect(NULL); if (!display) return 3;
+    struct wl_registry *registry = wl_display_get_registry(display);
+    wl_registry_add_listener(registry, &registry_listener, NULL);
+    if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !wm || !seat || !manager) return 4;
+    device = wl_data_device_manager_get_data_device(manager, seat);
+    wl_data_device_add_listener(device, &device_listener, NULL);
+    int fd = memfd_create("luma-selection-protocol", MFD_CLOEXEC); size_t size = 360 * 240 * 4;
+    if (fd < 0 || ftruncate(fd, (off_t)size) < 0) return 4;
+    uint32_t *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (pixels == MAP_FAILED) return 4;
+    for (size_t i = 0; i < size / 4; i++) pixels[i] = 0xff286b59;
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
+    buffer = wl_shm_pool_create_buffer(pool, 0, 360, 240, 360 * 4, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool); munmap(pixels, size); close(fd);
+    surface = wl_compositor_create_surface(compositor);
+    xdg = xdg_wm_base_get_xdg_surface(wm, surface); xdg_surface_add_listener(xdg, &surface_listener, NULL);
+    top = xdg_surface_get_toplevel(xdg); xdg_toplevel_add_listener(top, &top_listener, NULL);
+    xdg_toplevel_set_title(top, "Luma Selection Probe"); xdg_toplevel_set_app_id(top, "org.luma.SelectionProtocol");
+    wl_surface_commit(surface); save();
+    char input[8192]; size_t used = 0; int result = 0;
+    while (running) {
+        while (wl_display_prepare_read(display) != 0) if (wl_display_dispatch_pending(display) < 0) { result = 5; goto finish; }
+        int flushed = wl_display_flush(display);
+        if (flushed < 0 && errno != EAGAIN) { wl_display_cancel_read(display); result = 5; break; }
+        struct pollfd fds[3 + MAX_SENDS] = {
+            {wl_display_get_fd(display), POLLIN | (flushed < 0 ? POLLOUT : 0), 0}, {STDIN_FILENO, POLLIN, 0},
+            {receiving && reading ? receive_fd : -1, POLLIN, 0}
+        };
+        for (int i = 0; i < MAX_SENDS; i++) fds[3 + i] = (struct pollfd){sends[i].active ? sends[i].fd : -1, POLLOUT, 0};
+        int polled = poll(fds, 3 + MAX_SENDS, -1);
+        if (polled < 0) { wl_display_cancel_read(display); if (errno == EINTR) continue; result = 6; break; }
+        if (fds[0].revents & POLLIN) {
+            if (wl_display_read_events(display) < 0) { result = 7; break; }
+        } else wl_display_cancel_read(display);
+        if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) { result = 7; break; }
+        if (wl_display_dispatch_pending(display) < 0) { result = 8; break; }
+        bool changed = false;
+        if (fds[2].revents && receiving && reading) { receive_pump(); changed = true; }
+        for (int i = 0; i < MAX_SENDS; i++) if (fds[3 + i].revents && sends[i].active) { send_pump(&sends[i]); changed = true; }
+        if (changed) save();
+        if (fds[1].revents & (POLLIN | POLLHUP)) {
+            ssize_t amount = read(STDIN_FILENO, input + used, sizeof input - used - 1);
+            if (amount < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (amount <= 0) break;
+            used += (size_t)amount; input[used] = 0;
+            char *start = input, *newline;
+            while (running && (newline = strchr(start, '\n'))) { *newline = 0; command(start); start = newline + 1; }
+            size_t remaining = used - (size_t)(start - input); memmove(input, start, remaining); used = remaining;
+            if (used == sizeof input - 1) { snprintf(command_error, sizeof command_error, "command too long"); save(); result = 9; break; }
+        }
+    }
+finish:
+    receive_close();
+    for (int i = 0; i < MAX_SENDS; i++) if (sends[i].active) send_close(&sends[i], false);
+    while (offers) destroy_offer(offers);
+    selection = NULL;
+    while (sources) {
+        struct source *value = sources;
+        if (value->object) wl_data_source_destroy(value->object);
+        value->cancelled = true; source_release(value);
+    }
+    ready = false; save(); wl_display_disconnect(display); return result;
+}

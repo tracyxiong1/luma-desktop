@@ -23,6 +23,10 @@
     {
       "path": "dependencies/smithay/0005-x11-prepared-metadata.patch",
       "sha256": "dbad29e96c512da26b7e6a138a1d8c2b1af01ff2f09fd8d9bc39b765022e8d9c"
+    },
+    {
+      "path": "dependencies/smithay/0006-x11-prepared-selection.patch",
+      "sha256": "4aa18808612da7782780ae6810403e6238bd0cea2ba4edd4ca7cc78757b83cb5"
     }
   ]
 }

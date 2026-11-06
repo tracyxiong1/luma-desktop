@@ -106,6 +106,11 @@ def main():
                 value = subprocess.check_output(['xwininfo', '-id', str(existing), '-events'], env=xenv, text=True)
                 return 'PropertyChange' in value
             wait(selected_by_wm, 'XWM has processed creation of unmapped window')
+            # Subscription happens in the reader before the CreateNotify reaches
+            # the main loop. Observe a later event there as an explicit barrier.
+            subprocess.run(['xprop', '-id', str(w['x11_id']), '-f', '_NET_WM_NAME', '8u',
+                '-set', '_NET_WM_NAME', 'Creation barrier'], env=xenv, check=True, capture_output=True)
+            wait(lambda: any(w['title']=='Creation barrier' for w in windows()), 'main loop applied events after creation')
             isolated('queued first map', lambda: raw.map(existing))
             raw_input(existing); raw.destroy(existing); wait(lambda: not raw_window(existing), 'mapped fixture destroyed')
             record('previously created window maps and accepts real input after queued MapRequest recovery')

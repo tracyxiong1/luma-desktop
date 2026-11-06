@@ -1,0 +1,1099 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -140,8 +140,8 @@
+ 
+ pub mod settings;
+ use settings::{NameError, Value, XSettings};
++mod prepared;
+ mod surface;
+-mod prepared;
+ pub use self::surface::*;
+ 
+ // copied from wlroots - docs say "maximum size can vary widely depending on the implementation"
+@@ -345,7 +345,13 @@
+         let _ = (xwm, window);
+     }
+     /// Window requests independent horizontal and vertical maximization states.
+-    fn maximize_axes_request(&mut self, xwm: XwmId, window: X11Surface, horizontal: bool, vertical: bool) {
++    fn maximize_axes_request(
++        &mut self,
++        xwm: XwmId,
++        window: X11Surface,
++        horizontal: bool,
++        vertical: bool,
++    ) {
+         if horizontal && vertical {
+             self.maximize_request(xwm, window);
+         } else if !horizontal && !vertical {
+@@ -373,7 +379,13 @@
+     ///
+     /// The window will be holding a grab on the mouse button provided and requests
+     /// to be resized on the edges passed.
+-    fn resize_request(&mut self, xwm: XwmId, window: X11Surface, button: u32, resize_edge: ResizeEdge);
++    fn resize_request(
++        &mut self,
++        xwm: XwmId,
++        window: X11Surface,
++        button: u32,
++        resize_edge: ResizeEdge,
++    );
+     /// Window requests to be moved.
+     ///
+     /// The window will be holding a grab on the mouse button provided.
+@@ -386,7 +398,13 @@
+     }
+ 
+     /// The given selection is being read by an X client and needs to be written to the provided file descriptor
+-    fn send_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
++    fn send_selection(
++        &mut self,
++        xwm: XwmId,
++        selection: SelectionTarget,
++        mime_type: String,
++        fd: OwnedFd,
++    ) {
+         let _ = (xwm, selection, mime_type, fd);
+         panic!("`allow_selection_access` returned true without `send_selection` implementation to handle transfers.");
+     }
+@@ -429,6 +447,7 @@
+     _xfixes_data: QueryExtensionReply,
+     clipboard: XWmSelection,
+     primary: XWmSelection,
++    selection_offers: prepared::Offers,
+ 
+     pub(crate) windows: Vec<X11Surface>,
+     // oldest mapped -> newest
+@@ -456,6 +475,8 @@
+     window: X11Window,
+     owner: X11Window,
+     mime_types: Vec<String>,
++    source_mime_atoms: Vec<(String, Atom)>,
++    targets_window: Option<X11Window>,
+     timestamp: u32,
+ 
+     incoming: Vec<IncomingTransfer>,
+@@ -466,6 +487,8 @@
+     conn: Arc<RustConnection>,
+     token: Option<RegistrationToken>,
+     window: X11Window,
++    target: Atom,
++    notified: bool,
+ 
+     incr: bool,
+     source_data: Vec<u8>,
+@@ -479,7 +502,7 @@
+             .field("token", &self.token)
+             .field("window", &self.window)
+             .field("incr", &self.incr)
+-            .field("source_data", &self.source_data)
++            .field("source_bytes", &self.source_data.len())
+             .field("incr_done", &self.incr_done)
+             .finish()
+     }
+@@ -540,7 +563,7 @@
+             .field("conn", &"...")
+             .field("token", &self.token)
+             .field("incr", &self.incr)
+-            .field("source_data", &self.source_data)
++            .field("source_bytes", &self.source_data.len())
+             .field("request", &self.request)
+             .field("property_set", &self.property_set)
+             .field("flush_property_on_delete", &self.flush_property_on_delete)
+@@ -646,6 +669,8 @@
+             window,
+             owner: window,
+             mime_types: Vec::new(),
++            source_mime_atoms: Vec::new(),
++            targets_window: None,
+             timestamp: x11rb::CURRENT_TIME,
+             incoming: Vec::new(),
+             outgoing: Vec::new(),
+@@ -656,6 +681,9 @@
+ impl Drop for XWmSelection {
+     fn drop(&mut self) {
+         let _ = self.conn.destroy_window(self.window);
++        if let Some(window) = self.targets_window.take() {
++            let _ = self.conn.destroy_window(window);
++        }
+     }
+ }
+ 
+@@ -880,9 +908,6 @@
+         conn.flush()?;
+ 
+         let conn = Arc::new(conn);
+-        let source = X11Source::with_preprocessor(Arc::clone(&conn), win, atoms._SMITHAY_CLOSE_CONNECTION,
+-            move |event, connection| prepared::prepare(connection, &atoms, event));
+-
+         let client_data = client.get_data::<XWaylandClientData>().unwrap();
+         let client_scale = client_data.compositor_state.clone_client_scale();
+ 
+@@ -900,6 +925,19 @@
+ 
+         let clipboard = XWmSelection::new(&conn, &screen, &atoms, atoms.CLIPBOARD)?;
+         let primary = XWmSelection::new(&conn, &screen, &atoms, atoms.PRIMARY)?;
++        let selection_offers = prepared::Offers::default();
++        let context = prepared::Context {
++            root: screen.root,
++            clipboard: clipboard.window,
++            primary: primary.window,
++            offers: selection_offers.clone(),
++        };
++        let source = X11Source::with_preprocessor(
++            Arc::clone(&conn),
++            win,
++            atoms._SMITHAY_CLOSE_CONNECTION,
++            move |event, connection| prepared::prepare(connection, &atoms, &context, event),
++        );
+ 
+         drop(_guard);
+         let wm = Self {
+@@ -914,6 +952,7 @@
+             _xfixes_data,
+             clipboard,
+             primary,
++            selection_offers,
+             unpaired_surfaces: Default::default(),
+             sequences_to_ignore: Default::default(),
+             windows: Vec::new(),
+@@ -933,6 +972,18 @@
+                 warn!(id = id.0, ?err, "Failed to prepare X11 event");
+             }
+             calloop::channel::Event::Closed => {
++                // Transfer sources outlive their vector entries unless their
++                // registrations are removed. Revoke them before the handler
++                // drops its XWM state, including disabled sources waiting for ACKs.
++                let xwm = data.xwm_state(id);
++                for selection in [&mut xwm.clipboard, &mut xwm.primary] {
++                    for transfer in selection.incoming.drain(..) {
++                        transfer.destroy(&event_handle);
++                    }
++                    for transfer in selection.outgoing.drain(..) {
++                        transfer.destroy(&event_handle);
++                    }
++                }
+                 data.disconnected(id);
+             }
+         })?;
+@@ -946,7 +997,11 @@
+ 
+     /// Iconify or restore a managed client and its reparenting frame together.
+     /// Unlike withdrawing a client, WM-originated unmap must preserve its identity.
+-    pub fn set_minimized(&mut self, window: &X11Surface, minimized: bool) -> Result<(), X11SurfaceError> {
++    pub fn set_minimized(
++        &mut self,
++        window: &X11Surface,
++        minimized: bool,
++    ) -> Result<(), X11SurfaceError> {
+         if window.is_override_redirect() {
+             return Err(X11SurfaceError::UnsupportedForOverrideRedirect);
+         }
+@@ -977,7 +1032,10 @@
+     ///
+     /// Needs to be called to match raising of windows inside the compositor to keep the stacking order
+     /// in sync with the compositor to avoid erroneous behavior.
+-    pub fn raise_window<'a, W: X11Relatable + 'a>(&mut self, window: &'a W) -> Result<(), ConnectionError> {
++    pub fn raise_window<'a, W: X11Relatable + 'a>(
++        &mut self,
++        window: &'a W,
++    ) -> Result<(), ConnectionError> {
+         if let Some(elem) = self.windows.iter().find(|s| window.is_window(s)) {
+             if self.client_list_stacking.last() == Some(&elem.window_id()) {
+                 return Ok(());
+@@ -1150,7 +1208,9 @@
+             .map(|f| f.id)
+             .next()
+         else {
+-            return Err(ReplyOrIdError::ConnectionError(ConnectionError::UnknownError));
++            return Err(ReplyOrIdError::ConnectionError(
++                ConnectionError::UnknownError,
++            ));
+             // TODO proper error type
+         };
+         let picture = PictureWrapper::create_picture(
+@@ -1177,8 +1237,10 @@
+         let cursor = self.conn.generate_id()?;
+         self.conn
+             .render_create_cursor(cursor, picture.picture(), hotspot.x, hotspot.y)?;
+-        self.conn
+-            .change_window_attributes(self.screen.root, &ChangeWindowAttributesAux::new().cursor(cursor))?;
++        self.conn.change_window_attributes(
++            self.screen.root,
++            &ChangeWindowAttributesAux::new().cursor(cursor),
++        )?;
+         let _ = self.conn.free_cursor(cursor);
+         Ok(())
+     }
+@@ -1196,16 +1258,29 @@
+             SelectionTarget::Primary => &mut self.primary,
+         };
+ 
++        if let Some(window) = selection.targets_window.take() {
++            self.conn.destroy_window(window)?;
++        }
++        selection.source_mime_atoms.clear();
+         if let Some(mime_types) = mime_types {
+             selection.mime_types = mime_types;
++            self.selection_offers
++                .lock()
++                .unwrap()
++                .insert(selection.window, selection.mime_types.clone());
+             self.conn
+                 .set_selection_owner(selection.window, selection.atom, x11rb::CURRENT_TIME)?;
+         } else if selection.owner == selection.window {
+             selection.mime_types = Vec::new();
++            self.selection_offers
++                .lock()
++                .unwrap()
++                .remove(&selection.window);
+             self.conn
+                 .set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
+         }
+ 
++        self.conn.flush()?;
+         Ok(())
+     }
+ 
+@@ -1235,32 +1310,11 @@
+         let atom = match &*mime_type {
+             "text/plain;charset=utf-8" => self.atoms.UTF8_STRING,
+             "text/plain" => self.atoms.TEXT,
+-            x => {
+-                let prop = self
+-                    .conn
+-                    .get_property(true, selection.window, self.atoms.TARGETS, AtomEnum::ANY, 0, 4096)?
+-                    .reply_unchecked()?
+-                    .ok_or(SelectionError::UnableToDetermineAtom)?;
+-                if prop.type_ != AtomEnum::ATOM.into() {
+-                    return Err(SelectionError::UnableToDetermineAtom);
+-                }
+-                let values = prop.value32().ok_or(SelectionError::UnableToDetermineAtom)?;
+-
+-                let Some(atom) = values
+-                    .filter_map(|atom| {
+-                        let cookie = self.conn.get_atom_name(atom).ok()?;
+-                        let reply = cookie.reply_unchecked().ok()?;
+-                        std::str::from_utf8(&reply?.name)
+-                            .ok()
+-                            .map(|name| (atom, name.to_string()))
+-                    })
+-                    .find_map(|(atom, name)| if name == x { Some(atom) } else { None })
+-                else {
+-                    return Err(SelectionError::UnableToDetermineAtom);
+-                };
+-
+-                atom
+-            }
++            x => selection
++                .source_mime_atoms
++                .iter()
++                .find_map(|(mime, atom)| (mime == x).then_some(*atom))
++                .ok_or(SelectionError::UnableToDetermineAtom)?,
+         };
+ 
+         debug!("Mime-type {:?} / Atom {:?}", mime_type, atom);
+@@ -1292,7 +1346,6 @@
+         }
+ 
+         let selection_type = selection.type_;
+-        let loop_handle_clone = loop_handle.clone();
+         let token = loop_handle
+             .insert_source(
+                 Generic::new(fd, Interest::WRITE, Mode::Level),
+@@ -1320,7 +1373,9 @@
+                                     .iter()
+                                     .position(|t| t.window == incoming_window)
+                                 {
+-                                    selection.incoming.remove(pos).destroy(&loop_handle_clone);
++                                    // PostAction::Remove unregisters the source that
++                                    // is currently dispatching; do not remove it twice.
++                                    selection.incoming.remove(pos).token.take();
+                                 }
+                             }
+                         };
+@@ -1335,6 +1390,8 @@
+             conn: self.conn.clone(),
+             token: Some(token),
+             window: incoming_window,
++            target: atom,
++            notified: false,
+             incr: false,
+             source_data: Vec::new(),
+             incr_done: false,
+@@ -1388,7 +1445,10 @@
+     }
+ 
+     /// Updates the primary output as advertised by xrandr
+-    pub fn set_randr_primary_output(&mut self, output: Option<&Output>) -> Result<(), PrimaryOutputError> {
++    pub fn set_randr_primary_output(
++        &mut self,
++        output: Option<&Output>,
++    ) -> Result<(), PrimaryOutputError> {
+         let current_primary = self
+             .conn
+             .randr_get_output_primary(self.screen.root)?
+@@ -1442,7 +1502,16 @@
+     D: xwayland_shell::XWaylandShellHandler,
+     D: 'static,
+ {
+-    let prepared::PreparedEvent { event, properties, geometry } = prepared;
++    let prepared::PreparedEvent {
++        event,
++        properties,
++        geometry,
++        selection_property,
++        source_mime_atoms,
++        offered_targets,
++        requested_mime,
++        randr_primary,
++    } = prepared;
+     let xwm = state.xwm_state(xwm_id);
+     let _guard = xwm.span.enter();
+     let conn = xwm.conn.clone();
+@@ -1478,6 +1547,8 @@
+             if n.window == xwm.wm_window
+                 || n.window == xwm.xsettings.window
+                 || n.window == xwm.clipboard.window
++                || Some(n.window) == xwm.clipboard.targets_window
++                || Some(n.window) == xwm.primary.targets_window
+                 || xwm.clipboard.incoming.iter().any(|i| n.window == i.window)
+                 || n.window == xwm.primary.window
+                 || xwm.primary.incoming.iter().any(|i| n.window == i.window)
+@@ -1828,6 +1899,10 @@
+             };
+ 
+             selection.owner = n.owner;
++            selection.source_mime_atoms.clear();
++            if let Some(window) = selection.targets_window.take() {
++                conn.destroy_window(window)?;
++            }
+             if selection.owner == selection.window {
+                 selection.timestamp = n.timestamp;
+                 return Ok(());
+@@ -1841,9 +1916,25 @@
+                 return Ok(());
+             }
+ 
+-            // Actually query the new selection, which will give us a SelectioNotify event
++            // A fresh requestor for every owner event prevents a late reply from
++            // an older offer (including the same owner) replacing the current one.
++            let requestor = conn.generate_id()?;
++            conn.create_window(
++                xwm.screen.root_depth,
++                requestor,
++                xwm.screen.root,
++                0,
++                0,
++                1,
++                1,
++                0,
++                WindowClass::INPUT_OUTPUT,
++                xwm.screen.root_visual,
++                &CreateWindowAux::new(),
++            )?;
++            selection.targets_window = Some(requestor);
+             conn.convert_selection(
+-                selection.window,
++                requestor,
+                 selection.atom,
+                 xwm.atoms.TARGETS,
+                 xwm.atoms._WL_SELECTION,
+@@ -1857,105 +1948,74 @@
+                 _ => return Ok(()),
+             };
+ 
+-            match n.target {
+-                x if x == xwm.atoms.TARGETS => {
+-                    if let Some(prop) = conn
+-                        .get_property(
+-                            true,
+-                            selection.window,
+-                            xwm.atoms._WL_SELECTION,
+-                            AtomEnum::ANY,
+-                            0,
+-                            4096,
+-                        )?
+-                        .reply_unchecked()?
+-                    {
+-                        if prop.type_ == AtomEnum::ATOM.into() {
+-                            if let Some(values) = prop.value32() {
+-                                let mime_types = values
+-                                    .filter_map(|val| {
+-                                        match val {
+-                                            val if val == xwm.atoms.UTF8_STRING => {
+-                                                Some(Ok(String::from("text/plain;charset=utf-8")))
+-                                            }
+-                                            val if val == xwm.atoms.TEXT => {
+-                                                Some(Ok(String::from("text/plain")))
+-                                            }
+-                                            val if val == xwm.atoms.TARGETS || val == xwm.atoms.TIMESTAMP => {
+-                                                None
+-                                            }
+-                                            val => {
+-                                                let cookie = match conn.get_atom_name(val) {
+-                                                    Ok(cookie) => cookie,
+-                                                    Err(err) => return Some(Err(err)),
+-                                                };
+-                                                let reply = match cookie.reply_unchecked() {
+-                                                    Ok(reply) => reply,
+-                                                    Err(err) => return Some(Err(err)),
+-                                                };
+-                                                if let Some(reply) = reply {
+-                                                    if let Ok(name) = std::str::from_utf8(&reply.name) {
+-                                                        if name.contains('/') {
+-                                                            // hopefully a mime-type
+-                                                            Some(Ok(String::from(name)))
+-                                                        } else {
+-                                                            None
+-                                                        }
+-                                                    } else {
+-                                                        None
+-                                                    }
+-                                                } else {
+-                                                    None
+-                                                }
+-                                            }
+-                                        }
+-                                    })
+-                                    .collect::<Result<Vec<String>, _>>()?;
+-
+-                                let selection = selection.type_;
+-                                drop(_guard);
+-                                state.new_selection(xwm_id, selection, mime_types);
+-                            }
+-                        }
++            // Validate transfer replies before TARGETS/property dispatch, so
++            // malformed replies cannot bypass the one-shot target contract.
++            if let Some(pos) = selection.incoming.iter().position(|t| t.window == n.requestor) {
++                if selection.incoming[pos].notified
++                    || n.target != selection.incoming[pos].target
++                    || ![x11rb::NONE, xwm.atoms._WL_SELECTION].contains(&n.property)
++                {
++                    warn!("Duplicate or mismatched SelectionNotify; aborting transfer");
++                    selection.incoming.remove(pos).destroy(loop_handle);
++                    return Ok(());
++                }
++                selection.incoming[pos].notified = true;
++            }
++
++            // ICCCM reports failed conversions through property=None, not target=None.
++            if n.property == x11rb::NONE {
++                if Some(n.requestor) == selection.targets_window {
++                    selection.targets_window = None;
++                    conn.destroy_window(n.requestor)?;
++                }
++                if let Some(pos) = selection
++                    .incoming
++                    .iter()
++                    .position(|t| t.window == n.requestor)
++                {
++                    selection.incoming.remove(pos).destroy(loop_handle);
++                }
++                return Ok(());
++            }
++            if n.property != xwm.atoms._WL_SELECTION {
++                return Ok(());
++            }
++            if n.target == xwm.atoms.TARGETS {
++                if Some(n.requestor) != selection.targets_window {
++                    return Ok(());
++                }
++                selection.targets_window = None;
++                conn.destroy_window(n.requestor)?;
++                selection.source_mime_atoms = source_mime_atoms;
++                let mime_types = selection
++                    .source_mime_atoms
++                    .iter()
++                    .map(|(mime, _)| mime.clone())
++                    .collect();
++                let selection_type = selection.type_;
++                drop(_guard);
++                state.new_selection(xwm_id, selection_type, mime_types);
++            } else if let Some(pos) = selection
++                .incoming
++                .iter()
++                .position(|t| t.window == n.requestor)
++            {
++                let Some(prop) = selection_property else {
++                    warn!("Selection property unavailable or exceeds 4 MiB; aborting transfer");
++                    selection.incoming.remove(pos).destroy(loop_handle);
++                    return Ok(());
++                };
++                let transfer = &mut selection.incoming[pos];
++                if prop.type_ == xwm.atoms.INCR {
++                    // The initial INCR value describes size; it is not selection data.
++                    transfer.incr = true;
++                } else {
++                    transfer.read_selection_prop(prop);
++                    if let Some(token) = transfer.token.as_ref() {
++                        let _ = loop_handle.enable(token);
+                     }
+                 }
+-                x if x == AtomEnum::NONE.into() => {
+-                    // transfer failed
+-                    if let Some(pos) = selection.incoming.iter().position(|t| t.window == n.requestor) {
+-                        selection.incoming.remove(pos).destroy(loop_handle);
+-                    }
+-                }
+-                _ => {
+-                    let Some(transfer) = selection.incoming.iter_mut().find(|t| t.window == n.requestor)
+-                    else {
+-                        return Ok(());
+-                    };
+-
+-                    if let Some(prop) = conn
+-                        .get_property(
+-                            true,
+-                            transfer.window,
+-                            xwm.atoms._WL_SELECTION,
+-                            AtomEnum::ANY,
+-                            0,
+-                            0x1fffffff,
+-                        )?
+-                        .reply_unchecked()?
+-                    {
+-                        let type_ = prop.type_;
+-                        transfer.read_selection_prop(prop);
+-                        if type_ == xwm.atoms.INCR {
+-                            transfer.incr = true;
+-                            return Ok(());
+-                        } else if let Some(token) = transfer.token.as_ref() {
+-                            let _ = loop_handle.enable(token);
+-                        } else if let Some(pos) =
+-                            selection.incoming.iter().position(|t| t.window == n.requestor)
+-                        {
+-                            selection.incoming.remove(pos);
+-                        }
+-                    }
+-                }
++                conn.delete_property(n.requestor, n.property)?;
+             }
+         }
+         Event::SelectionRequest(n) => {
+@@ -2010,23 +2070,14 @@
+                             return Ok(());
+                         }
+ 
+-                        let targets = [xwm.atoms.TARGETS, xwm.atoms.TIMESTAMP]
+-                            .iter()
+-                            .copied()
+-                            .chain(selection.mime_types.iter().filter_map(|mime| {
+-                                Some(match &**mime {
+-                                    "text/plain" => xwm.atoms.TEXT,
+-                                    "text/plain;charset=utf-8" => xwm.atoms.UTF8_STRING,
+-                                    mime => {
+-                                        conn.intern_atom(false, mime.as_bytes())
+-                                            .ok()?
+-                                            .reply_unchecked()
+-                                            .ok()??
+-                                            .atom
+-                                    }
+-                                })
+-                            }))
+-                            .collect::<Vec<u32>>();
++                        let Some((mimes, targets)) =
++                            offered_targets.filter(|(mimes, _)| *mimes == selection.mime_types)
++                        else {
++                            // A newer Wayland offer must never expose stale prepared targets.
++                            send_selection_notify_resp(&conn, &n, false)?;
++                            return Ok(());
++                        };
++                        let _ = mimes;
+                         trace!(requstor = n.requestor, ?targets, "Sending TARGETS");
+                         conn.change_property32(
+                             PropMode::REPLACE,
+@@ -2058,13 +2109,11 @@
+                     target => {
+                         let mime_type = match target {
+                             x if x == xwm.atoms.TEXT => "text/plain".to_string(),
+-                            x if x == xwm.atoms.UTF8_STRING => "text/plain;charset=utf-8".to_string(),
++                            x if x == xwm.atoms.UTF8_STRING => {
++                                "text/plain;charset=utf-8".to_string()
++                            }
+                             x => {
+-                                let Some(mime) = conn
+-                                    .get_atom_name(x)?
+-                                    .reply_unchecked()?
+-                                    .and_then(|reply| String::from_utf8(reply.name).ok())
+-                                else {
++                                let Some(mime) = requested_mime else {
+                                     debug!("Unable to determine mime type from atom: {}", x);
+                                     send_selection_notify_resp(&conn, &n, false)?;
+                                     return Ok(());
+@@ -2099,7 +2148,11 @@
+                                     requestor = transfer.request.requestor,
+                                     "Destroying stale transfer",
+                                 );
+-                                send_selection_notify_resp(&transfer.conn, &transfer.request, false)?;
++                                send_selection_notify_resp(
++                                    &transfer.conn,
++                                    &transfer.request,
++                                    false,
++                                )?;
+                                 selection.outgoing.remove(i).destroy(loop_handle);
+                             } else {
+                                 i += 1;
+@@ -2122,10 +2175,17 @@
+                                     .iter_mut()
+                                     .find(|t| t.request.requestor == requestor)
+                                 {
+-                                    match read_selection_callback(&xwm.conn, &xwm.atoms, fd.as_fd(), transfer)
+-                                    {
++                                    match read_selection_callback(
++                                        &xwm.conn,
++                                        &xwm.atoms,
++                                        fd.as_fd(),
++                                        transfer,
++                                    ) {
+                                         Ok(OutgoingAction::WaitForReadable) => {
+                                             return Ok(PostAction::Continue);
++                                        }
++                                        Ok(OutgoingAction::WaitForProperty) => {
++                                            return Ok(PostAction::Disable);
+                                         } // transfer ongoing
+                                         Ok(_) => {}
+                                         Err(err) => {
+@@ -2182,31 +2242,24 @@
+         }
+         Event::PropertyNotify(n) => {
+             if n.state == Property::NEW_VALUE && n.atom == xwm.atoms._WL_SELECTION {
+-                if let Some(selection) = if xwm.clipboard.incoming.iter().any(|t| t.window == n.window) {
+-                    Some(&mut xwm.clipboard)
+-                } else if xwm.primary.incoming.iter().any(|t| t.window == n.window) {
+-                    Some(&mut xwm.primary)
+-                } else {
+-                    None
+-                } {
++                if let Some(selection) =
++                    if xwm.clipboard.incoming.iter().any(|t| t.window == n.window) {
++                        Some(&mut xwm.clipboard)
++                    } else if xwm.primary.incoming.iter().any(|t| t.window == n.window) {
++                        Some(&mut xwm.primary)
++                    } else {
++                        None
++                    }
++                {
+                     let transfer = selection
+                         .incoming
+                         .iter_mut()
+                         .find(|t| t.window == n.window)
+                         .unwrap();
+                     if transfer.incr {
+-                        if let Some(prop) = conn
+-                            .get_property(
+-                                true,
+-                                transfer.window,
+-                                xwm.atoms._WL_SELECTION,
+-                                AtomEnum::ANY,
+-                                0,
+-                                0x1fffffff,
+-                            )?
+-                            .reply_unchecked()?
+-                        {
++                        if let Some(prop) = selection_property {
+                             if prop.value_len == 0 {
++                                conn.delete_property(n.window, n.atom)?;
+                                 debug!(?transfer, "Incr Transfer complete!");
+                                 if transfer.source_data.is_empty() {
+                                     if let Some(pos) =
+@@ -2216,6 +2269,14 @@
+                                     }
+                                 } else {
+                                     transfer.incr_done = true;
++                                }
++                            } else if !transfer.source_data.is_empty() {
++                                // A conforming owner waits for our delete acknowledgement.
++                                // Reject unsolicited chunks rather than grow an unbounded queue.
++                                if let Some(pos) =
++                                    selection.incoming.iter().position(|t| t.window == n.window)
++                                {
++                                    selection.incoming.remove(pos).destroy(loop_handle);
+                                 }
+                             } else {
+                                 transfer.read_selection_prop(prop);
+@@ -2227,25 +2288,24 @@
+                                     selection.incoming.remove(pos);
+                                 }
+                             }
++                        } else if let Some(pos) =
++                            selection.incoming.iter().position(|t| t.window == n.window)
++                        {
++                            warn!("INCR property unavailable or exceeds 4 MiB; aborting transfer");
++                            selection.incoming.remove(pos).destroy(loop_handle);
+                         }
+                     }
+                 }
+             }
+ 
+             if n.state == Property::DELETE {
+-                if let Some(selection) = if xwm
+-                    .clipboard
+-                    .outgoing
+-                    .iter()
+-                    .any(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
+-                {
++                if let Some(selection) = if xwm.clipboard.outgoing.iter().any(|t| {
++                    t.incr && t.request.requestor == n.window && t.request.property == n.atom
++                }) {
+                     Some(&mut xwm.clipboard)
+-                } else if xwm
+-                    .primary
+-                    .outgoing
+-                    .iter()
+-                    .any(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
+-                {
++                } else if xwm.primary.outgoing.iter().any(|t| {
++                    t.incr && t.request.requestor == n.window && t.request.property == n.atom
++                }) {
+                     Some(&mut xwm.primary)
+                 } else {
+                     None
+@@ -2253,7 +2313,11 @@
+                     let transfer = selection
+                         .outgoing
+                         .iter_mut()
+-                        .find(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
++                        .find(|t| {
++                            t.incr
++                                && t.request.requestor == n.window
++                                && t.request.property == n.atom
++                        })
+                         .unwrap();
+ 
+                     transfer.property_set = false;
+@@ -2262,6 +2326,9 @@
+                         let len = transfer.flush_data()?;
+                         let requestor = transfer.request.requestor;
+                         trace!(requestor, len, "Send data chunk");
++                        if len < INCR_CHUNK_SIZE {
++                            if let Some(token) = transfer.token.as_ref() { let _ = loop_handle.enable(token); }
++                        }
+ 
+                         if transfer.token.is_none() {
+                             if len > 0 || !transfer.sent_finished {
+@@ -2317,11 +2384,9 @@
+                         surface = ?wid,
+                         "mapped X11 window to surface",
+                     );
+-                    if let Some(surface) = xwm
+-                        .windows
+-                        .iter_mut()
+-                        .find(|x| x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window))
+-                    {
++                    if let Some(surface) = xwm.windows.iter_mut().find(|x| {
++                        x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window)
++                    }) {
+                         // This is the old, deprecated method for associating a
+                         // wl_surface with an X11 window. It can race with the
+                         // lifecycle of the wl_surface. Still, we can make it
+@@ -2338,7 +2403,9 @@
+                     if let Some(xsurface) = xwm
+                         .windows
+                         .iter_mut()
+-                        .find(|x| x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window))
++                        .find(|x| {
++                            x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window)
++                        })
+                         .cloned()
+                     {
+                         drop(_guard);
+@@ -2364,7 +2431,9 @@
+ 
+                             guard.wl_surface = Some(wl_surface.clone());
+                             std::mem::drop(guard);
+-                            XWaylandShellHandler::surface_associated(state, xwm_id, wl_surface, xsurface);
++                            XWaylandShellHandler::surface_associated(
++                                state, xwm_id, wl_surface, xsurface,
++                            );
+                         } else {
+                             debug!(
+                                 window = ?msg.window,
+@@ -2435,7 +2504,12 @@
+                             vertical = update(vertical);
+                         }
+                         if horizontal_requested || vertical_requested {
+-                            state.maximize_axes_request(xwm_id, surface.clone(), horizontal, vertical);
++                            state.maximize_axes_request(
++                                xwm_id,
++                                surface.clone(),
++                                horizontal,
++                                vertical,
++                            );
+                         }
+                         if data[1..=2].contains(&fullscreen_atom) {
+                             if update(surface.is_fullscreen()) {
+@@ -2471,23 +2545,17 @@
+                     }
+                 }
+                 x => {
+-                    debug!(
+-                        "Unhandled client msg of type {:?}",
+-                        x
+-                    )
++                    debug!("Unhandled client msg of type {:?}", x)
+                 }
+             }
+         }
+         Event::RandrNotify(n) => {
+             if n.sub_code == Notify::OUTPUT_CHANGE {
+-                let current_primary = xwm
+-                    .conn
+-                    .randr_get_output_primary(xwm.screen.root)?
+-                    .reply()?
+-                    .output;
++                let Some((current_primary, primary_name)) = randr_primary else {
++                    return Ok(());
++                };
+                 if current_primary != xwm.randr_primary {
+                     xwm.randr_primary = current_primary;
+-                    let primary_name = xwm.get_randr_primary_output().unwrap();
+                     drop(_guard);
+ 
+                     state.randr_primary_output_change(xwm_id, primary_name);
+@@ -2507,6 +2575,7 @@
+     Done,
+     DoneReading,
+     WaitForReadable,
++    WaitForProperty,
+ }
+ 
+ fn read_selection_callback(
+@@ -2515,8 +2584,12 @@
+     fd: BorrowedFd<'_>,
+     transfer: &mut OutgoingTransfer,
+ ) -> Result<OutgoingAction, ReplyOrIdError> {
++    // Keep at most one unsent chunk. A paused X11 requestor propagates pipe
++    // backpressure to the Wayland source instead of growing core memory.
++    let budget = INCR_CHUNK_SIZE.saturating_sub(transfer.source_data.len());
++    if budget == 0 { return Ok(OutgoingAction::WaitForProperty) }
+     let mut buf = [0; INCR_CHUNK_SIZE];
+-    let Ok(len) = rustix::io::read(fd, &mut buf) else {
++    let Ok(len) = rustix::io::read(fd, &mut buf[..budget]) else {
+         debug!(
+             requestor = transfer.request.requestor,
+             "File descriptor closed, aborting transfer."
+@@ -2583,6 +2656,8 @@
+             send_selection_notify_resp(conn, &transfer.request, true)?;
+             Ok(OutgoingAction::Done)
+         }
++    } else if transfer.source_data.len() >= INCR_CHUNK_SIZE {
++        Ok(OutgoingAction::WaitForProperty)
+     } else {
+         Ok(OutgoingAction::WaitForReadable)
+     } // nothing to be done, buffered the bytes
+@@ -2604,6 +2679,7 @@
+         Ok(true) => {
+             if transfer.incr {
+                 conn.delete_property(transfer.window, atoms._WL_SELECTION)?;
++                conn.flush()?;
+                 Ok(IncomingAction::WaitForProperty)
+             } else {
+                 debug!(?transfer, "Non-Incr Transfer complete!");
+@@ -2616,6 +2692,7 @@
+             if transfer.incr {
+                 // even if it failed, we still need to drain the incr transfer
+                 conn.delete_property(transfer.window, atoms._WL_SELECTION)?;
++                conn.flush()?;
+             }
+             Ok(IncomingAction::Done)
+         }
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -1,12 +1,16 @@
+ //! Ordered metadata reads on the X11 reader thread, outside the compositor loop.
+ use super::Atoms;
+-use std::collections::HashMap;
++use std::{
++    collections::HashMap,
++    sync::{Arc, Mutex},
++};
+ use x11rb::{
+     errors::ReplyOrIdError,
+     protocol::{
++        randr::{ConnectionExt as _, Notify},
+         xproto::{
+             Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask,
+-            GetGeometryReply, GetPropertyReply, Window,
++            GetGeometryReply, GetPropertyReply, Property, Window,
+         },
+         Event,
+     },
+@@ -56,20 +60,47 @@
+     ]
+ }
+ 
++// Clone only while holding the lock; no server I/O is performed under it.
++pub(super) type Offers = Arc<Mutex<HashMap<Window, Vec<String>>>>;
++
++#[derive(Clone)]
++pub(super) struct Context {
++    pub root: Window,
++    pub clipboard: Window,
++    pub primary: Window,
++    pub offers: Offers,
++}
++
++// Bound preprocessed payloads, including copies waiting in the five-event channel.
++const MAX_SELECTION_BYTES: u32 = 4 * 1024 * 1024;
++const MAX_TARGETS: usize = 256;
++const MAX_MIME_BYTES: usize = 256;
++
+ #[derive(Debug)]
+ pub(super) struct PreparedEvent {
+     pub event: Event,
+     pub properties: Properties,
+     pub geometry: Option<GetGeometryReply>,
++    pub selection_property: Option<GetPropertyReply>,
++    pub source_mime_atoms: Vec<(String, Atom)>,
++    pub offered_targets: Option<(Vec<String>, Vec<Atom>)>,
++    pub requested_mime: Option<String>,
++    pub randr_primary: Option<(u32, Option<String>)>,
+ }
+ 
+ pub(super) fn prepare(
+     conn: &RustConnection,
+     atoms: &Atoms,
++    context: &Context,
+     event: Event,
+ ) -> Result<PreparedEvent, ReplyOrIdError> {
+     let mut properties = Properties::default();
+     let mut geometry = None;
++    let mut selection_property = None;
++    let mut source_mime_atoms = Vec::new();
++    let mut offered_targets = None;
++    let mut requested_mime = None;
++    let mut randr_primary = None;
+     match &event {
+         Event::CreateNotify(n) => {
+             // Subscribe before reading metadata, so a change between reading and
+@@ -95,11 +126,130 @@
+             };
+             properties = Properties::read(conn, n.window, &requested)?;
+         }
++        Event::SelectionNotify(n)
++            if [atoms.CLIPBOARD, atoms.PRIMARY].contains(&n.selection)
++                && n.property == atoms._WL_SELECTION =>
++        {
++            if n.target == atoms.TARGETS {
++                // The main loop checks the per-offer requestor generation.
++                selection_property =
++                    read_selection(conn, n.requestor, n.property, MAX_TARGETS as u32)?;
++                if let Some(prop) = selection_property
++                    .as_ref()
++                    .filter(|p| p.type_ == AtomEnum::ATOM.into())
++                {
++                    for atom in prop.value32().into_iter().flatten() {
++                        if let Some(mime) = mime_name(conn, atoms, atom)? {
++                            source_mime_atoms.push((mime, atom));
++                        }
++                    }
++                }
++            } else {
++                selection_property =
++                    read_selection(conn, n.requestor, n.property, MAX_SELECTION_BYTES / 4)?;
++            }
++        }
++        Event::PropertyNotify(n)
++            if n.atom == atoms._WL_SELECTION && n.state == Property::NEW_VALUE =>
++        {
++            // Do not delete here: only the main loop knows whether this is an
++            // active INCR chunk. Deletion acknowledges consumption to its owner.
++            selection_property = read_selection(conn, n.window, n.atom, MAX_SELECTION_BYTES / 4)?;
++        }
++        Event::SelectionRequest(n) if [atoms.CLIPBOARD, atoms.PRIMARY].contains(&n.selection) => {
++            let expected = if n.selection == atoms.CLIPBOARD {
++                context.clipboard
++            } else {
++                context.primary
++            };
++            if n.owner == expected && n.requestor != expected {
++                if n.target == atoms.TARGETS {
++                    let mimes = context
++                        .offers
++                        .lock()
++                        .unwrap()
++                        .get(&n.owner)
++                        .cloned()
++                        .unwrap_or_default();
++                    if mimes.len() <= MAX_TARGETS && mimes.iter().all(|m| m.len() <= MAX_MIME_BYTES)
++                    {
++                        let mut targets = vec![atoms.TARGETS, atoms.TIMESTAMP];
++                        for mime in &mimes {
++                            targets.push(match mime.as_str() {
++                                "text/plain" => atoms.TEXT,
++                                "text/plain;charset=utf-8" => atoms.UTF8_STRING,
++                                _ => conn.intern_atom(false, mime.as_bytes())?.reply()?.atom,
++                            });
++                        }
++                        offered_targets = Some((mimes, targets));
++                    }
++                } else {
++                    requested_mime = mime_name(conn, atoms, n.target)?;
++                }
++            }
++        }
++        Event::RandrNotify(n) if n.sub_code == Notify::OUTPUT_CHANGE => {
++            let output = conn.randr_get_output_primary(context.root)?.reply()?.output;
++            let name = if output == x11rb::NONE {
++                None
++            } else {
++                let res = conn
++                    .randr_get_screen_resources_current(context.root)?
++                    .reply()?;
++                let info = conn
++                    .randr_get_output_info(output, res.config_timestamp)?
++                    .reply()?;
++                String::from_utf8(info.name).ok()
++            };
++            randr_primary = Some((output, name));
++        }
+         _ => {}
+     }
+     Ok(PreparedEvent {
+         event,
+         properties,
+         geometry,
++        selection_property,
++        source_mime_atoms,
++        offered_targets,
++        requested_mime,
++        randr_primary,
+     })
+ }
++
++fn read_selection(
++    conn: &RustConnection,
++    window: Window,
++    atom: Atom,
++    length: u32,
++) -> Result<Option<GetPropertyReply>, ReplyOrIdError> {
++    let reply = conn
++        .get_property(false, window, atom, AtomEnum::ANY, 0, length)?
++        .reply_unchecked()?;
++    Ok(reply.filter(|r| r.bytes_after == 0))
++}
++
++fn mime_name(
++    conn: &RustConnection,
++    atoms: &Atoms,
++    atom: Atom,
++) -> Result<Option<String>, ReplyOrIdError> {
++    if atom == atoms.UTF8_STRING {
++        return Ok(Some("text/plain;charset=utf-8".into()));
++    }
++    if atom == atoms.TEXT {
++        return Ok(Some("text/plain".into()));
++    }
++    if [atoms.TARGETS, atoms.TIMESTAMP, atoms.DELETE].contains(&atom) {
++        return Ok(None);
++    }
++    let Some(reply) = conn.get_atom_name(atom)?.reply_unchecked()? else {
++        return Ok(None);
++    };
++    if reply.name.len() > MAX_MIME_BYTES {
++        return Ok(None);
++    }
++    Ok(String::from_utf8(reply.name)
++        .ok()
++        .filter(|name| name.contains('/')))
++}
