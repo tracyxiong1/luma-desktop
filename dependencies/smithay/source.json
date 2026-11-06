@@ -19,6 +19,10 @@
     {
       "path": "dependencies/smithay/0004-x11-layout-state.patch",
       "sha256": "64d50c3b00c061190ec14639ec1e0254551c4e5de759ac8d053538600a992477"
+    },
+    {
+      "path": "dependencies/smithay/0005-x11-prepared-metadata.patch",
+      "sha256": "dbad29e96c512da26b7e6a138a1d8c2b1af01ff2f09fd8d9bc39b765022e8d9c"
     }
   ]
 }

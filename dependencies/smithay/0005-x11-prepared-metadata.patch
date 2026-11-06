@@ -1,0 +1,724 @@
+--- a/src/utils/x11rb.rs
++++ b/src/utils/x11rb.rs
+@@ -12,7 +12,9 @@
+ use x11rb::{
+     connection::Connection as _,
+     protocol::{
+-        xproto::{Atom, ClientMessageEvent, ConnectionExt as _, EventMask, Window, CLIENT_MESSAGE_EVENT},
++        xproto::{
++            Atom, ClientMessageEvent, ConnectionExt as _, EventMask, Window, CLIENT_MESSAGE_EVENT,
++        },
+         Event,
+     },
+     rust_connection::RustConnection,
+@@ -34,9 +36,9 @@
+ ///
+ /// [1]: https://docs.rs/x11rb/0.8.1/x11rb/event_loop_integration/index.html#threads-and-races
+ #[derive(Debug)]
+-pub struct X11Source {
++pub struct X11Source<T = Event> {
+     connection: Arc<RustConnection>,
+-    channel: Option<Channel<Event>>,
++    channel: Option<Channel<T>>,
+     event_thread: Option<JoinHandle<()>>,
+     close_window: Window,
+     close_type: Atom,
+@@ -50,13 +52,24 @@
+     /// created by us. Thus, the event reading thread will wake up and check an internal exit flag,
+     /// then exit.
+     pub fn new(connection: Arc<RustConnection>, close_window: Window, close_type: Atom) -> Self {
++        Self::with_preprocessor(connection, close_window, close_type, |event, _| event)
++    }
++
++    /// Prepare events on the existing bounded reader thread before main-loop dispatch.
++    /// Blocking reply reads belong here, never in the compositor's event callback.
++    pub fn with_preprocessor<T: Send + 'static>(
++        connection: Arc<RustConnection>,
++        close_window: Window,
++        close_type: Atom,
++        preprocess: impl FnMut(Event, &RustConnection) -> T + Send + 'static,
++    ) -> X11Source<T> {
+         let (sender, channel) = sync_channel(5);
+         let conn = Arc::clone(&connection);
+         let event_thread = Some(spawn(move || {
+-            run_event_thread(conn, sender);
++            run_event_thread(conn, sender, preprocess);
+         }));
+ 
+-        Self {
++        X11Source {
+             connection,
+             channel: Some(channel),
+             event_thread,
+@@ -66,7 +79,7 @@
+     }
+ }
+ 
+-impl Drop for X11Source {
++impl<T> Drop for X11Source<T> {
+     fn drop(&mut self) {
+         // Signal the worker thread to exit by dropping the read end of the channel.
+         self.channel.take();
+@@ -91,8 +104,8 @@
+     }
+ }
+ 
+-impl EventSource for X11Source {
+-    type Event = ChannelEvent<Event>;
++impl<T: 'static> EventSource for X11Source<T> {
++    type Event = ChannelEvent<T>;
+     type Metadata = ();
+     type Ret = ();
+     type Error = ChannelError;
+@@ -154,7 +167,11 @@
+ /// This thread will call wait_for_event(). RustConnection then ensures internally to wake us up
+ /// when an event arrives. So far, this seems to be the only safe way to integrate x11rb with
+ /// calloop.
+-fn run_event_thread(connection: Arc<RustConnection>, sender: SyncSender<Event>) {
++fn run_event_thread<T>(
++    connection: Arc<RustConnection>,
++    sender: SyncSender<T>,
++    mut preprocess: impl FnMut(Event, &RustConnection) -> T,
++) {
+     loop {
+         let event = match connection.wait_for_event() {
+             Ok(event) => event,
+@@ -164,7 +181,7 @@
+                 break;
+             }
+         };
+-        match sender.send(event) {
++        match sender.send(preprocess(event, &connection)) {
+             Ok(()) => {}
+             Err(_) => {
+                 // The only possible error is that the other end of the channel was dropped.
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -141,6 +141,7 @@
+ pub mod settings;
+ use settings::{NameError, Value, XSettings};
+ mod surface;
++mod prepared;
+ pub use self::surface::*;
+ 
+ // copied from wlroots - docs say "maximum size can vary widely depending on the implementation"
+@@ -879,7 +880,8 @@
+         conn.flush()?;
+ 
+         let conn = Arc::new(conn);
+-        let source = X11Source::new(Arc::clone(&conn), win, atoms._SMITHAY_CLOSE_CONNECTION);
++        let source = X11Source::with_preprocessor(Arc::clone(&conn), win, atoms._SMITHAY_CLOSE_CONNECTION,
++            move |event, connection| prepared::prepare(connection, &atoms, event));
+ 
+         let client_data = client.get_data::<XWaylandClientData>().unwrap();
+         let client_scale = client_data.compositor_state.clone_client_scale();
+@@ -922,10 +924,13 @@
+ 
+         let event_handle = handle.clone();
+         handle.insert_source(source, move |event, _, data| match event {
+-            calloop::channel::Event::Msg(event) => {
++            calloop::channel::Event::Msg(Ok(event)) => {
+                 if let Err(err) = handle_event(&event_handle, data, id, event) {
+                     warn!(id = id.0, err = ?err, "Failed to handle X11 event");
+                 }
++            }
++            calloop::channel::Event::Msg(Err(err)) => {
++                warn!(id = id.0, ?err, "Failed to prepare X11 event");
+             }
+             calloop::channel::Event::Closed => {
+                 data.disconnected(id);
+@@ -1430,13 +1435,14 @@
+     loop_handle: &LoopHandle<'_, D>,
+     state: &mut D,
+     xwm_id: XwmId,
+-    event: Event,
++    prepared: prepared::PreparedEvent,
+ ) -> Result<(), ReplyOrIdError>
+ where
+     D: XwmHandler,
+     D: xwayland_shell::XWaylandShellHandler,
+     D: 'static,
+ {
++    let prepared::PreparedEvent { event, properties, geometry } = prepared;
+     let xwm = state.xwm_state(xwm_id);
+     let _guard = xwm.span.enter();
+     let conn = xwm.conn.clone();
+@@ -1479,17 +1485,11 @@
+                 return Ok(());
+             }
+ 
+-            xwm.conn.change_window_attributes(
+-                n.window,
+-                &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+-            )?;
+-            xwm.conn.flush()?;
+-
+             if xwm.windows.iter().any(|s| s.mapped_window_id() == Some(n.window)) {
+                 return Ok(());
+             }
+ 
+-            let geo = conn.get_geometry(n.window)?.reply()?;
++            let Some(geo) = geometry else { return Ok(()) };
+             let geometry = Rectangle::<i32, Client>::new(
+                 (geo.x as i32, geo.y as i32).into(),
+                 (geo.width as i32, geo.height as i32).into(),
+@@ -1504,7 +1504,7 @@
+                 xwm.atoms,
+                 geometry,
+             );
+-            surface.update_properties()?;
++            surface.update_properties(&properties);
+             xwm.windows.push(surface.clone());
+ 
+             drop(_guard);
+@@ -1517,9 +1517,9 @@
+         Event::MapRequest(r) => {
+             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == r.window).cloned() {
+                 if surface.state.lock().unwrap().mapped_onto.is_none() {
+-                    surface.update_initial_state()?;
++                    surface.update_initial_state(&properties);
+                     // we reparent windows, because a lot of stuff expects, that we do
+-                    let geo = conn.get_geometry(r.window)?.reply()?;
++                    let Some(geo) = geometry else { return Ok(()) };
+                     let win = r.window;
+                     let frame_win = conn.generate_id()?;
+                     let win_aux = CreateWindowAux::new().event_mask(
+@@ -2283,7 +2283,7 @@
+             }
+ 
+             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == n.window).cloned() {
+-                if let Some(property) = surface.update_property(n.atom)? {
++                if let Some(property) = surface.update_property(n.atom, &properties) {
+                     drop(_guard);
+                     state.property_notify(xwm_id, surface, property);
+                 }
+@@ -2308,13 +2308,7 @@
+             )?;
+         }
+         Event::ClientMessage(msg) => {
+-            if let Some(reply) = conn.get_atom_name(msg.type_)?.reply_unchecked()? {
+-                debug!(
+-                    event = std::str::from_utf8(&reply.name).unwrap(),
+-                    message = ?msg,
+-                    "got X11 client event message",
+-                );
+-            }
++            debug!(atom = msg.type_, message = ?msg, "got X11 client event message");
+             match msg.type_ {
+                 x if x == xwm.atoms.WL_SURFACE_ID => {
+                     let wid = msg.data.as_data32()[0];
+@@ -2404,12 +2398,7 @@
+                             2 => "TOGGLE",
+                             _ => "Unknown",
+                         },
+-                        conn.get_atom_name(data[1])?
+-                            .reply_unchecked()?
+-                            .map(|reply| String::from_utf8(reply.name)),
+-                        conn.get_atom_name(data[2])?
+-                            .reply_unchecked()?
+-                            .map(|reply| String::from_utf8(reply.name)),
++                        data[1], data[2],
+                     );
+                     if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
+                         let modal_atom = xwm.atoms._NET_WM_STATE_MODAL;
+@@ -2484,7 +2473,7 @@
+                 x => {
+                     debug!(
+                         "Unhandled client msg of type {:?}",
+-                        String::from_utf8(conn.get_atom_name(x)?.reply_unchecked()?.unwrap().name).ok()
++                        x
+                     )
+                 }
+             }
+--- /dev/null
++++ b/src/xwayland/xwm/prepared.rs
+@@ -0,0 +1,105 @@
++//! Ordered metadata reads on the X11 reader thread, outside the compositor loop.
++use super::Atoms;
++use std::collections::HashMap;
++use x11rb::{
++    errors::ReplyOrIdError,
++    protocol::{
++        xproto::{
++            Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask,
++            GetGeometryReply, GetPropertyReply, Window,
++        },
++        Event,
++    },
++    rust_connection::RustConnection,
++};
++
++#[derive(Debug, Default)]
++pub(super) struct Properties(HashMap<Atom, GetPropertyReply>);
++
++impl Properties {
++    pub(super) fn get(&self, atom: impl Into<Atom>) -> Option<&GetPropertyReply> {
++        self.0.get(&atom.into())
++    }
++
++    fn read(conn: &RustConnection, window: Window, atoms: &[Atom]) -> Result<Self, ReplyOrIdError> {
++        // Bounded values and a fixed atom set; batch requests before waiting.
++        let cookies = atoms
++            .iter()
++            .map(|atom| {
++                conn.get_property(false, window, *atom, AtomEnum::ANY, 0, 2048)
++                    .map(|cookie| (*atom, cookie))
++            })
++            .collect::<Result<Vec<_>, _>>()?;
++        let mut properties = Self::default();
++        for (atom, cookie) in cookies {
++            if let Some(reply) = cookie.reply_unchecked()? {
++                properties.0.insert(atom, reply);
++            }
++        }
++        Ok(properties)
++    }
++}
++
++pub(super) fn metadata_atoms(atoms: &Atoms) -> [Atom; 11] {
++    [
++        atoms._NET_WM_NAME,
++        AtomEnum::WM_NAME.into(),
++        AtomEnum::WM_CLASS.into(),
++        atoms.WM_PROTOCOLS,
++        atoms.WM_HINTS,
++        AtomEnum::WM_NORMAL_HINTS.into(),
++        AtomEnum::WM_TRANSIENT_FOR.into(),
++        atoms._NET_WM_WINDOW_TYPE,
++        atoms._MOTIF_WM_HINTS,
++        atoms._NET_STARTUP_ID,
++        atoms._NET_WM_PID,
++    ]
++}
++
++#[derive(Debug)]
++pub(super) struct PreparedEvent {
++    pub event: Event,
++    pub properties: Properties,
++    pub geometry: Option<GetGeometryReply>,
++}
++
++pub(super) fn prepare(
++    conn: &RustConnection,
++    atoms: &Atoms,
++    event: Event,
++) -> Result<PreparedEvent, ReplyOrIdError> {
++    let mut properties = Properties::default();
++    let mut geometry = None;
++    match &event {
++        Event::CreateNotify(n) => {
++            // Subscribe before reading metadata, so a change between reading and
++            // main-loop application cannot be lost. Preserve frame/selection masks.
++            let attributes = conn.get_window_attributes(n.window)?.reply()?;
++            conn.change_window_attributes(
++                n.window,
++                &ChangeWindowAttributesAux::new()
++                    .event_mask(attributes.your_event_mask | EventMask::PROPERTY_CHANGE),
++            )?;
++            geometry = Some(conn.get_geometry(n.window)?.reply()?);
++            properties = Properties::read(conn, n.window, &metadata_atoms(atoms))?;
++        }
++        Event::MapRequest(n) => {
++            geometry = Some(conn.get_geometry(n.window)?.reply()?);
++            properties = Properties::read(conn, n.window, &[atoms._NET_WM_STATE])?;
++        }
++        Event::PropertyNotify(n) if metadata_atoms(atoms).contains(&n.atom) => {
++            let requested = if n.atom == atoms._NET_WM_NAME || n.atom == AtomEnum::WM_NAME.into() {
++                vec![atoms._NET_WM_NAME, AtomEnum::WM_NAME.into()]
++            } else {
++                vec![n.atom]
++            };
++            properties = Properties::read(conn, n.window, &requested)?;
++        }
++        _ => {}
++    }
++    Ok(PreparedEvent {
++        event,
++        properties,
++        geometry,
++    })
++}
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -36,7 +36,7 @@
+     wrapper::ConnectionExt,
+ };
+ 
+-use super::{send_configure_notify, X11Wm, XwmId};
++use super::{prepared::Properties, send_configure_notify, X11Wm, XwmId};
+ 
+ /// X11 window managed by an [`X11Wm`](super::X11Wm)
+ #[derive(Debug, Clone)]
+@@ -553,21 +553,14 @@
+ 
+     /// Read supported client states before accepting a withdrawn window's map.
+     /// Live state changes use _NET_WM_STATE client messages instead.
+-    pub(super) fn update_initial_state(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
++    pub(super) fn update_initial_state(&self, properties: &Properties) {
+         let allowed = [self.atoms._NET_WM_STATE_MODAL, self.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+                        self.atoms._NET_WM_STATE_MAXIMIZED_VERT, self.atoms._NET_WM_STATE_FULLSCREEN];
+-        let initial = match conn
+-            .get_property(false, self.window, self.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 1024)?
+-            .reply_unchecked()
+-        {
+-            Ok(Some(reply)) => reply.value32().into_iter().flatten()
+-                .filter(|atom| allowed.contains(atom)).collect(),
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => HashSet::new(),
+-            Err(error) => return Err(error),
+-        };
++        let initial = properties.get(self.atoms._NET_WM_STATE)
++            .filter(|reply| reply.type_ == AtomEnum::ATOM.into())
++            .and_then(|reply| reply.value32()).into_iter().flatten()
++            .filter(|atom| allowed.contains(atom)).collect();
+         self.state.lock().unwrap().net_state = initial;
+-        Ok(())
+     }
+ 
+     /// Sets the window as activated or not.
+@@ -653,288 +646,83 @@
+         }
+     }
+ 
+-    pub(super) fn update_properties(&self) -> Result<(), ConnectionError> {
+-        self.update_title()?;
+-        self.update_class()?;
+-        self.update_protocols()?;
+-        self.update_hints()?;
+-        self.update_normal_hints()?;
+-        self.update_transient_for()?;
+-        // NET_WM_STATE is managed by the WM, we don't need to update it unless explicitly asked to
+-        self.update_net_window_type()?;
+-        self.update_motif_hints()?;
+-        self.update_startup_id()?;
+-        self.update_pid()?;
+-        Ok(())
+-    }
+-
+-    pub(super) fn update_property(&self, atom: Atom) -> Result<Option<WmWindowProperty>, ConnectionError> {
++    pub(super) fn update_properties(&self, properties: &Properties) {
++        for atom in super::prepared::metadata_atoms(&self.atoms) {
++            self.update_property(atom, properties);
++        }
++    }
++
++    /// Apply replies already read on the ordered X11 event thread. No server I/O
++    /// or cross-thread surface mutation occurs while updating compositor state.
++    pub(super) fn update_property(&self, atom: Atom, properties: &Properties) -> Option<WmWindowProperty> {
++        let string = |atom| {
++            let reply = properties.get(atom)?;
++            let bytes: Vec<_> = reply.value8()?.collect();
++            match reply.type_ {
++                x if x == AtomEnum::STRING.into() => Some(WINDOWS_1252.decode(&bytes).0.to_string()),
++                x if x == self.atoms.UTF8_STRING => String::from_utf8(bytes).ok(),
++                _ => None,
++            }
++        };
++        let values = |atom, type_: Atom| -> Vec<u32> {
++            properties.get(atom).filter(|reply| reply.type_ == type_)
++                .and_then(|reply| reply.value32()).into_iter().flatten().collect()
++        };
++        let mut state = self.state.lock().unwrap();
+         match atom {
+             atom if atom == self.atoms._NET_WM_NAME || atom == AtomEnum::WM_NAME.into() => {
+-                self.update_title()?;
+-                Ok(Some(WmWindowProperty::Title))
++                state.title = string(self.atoms._NET_WM_NAME).or_else(|| string(AtomEnum::WM_NAME.into())).unwrap_or_default();
++                Some(WmWindowProperty::Title)
+             }
+             atom if atom == AtomEnum::WM_CLASS.into() => {
+-                self.update_class()?;
+-                Ok(Some(WmWindowProperty::Class))
++                let class = properties.get(atom).cloned().and_then(|reply| WmClass::from_reply(reply).ok().flatten());
++                let (class, instance) = class.map(|class| (
++                    WINDOWS_1252.decode(class.class()).0.to_string(), WINDOWS_1252.decode(class.instance()).0.to_string(),
++                )).unwrap_or_default();
++                state.class = class;
++                state.instance = instance;
++                Some(WmWindowProperty::Class)
+             }
+             atom if atom == self.atoms.WM_PROTOCOLS => {
+-                self.update_protocols()?;
+-                Ok(Some(WmWindowProperty::Protocols))
++                state.protocols = values(atom, AtomEnum::ATOM.into()).into_iter().filter_map(|atom| match atom {
++                    x if x == self.atoms.WM_TAKE_FOCUS => Some(WMProtocol::TakeFocus),
++                    x if x == self.atoms.WM_DELETE_WINDOW => Some(WMProtocol::DeleteWindow),
++                    _ => None,
++                }).collect();
++                Some(WmWindowProperty::Protocols)
+             }
+             atom if atom == self.atoms.WM_HINTS => {
+-                self.update_hints()?;
+-                Ok(Some(WmWindowProperty::Hints))
++                state.hints = properties.get(atom).and_then(|reply| WmHints::from_reply(reply).ok().flatten());
++                Some(WmWindowProperty::Hints)
+             }
+             atom if atom == AtomEnum::WM_NORMAL_HINTS.into() => {
+-                self.update_normal_hints()?;
+-                Ok(Some(WmWindowProperty::NormalHints))
++                state.normal_hints = properties.get(atom).and_then(|reply| WmSizeHints::from_reply(reply).ok().flatten());
++                Some(WmWindowProperty::NormalHints)
+             }
+             atom if atom == AtomEnum::WM_TRANSIENT_FOR.into() => {
+-                self.update_transient_for()?;
+-                Ok(Some(WmWindowProperty::TransientFor))
++                state.transient_for = values(atom, AtomEnum::WINDOW.into()).first().copied().filter(|id| *id != 0);
++                Some(WmWindowProperty::TransientFor)
+             }
+             atom if atom == self.atoms._NET_WM_WINDOW_TYPE => {
+-                self.update_net_window_type()?;
+-                Ok(Some(WmWindowProperty::WindowType))
++                state.window_type = values(atom, AtomEnum::ATOM.into());
++                Some(WmWindowProperty::WindowType)
+             }
+             atom if atom == self.atoms._MOTIF_WM_HINTS => {
+-                self.update_motif_hints()?;
+-                Ok(Some(WmWindowProperty::MotifHints))
++                if let Some(hints) = properties.get(atom).and_then(|reply| reply.value32()).map(|v| v.collect::<Vec<_>>()) {
++                    if hints.len() >= 5 { state.motif_hints = hints; }
++                }
++                Some(WmWindowProperty::MotifHints)
+             }
+             atom if atom == self.atoms._NET_STARTUP_ID => {
+-                self.update_startup_id()?;
+-                Ok(Some(WmWindowProperty::StartupId))
++                state.startup_id = string(atom);
++                Some(WmWindowProperty::StartupId)
+             }
+             atom if atom == self.atoms._NET_WM_PID => {
+-                self.update_pid()?;
+-                Ok(Some(WmWindowProperty::Pid))
+-            }
+-
+-            _ => Ok(None), // unknown
+-        }
+-    }
+-
+-    fn update_class(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let (class, instance) = match WmClass::get(&*conn, self.window)?.reply_unchecked() {
+-            Ok(Some(wm_class)) => (
+-                WINDOWS_1252.decode(wm_class.class()).0.to_string(),
+-                WINDOWS_1252.decode(wm_class.instance()).0.to_string(),
+-            ),
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => (Default::default(), Default::default()), // Getting the property failed
+-            Err(err) => return Err(err),
+-        };
+-
+-        let mut state = self.state.lock().unwrap();
+-        state.class = class;
+-        state.instance = instance;
+-
+-        Ok(())
+-    }
+-
+-    fn update_hints(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let mut state = self.state.lock().unwrap();
+-        state.hints = match WmHints::get(&*conn, self.window)?.reply_unchecked() {
+-            Ok(hints) => hints,
+-            Err(ConnectionError::ParseError(_)) => None,
+-            Err(err) => return Err(err),
+-        };
+-        Ok(())
+-    }
+-
+-    fn update_normal_hints(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let mut state = self.state.lock().unwrap();
+-        state.normal_hints = match WmSizeHints::get_normal_hints(&*conn, self.window)?.reply_unchecked() {
+-            Ok(hints) => hints,
+-            Err(ConnectionError::ParseError(_)) => None,
+-            Err(err) => return Err(err),
+-        };
+-        Ok(())
+-    }
+-
+-    fn update_motif_hints(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let Some(hints) = (match conn
+-            .get_property(
+-                false,
+-                self.window,
+-                self.atoms._MOTIF_WM_HINTS,
+-                AtomEnum::ANY,
+-                0,
+-                2048,
+-            )?
+-            .reply_unchecked()
+-        {
+-            Ok(Some(reply)) => reply.value32().map(|vals| vals.collect::<Vec<_>>()),
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => return Ok(()),
+-            Err(err) => return Err(err),
+-        }) else {
+-            return Ok(());
+-        };
+-
+-        if hints.len() < 5 {
+-            return Ok(());
+-        }
+-
+-        let mut state = self.state.lock().unwrap();
+-        state.motif_hints = hints;
+-        Ok(())
+-    }
+-
+-    fn update_startup_id(&self) -> Result<(), ConnectionError> {
+-        if let Some(startup_id) = self.read_window_property_string(self.atoms._NET_STARTUP_ID)? {
+-            let mut state = self.state.lock().unwrap();
+-            state.startup_id = Some(startup_id);
+-        }
+-        Ok(())
+-    }
+-
+-    fn update_pid(&self) -> Result<(), ConnectionError> {
+-        if let Some(pid) = self.read_window_property_u32(self.atoms._NET_WM_PID)? {
+-            let mut state = self.state.lock().unwrap();
+-            state.pid = Some(pid);
+-        }
+-        Ok(())
+-    }
+-
+-    fn update_protocols(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let Some(protocols) = (match conn
+-            .get_property(
+-                false,
+-                self.window,
+-                self.atoms.WM_PROTOCOLS,
+-                AtomEnum::ATOM,
+-                0,
+-                2048,
+-            )?
+-            .reply_unchecked()
+-        {
+-            Ok(Some(reply)) => reply.value32().map(|vals| vals.collect::<Vec<_>>()),
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => return Ok(()),
+-            Err(err) => return Err(err),
+-        }) else {
+-            return Ok(());
+-        };
+-
+-        let mut state = self.state.lock().unwrap();
+-        state.protocols = protocols
+-            .into_iter()
+-            .filter_map(|atom| match atom {
+-                x if x == self.atoms.WM_TAKE_FOCUS => Some(WMProtocol::TakeFocus),
+-                x if x == self.atoms.WM_DELETE_WINDOW => Some(WMProtocol::DeleteWindow),
+-                _ => None,
+-            })
+-            .collect::<Vec<_>>();
+-        Ok(())
+-    }
+-
+-    fn update_transient_for(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let reply = match conn
+-            .get_property(
+-                false,
+-                self.window,
+-                AtomEnum::WM_TRANSIENT_FOR,
+-                AtomEnum::WINDOW,
+-                0,
+-                2048,
+-            )?
+-            .reply_unchecked()
+-        {
+-            Ok(Some(reply)) => reply,
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => return Ok(()),
+-            Err(err) => return Err(err),
+-        };
+-        let window = reply
+-            .value32()
+-            .and_then(|mut iter| iter.next())
+-            .filter(|w| *w != 0);
+-
+-        let mut state = self.state.lock().unwrap();
+-        state.transient_for = window;
+-        Ok(())
+-    }
+-
+-    fn update_title(&self) -> Result<(), ConnectionError> {
+-        let title = self
+-            .read_window_property_string(self.atoms._NET_WM_NAME)?
+-            .or(self.read_window_property_string(AtomEnum::WM_NAME)?)
+-            .unwrap_or_default();
+-
+-        let mut state = self.state.lock().unwrap();
+-        state.title = title;
+-        Ok(())
+-    }
+-
+-    fn update_net_window_type(&self) -> Result<(), ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let atoms = match conn
+-            .get_property(
+-                false,
+-                self.window,
+-                self.atoms._NET_WM_WINDOW_TYPE,
+-                AtomEnum::ATOM,
+-                0,
+-                1024,
+-            )?
+-            .reply_unchecked()
+-        {
+-            Ok(atoms) => atoms,
+-            Err(ConnectionError::ParseError(_)) => return Ok(()),
+-            Err(err) => return Err(err),
+-        };
+-
+-        let mut state = self.state.lock().unwrap();
+-        state.window_type = atoms
+-            .and_then(|atoms| Some(atoms.value32()?.collect::<Vec<_>>()))
+-            .unwrap_or_default();
+-        Ok(())
+-    }
+-
+-    fn read_window_property_string(&self, atom: impl Into<Atom>) -> Result<Option<String>, ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let reply = match conn
+-            .get_property(false, self.window, atom, AtomEnum::ANY, 0, 2048)?
+-            .reply_unchecked()
+-        {
+-            Ok(Some(reply)) => reply,
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => return Ok(None),
+-            Err(err) => return Err(err),
+-        };
+-        let Some(bytes) = reply.value8() else {
+-            return Ok(None);
+-        };
+-        let bytes = bytes.collect::<Vec<u8>>();
+-
+-        match reply.type_ {
+-            x if x == AtomEnum::STRING.into() => Ok(Some(WINDOWS_1252.decode(&bytes).0.to_string())),
+-            x if x == self.atoms.UTF8_STRING => Ok(String::from_utf8(bytes).ok()),
+-            _ => Ok(None),
+-        }
+-    }
+-
+-    fn read_window_property_u32(&self, atom: impl Into<Atom>) -> Result<Option<u32>, ConnectionError> {
+-        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let reply = match conn
+-            .get_property(false, self.window, atom, AtomEnum::CARDINAL, 0, 1)?
+-            .reply_unchecked()
+-        {
+-            Ok(Some(reply)) => reply,
+-            Ok(None) | Err(ConnectionError::ParseError(_)) => return Ok(None),
+-            Err(err) => return Err(err),
+-        };
+-
+-        if let Some(mut value32) = reply.value32() {
+-            if let Some(value) = value32.next() {
+-                return Ok(Some(value));
+-            }
+-        }
+-
+-        Ok(None)
++                state.pid = values(atom, AtomEnum::CARDINAL.into()).first().copied();
++                Some(WmWindowProperty::Pid)
++            }
++            _ => None,
++        }
+     }
+ 
+     /// Retrieve user_data associated with this X11 window
