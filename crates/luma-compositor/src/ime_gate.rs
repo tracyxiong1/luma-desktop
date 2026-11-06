@@ -1,10 +1,10 @@
-//! Keep the IME trigger and subsequent keys ordered across native focus setup.
+//! Keep keys ordered while native focus and input-method grabs change.
 //!
 //! A text-input client may need a round trip after keyboard.enter before it can
 //! enable text input. Fcitx then creates a new keyboard grab. Sending Ctrl+Space
 //! directly to the application during either interval loses the toggle.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -13,6 +13,7 @@ use serde::Serialize;
 use smithay::{
     backend::input::{KeyState, Keycode},
     input::keyboard::FilterResult,
+    reexports::wayland_server::backend::ObjectId,
     utils::{IsAlive, SERIAL_COUNTER},
     wayland::{
         input_method::{InputMethodKeyboardGrab, InputMethodSeat},
@@ -41,11 +42,13 @@ struct Pending {
     ime_pid: i32,
     started: Instant,
     keys: Vec<KeyEvent>,
+    trigger: bool,
 }
 
 #[derive(Default, Serialize)]
 struct Counters {
     waits: u64,
+    transition_waits: u64,
     ready: u64,
     timeout: u64,
     overflow: u64,
@@ -66,6 +69,10 @@ pub struct ImeGate {
     focus_grab_generation: u64,
     pub grab_generation: u64,
     pub ime_epoch: u64,
+    pub pending_text_input: HashMap<ObjectId, bool>,
+    // The session's pinned Fcitx creates one grab for every activate/done.
+    // Count all activations: the first reply may belong to an older context.
+    pub required_grab_generation: u64,
     counters: Counters,
 }
 
@@ -83,6 +90,8 @@ impl ImeGate {
             "suppressed_keys": self.suppressed.len(),
             "key_limit": MAX_KEYS,
             "wait_limit_ms": WAIT_LIMIT.as_millis(),
+            "grab_generation": self.grab_generation,
+            "required_grab_generation": self.required_grab_generation,
             "counters": self.counters,
         })
     }
@@ -104,6 +113,7 @@ impl Luma {
         }
         active
             && self.ime_gate.grab_generation > self.ime_gate.focus_grab_generation
+            && self.ime_gate.grab_generation >= self.ime_gate.required_grab_generation
             && self.seat.input_method().keyboard_grabbed()
             && self
                 .seat
@@ -114,6 +124,19 @@ impl Luma {
     }
 
     fn forward_key(&mut self, event: KeyEvent) {
+        // A retiring IME grab cannot receive fallback or non-text input. Its
+        // client has already been told to deactivate and may destroy the proxy
+        // before dispatching those keys. Keep popup grabs unchanged.
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let stale_ime = keyboard
+            .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().is_some())
+            .unwrap_or(false)
+            && keyboard
+                .current_focus()
+                .is_none_or(|focus| !self.ime_ready_for(&focus));
+        if stale_ime {
+            keyboard.unset_grab(self);
+        }
         self.seat.get_keyboard().unwrap().input::<(), _>(
             self,
             event.code,
@@ -133,6 +156,23 @@ impl Luma {
             return;
         }
         if let Some(pending) = self.ime_gate.pending.as_mut() {
+            if event.code.raw() == SPACE_KEY && event.state == KeyState::Pressed {
+                // Ctrl itself may be queued during a retiring-grab transition,
+                // so XKB has not seen it yet. Preserve the trigger's stronger
+                // wait even if the old grab disappears before text-input enable.
+                let mut held = self.seat.get_keyboard().unwrap().pressed_keys();
+                for key in &pending.keys {
+                    if key.state == KeyState::Pressed {
+                        held.insert(key.code);
+                    } else {
+                        held.remove(&key.code);
+                    }
+                }
+                pending.trigger |= held.iter().any(|key| matches!(key.raw(), 37 | 105))
+                    && !held
+                        .iter()
+                        .any(|key| matches!(key.raw(), 50 | 62 | 64 | 108 | 133 | 134));
+            }
             if pending.keys.len() < MAX_KEYS {
                 pending.keys.push(event);
                 self.ime_gate.counters.max_pending_keys = self
@@ -149,12 +189,15 @@ impl Luma {
         } else {
             let keyboard = self.seat.get_keyboard().unwrap();
             let mods = keyboard.modifier_state();
-            if event.code.raw() == SPACE_KEY
+            let trigger = event.code.raw() == SPACE_KEY
                 && event.state == KeyState::Pressed
                 && mods.ctrl
                 && !mods.alt
                 && !mods.logo
-                && !mods.shift
+                && !mods.shift;
+            let transitioning = self.seat.input_method().keyboard_grabbed()
+                || self.ime_gate.grab_generation < self.ime_gate.required_grab_generation;
+            if (trigger || transitioning)
                 && self.input_method_connected
                 && self.input_method_pid.load(Ordering::Relaxed) != 0
                 && !self
@@ -177,8 +220,12 @@ impl Luma {
                             ime_pid: self.input_method_pid.load(Ordering::Relaxed),
                             started: Instant::now(),
                             keys: vec![event],
+                            trigger,
                         });
                         self.ime_gate.counters.waits += 1;
+                        if !trigger {
+                            self.ime_gate.counters.transition_waits += 1;
+                        }
                         self.ime_gate.counters.max_pending_keys =
                             self.ime_gate.counters.max_pending_keys.max(1);
                         return;
@@ -207,7 +254,11 @@ impl Luma {
                 self.ime_gate.counters.ime_canceled += 1;
             }
             self.cancel_ime_gate();
-        } else if self.ime_ready_for(&pending.focus) {
+        } else if self.ime_ready_for(&pending.focus)
+            || (!pending.trigger
+                && !self.seat.input_method().keyboard_grabbed()
+                && self.ime_gate.grab_generation >= self.ime_gate.required_grab_generation)
+        {
             self.ime_gate.counters.ready += 1;
             self.flush_ime_gate();
         } else if pending.started.elapsed() >= WAIT_LIMIT {

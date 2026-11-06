@@ -29,6 +29,10 @@ class Probe(Gtk.Application):
         self.entry.connect("changed", self.record)
         self.entry.connect('preedit-changed', self.preedit_changed)
         box.pack_start(self.entry, False, False, 0)
+        if os.environ.get('LUMA_GTK_SECOND_ENTRY') == '1':
+            self.second_entry = Gtk.Entry(placeholder_text='Second input')
+            self.second_entry.connect('changed', self.record)
+            box.pack_start(self.second_entry, False, False, 0)
         self.dialog_button = Gtk.Button(label="Open dialog")
         self.dialog_button.connect("clicked", self.open_dialog)
         box.pack_start(self.dialog_button, False, False, 0)
@@ -61,6 +65,8 @@ class Probe(Gtk.Application):
         data = {"text": self.entry.get_text(), "preedit": self.preedit, "selection": self.combo.get_active_text(),
                 "dialog_open": self.dialog is not None,
                 "dialog_text": self.dialog_entry.get_text() if self.dialog else ""}
+        if hasattr(self, 'second_entry'):
+            data['second_text'] = self.second_entry.get_text()
         destination = Path(os.environ["LUMA_GTK_STATE_LOG"])
         temporary = destination.with_suffix(".tmp")
         temporary.write_text(json.dumps(data))
@@ -72,7 +78,10 @@ class Probe(Gtk.Application):
 
     def record_geometry(self):
         data = {}
-        for name, widget in [("entry", self.entry), ("dialog_button", self.dialog_button), ("combo", self.combo)]:
+        widgets = [("entry", self.entry), ("dialog_button", self.dialog_button), ("combo", self.combo)]
+        if hasattr(self, 'second_entry'):
+            widgets.append(('second_entry', self.second_entry))
+        for name, widget in widgets:
             point = widget.translate_coordinates(self.window, 0, 0)
             allocation = widget.get_allocation()
             data[name] = [point[0], point[1], allocation.width, allocation.height]

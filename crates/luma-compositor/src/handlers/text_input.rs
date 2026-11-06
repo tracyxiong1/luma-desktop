@@ -1,7 +1,7 @@
 //! Native text-input-v3 and the authenticated session input method.
 use crate::Luma;
 use smithay::{
-    delegate_text_input_manager, delegate_virtual_keyboard_manager,
+    delegate_virtual_keyboard_manager,
     desktop::{utils::bbox_from_surface_tree, PopupKind, PopupManager},
     reexports::wayland_server::{protocol::wl_surface::WlSurface, DisplayHandle},
     utils::{Logical, Rectangle},
@@ -132,12 +132,15 @@ impl Luma {
     }
 }
 
-delegate_text_input_manager!(Luma);
 delegate_virtual_keyboard_manager!(Luma);
 
 // Delegate normal protocol work to Smithay, but clear preedit before its
 // destroyed callback sends leave and forgets the active text-input instance.
 use smithay::reexports::{
+    wayland_protocols::wp::text_input::zv3::server::{
+        zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+        zwp_text_input_v3::{self, ZwpTextInputV3},
+    },
     wayland_protocols_misc::zwp_input_method_v2::server::{
         zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
         zwp_input_method_manager_v2::{self, ZwpInputMethodManagerV2},
@@ -146,6 +149,7 @@ use smithay::reexports::{
     },
     wayland_server::{
         backend::ClientId, delegate_dispatch, delegate_global_dispatch, Client, DataInit, Dispatch,
+        Resource,
     },
 };
 use smithay::wayland::{
@@ -153,8 +157,83 @@ use smithay::wayland::{
         InputMethodKeyboardUserData, InputMethodManagerGlobalData, InputMethodPopupSurfaceUserData,
         InputMethodUserData,
     },
-    text_input::TextInputHandle,
+    text_input::{TextInputHandle, TextInputUserData},
 };
+
+delegate_global_dispatch!(Luma: [ZwpTextInputManagerV3: ()] => TextInputManagerState);
+delegate_dispatch!(Luma: [ZwpTextInputManagerV3: ()] => TextInputManagerState);
+
+impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        resource: &ZwpTextInputV3,
+        request: zwp_text_input_v3::Request,
+        data: &TextInputUserData,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let mut focused = false;
+        if state.input_method_connected {
+            if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
+                handle.with_focused_text_input(|input, _| focused |= input == resource);
+            }
+        }
+        // Mirror only requests accepted by Smithay's focused-client guard.
+        let enabling = if focused {
+            match &request {
+                zwp_text_input_v3::Request::Enable => {
+                    state
+                        .ime_gate
+                        .pending_text_input
+                        .insert(resource.id(), true);
+                    false
+                }
+                zwp_text_input_v3::Request::Disable => {
+                    state
+                        .ime_gate
+                        .pending_text_input
+                        .insert(resource.id(), false);
+                    false
+                }
+                zwp_text_input_v3::Request::Commit => {
+                    state.ime_gate.pending_text_input.remove(&resource.id()) == Some(true)
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::request(
+            state, client, resource, request, data, display, init,
+        );
+        if enabling {
+            let mut accepted = false;
+            if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
+                handle.with_active_text_input(|input, _| accepted = input == resource);
+            }
+            if accepted {
+                state.ime_gate.required_grab_generation = state
+                    .ime_gate
+                    .required_grab_generation
+                    .max(state.ime_gate.grab_generation)
+                    + 1;
+            }
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        resource: &ZwpTextInputV3,
+        data: &TextInputUserData,
+    ) {
+        state.ime_gate.pending_text_input.remove(&resource.id());
+        <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::destroyed(
+            state, client, resource, data,
+        );
+    }
+}
 
 delegate_global_dispatch!(Luma: [ZwpInputMethodManagerV2: InputMethodManagerGlobalData] => InputMethodManagerState);
 delegate_dispatch!(Luma: [ZwpInputMethodKeyboardGrabV2: InputMethodKeyboardUserData<Self>] => InputMethodManagerState);
@@ -179,6 +258,8 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for Luma {
         );
         if connected {
             state.ime_gate.ime_epoch += 1;
+            state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
+            state.ime_gate.pending_text_input.clear();
             state.input_method_connected = true;
         }
     }
@@ -210,6 +291,8 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
     ) {
         state.input_method_connected = false;
         state.ime_gate.ime_epoch += 1;
+        state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
+        state.ime_gate.pending_text_input.clear();
         if let Some(text_input) = state.seat.user_data().get::<TextInputHandle>() {
             text_input.with_active_text_input(|input, _| input.preedit_string(None, 0, 0));
             text_input.done(false);
