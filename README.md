@@ -167,6 +167,11 @@ X11 恢复等待实际 buffer，支持 GTK 自身 deiconify；隐藏期间退出
 X11 还支持独立方向的最大化和初始布局提示，详见 [原生验证](docs/verification/2026-11-06-m1-window-layout.md)
 与 [X11 验证](docs/verification/2026-11-06-m1-window-layout-x11.md)。真实多屏和完整状态矩阵尚未验收。
 
+私有快照新增 `applications`，每个窗口的 `application` 指向其归属。会话启动记录按 desktop-file ID 和实例登记，
+未登记顶层窗口保留独立分组；`lumactl.py <会话目录> activate-application <应用ID>` 激活该实例最近使用的窗口。
+[应用身份验证](docs/verification/2026-11-06-m1-applications.md)覆盖真实 Chrome、两个 Chromium 配置和多窗恢复。
+当前 Dock 仍使用窗口视图；应用目录、同进程浏览器多 profile 及无窗口运行状态尚未验收。
+
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
 
