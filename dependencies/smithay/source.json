@@ -31,6 +31,10 @@
     {
       "path": "dependencies/smithay/0007-virtual-keyboard-forwarding.patch",
       "sha256": "98c6faf7500a149d517b0c5f07bc88b7f2298134c281ed81c8f9328cc6c50c5f"
+    },
+    {
+      "path": "dependencies/smithay/0008-x11-source-shutdown.patch",
+      "sha256": "ff0b2aef8160a98a6ca3e39aaffb7fd0c336fa6d98efd5e60d56b8a6ec5d2609"
     }
   ]
 }

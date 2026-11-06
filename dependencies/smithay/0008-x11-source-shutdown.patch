@@ -1,0 +1,203 @@
+--- a/src/utils/x11rb.rs
++++ b/src/utils/x11rb.rs
+@@ -42,6 +42,7 @@
+     event_thread: Option<JoinHandle<()>>,
+     close_window: Window,
+     close_type: Atom,
++    shutdown_connection: bool,
+ }
+ 
+ impl X11Source {
+@@ -75,7 +76,22 @@
+             event_thread,
+             close_window,
+             close_type,
+-        }
++            shutdown_connection: false,
++        }
++    }
++}
++
++impl<T> X11Source<T> {
++    /// Close the underlying connection locally before joining the reader on drop.
++    ///
++    /// Use this for a dedicated connection, such as the XWM connection. All
++    /// shared `Arc<RustConnection>` handles become unusable on drop. Unlike the
++    /// default wake event, socket shutdown can interrupt a reader waiting for
++    /// an unresponsive server, including a reply inside the preprocessor.
++    /// The preprocessor must not wait on unrelated resources indefinitely.
++    pub fn with_connection_shutdown(mut self) -> Self {
++        self.shutdown_connection = true;
++        self
+     }
+ }
+ 
+@@ -84,23 +100,37 @@
+         // Signal the worker thread to exit by dropping the read end of the channel.
+         self.channel.take();
+ 
+-        // Send an event to wake up the worker so that it actually exits
+-        let event = ClientMessageEvent {
+-            response_type: CLIENT_MESSAGE_EVENT,
+-            format: 8,
+-            sequence: 0,
+-            window: self.close_window,
+-            type_: self.close_type,
+-            data: [0; 20].into(),
+-        };
+-
+-        let _ = self
+-            .connection
+-            .send_event(false, self.close_window, EventMask::NO_EVENT, event);
+-        let _ = self.connection.flush();
++        if self.shutdown_connection {
++            // No x11rb connection lock or server reply is needed for this
++            // syscall. It wakes readers and writers blocked on this socket.
++            let _ = rustix::net::shutdown(self.connection.stream(), rustix::net::Shutdown::Both);
++        } else {
++            // Preserve shared-connection behavior for existing backend users.
++            let event = ClientMessageEvent {
++                response_type: CLIENT_MESSAGE_EVENT,
++                format: 8,
++                sequence: 0,
++                window: self.close_window,
++                type_: self.close_type,
++                data: [0; 20].into(),
++            };
++
++            let _ = self
++                .connection
++                .send_event(false, self.close_window, EventMask::NO_EVENT, event);
++            let _ = self.connection.flush();
++        }
+ 
+         // Wait for the worker thread to exit
+-        self.event_thread.take().map(|handle| handle.join());
++        if let Some(handle) = self.event_thread.take() {
++            match handle.join() {
++                Ok(()) => tracing::info!(
++                    connection_shutdown = self.shutdown_connection,
++                    "X11_SOURCE_READER_JOINED"
++                ),
++                Err(_) => warn!("X11 event reader panicked before shutdown"),
++            }
++        }
+     }
+ }
+ 
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -439,6 +439,7 @@
+     atoms: Atoms,
+     xsettings: XSettings,
+     randr_primary: u32,
++    event_source: Option<RegistrationToken>,
+ 
+     pub(crate) unpaired_surfaces: HashMap<u64, X11Window>,
+     sequences_to_ignore: BinaryHeap<Reverse<u16>>,
+@@ -937,10 +938,11 @@
+             win,
+             atoms._SMITHAY_CLOSE_CONNECTION,
+             move |event, connection| prepared::prepare(connection, &atoms, &context, event),
+-        );
++        )
++        .with_connection_shutdown();
+ 
+         drop(_guard);
+-        let wm = Self {
++        let mut wm = Self {
+             id,
+             conn,
+             client_scale,
+@@ -948,6 +950,7 @@
+             atoms,
+             xsettings,
+             randr_primary,
++            event_source: None,
+             wm_window: win,
+             _xfixes_data,
+             clipboard,
+@@ -961,33 +964,61 @@
+             span,
+         };
+ 
+-        let event_handle = handle.clone();
+-        handle.insert_source(source, move |event, _, data| match event {
+-            calloop::channel::Event::Msg(Ok(event)) => {
+-                if let Err(err) = handle_event(&event_handle, data, id, event) {
+-                    warn!(id = id.0, err = ?err, "Failed to handle X11 event");
+-                }
+-            }
+-            calloop::channel::Event::Msg(Err(err)) => {
+-                warn!(id = id.0, ?err, "Failed to prepare X11 event");
+-            }
+-            calloop::channel::Event::Closed => {
+-                // Transfer sources outlive their vector entries unless their
+-                // registrations are removed. Revoke them before the handler
+-                // drops its XWM state, including disabled sources waiting for ACKs.
+-                let xwm = data.xwm_state(id);
+-                for selection in [&mut xwm.clipboard, &mut xwm.primary] {
+-                    for transfer in selection.incoming.drain(..) {
+-                        transfer.destroy(&event_handle);
++        // The callback is stored by this loop: retaining a strong handle would
++        // keep both the source and reader alive when the loop is dropped.
++        let event_handle = handle.downgrade();
++        let registration = handle.insert_source(source, move |event, _, data| {
++            let Some(event_handle) = event_handle.upgrade() else {
++                return;
++            };
++            match event {
++                calloop::channel::Event::Msg(Ok(event)) => {
++                    if let Err(err) = handle_event(&event_handle, data, id, event) {
++                        warn!(id = id.0, err = ?err, "Failed to handle X11 event");
+                     }
+-                    for transfer in selection.outgoing.drain(..) {
+-                        transfer.destroy(&event_handle);
++                }
++                calloop::channel::Event::Msg(Err(err)) => {
++                    warn!(id = id.0, ?err, "Failed to prepare X11 event");
++                }
++                calloop::channel::Event::Closed => {
++                    // Transfer sources outlive their vector entries unless their
++                    // registrations are removed. Revoke them before the handler
++                    // drops its XWM state, including disabled sources waiting for ACKs.
++                    let xwm = data.xwm_state(id);
++                    xwm.event_source = None; // Channel closure removes its source.
++                    for selection in [&mut xwm.clipboard, &mut xwm.primary] {
++                        for transfer in selection.incoming.drain(..) {
++                            transfer.destroy(&event_handle);
++                        }
++                        for transfer in selection.outgoing.drain(..) {
++                            transfer.destroy(&event_handle);
++                        }
+                     }
+-                }
+-                data.disconnected(id);
++                    data.disconnected(id);
++                }
+             }
+         })?;
++        wm.event_source = Some(registration);
+         Ok(wm)
++    }
++
++    /// Revoke transfers and remove the dedicated XWM reader before dropping
++    /// this WM during compositor shutdown. Call outside source dispatch.
++    /// This does not require the X server to process a final request.
++    pub fn shutdown<D>(&mut self, handle: &LoopHandle<'_, D>) {
++        // Close the socket before transfer destructors attempt X11 writes.
++        // Removing the source closes its receiver, shuts down and joins it.
++        if let Some(token) = self.event_source.take() {
++            handle.remove(token);
++        }
++        for selection in [&mut self.clipboard, &mut self.primary] {
++            for transfer in selection.incoming.drain(..) {
++                transfer.destroy(handle);
++            }
++            for transfer in selection.outgoing.drain(..) {
++                transfer.destroy(handle);
++            }
++        }
+     }
+ 
+     /// Id of this X11 WM

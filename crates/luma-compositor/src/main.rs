@@ -71,6 +71,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::warn!(%error, "Wayland client flush failed");
         }
     });
+    // Revoke transfer callbacks and join the dedicated reader while our event
+    // loop is still alive. Socket shutdown also works with a stopped X server.
+    if let Some(mut xwm) = data.xwm.take() {
+        xwm.shutdown(&event_loop.handle());
+        tracing::info!("LUMA_XWM_SHUTDOWN_COMPLETE");
+    }
     // The XWayland callback owns a loop handle; break its source/handle cycle.
     if let Some(source) = data.xwayland_source.take() {
         event_loop.handle().remove(source);
