@@ -155,12 +155,18 @@ scripts/bootstrap-video.sh
 结果与端点限制见 [输入到画布测量](docs/verification/2026-11-06-m0-latency.md)。
 这项测量不覆盖物理显示，不能替代完整 input-to-photon 验收。
 
+原生 Wayland 窗口可最小化后从 Dock 还原；Notes 标题栏右侧的减号可直接操作。
+[验证记录](docs/verification/2026-11-06-m1-minimize.md)覆盖内容/矩形保留、父子窗口、Shell 重启和 2× 输出变化；
+X11 最小化、跨工作区和动画尚未实现。运行 `python3 scripts/verify-minimize.py` 可复现。
+
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
 
 ```bash
 /usr/bin/python3 scripts/lumactl.py <会话目录> snapshot
 /usr/bin/python3 scripts/lumactl.py <会话目录> set-scale 1.5
+/usr/bin/python3 scripts/lumactl.py <会话目录> minimize <原生窗口ID>
+/usr/bin/python3 scripts/lumactl.py <会话目录> activate <窗口ID>
 /usr/bin/python3 scripts/sessionctl.py <会话目录> restart-shell
 /usr/bin/python3 scripts/sessionctl.py <会话目录> stop
 ```
