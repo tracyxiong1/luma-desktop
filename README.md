@@ -175,12 +175,16 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 未登记顶层窗口保留独立分组；`lumactl.py <会话目录> activate-application <应用ID>` 激活该实例最近使用的窗口。
 [应用身份验证](docs/verification/2026-11-06-m1-applications.md)覆盖真实 Chrome、两个 Chromium 配置和多窗恢复。
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
-菜单支持方向键、Enter 和 Escape；主按钮获得键盘焦点后按 Down 可打开。
+窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。
 [Dock 验证](docs/verification/2026-11-06-m1-dock-applications.md)包含登记期间点击、成员销毁、Shell 重启和原生菜单缩放。
 点击 Dock 的 **L** 打开应用目录，按名称、ID 或说明搜索，再按 Enter 或点击启动。
 失败时保留列表并提供原因与 Retry；直接进程的启动中、无窗口、失败和退出状态可见，Shell 重启后恢复。
 [启动器验证](docs/verification/2026-11-06-m1-application-launcher.md)记录 9 项目录、6 项服务和 10 项真实界面检查。
 当前仅支持直接 Exec 启动与原始进程组；Terminal、D-Bus 激活、启动令牌、固定项和完整目录/应用兼容尚未验收。
+先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
+Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前仅验证 US 布局及 Super 先按的顺序。
+[切换器首版验证](docs/verification/2026-11-06-m1-window-switcher.md)记录同一 debug 构建的 40 项专项，
+包括 IME 等待队列、健康远程取消、全屏、缩放与长标题消息预算。多布局、跨空间、Fcitx 在途普通键和断链旧输入仍待验证。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。
