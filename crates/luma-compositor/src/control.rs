@@ -126,7 +126,7 @@ impl Control {
         json!({"event":"snapshot", "version":1, "epoch":self.epoch, "revision":self.revision, "state":self.model})
     }
 
-    fn refresh(&mut self, state: &Luma) {
+    fn refresh(&mut self, state: &mut Luma) {
         let model = state.control_model();
         if model != self.model {
             self.model = model;
@@ -262,6 +262,44 @@ impl Control {
                                 }
                             } else {
                                 reply["reason"] = json!("unknown_window");
+                            }
+                        }
+                        "bind_application" => {
+                            if let Some(window) =
+                                self.model["windows"].as_array().and_then(|windows| {
+                                    windows.iter().find(|w| w["id"] == request["window"])
+                                })
+                            {
+                                if state.applications.bind(window, &request) {
+                                    reply["status"] = json!("accepted");
+                                } else {
+                                    reply["reason"] = json!("invalid_application_claim");
+                                }
+                            } else {
+                                reply["reason"] = json!("unknown_window");
+                            }
+                        }
+                        "unbind_application" => {
+                            if request["window"]
+                                .as_u64()
+                                .is_some_and(|id| state.applications.unbind(id))
+                            {
+                                reply["status"] = json!("accepted");
+                            }
+                        }
+                        "activate_application" => {
+                            let target = request["application"]
+                                .as_u64()
+                                .and_then(|id| state.applications.activation_target(id))
+                                .and_then(|id| {
+                                    state.window_ids.iter().find(|(_, value)| **value == id)
+                                })
+                                .map(|(window, _)| window.clone());
+                            if let Some(window) = target {
+                                state.activate(&window);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("no_activatable_window");
                             }
                         }
                         "metrics" => {
@@ -463,8 +501,8 @@ impl Luma {
         }
     }
 
-    fn control_model(&self) -> Value {
-        let windows: Vec<_> = self
+    fn control_model(&mut self) -> Value {
+        let mut windows: Vec<_> = self
             .space
             .elements()
             .chain(self.unmapped_windows.keys())
@@ -510,6 +548,7 @@ impl Luma {
                 }) };
                 Some(
                     json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
+                "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
@@ -535,6 +574,12 @@ impl Luma {
                 )
             })
             .collect();
+        self.applications.refresh(&windows);
+        for window in &mut windows {
+            window["application"] = json!(window["id"]
+                .as_u64()
+                .and_then(|id| self.applications.application_for(id)));
+        }
         let outputs: Vec<_> = self
             .space
             .outputs()
@@ -552,7 +597,7 @@ impl Luma {
                 )
             })
             .collect();
-        json!({"windows":windows, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        json!({"windows":windows, "applications":self.applications.model, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()})

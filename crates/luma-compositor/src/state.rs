@@ -41,6 +41,7 @@ pub struct Luma {
     pub output_max_size: (i32, i32),
     pub control: Option<crate::control::Control>,
     pub window_ids: HashMap<Window, u64>,
+    pub applications: crate::applications::Applications,
     pub mapped_windows: HashSet<Window>,
     /// Retain roles and IDs across native unmap, outside the visible Space.
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
@@ -145,6 +146,7 @@ impl Luma {
             output_max_size: (1280, 800),
             control: None,
             window_ids: HashMap::new(),
+            applications: Default::default(),
             mapped_windows: HashSet::new(),
             unmapped_windows: HashMap::new(),
             minimized_windows: HashMap::new(),

@@ -1,0 +1,126 @@
+"""Session-owned launch records; process inspection stays outside the compositor."""
+from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
+
+from control_client import ControlClient
+
+
+@dataclass(frozen=True)
+class Launch:
+    pid: int
+    start_ticks: str
+    desktop_id: str
+    instance: str
+    name: str
+    app_ids: tuple[str, ...]
+
+
+def process_start(pid):
+    try:
+        directory = Path('/proc') / str(pid)
+        if directory.stat().st_uid != os.getuid():
+            return None
+        # comm may itself contain parentheses; fields after the final delimiter
+        # start with field 3, making starttime (field 22) index 19 here.
+        return (directory / 'stat').read_text().rsplit(') ', 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def install_fixture_entry(data_home, desktop_id, name, argv):
+    """Install a hidden diagnostic entry in this session's own XDG data tree."""
+    if Path(desktop_id).name != desktop_id or not desktop_id.endswith('.desktop'):
+        raise ValueError('Invalid desktop file ID')
+    def argument(value):
+        value = str(value).replace('%', '%%')
+        for character in ['\\', '"', '`', '$']:
+            value = value.replace(character, '\\' + character)
+        return '"' + value + '"'
+    # Desktop string escaping is applied after Exec argument quoting.
+    command = ' '.join(argument(value) for value in argv).replace('\\', '\\\\')
+    destination = Path(data_home)/'applications'/desktop_id
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text('[Desktop Entry]\nType=Application\nNoDisplay=true\nName=' + name + '\nExec=' + command + '\n')
+    return destination
+
+
+class SessionApplications:
+    def __init__(self, records=(), data_home=None):
+        self.data_home = Path(data_home or os.environ.get('XDG_DATA_HOME', Path.home()/'.local/share'))
+        self.records = list(records)
+        self.owned = set()
+
+    def track(self, process, desktop_id, instance, name, app_ids):
+        roots = [self.data_home, *map(Path, os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share').split(':'))]
+        if Path(desktop_id).name != desktop_id or not any((root/'applications'/desktop_id).is_file() for root in roots if root.is_absolute()):
+            raise RuntimeError('The launch record requires an installed desktop file ID')
+        ticks = process_start(process.pid)
+        if ticks is None or process.poll() is not None:
+            raise RuntimeError('Cannot identify the newly launched application process')
+        record = Launch(process.pid, ticks, desktop_id, instance, name, tuple(app_ids))
+        self.records.append(record)
+        return record
+
+    def save(self, destination):
+        destination = Path(destination)
+        temporary = destination.with_suffix('.tmp')
+        temporary.write_text(json.dumps([asdict(r) for r in self.records], indent=2) + '\n')
+        temporary.replace(destination)
+
+    def update(self, control):
+        state = control.state()['state']
+        if 'applications' not in state:
+            raise RuntimeError('Application model unsupported by this compositor build')
+        applications = {a['id']: a for a in state['applications']}
+        live = {r for r in self.records if process_start(r.pid) == r.start_ticks}
+        current_ids = {w['id'] for w in state['windows']}
+        self.owned.intersection_update(current_ids)
+        for window in state['windows']:
+            if window['role'] != 'application' or (not window['mapped'] and not window['app_id']):
+                continue
+            matches = {r for r in live if r.pid == window['pid'] and window['app_id'] in r.app_ids}
+            if len(matches) != 1:
+                if window['id'] in self.owned:
+                    control.request('unbind_application', window=window['id'])
+                    self.owned.discard(window['id'])
+                continue
+            record = matches.pop()
+            application = applications.get(window['application'], {})
+            if application.get('identity_source') == 'session_launch' and (
+                    application.get('desktop_id'), application.get('instance'), application.get('name')) == (
+                    record.desktop_id, record.instance, record.name):
+                continue
+            reply = control.request('bind_application', window=window['id'], pid=window['pid'],
+                app_id=window['app_id'], backend=window['backend'], desktop_id=record.desktop_id,
+                instance=record.instance, name=record.name)
+            if reply['status'] == 'accepted':
+                self.owned.add(window['id'])
+
+    def serve(self, runtime, stopped, status_path):
+        """Optional model work cannot block or end the session supervisor."""
+        control = None
+        previous = None
+        try:
+            while not stopped.is_set():
+                try:
+                    if control is None:
+                        control = ControlClient(runtime)
+                    self.update(control)
+                    status = {'status': 'running'}
+                except (OSError, RuntimeError, ValueError) as error:
+                    if control is not None:
+                        control.close()
+                        control = None
+                    status = {'status': 'reconnecting', 'error': type(error).__name__}
+                if status != previous:
+                    path = Path(status_path)
+                    temporary = path.with_suffix('.tmp')
+                    temporary.write_text(json.dumps(status) + '\n')
+                    temporary.replace(path)
+                    previous = status
+                stopped.wait(.25)
+        finally:
+            if control is not None:
+                control.close()

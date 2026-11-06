@@ -12,8 +12,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from control_client import ControlClient
+from application_model import SessionApplications, install_fixture_entry
 from display_lease import DisplayLease, wait_xserver
 from qt_runtime import prepare as prepare_qt
 
@@ -85,6 +87,8 @@ def main():
     xwayland_pid = xwayland_pidfd = None
 
     display_leases = []
+    application_model_stop = threading.Event()
+    application_model_worker = None
 
     def launch(argv, name, process_env=None, pass_fds=()):
         log = (run / f"{name}.log").open("wb")
@@ -205,12 +209,16 @@ def main():
         qt_env['LD_LIBRARY_PATH'] = qt_base_environment['LD_LIBRARY_PATH']
         shell_env = dict(qt_env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
+        application_model = SessionApplications(data_home=env["XDG_DATA_HOME"])
         demo = None
         if args.with_demo:
             demo_env = dict(qt_env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
                             LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env)
+            install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Notes.desktop', 'Luma Notes',
+                                  [str(ROOT / '.local/venv/bin/python'), str(ROOT / 'shell/main.py'), '--demo'])
+            application_model.track(demo, 'org.luma.Notes.desktop', 'default', 'Luma Notes', ['org.luma.Probe'])
         app_env = dict(env)
         app_env.pop("LUMA_CONTROL_TOKEN", None)
         app_env.pop("DISPLAY", None)
@@ -224,8 +232,11 @@ def main():
                            LD_LIBRARY_PATH=str(compat / "lib/x86_64-linux-gnu") + ":" + app_env.get("LD_LIBRARY_PATH", ""),
                            LUMA_GTK_STATE_LOG=str(run / "gtk-state.json"),
                            LUMA_GTK_GEOMETRY_LOG=str(run / "gtk-geometry.json"))
+            install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.GtkProbe.desktop', 'GTK Probe',
+                                  ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_probe.py')])
             if args.with_gtk:
                 gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env)
+                application_model.track(gtk, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['gtk_probe.py'])
             if args.with_x11:
                 x11_env = dict(gtk_env, DISPLAY=f":{xdisplay}", XAUTHORITY=env["LUMA_XWAYLAND_AUTH"],
                                GDK_BACKEND="x11", LUMA_GTK_TITLE="Luma X11 Probe",
@@ -235,6 +246,7 @@ def main():
                 # Native text-input-v3 does not provide XIM to X11 clients.
                 x11_env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
                 x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env)
+                application_model.track(x11, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['Gtk_probe.py'])
         if args.with_chromium:
             ime_flags = ['--enable-wayland-ime', '--wayland-text-input-version=3'] if args.with_ime else []
             chromium = launch(["chromium", "--ozone-platform=wayland", "--disable-gpu",
@@ -244,6 +256,10 @@ def main():
                                "--user-data-dir=" + str(run / "chromium-profile"),
                                "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
                               "chromium", app_env)
+        application_model.save(run / 'application-launches.json')
+        application_model_worker = threading.Thread(target=application_model.serve,
+            args=(runtime, application_model_stop, run / 'application-model-status.json'), daemon=True)
+        application_model_worker.start()
         remote_processes = []
         remote_generation = 0
 
@@ -423,6 +439,9 @@ def main():
     except KeyboardInterrupt:
         return 0
     finally:
+        application_model_stop.set()
+        if application_model_worker is not None:
+            application_model_worker.join(timeout=.3)
         for process in reversed(children):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)

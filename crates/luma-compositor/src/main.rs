@@ -1,6 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 #![allow(irrefutable_let_patterns)]
 
+mod applications;
 mod control;
 mod focus;
 mod frame_trace;

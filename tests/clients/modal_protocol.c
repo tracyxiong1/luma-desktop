@@ -236,6 +236,12 @@ int main(void) {
                 wl_surface_damage(w->surface,0,0,w->width,w->height);
                 wl_surface_commit(w->surface);
             }
+            else if (!strcmp(op,"appid") || !strcmp(op,"title")) {
+                char text[80];
+                if (sscanf(line,"%31s %d %79s",op,&id,text) != 3) return 13;
+                if (!strcmp(op,"appid")) xdg_toplevel_set_app_id(w->top,text);
+                else xdg_toplevel_set_title(w->top,text);
+            }
             else if (!strcmp(op,"minimize")) xdg_toplevel_set_minimized(w->top);
             else if (!strcmp(op,"resize")) xdg_toplevel_resize(w->top,input_seat,press_serial,XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT);
             else if (!strcmp(op,"destroy")) {
