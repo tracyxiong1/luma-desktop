@@ -47,7 +47,8 @@ Smithay 0.7.0 带窗口状态、焦点、XWM 元数据/选择传输隔离及虚�
 `/usr/bin/python3 scripts/bootstrap-smithay.py`。准备脚本拒绝覆盖这份依赖源码中的本地修改。
 
 Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用繁忙时鼠标释放撤销后续全选、
-输入法提交越过已排队删除，以及重新聚焦时重复启用输入法的问题。`bootstrap.sh` 会从固定官方源码构建该组件，
+输入法提交越过已排队删除、重新聚焦时重复启用输入法，以及关闭后快速重开的菜单被迟到激活通知关闭的问题。
+`bootstrap.sh` 会从固定官方源码构建该组件，
 只供本项目的 Shell/Notes 使用。已有环境升级时先运行 `scripts/bootstrap-qt-wayland.sh`。
 启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
 
@@ -180,6 +181,14 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 点击 Dock 的 **L** 打开应用目录，按名称、ID 或说明搜索，再按 Enter 或点击启动。
 失败时保留列表并提供原因与 Retry；直接进程的启动中、无窗口、失败和退出状态可见，Shell 重启后恢复。
 [启动器验证](docs/verification/2026-11-06-m1-application-launcher.md)记录 9 项目录、6 项服务和 10 项真实界面检查。
+应用目录打开后可用 Tab、Shift+Tab、方向键、Home/End 和 Enter 搜索、选择、重试与关闭。
+列表提供真实 AT-SPI 角色、名称、选中状态和 Press 动作；Escape 或关闭按钮会把焦点交还仍有效的原应用。
+[键盘与无障碍验证](docs/verification/2026-11-06-m1-shell-accessibility.md)包含实际 AT-SPI 操作、
+1.5×/2×、关闭后中文输入、原生嵌套弹窗、40 轮快速关闭重开及相关回归。
+首次纯键盘或 AT-SPI 打开入口、Orca 朗读和完整 Dock 可达性尚未验收。
+复现专项可运行 `python3 scripts/verify-shell-accessibility.py --with-ime`、
+`python3 scripts/verify-shell-accessibility.py --with-ime --rapid-reopen-only 40` 和
+`python3 scripts/verify-popup-focus.py`。
 当前仅支持直接 Exec 启动与原始进程组；Terminal、D-Bus 激活、启动令牌、固定项和完整目录/应用兼容尚未验收。
 先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
 Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前仅验证 US 布局及 Super 先按的顺序。
