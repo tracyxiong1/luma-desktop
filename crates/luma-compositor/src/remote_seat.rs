@@ -15,6 +15,9 @@ impl Luma {
         match effect {
             InputEffect::None => {}
             InputEffect::Resume => {
+                // Resume follows the verified exporter terminal, unlike retire
+                // entry or a synthetic seat release. Host held slots are neutral.
+                self.shell_input.physical_cleanup_complete();
                 if let Some(window) = self.remote_return_target.take() {
                     self.restore_remote_focus(window);
                 }
@@ -32,7 +35,7 @@ impl Luma {
             self.remote_return_target = Some(target);
         }
         self.cancel_switcher_input();
-        self.pending_activation = None;
+        self.cancel_pending_activation();
         self.shell_popup_focus = None;
         if let Some(mut popup) = self.popup_grab.take() {
             popup.ungrab(PopupUngrabStrategy::All);

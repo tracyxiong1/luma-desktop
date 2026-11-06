@@ -190,6 +190,7 @@ impl Control {
                 }
             }
         }
+        state.refresh_shell_actions();
         self.refresh(state);
         let snapshot = self.snapshot();
         for peer in &mut self.peers {
@@ -203,6 +204,11 @@ impl Control {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
                 let mut reply = json!({"event":"reply", "id":id, "epoch":self.epoch, "revision":self.revision, "status":"rejected"});
                 let command = request["command"].as_str().unwrap_or("");
+                if command == "shell_action" {
+                    reply["action_id"] = request.get("action_id").cloned().unwrap_or(Value::Null);
+                    reply["consumed"] = json!(false);
+                    reply["replayed"] = json!(false);
+                }
                 let remote_authorization = if matches!(
                     command,
                     "configure_output" | "set_scale" | "cancel_switcher_input"
@@ -287,9 +293,16 @@ impl Control {
                                     }
                                     reply["status"] = json!("accepted");
                                     reply["shell_generation"] = json!(registration.generation);
+                                    reply["native_accessibility"] = json!(
+                                        state.remote_input.input_source()
+                                            == Some(crate::remote_input::InputSource::Native)
+                                    );
                                 }
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
+                        }
+                        "shell_action" => {
+                            state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
                         "register_input_method"
                             if [0, peer.pid].contains(
@@ -314,6 +327,7 @@ impl Control {
                             {
                                 if state.mapped_windows.contains(&window) {
                                     if command == "activate" {
+                                        state.note_control_focus_choice();
                                         state.activate(&window);
                                         reply["status"] = json!("accepted");
                                     } else if if command == "minimize" {
@@ -365,6 +379,7 @@ impl Control {
                                 })
                                 .map(|(window, _)| window.clone());
                             if let Some(window) = target {
+                                state.note_control_focus_choice();
                                 state.activate(&window);
                                 reply["status"] = json!("accepted");
                             } else {
@@ -373,6 +388,12 @@ impl Control {
                         }
                         "switcher_start" | "switcher_cycle" | "switcher_select"
                         | "switcher_confirm" | "switcher_cancel" => {
+                            if command == "switcher_confirm"
+                                && state.switcher.active
+                                && request["generation"].as_u64() == Some(state.switcher.generation)
+                            {
+                                state.note_control_focus_choice();
+                            }
                             if state.switcher_command(command, &request) {
                                 reply["status"] = json!("accepted");
                             } else {
@@ -477,6 +498,8 @@ impl Control {
             // later connection's one-shot Shell registration in this turn.
             if peer.closed && peer.shell && state.shell_identity.closed(peer.id).is_some() {
                 state.shell_input.revoke();
+                state.shell_input_delivery = None;
+                state.cancel_pending_activation();
                 state.shell_pid = None;
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
@@ -548,23 +571,41 @@ impl Luma {
     }
 
     pub fn activate(&mut self, window: &Window) {
+        self.activate_with_authority(window, None);
+    }
+
+    pub(crate) fn activate_with_authority(
+        &mut self,
+        window: &Window,
+        authority: Option<crate::shell_actions::ActivationAuthority>,
+    ) -> crate::shell_actions::ActionState {
+        use crate::shell_actions::{ActionState, PendingActivation};
+        self.cancel_pending_activation();
+        if authority
+            .as_ref()
+            .is_some_and(|a| !self.activation_authority_valid(a))
+        {
+            return ActionState::Cancelled;
+        }
         if !self.remote_input.allows_input()
             || !self.mapped_windows.contains(window)
             || window
                 .x11_surface()
                 .is_some_and(|x| x.is_override_redirect())
         {
-            return;
+            return ActionState::Failed;
         }
         self.shell_popup_focus = None;
-        self.pending_activation = None;
         self.restore_minimized(window);
         if self.group_is_restoring(window) {
-            self.pending_activation = Some(window.clone());
-            return;
+            self.pending_activation = Some(PendingActivation {
+                window: window.clone(),
+                authority,
+            });
+            return ActionState::Deferred;
         }
         if self.space.element_location(window).is_none() || !self.window_has_buffer(window) {
-            return;
+            return ActionState::Failed;
         }
         let window = self.modal_target(window);
         let window = &window;
@@ -585,6 +626,7 @@ impl Luma {
         }
         self.layout_shell();
         self.needs_redraw = true;
+        ActionState::Applied
     }
 
     pub fn layout_shell(&mut self) {

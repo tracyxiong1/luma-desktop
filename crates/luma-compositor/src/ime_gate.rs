@@ -34,6 +34,7 @@ pub struct KeyEvent {
     pub state: KeyState,
     pub time: u32,
     pub origin: Option<crate::shell_input::InputOrigin>,
+    pub gesture: Option<crate::shell_gestures::GestureEdge<crate::shell_input::InputOrigin>>,
 }
 
 struct Pending {
@@ -196,6 +197,7 @@ impl Luma {
         self.with_shell_input_delivery(
             crate::shell_input::InputDelivery {
                 origin: event.origin,
+                gesture: event.gesture,
                 event: crate::shell_input::InputEvent {
                     kind: crate::shell_input::InputKind::Key,
                     serial: serial.into(),
@@ -348,6 +350,9 @@ impl Luma {
     }
 
     pub fn release_host_keys(&mut self) {
+        self.shell_input.revoke();
+        self.shell_input_delivery = None;
+        self.cancel_pending_activation();
         if !self.remote_input.allows_input() {
             return;
         }
@@ -360,6 +365,7 @@ impl Luma {
                 state: KeyState::Released,
                 time: self.start_time.elapsed().as_millis() as u32,
                 origin: None,
+                gesture: None,
             });
         }
         self.ime_gate.suppressed.clear();
@@ -404,6 +410,7 @@ impl Luma {
                         // if the receiving focus has changed in the meantime.
                         self.forward_key(KeyEvent {
                             origin: None,
+                            gesture: None,
                             ..event
                         });
                     }

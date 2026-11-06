@@ -369,6 +369,7 @@ ApplicationWindow {
                         Item {
                             id: applicationEntry
                             required property var applicationInfo
+                            required property string applicationTarget
                             height: 54
                             width: 120
                             Button {
@@ -379,26 +380,81 @@ ApplicationWindow {
                                 Accessible.name: (applicationInfo.minimized ? "Restore " : "Activate ") + applicationInfo.name
                                 Accessible.description: applicationInfo.window_count > 0 ? applicationInfo.window_count + " windows. Press Down to choose a window." : applicationInfo.detail
                                 highlighted: applicationInfo.active
+                                property string activationHandle: ""
+                                property bool directoryPress: false
+                                property string pressedDirectoryName: ""
+                                function cancelActivation() {
+                                    if (activationHandle.length)
+                                        desktop.cancelDockActivation(activationHandle)
+                                    activationHandle = ""
+                                    directoryPress = false
+                                    pressedDirectoryName = ""
+                                }
+                                // This explicit adapter overrides Qt's default
+                                // accessiblePressAction. Missing clicked origin
+                                // never selects the native accessibility actor.
+                                Accessible.onPressAction: {
+                                    cancelActivation()
+                                    if (applicationTarget.length)
+                                        desktop.activateDockAccessible(applicationTarget)
+                                    else {
+                                        applicationSearch.text = applicationInfo.name
+                                        applicationDirectory.open()
+                                    }
+                                }
                                 contentItem: Label {
                                     text: applicationButton.text
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
                                 }
-                                onClicked: {
-                                    if (applicationInfo.application_id)
-                                        desktop.activateApplication(applicationInfo.application_id)
+                                onPressed: {
+                                    cancelActivation()
+                                    if (applicationTarget.length)
+                                        activationHandle = desktop.beginDockActivation(applicationTarget, desktop.captureInput())
                                     else {
-                                        applicationSearch.text = applicationInfo.name
-                                        applicationDirectory.open()
+                                        directoryPress = true
+                                        pressedDirectoryName = applicationInfo.name
                                     }
                                 }
-                                onPressAndHold: if (applicationInfo.window_count > 0) windowsMenu.popup()
-                                Keys.onDownPressed: if (applicationInfo.window_count > 0) windowsMenu.popup()
-                                Keys.onMenuPressed: if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                onClicked: {
+                                    const handle = activationHandle
+                                    const openDirectory = directoryPress
+                                    const directoryName = pressedDirectoryName
+                                    activationHandle = ""
+                                    directoryPress = false
+                                    pressedDirectoryName = ""
+                                    if (openDirectory) {
+                                        // The directory path is not migrated in
+                                        // this slice; its branch was fixed at press.
+                                        applicationSearch.text = directoryName
+                                        applicationDirectory.open()
+                                    } else {
+                                        desktop.completeDockActivation(handle, desktop.captureInput())
+                                    }
+                                }
+                                onCanceled: cancelActivation()
+                                onVisibleChanged: if (!visible) cancelActivation()
+                                onEnabledChanged: if (!enabled) cancelActivation()
+                                Component.onDestruction: cancelActivation()
+                                onPressAndHold: {
+                                    cancelActivation()
+                                    if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                }
+                                Keys.onDownPressed: {
+                                    cancelActivation()
+                                    if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                }
+                                Keys.onMenuPressed: {
+                                    cancelActivation()
+                                    if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                }
                                 TapHandler {
                                     acceptedButtons: Qt.RightButton
-                                    onTapped: if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                    onTapped: {
+                                        applicationButton.cancelActivation()
+                                        if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                    }
                                 }
                             }
                             ToolButton {

@@ -490,8 +490,12 @@ impl Luma {
         self.minimized_windows.remove(window);
         self.window_layouts.remove(window);
         self.restoring_windows.remove(window);
-        if self.pending_activation.as_ref() == Some(window) {
-            self.pending_activation = None;
+        if self
+            .pending_activation
+            .as_ref()
+            .is_some_and(|p| &p.window == window)
+        {
+            self.cancel_pending_activation();
         }
         // xdg-shell transfers surviving children to the vanished parent's parent.
         // Update the protocol attributes too, so a later refresh cannot revive it.

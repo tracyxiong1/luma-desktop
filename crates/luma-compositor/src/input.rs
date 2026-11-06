@@ -34,11 +34,18 @@ impl Luma {
         self.needs_redraw = true;
         match event {
             InputEvent::Keyboard { event, .. } => {
+                let gesture = self.shell_input.observe(
+                    origin,
+                    crate::shell_gestures::GestureKind::Key,
+                    event.key_code().raw().saturating_sub(8),
+                    event.state() == smithay::backend::input::KeyState::Pressed,
+                );
                 self.receive_key(crate::ime_gate::KeyEvent {
                     code: event.key_code(),
                     state: event.state(),
                     time: Event::time_msec(&event),
                     origin,
+                    gesture,
                 });
             }
             InputEvent::PointerMotion { .. } => {}
@@ -77,6 +84,12 @@ impl Luma {
                 let button = event.button_code();
 
                 let button_state = event.state();
+                let gesture = self.shell_input.observe(
+                    origin,
+                    crate::shell_gestures::GestureKind::Button,
+                    button,
+                    button_state == ButtonState::Pressed,
+                );
                 if button_state == ButtonState::Pressed {
                     self.pressed_pointer_buttons.insert(button);
                 } else {
@@ -86,6 +99,9 @@ impl Luma {
                 let shell_target = self
                     .window_under(pointer.current_location())
                     .is_some_and(|(window, _)| self.is_shell(window));
+                if button_state == ButtonState::Pressed && !shell_target {
+                    self.note_host_pointer_focus_choice();
+                }
                 if button_state == ButtonState::Pressed
                     && !shell_target
                     && self.has_shell_popup_grab()
@@ -130,7 +146,7 @@ impl Luma {
                             .get_keyboard()
                             .unwrap()
                             .set_focus(self, None, serial);
-                        self.pending_activation = None;
+                        self.cancel_pending_activation();
                     }
                     pointer.motion(
                         self,
@@ -146,6 +162,7 @@ impl Luma {
                 self.with_shell_input_delivery(
                     crate::shell_input::InputDelivery {
                         origin,
+                        gesture,
                         event: crate::shell_input::InputEvent {
                             kind: crate::shell_input::InputKind::Button,
                             serial: serial.into(),

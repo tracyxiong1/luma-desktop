@@ -69,9 +69,9 @@ impl Luma {
         if self
             .pending_activation
             .as_ref()
-            .is_some_and(|w| group.contains(w))
+            .is_some_and(|p| group.contains(&p.window))
         {
-            self.pending_activation = None;
+            self.cancel_pending_activation();
         }
         for window in &group {
             self.cancel_window_interactions(window);
@@ -141,10 +141,15 @@ impl Luma {
     }
 
     pub fn complete_pending_activation(&mut self) {
-        if let Some(target) = self.pending_activation.clone() {
-            if !self.group_is_restoring(&target) {
+        self.refresh_shell_actions();
+        if let Some(pending) = self.pending_activation.clone() {
+            if !self.group_is_restoring(&pending.window) {
                 self.pending_activation = None;
-                self.activate(&target);
+                let result =
+                    self.activate_with_authority(&pending.window, pending.authority.clone());
+                if let Some(authority) = pending.authority {
+                    self.shell_actions.finish(&authority, result);
+                }
             }
         }
     }

@@ -15,6 +15,8 @@ mod modal;
 mod pointer_focus;
 mod remote_input;
 mod remote_seat;
+mod shell_actions;
+mod shell_gestures;
 mod shell_identity;
 mod shell_input;
 mod state;

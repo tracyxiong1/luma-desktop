@@ -10,25 +10,31 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
 from input_receipts import ReceiptApplication
+from actions import ActionError, DockActions, identity_string
 
 
 class WindowModel(QAbstractListModel):
     """Keep delegate identity and creation order while live window data changes."""
     WindowRole = int(Qt.UserRole) + 1
+    TargetRole = int(Qt.UserRole) + 2
+    target_key = 'id'
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows = []
 
     def roleNames(self):
-        return {self.WindowRole: b"windowInfo"}
+        return {self.WindowRole: b"windowInfo", self.TargetRole: b"windowTarget"}
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
 
     def data(self, index, role=Qt.DisplayRole):
-        if role == self.WindowRole and index.isValid() and 0 <= index.row() < len(self.rows):
-            return self.rows[index.row()]
+        if index.isValid() and 0 <= index.row() < len(self.rows):
+            if role == self.WindowRole:
+                return self.rows[index.row()]
+            if role == self.TargetRole:
+                return identity_string(self.rows[index.row()].get(self.target_key))
         return None
 
     def update(self, windows):
@@ -46,12 +52,14 @@ class WindowModel(QAbstractListModel):
                 self.endInsertRows()
             elif self.rows[row] != window:
                 self.rows[row] = window
-                self.dataChanged.emit(self.index(row), self.index(row), [self.WindowRole])
+                self.dataChanged.emit(self.index(row), self.index(row), [self.WindowRole, self.TargetRole])
 
 
 class ApplicationModel(WindowModel):
+    target_key = 'application_id'
+
     def roleNames(self):
-        return {self.WindowRole: b"applicationInfo"}
+        return {self.WindowRole: b"applicationInfo", self.TargetRole: b"applicationTarget"}
 
 
 class CatalogModel(WindowModel):
@@ -203,6 +211,7 @@ class Desktop(QObject):
         # relabel queued native input with a new core's potentially reused ID.
         self._pinned_epoch = None
         self._retiring = False
+        self._dock_actions = DockActions()
         self.revision = -1
         self.sequence = 0
         self.pending = {}
@@ -283,8 +292,23 @@ class Desktop(QObject):
                     self.command("subscribe")
                     self.command("register_shell")
                 elif command == "register_shell" and message.get("status") == "accepted":
+                    try:
+                        self._dock_actions.register(self._pinned_epoch,
+                            message.get('shell_generation'), message.get('native_accessibility'))
+                    except ActionError as error:
+                        self._dock_actions.reject(error)
+                        self.socket.abort()
+                        return
                     self._registered = True
                     self.changed.emit()
+                elif command == 'shell_action':
+                    try:
+                        self._dock_actions.reply(message.get('id'), message)
+                    except ActionError as error:
+                        self._dock_actions.reject(error)
+                        self.socket.abort()
+                        return
+                    self.record_state()
                 elif message.get("status") == "rejected":
                     print("Control request rejected:", command, message.get("reason"), flush=True)
                     if command == "register_shell" and message.get("reason") == "shell_in_use":
@@ -317,11 +341,13 @@ class Desktop(QObject):
                 for row in self._applications.rows], application_catalog=self._directory.entries,
                 launches=self._directory.launches, application_service_ready=self._directory.ready,
                 catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
-                catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui)
+                catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
+                dock_actions=self._dock_actions.snapshot())
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
 
     def disconnected(self):
+        self._dock_actions.disconnect()
         self._connected = False
         self._registered = False
         self.last_snapshot = None
@@ -343,6 +369,60 @@ class Desktop(QObject):
         # Called synchronously from the actual QML input callback. No last
         # receipt cache: timers, synthetic input and unrelated callbacks get ''.
         return QGuiApplication.instance().input_receipt() if self.ready else ''
+
+    def reject_dock_action(self, error):
+        self._dock_actions.reject(error)
+        print('Dock action rejected:', error, file=sys.stderr, flush=True)
+        self.record_state()
+
+    @Slot(str, str, result=str)
+    def beginDockActivation(self, application, receipt):
+        try:
+            if not self.ready:
+                raise ActionError('shell_unavailable')
+            handle = self._dock_actions.begin(application, receipt)
+            self.record_state()
+            return handle
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return ''
+
+    @Slot(str)
+    def cancelDockActivation(self, handle):
+        self._dock_actions.cancel(handle)
+        self.record_state()
+
+    def send_dock_action(self, action):
+        if not self.ready or self.socket.state() != QLocalSocket.ConnectedState:
+            raise ActionError('shell_unavailable')
+        self.sequence += 1
+        request = dict(action.message(), id=self.sequence)
+        self._dock_actions.submitted(self.sequence, action)
+        self.pending[self.sequence] = 'shell_action'
+        encoded = (json.dumps(request) + '\n').encode()
+        if self.socket.write(encoded) != len(encoded):
+            self.socket.abort()
+            raise ActionError('action_transport_failed')
+        self.record_state()
+        return True
+
+    @Slot(str, str, result=bool)
+    def completeDockActivation(self, handle, receipt):
+        try:
+            return self.send_dock_action(self._dock_actions.finish(handle, receipt))
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return False
+
+    @Slot(str, result=bool)
+    def activateDockAccessible(self, application):
+        # Only the explicit Accessible.onPressAction adapter calls this path.
+        # A clicked signal with no physical receipt never selects this actor.
+        try:
+            return self.send_dock_action(self._dock_actions.accessible(application))
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return False
 
     def update_applications(self, state):
         windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}

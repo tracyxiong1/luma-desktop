@@ -1,13 +1,15 @@
 //! Private, immutable key/button receipts at the actual Wayland delivery point.
 //!
-//! This first slice issues and revokes receipts. Shell action consumption is
-//! not connected yet; emitting metadata alone does not close the delayed-action
-//! failure. No receipt is minted for synthetic releases or IME virtual input.
+//! Receipts retain the original host gesture. A complete pair can authorize
+//! one action across all feed copies; synthetic and IME virtual input cannot.
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
 
+use crate::shell_gestures::{
+    EdgePhase, GestureEdge, GestureError, GestureKind, GestureTracker, HOST_TTL,
+};
 use crate::{remote_input::InputSource, shell_identity::ShellRegistration, Luma};
 use serde_json::{json, Value};
 use smithay::{
@@ -55,8 +57,8 @@ const RECEIPT_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputOrigin {
-    source: InputSource,
-    shell: ShellRegistration,
+    pub(crate) source: InputSource,
+    pub(crate) shell: ShellRegistration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +73,7 @@ pub enum InputKind {
 #[derive(Clone, Copy, Debug)]
 pub struct InputDelivery {
     pub origin: Option<InputOrigin>,
+    pub gesture: Option<GestureEdge<InputOrigin>>,
     pub event: InputEvent,
 }
 
@@ -166,17 +169,27 @@ impl Feed {
     }
 }
 
+#[derive(Clone)]
 struct Receipt {
     id: u64,
     feed: ObjectId,
     surface: WlSurface,
     origin: InputOrigin,
     event: InputEvent,
-    created: Instant,
+    gesture: GestureEdge<InputOrigin>,
+}
+
+/// Constructed only after checking the actual feed, surface and host pair.
+pub(crate) struct GesturePermit {
+    press: GestureEdge<InputOrigin>,
+    release: GestureEdge<InputOrigin>,
+    pub order: u64,
+    pub started: Instant,
 }
 
 #[derive(Default)]
 pub struct ShellInput {
+    gestures: GestureTracker<InputOrigin>,
     feeds: Vec<Feed>,
     receipts: VecDeque<Receipt>,
     last_id: u64,
@@ -187,18 +200,24 @@ pub struct ShellInput {
 
 impl ShellInput {
     pub fn revoke(&mut self) {
+        self.gestures.cancel_all();
         self.revoked = self.revoked.saturating_add(self.receipts.len() as u64);
         self.receipts.clear();
     }
 
     fn prune(&mut self, current: Option<InputOrigin>, seat: &Seat<Luma>) {
+        let now = Instant::now();
+        self.gestures.prune(now);
         self.feeds
             .retain(|feed| feed.alive() && feed.belongs_to(seat));
         let before = self.receipts.len();
         self.receipts.retain(|receipt| {
             Some(receipt.origin) == current
                 && receipt.surface.is_alive()
-                && receipt.created.elapsed() < RECEIPT_TTL
+                && matches!(
+                    self.gestures.inspect(receipt.gesture, current, now),
+                    Ok(_) | Err(GestureError::Spent)
+                )
                 && self.feeds.iter().any(|feed| feed.id() == receipt.feed)
         });
         self.revoked = self
@@ -244,6 +263,17 @@ impl ShellInput {
         let Some(origin) = delivery.origin.filter(|origin| Some(*origin) == current) else {
             return;
         };
+        let Some(gesture) = delivery.gesture.filter(|edge| {
+            self.gestures
+                .inspect(*edge, current, Instant::now())
+                .is_ok()
+                && edge.origin() == Some(origin)
+                && edge.code() == delivery.event.code
+                && (edge.kind() == GestureKind::Key) == (delivery.event.kind == InputKind::Key)
+                && u32::from(edge.phase() == EdgePhase::Press) == delivery.event.state
+        }) else {
+            return;
+        };
         let event = delivery.event;
         for feed in self.feeds.iter().filter(|feed| {
             feed.kind() == event.kind && feed.device_id().same_client_as(&surface.id())
@@ -263,21 +293,108 @@ impl ShellInput {
                 surface: surface.clone(),
                 origin,
                 event,
-                created: Instant::now(),
+                gesture,
             });
             feed.send(surface, event, id);
         }
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        origin: Option<InputOrigin>,
+        kind: GestureKind,
+        code: u32,
+        pressed: bool,
+    ) -> Option<GestureEdge<InputOrigin>> {
+        self.gestures
+            .observe(origin, kind, code, pressed, Instant::now())
+    }
+
+    pub(crate) fn physical_cleanup_complete(&mut self) {
+        self.revoke();
+        self.gestures.reset_after_physical_cleanup();
+    }
+
+    pub(crate) fn last_order(&self) -> u64 {
+        self.gestures.last_order()
+    }
+
+    pub(crate) fn inspect_pair(
+        &mut self,
+        press: u64,
+        release: u64,
+        current: InputOrigin,
+        seat: &Seat<Luma>,
+    ) -> Result<GesturePermit, &'static str> {
+        self.prune(Some(current), seat);
+        let press = self
+            .receipts
+            .iter()
+            .find(|r| r.id == press)
+            .ok_or("receipt_unavailable")?;
+        let release = self
+            .receipts
+            .iter()
+            .find(|r| r.id == release)
+            .ok_or("receipt_unavailable")?;
+        if press.feed != release.feed
+            || press.surface != release.surface
+            || press.origin != release.origin
+            || press.event.kind != release.event.kind
+            || press.event.code != release.event.code
+            || press.event.state != 1
+            || release.event.state != 0
+        {
+            return Err("gesture_mismatch");
+        }
+        if !matches!(
+            (press.event.kind, press.event.code),
+            (InputKind::Button, 0x110) | (InputKind::Key, 57)
+        ) {
+            return Err("unsupported_trigger");
+        }
+        let record = self
+            .gestures
+            .inspect_pair(
+                press.gesture,
+                release.gesture,
+                Some(current),
+                Instant::now(),
+            )
+            .map_err(gesture_reason)?;
+        Ok(GesturePermit {
+            press: press.gesture,
+            release: release.gesture,
+            order: release.gesture.entry_order(),
+            started: record.started(),
+        })
+    }
+
+    pub(crate) fn consume(
+        &mut self,
+        permit: GesturePermit,
+        current: InputOrigin,
+    ) -> Result<(), &'static str> {
+        self.gestures
+            .consume_pair(permit.press, permit.release, Some(current), Instant::now())
+            .map_err(gesture_reason)?;
+        Ok(())
     }
 
     pub fn snapshot(&mut self, current: Option<InputOrigin>, seat: &Seat<Luma>) -> Value {
         self.prune(current, seat);
         json!({
             "action_enforcement": false,
+            "enforced_commands": ["shell_action"],
+            "gesture_records": self.gestures.record_count(), "held_gestures": self.gestures.held_count(),
+            "gesture_exhausted": self.gestures.exhausted(), "host_ttl_ms": HOST_TTL.as_millis(),
             "feeds": self.feeds.len(), "pending_receipts": self.receipts.len(),
             "receipt_limit": MAX_RECEIPTS, "ttl_ms": RECEIPT_TTL.as_millis(),
             "issued": self.last_id, "revoked": self.revoked, "evicted": self.evicted, "exhausted": self.exhausted,
             "last": self.receipts.back().map(|receipt| json!({
                 "receipt": receipt.id.to_string(), "surface": receipt.surface.id().protocol_id(),
+                "gesture": receipt.gesture.id().map(|id| id.to_string()),
+                "entry_order": receipt.gesture.entry_order().to_string(),
                 "feed": receipt.feed.protocol_id(), "source": receipt.origin.source,
                 "shell_generation": receipt.origin.shell.generation.to_string(),
                 "kind": if receipt.event.kind == InputKind::Key { "key" } else { "button" },
@@ -285,6 +402,16 @@ impl ShellInput {
                 "state": receipt.event.state, "time": receipt.event.time,
             })),
         })
+    }
+}
+
+fn gesture_reason(error: GestureError) -> &'static str {
+    match error {
+        GestureError::Spent => "gesture_consumed",
+        GestureError::PairMismatch | GestureError::EdgeMismatch => "gesture_mismatch",
+        GestureError::OriginMismatch | GestureError::Cancelled => "stale_input_origin",
+        GestureError::UnsupportedEdge => "unsupported_trigger",
+        _ => "receipt_unavailable",
     }
 }
 

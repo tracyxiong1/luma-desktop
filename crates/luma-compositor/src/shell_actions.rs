@@ -1,0 +1,455 @@
+//! Acceptance of immutable Shell intentions on the unique registered peer.
+//! The old control actions are still separate migration work. Only this API
+//! consumes host gestures; its cache never supplies authority to a new peer.
+use std::{collections::VecDeque, time::Instant};
+
+use serde_json::{json, Value};
+use smithay::desktop::Window;
+
+use crate::{
+    remote_input::InputSource,
+    shell_gestures::{GestureEdge, HOST_TTL},
+    shell_input::InputOrigin,
+    Luma,
+};
+
+const MAX_RESULTS: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionState {
+    Applied,
+    Deferred,
+    Failed,
+    Cancelled,
+}
+impl ActionState {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Deferred => "deferred",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Actor {
+    Input { press: u64, release: u64 },
+    NativeAccessibility { invocation: u64 },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Action {
+    ActivateApplication(u64),
+    ActivateWindow(u64),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Request {
+    id: String,
+    generation: u64,
+    actor: Actor,
+    action: Action,
+}
+
+fn decimal(value: &Value) -> Result<u64, &'static str> {
+    let value = value.as_str().ok_or("invalid_action_request")?;
+    if value.is_empty()
+        || value.len() > 20
+        || value.starts_with('0')
+        || !value.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("invalid_action_request");
+    }
+    value.parse().map_err(|_| "invalid_action_request")
+}
+fn fields(value: &Value, allowed: &[&str]) -> Result<(), &'static str> {
+    let object = value.as_object().ok_or("invalid_action_request")?;
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err("invalid_action_request");
+    }
+    Ok(())
+}
+impl Request {
+    fn parse(value: &Value) -> Result<Self, &'static str> {
+        fields(
+            value,
+            &[
+                "command",
+                "id",
+                "epoch",
+                "action_id",
+                "shell_generation",
+                "actor",
+                "trigger",
+                "invocation",
+                "action",
+            ],
+        )?;
+        let id = value["action_id"]
+            .as_str()
+            .filter(|s| {
+                s.len() == 32
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .ok_or("invalid_action_request")?
+            .to_owned();
+        let generation = decimal(&value["shell_generation"])?;
+        let actor = match value["actor"].as_str() {
+            Some("input") if value.get("invocation").is_none() => {
+                fields(&value["trigger"], &["press", "release"])?;
+                Actor::Input {
+                    press: decimal(&value["trigger"]["press"])?,
+                    release: decimal(&value["trigger"]["release"])?,
+                }
+            }
+            Some("native_accessibility") if value.get("trigger").is_none() => {
+                Actor::NativeAccessibility {
+                    invocation: decimal(&value["invocation"])?,
+                }
+            }
+            _ => return Err("unsupported_actor"),
+        };
+        let action = match value["action"]["type"].as_str() {
+            Some("activate_application") => {
+                fields(&value["action"], &["type", "application"])?;
+                Action::ActivateApplication(decimal(&value["action"]["application"])?)
+            }
+            Some("activate_window") => {
+                fields(&value["action"], &["type", "window"])?;
+                Action::ActivateWindow(decimal(&value["action"]["window"])?)
+            }
+            _ => return Err("unsupported_action"),
+        };
+        Ok(Self {
+            id,
+            generation,
+            actor,
+            action,
+        })
+    }
+}
+
+struct ResultEntry {
+    request: Request,
+    origin: InputOrigin,
+    accepted: Instant,
+    state: ActionState,
+}
+#[derive(Default)]
+pub struct ShellActions {
+    results: VecDeque<ResultEntry>,
+    native_high_water: Option<(InputOrigin, u64)>,
+    focus_order: u64,
+}
+impl ShellActions {
+    fn note_focus_choice(&mut self, order: u64) {
+        self.focus_order = self.focus_order.max(order);
+    }
+    fn replay(
+        &self,
+        request: &Request,
+        origin: InputOrigin,
+    ) -> Result<Option<ActionState>, &'static str> {
+        let Some(old) = self
+            .results
+            .iter()
+            .find(|e| e.origin.shell == origin.shell && e.request.id == request.id)
+        else {
+            return Ok(None);
+        };
+        if old.origin != origin {
+            return Err("stale_input_origin");
+        }
+        if old.request != *request {
+            return Err("action_id_conflict");
+        }
+        Ok(Some(old.state))
+    }
+    fn prune(&mut self, now: Instant) {
+        // Deferred execution keeps its identity until the pending intent is
+        // cancelled or completed, even when the ordinary result TTL ends.
+        self.results.retain(|e| {
+            e.state == ActionState::Deferred || now.duration_since(e.accepted) < HOST_TTL
+        });
+    }
+    fn reserve_room(&mut self) -> Result<(), &'static str> {
+        if self.results.len() >= MAX_RESULTS {
+            let index = self
+                .results
+                .iter()
+                .position(|e| e.state != ActionState::Deferred)
+                .ok_or("action_capacity")?;
+            self.results.remove(index);
+        }
+        Ok(())
+    }
+    pub(crate) fn finish(&mut self, authority: &ActivationAuthority, state: ActionState) {
+        if let Some(entry) = self
+            .results
+            .iter_mut()
+            .find(|e| e.origin == authority.origin && e.request.id == authority.action_id)
+        {
+            entry.state = state;
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ActivationAuthority {
+    origin: InputOrigin,
+    action_id: String,
+    order: u64,
+    started: Instant,
+}
+#[derive(Clone)]
+pub struct PendingActivation {
+    pub window: Window,
+    pub(crate) authority: Option<ActivationAuthority>,
+}
+
+impl Luma {
+    pub(crate) fn cancel_pending_activation(&mut self) {
+        if let Some(pending) = self.pending_activation.take() {
+            if let Some(authority) = pending.authority {
+                self.shell_actions
+                    .finish(&authority, ActionState::Cancelled);
+            }
+        }
+    }
+
+    // Explicit physical choices retain their original entry order. Passive
+    // popup restoration calls activate() without inventing a new input order.
+    pub(crate) fn note_input_focus_choice(&mut self, edge: Option<GestureEdge<InputOrigin>>) {
+        self.cancel_pending_activation();
+        if let Some(edge) = edge {
+            self.shell_actions.note_focus_choice(edge.entry_order());
+        }
+    }
+    /// Only at the synchronous host pointer entry, just after observe(). Even
+    /// an unsupported button advances that counter. It may cancel older work
+    /// without gaining a receipt or fabricating an authority-bearing edge.
+    pub(crate) fn note_host_pointer_focus_choice(&mut self) {
+        self.cancel_pending_activation();
+        self.shell_actions
+            .note_focus_choice(self.shell_input.last_order());
+    }
+    pub(crate) fn note_control_focus_choice(&mut self) {
+        self.cancel_pending_activation();
+        self.shell_actions.focus_order = self
+            .shell_actions
+            .focus_order
+            .max(self.shell_input.last_order());
+    }
+
+    pub(crate) fn activation_authority_valid(&self, authority: &ActivationAuthority) -> bool {
+        self.capture_shell_input_origin() == Some(authority.origin)
+            && authority.started.elapsed() < HOST_TTL
+            && self.shell_actions.focus_order == authority.order
+    }
+
+    pub(crate) fn refresh_shell_actions(&mut self) {
+        if self
+            .pending_activation
+            .as_ref()
+            .and_then(|p| p.authority.as_ref())
+            .is_some_and(|a| !self.activation_authority_valid(a))
+        {
+            self.cancel_pending_activation();
+        }
+        self.shell_actions.prune(Instant::now());
+    }
+
+    pub(crate) fn shell_action(
+        &mut self,
+        peer_id: u64,
+        pid: i32,
+        value: &Value,
+        reply: &mut Value,
+    ) {
+        reply["consumed"] = json!(false);
+        reply["replayed"] = json!(false);
+        let result = self.accept_shell_action(peer_id, pid, value);
+        match result {
+            Ok((id, state, replayed)) => {
+                reply["status"] = json!("accepted");
+                reply["action_id"] = json!(id);
+                reply["action_state"] = json!(state.name());
+                reply["consumed"] = json!(true);
+                reply["replayed"] = json!(replayed);
+            }
+            Err(reason) => reply["reason"] = json!(reason),
+        }
+    }
+
+    fn accept_shell_action(
+        &mut self,
+        peer_id: u64,
+        pid: i32,
+        value: &Value,
+    ) -> Result<(String, ActionState, bool), &'static str> {
+        let registration = self
+            .shell_identity
+            .current()
+            .filter(|r| r.peer_id == peer_id && r.pid == pid)
+            .ok_or("shell_peer_mismatch")?;
+        let request = Request::parse(value)?;
+        if request.generation != registration.generation {
+            return Err("shell_generation_mismatch");
+        }
+        let origin = self
+            .capture_shell_input_origin()
+            .ok_or("remote_input_not_active")?;
+        self.refresh_shell_actions();
+        if let Some(state) = self.shell_actions.replay(&request, origin)? {
+            return Ok((request.id, state, true));
+        }
+        let target = match request.action {
+            Action::ActivateApplication(id) => self.applications.activation_target(id),
+            Action::ActivateWindow(id) => Some(id),
+        }
+        .and_then(|id| {
+            self.window_ids
+                .iter()
+                .find(|(_, value)| **value == id)
+                .map(|(w, _)| w.clone())
+        })
+        .ok_or("target_unavailable")?;
+        if !self.mapped_windows.contains(&target)
+            || self.is_shell(&target)
+            || target
+                .x11_surface()
+                .is_some_and(|x| x.is_override_redirect())
+        {
+            return Err("target_unavailable");
+        }
+        let permit = match request.actor {
+            Actor::Input { press, release } => Some(
+                self.shell_input
+                    .inspect_pair(press, release, origin, &self.seat)?,
+            ),
+            Actor::NativeAccessibility { invocation } => {
+                if origin.source != InputSource::Native {
+                    return Err("unsupported_actor");
+                }
+                if self
+                    .shell_actions
+                    .native_high_water
+                    .is_some_and(|(old, high)| old == origin && invocation <= high)
+                {
+                    return Err("invocation_consumed");
+                }
+                None
+            }
+        };
+        let (order, started) = if let Some(permit) = &permit {
+            if permit.order <= self.shell_actions.focus_order {
+                return Err("stale_focus_choice");
+            }
+            (permit.order, permit.started)
+        } else {
+            (self.shell_input.last_order(), Instant::now())
+        };
+        self.shell_actions.reserve_room()?;
+        // No target/focus/other seat mutation precedes this acceptance point.
+        if let Some(permit) = permit {
+            self.shell_input.consume(permit, origin)?;
+        }
+        if let Actor::NativeAccessibility { invocation } = request.actor {
+            self.shell_actions.native_high_water = Some((origin, invocation));
+        }
+        self.cancel_pending_activation();
+        self.shell_actions.focus_order = order;
+        let authority = ActivationAuthority {
+            origin,
+            action_id: request.id.clone(),
+            order,
+            started,
+        };
+        let id = request.id.clone();
+        self.shell_actions.results.push_back(ResultEntry {
+            request,
+            origin,
+            accepted: Instant::now(),
+            state: ActionState::Deferred,
+        });
+        let state = self.activate_with_authority(&target, Some(authority.clone()));
+        self.shell_actions.finish(&authority, state);
+        Ok((id, state, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn request() -> Value {
+        json!({"command":"shell_action", "id":1, "epoch":"a", "action_id":"00000000000000000000000000000001", "shell_generation":"1", "actor":"input", "trigger":{"press":"9007199254740993", "release":"18446744073709551615"}, "action":{"type":"activate_window", "window":"1"}})
+    }
+    #[test]
+    fn counters_are_exact_canonical_strings() {
+        assert!(Request::parse(&request()).is_ok());
+        for invalid in [
+            json!(1),
+            json!(1.0),
+            json!(true),
+            json!("0"),
+            json!("01"),
+            json!("+1"),
+            json!("-1"),
+            json!("18446744073709551616"),
+            json!(" 1"),
+            json!("１"),
+        ] {
+            let mut value = request();
+            value["trigger"]["press"] = invalid;
+            assert!(Request::parse(&value).is_err());
+        }
+    }
+    #[test]
+    fn actor_and_payload_cannot_hide_another_intent() {
+        let mut value = request();
+        value["action"]["window"] = json!("2");
+        assert_ne!(Request::parse(&request()), Request::parse(&value));
+        value["action"]["extra"] = json!(1);
+        assert!(Request::parse(&value).is_err());
+        let mut value = request();
+        value["actor"] = json!("native_accessibility");
+        value["invocation"] = json!("1");
+        assert!(Request::parse(&value).is_err());
+        value.as_object_mut().unwrap().remove("trigger");
+        assert!(Request::parse(&value).is_ok());
+    }
+
+    #[test]
+    fn unsupported_host_button_still_supersedes_older_focus_intentions() {
+        use crate::shell_gestures::{GestureKind, GestureTracker};
+        let now = Instant::now();
+        let origin = Some(InputOrigin {
+            source: InputSource::Native,
+            shell: crate::shell_identity::ShellRegistration {
+                peer_id: 1,
+                pid: 1,
+                generation: 1,
+            },
+        });
+        let mut input = GestureTracker::new();
+        let press = input
+            .observe(origin, GestureKind::Button, 0x110, true, now)
+            .unwrap();
+        let release = input
+            .observe(origin, GestureKind::Button, 0x110, false, now)
+            .unwrap();
+        // winit Other(21) is outside our receipt code domain but can choose an
+        // external window. No receipt exists for this press; its order remains.
+        assert!(input
+            .observe(origin, GestureKind::Button, 0x120, true, now)
+            .is_none());
+        let mut actions = ShellActions::default();
+        actions.note_focus_choice(input.last_order());
+        assert!(release.entry_order() < actions.focus_order);
+        assert!(input.inspect_pair(press, release, origin, now).is_ok());
+        // An unrelated older choice cannot move the barrier backwards.
+        actions.note_focus_choice(press.entry_order());
+        assert_eq!(actions.focus_order, input.last_order());
+    }
+}

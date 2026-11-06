@@ -140,6 +140,7 @@ impl Luma {
                 && self.switcher.active
                 && self.switcher.keyboard
             {
+                self.note_input_focus_choice(event.gesture);
                 self.confirm_switcher();
             }
             if !prefix_down {
@@ -167,6 +168,9 @@ impl Luma {
                 };
                 let backwards = reverse || matches!(event.code.raw(), 111 | 113);
                 if !command.is_empty() {
+                    if command == "switcher_confirm" {
+                        self.note_input_focus_choice(event.gesture);
+                    }
                     self.switcher_command(
                         command,
                         &serde_json::json!({
