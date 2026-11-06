@@ -42,7 +42,7 @@ scripts/run-session.sh --with-demo
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
 
-Smithay 0.7.0 带 X11 模态状态的最小补丁，来源与摘要在 `dependencies/smithay/source.json`。
+Smithay 0.7.0 带窗口状态、焦点及 XWM 元数据隔离补丁，来源与摘要在 `dependencies/smithay/source.json`。
 `build.sh` 自动准备并校验 `.local/smithay-patched`；独立运行 Cargo 前先执行
 `/usr/bin/python3 scripts/bootstrap-smithay.py`。准备脚本拒绝覆盖这份依赖源码中的本地修改。
 
@@ -174,7 +174,8 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 菜单支持方向键、Enter 和 Escape；主按钮获得键盘焦点后按 Down 可打开。
 [Dock 验证](docs/verification/2026-11-06-m1-dock-applications.md)包含登记期间点击、成员销毁、Shell 重启和原生菜单缩放。
 应用目录、固定项、启动失败状态、同进程浏览器多 profile 及无窗口运行状态尚未验收。
-已发现 XWayland 暂停时同步属性读取可能阻塞核心，故障隔离仍有未修复项，不能据常规兼容通过推断完整隔离。
+[XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
+选择数据的 TARGETS 通知仍实测阻塞核心，故障隔离保持部分失败；常规兼容通过不代表完整隔离。
 
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
