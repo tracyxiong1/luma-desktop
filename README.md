@@ -42,7 +42,7 @@ scripts/run-session.sh --with-demo
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
 
-Smithay 0.7.0 带窗口状态、焦点及 XWM 元数据/选择传输隔离补丁，来源与摘要在 `dependencies/smithay/source.json`。
+Smithay 0.7.0 带窗口状态、焦点、XWM 元数据/选择传输隔离及虚拟键交付补丁，来源与摘要在 `dependencies/smithay/source.json`。
 `build.sh` 自动准备并校验 `.local/smithay-patched`；独立运行 Cargo 前先执行
 `/usr/bin/python3 scripts/bootstrap-smithay.py`。准备脚本拒绝覆盖这份依赖源码中的本地修改。
 
@@ -184,7 +184,10 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
 Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前仅验证 US 布局及 Super 先按的顺序。
 [切换器首版验证](docs/verification/2026-11-06-m1-window-switcher.md)记录同一 debug 构建的 40 项专项，
-包括 IME 等待队列、健康远程取消、全屏、缩放与长标题消息预算。多布局、跨空间、Fcitx 在途普通键和断链旧输入仍待验证。
+包括 IME 等待队列、健康远程取消、全屏、缩放与长标题消息预算。
+[Fcitx 在途键修复](docs/verification/2026-11-06-m1-ime-inflight.md)阻止新焦点握手前的旧虚拟键回送，
+普通键/Shift 专项、预算拒绝、Shell 重启及相关回归共 78 项和浏览器中文重新聚焦 40 轮通过。
+多布局、跨空间、完整异步输入法矩阵和断链旧输入仍待验证。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。
