@@ -11,6 +11,7 @@ class FaultProxy:
         self.target_port = target_port
         self.delay = delay
         self.bits_per_second = bits_per_second
+        self.block_http = False
         self.listener = socket.socket()
         self.listener.bind(('127.0.0.1', 0))
         self.listener.listen(16)
@@ -58,11 +59,24 @@ class FaultProxy:
                     return
                 request.extend(chunk)
             state['websocket'] = b'upgrade: websocket' in request.lower()
+            # Tests can also blackhole new HTTP control requests while the
+            # existing WebSocket is stalled. Keep bytes on the client side;
+            # forwarding the request header first could already revoke a lease.
+            with self.lock:
+                self.connections.append(state)
+            while not state['websocket'] and self.block_http and not self.stopped.is_set():
+                state['http_blocked'] = True
+                readable, _, _ = select.select([client], [], [], .05)
+                if readable:
+                    data = client.recv(4096)
+                    if not data or len(request) + len(data) > 65536:
+                        return
+                    request.extend(data)
+            if self.stopped.is_set():
+                return
             server = socket.create_connection(('127.0.0.1', self.target_port), timeout=3)
             server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             server.sendall(request)
-            with self.lock:
-                self.connections.append(state)
             client.setblocking(False)
             server.setblocking(False)
             queues = {'up': deque(), 'down': deque()}

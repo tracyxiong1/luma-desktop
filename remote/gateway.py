@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_state import release_input
-from transport import BoundedWebSocket, LIMITS, proxy
+from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 from control_client import ControlClient
 
 
@@ -86,9 +86,10 @@ class Handler(ProxyRequestHandler):
                 state = {'authenticated': authenticated, 'busy': bool(self.server.lease),
                          'ime': self.server.ime}
                 if authenticated:
-                    state['transport'] = {'limits': LIMITS, 'last': self.server.last_transport}
+                    state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
+                                          'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path not in ('/', '/viewer.js', '/style.css') and not path.startswith('/novnc/'):
+        if path not in ('/', '/viewer.js', '/connection-health.js', '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)
         super().do_GET()
 
@@ -116,6 +117,19 @@ class Handler(ProxyRequestHandler):
                     return self.json_response(409, {'error': 'stale_connection'})
                 ok = release_input()
             return self.json_response(200 if ok else 503, {'released': ok})
+        if self.path == '/disconnect' and self.authenticated():
+            with self.server.state_lock:
+                if data.get('lease') != self.server.lease or not self.server.lease:
+                    return self.json_response(409, {'error': 'stale_connection'})
+                self.server.cancelled_lease = self.server.lease
+                if self.server.active_socket is not None:
+                    try:
+                        self.server.active_socket.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            # The connection owner discards its queues and releases input
+            # before releasing the exclusive lease. No new owner is affected.
+            return self.json_response(202, {'disconnecting': True})
         if self.path == '/output' and self.authenticated():
             with self.server.state_lock:
                 if data.get('lease') != self.server.lease or not self.server.lease:
@@ -160,10 +174,16 @@ class Handler(ProxyRequestHandler):
         target = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         raw_socket = self.request.socket
         try:
-            target.settimeout(1)
-            target.connect(self.server.unix_target)
-            raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            stats = proxy(self.request, target)
+            with self.server.state_lock:
+                self.server.active_socket = raw_socket
+                cancelled = self.server.cancelled_lease == self.server.lease
+            if cancelled:
+                stats = {'reason': 'client_disconnect'}
+            else:
+                target.settimeout(1)
+                target.connect(self.server.unix_target)
+                raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                stats = proxy(self.request, target)
         except OSError:
             stats = {'reason': 'target_connect_error'}
         finally:
@@ -194,11 +214,13 @@ class Handler(ProxyRequestHandler):
         try:
             with self.server.state_lock:
                 self.server.lease = lease
+                self.server.cancelled_lease = None
                 self.server.output_sequence = 0
             super().handle_upgrade()
         finally:
             with self.server.state_lock:
                 release_input()
+                self.server.active_socket = None
                 self.server.lease = None
             self.server.connection_lock.release()
 
@@ -217,6 +239,8 @@ def main():
     server.connection_lock = threading.Lock()
     server.state_lock = threading.Lock()
     server.lease = None
+    server.cancelled_lease = None
+    server.active_socket = None
     server.last_transport = None
     server.run = args.run
     server.runtime = os.environ['XDG_RUNTIME_DIR']

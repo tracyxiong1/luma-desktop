@@ -3,6 +3,7 @@
 import argparse
 import base64
 import ctypes
+import hashlib
 import io
 import json
 import os
@@ -12,7 +13,9 @@ import secrets
 import socket
 import struct
 import subprocess
+import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -39,11 +42,27 @@ process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo',
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma output, lossless RFB',
           'gpu_validation': False, 'user_pc_browser': 'not_tested', 'checks': []}
+source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
+                ROOT / 'remote/index.html', ROOT / 'remote/style.css', Path(__file__),
+                ROOT / 'scripts/network_fault.py', ROOT / 'scripts/verify-transport.py',
+                ROOT / 'scripts/verify-x11vnc-reconnect.py',
+                ROOT / 'scripts/run-session.py', ROOT / 'scripts/application_model.py',
+                ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'dependencies/smithay/source.json',
+                *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
+source_paths += [path for name in ('desktop_catalog.py', 'application_service.py')
+                 if (path := ROOT / 'scripts' / name).exists()]
+result['sources'] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in source_paths}
+result['git_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+result['command'] = ['.local/venv/bin/python', 'scripts/verify-remote.py'] + (
+    ['--network'] if args.network else ['--display'] if args.display else [])
 session = browser = None
 browser_display_process = None
 browser_display_lease = None
 browser_processes = []
 fault_proxy = None
+suspended_exporter = None
+lease_watchers = []
 
 
 def record(name, **details):
@@ -92,6 +111,38 @@ def websocket_status(cookie=None, origin=None):
         return int(connection.recv(4096).split(b' ', 2)[1])
 
 
+def watch_lease_retirement(started, cookie):
+    """Observe the server deadline independently of subsequent browser assertions."""
+    stopped = threading.Event()
+    observation = {'fault_started_monotonic_s': started,
+                   'observation_url': manifest()['remote']['url'].rstrip('/') + '/session',
+                   'route': 'direct private gateway; bypasses the injected browser HTTP/WS proxy'}
+
+    def observe():
+        observation['observer_started_monotonic_s'] = time.monotonic()
+        observation['observer_started_unix_s'] = time.time()
+        while not stopped.is_set() and time.monotonic() < started + 5:
+            try:
+                status, _, body = http('/session', cookie=cookie)
+                if status != 200:
+                    raise AssertionError(f'lease observer status {status}')
+                if not json.loads(body)['busy']:
+                    confirmed = time.monotonic()
+                    observation['first_confirmed_monotonic_s'] = confirmed
+                    observation['first_confirmed_unix_s'] = time.time()
+                    observation['disconnect_s'] = confirmed - started
+                    return
+            except Exception as error:
+                observation['error'] = str(error)
+                return
+            stopped.wait(.02)
+
+    thread = threading.Thread(target=observe, name='lease-deadline-observer', daemon=True)
+    lease_watchers.append((stopped, thread))
+    thread.start()
+    return observation, stopped, thread
+
+
 def held_input():
     # Read server state, independently of browser-side key tracking.
     x11 = ctypes.CDLL('libX11.so.6')
@@ -128,6 +179,20 @@ try:
         return (run / 'session.json').exists()
     wait(ready, 'session startup', 40)
     session = manifest()
+    result['binary'] = session.get('compositor_build')
+    with Path(f"/proc/{session['compositor_pid']}/exe").open('rb') as executable:
+        result['running_binary_sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
+    assert result['running_binary_sha256'] == result['binary']['sha256']
+    exporter_pid = next(pid for pid in session['remote_pids']
+                        if str(ROOT / '.local/remote/usr/bin/x11vnc').encode()
+                        in Path(f'/proc/{pid}/cmdline').read_bytes())
+    exporter_argv = Path(f'/proc/{exporter_pid}/cmdline').read_bytes().decode().rstrip('\0').split('\0')
+    assert exporter_argv[exporter_argv.index('-speeds') + 1] == '0,100000,1'
+    with Path(f'/proc/{exporter_pid}/exe').open('rb') as executable:
+        exporter_sha = hashlib.file_digest(executable, 'sha256').hexdigest()
+    result['exporter'] = {'pid': exporter_pid, 'argv': exporter_argv,
+                          'running_binary_sha256': exporter_sha,
+                          'speeds_are_scheduling_hints_not_measurements': True}
     os.environ['XAUTHORITY'] = session['xauthority']
     base = session['remote']['url'].rstrip('/')
     link = (run / 'remote-url').read_text().strip()
@@ -182,20 +247,44 @@ try:
                                       '--window-size=1440,1040', 'about:blank'], env=browser_env,
                                      stdout=log, stderr=log, start_new_session=True)
         browser_processes.append(child)
-        wait(lambda: (profile / 'DevToolsActivePort').exists(), 'new browser debug endpoint')
-        port = int((profile / 'DevToolsActivePort').read_text().splitlines()[0])
+        def debug_endpoint():
+            assert child.poll() is None, f'owned browser exited: {child.returncode}'
+            try:
+                lines = (profile / 'DevToolsActivePort').read_text().splitlines()
+            except FileNotFoundError:
+                return None
+            if len(lines) < 2 or not lines[0].isdigit() or not lines[1].startswith('/devtools/browser/'):
+                return None
+            return int(lines[0])
+        port = wait(debug_endpoint, 'complete new browser debug endpoint')
         return playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
 
     with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
+        result['stage'] = 'browser-startup'
         browser = launch_browser(playwright)
         result['browser'] = browser.version
         context = browser.contexts[0]
-        page = context.pages[0]
+        if args.network:
+            context.add_init_script("""(() => {
+              const sockets = [];
+              window.__lumaTestSockets = sockets;
+              window.__lumaPageShows = [];
+              window.addEventListener('pageshow', event => window.__lumaPageShows.push(event.persisted));
+              window.WebSocket = new Proxy(WebSocket, {
+                construct(Target, args) {
+                  const socket = new Target(...args);
+                  sockets.push(socket);
+                  return socket;
+                }
+              });
+            })();""")
+        page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=15000)
         page.set_viewport_size({'width': 1440, 'height': 1040})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         encodings = []
         leases = []
+        health_frames = {'sent': 0, 'received': 0, 'requests': 0}
         output_requests = []
         input_diagnostics = {'active': False, 'frames': [], 'requests': []}
         def output_requested(request):
@@ -208,6 +297,10 @@ try:
         def socket_opened(ws):
             leases.append(ws.url.split('lease=', 1)[1])
             def sent(frame):
+                if isinstance(frame, str) and frame.startswith('luma-health:'):
+                    health_frames['sent'] += 1
+                if isinstance(frame, bytes) and frame == b'\x03\x00\x00\x00\x00\x00\x00\x01\x00\x01':
+                    health_frames['requests'] += 1
                 if input_diagnostics['active'] and isinstance(frame, bytes):
                     input_diagnostics['frames'].append({'time': time.monotonic(), 'hex': frame.hex()})
                 if isinstance(frame, bytes) and len(frame) >= 4 and frame[0] == 2:
@@ -215,7 +308,10 @@ try:
                     if len(frame) == 4 + 4 * count:
                         encodings.append(list(struct.unpack('>' + 'i' * count, frame[4:])))
             ws.on('framesent', sent)
+            ws.on('framereceived', lambda frame: health_frames.__setitem__('received', health_frames['received'] + 1)
+                  if isinstance(frame, str) and frame.startswith('luma-health:') else None)
         page.on('websocket', socket_opened)
+        result['stage'] = 'browser-first-connection'
         page.goto(link)
         page.locator('body[data-state="connected"]').wait_for()
         page.locator('canvas').wait_for()
@@ -496,7 +592,65 @@ try:
             record('return to fixed 1280x800 DPR 1 without losing application state')
 
         if fault_proxy:
-            for directions in (('up', 'down'), ('up',), ('down',)):
+            before = dict(health_frames)
+            # A static desktop must remain connected; forced 1-pixel updates
+            # keep the graphics check independent of damage or caret blinking.
+            page.locator('header strong').click()
+            page.wait_for_timeout(4500)
+            assert page.evaluate('document.body.dataset.state') == 'connected'
+            static_probes = {key: health_frames[key] - before[key] for key in before}
+            assert all(value >= 3 for value in static_probes.values()), static_probes
+            assert client_state()['text'] == expected
+            record('static desktop stays connected with actual WebSocket echo and forced framebuffer requests',
+                   probes=static_probes)
+
+            # A second tab does not own the lease and must not disconnect it
+            # on navigation/close. Its reconnect button cannot steal control.
+            busy_page = context.new_page()
+            busy_page.goto(link)
+            busy_page.locator('body[data-state="busy"]').wait_for()
+            busy_page.locator('#reconnect').click()
+            busy_page.locator('body[data-state="busy"]').wait_for()
+            busy_page.close()
+            page.bring_to_front()
+            focus_browser('Luma Desktop')
+            assert page.evaluate('document.body.dataset.state') == 'connected'
+            record('second tab remains busy and closing it preserves the existing control lease')
+
+            old_lease = leases[-1]
+            page.goto('about:blank')
+            wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'navigation retires old lease')
+            page.go_back()
+            page.wait_for_function("() => ['connected', 'disconnected'].includes(document.body.dataset.state)")
+            restored = page.evaluate('window.__lumaPageShows.includes(true)')
+            if restored:
+                assert page.evaluate('document.body.dataset.state') == 'disconnected'
+                assert page.locator('#reconnect').is_enabled()
+                page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            focus_browser('Luma Desktop')
+            assert leases[-1] != old_lease
+            assert http('/disconnect', cookie=cookie, origin=True, data={'lease': old_lease})[0] == 409
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            record('real navigation retires the old lease and browser back reconnects to the same application',
+                   bfcache_restored=restored)
+
+            input_diagnostics['frames'].clear()
+            input_diagnostics['active'] = True
+            page.evaluate('window.__lumaTestSockets.at(-1).send(new Uint8Array(65537))')
+            page.locator('body[data-state="lost"]').wait_for()
+            input_diagnostics['active'] = False
+            assert page.evaluate('document.body.dataset.healthReason') == 'send_limit'
+            assert all(len(frame['hex']) < 65537 * 2 for frame in input_diagnostics['frames'])
+            wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'oversized send retires lease')
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            record('browser rejects a 65537-byte send before transport and reconnects with the same application')
+
+            for directions, http_blackhole in ((('up', 'down'), False), (('up',), False),
+                                                (('down',), False), (('up', 'down'), True)):
+                result['stage'] = 'blackhole-' + ('http-' if http_blackhole else '') + '-'.join(directions)
                 connection = fault_proxy.latest()
                 # Actual per-direction relay delay; this is heartbeat RTT,
                 # not a substitute for input-to-photon latency measurement.
@@ -510,35 +664,69 @@ try:
                 page.keyboard.down('Control')
                 page.mouse.down()
                 wait(lambda: held_input()['keys'] and held_input()['buttons'], 'held before blackhole')
-                old_page = page
                 old_lease = leases[-1]
                 started = time.monotonic()
+                started_unix = time.time()
                 connection['blocked'] = set(directions)
-                wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'blackhole lease deadline', 5)
-                elapsed = time.monotonic() - started
+                fault_proxy.block_http = http_blackhole
+                retirement, stop_retirement, retirement_thread = watch_lease_retirement(started, cookie)
+                observation = {'stage': result['stage'], 'fault_started_unix_s': started_unix,
+                               'retirement': retirement}
+                result.setdefault('fault_observations', []).append(observation)
+                # Only queue old text when upstream is blocked. Downstream
+                # loss alone does not prevent input reaching the application
+                # during the as-yet-undetected failure window.
+                if 'up' in directions:
+                    page.keyboard.up('Control')
+                    page.mouse.up()
+                    page.keyboard.type('STALE', delay=15)
+                    wait(lambda: connection['queued_up'] > 100, 'retained pre-deadline input')
+                if not http_blackhole:
+                    assert page.evaluate("fetch('/session').then(response => response.status)") == 200
+                page.locator('body[data-state="lost"]').wait_for(timeout=4500)
+                browser_elapsed = time.monotonic() - started
+                reason = page.evaluate('document.body.dataset.healthReason')
+                observation.update(browser_loss_s=browser_elapsed, browser_reason=reason)
+                assert reason in ('probe_timeout', 'graphics_timeout'), reason
+                # Keep the original 4.5 s budget. UI/Playwright assertion time
+                # after loss must not be charged to server lease retirement.
+                retirement_thread.join(max(0, started + 5 - time.monotonic()))
+                stop_retirement.set()
+                assert 'disconnect_s' in retirement, retirement
+                elapsed = retirement['disconnect_s']
                 assert elapsed < 4.5, elapsed
+                assert page.locator('#reconnect').is_enabled()
+                assert page.locator('#disconnect').is_disabled() and page.locator('#ime').is_disabled()
+                assert page.locator('#desktop').evaluate('(node) => node.inert')
                 assert held_input() == {'keys': [], 'buttons': 0}
                 stats = json.loads(http('/session', cookie=cookie)[2])['transport']['last']
-                assert stats['reason'] == 'pong_timeout', stats
+                assert stats['reason'] in ('pong_timeout', 'peer_closed', 'socket_error'), stats
                 assert stats['pong_count'] >= 2 and stats['max_pong_rtt_ms'] >= 70, stats
-                assert page.evaluate('document.body.dataset.state') == 'connected'
+                assert stats['browser_probe_count'] >= 2, stats
+                if http_blackhole:
+                    wait(lambda: any(item.get('http_blocked') for item in fault_proxy.connections),
+                         'browser control cancellation also blackholed', 2)
+                    assert stats['reason'] == 'pong_timeout', stats
                 assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
-                # Deliberately generate real input on the apparently connected
-                # old page AFTER its server lease is gone, and retain its bytes.
+                input_diagnostics['frames'].clear()
+                input_diagnostics['active'] = True
                 page.keyboard.up('Control')
                 page.mouse.up()
-                page.keyboard.type('STALE', delay=15)
-                wait(lambda: connection['queued_up'] > 100 and connection['server_eof'], 'retained old input')
-
-                page = context.new_page()
-                page.on('websocket', socket_opened)
-                page.on('pageerror', lambda error: errors.append(str(error)))
-                page.set_viewport_size({'width': 1440, 'height': 1040})
-                page.goto(link)
+                page.locator('#desktop').click(force=True)
+                page.keyboard.type('AFTER_LOSS', delay=15)
+                page.wait_for_timeout(200)
+                input_diagnostics['active'] = False
+                assert not input_diagnostics['frames'], input_diagnostics['frames']
+                fault_proxy.block_http = False
+                fault_name = ('http-' if http_blackhole else '') + '-'.join(directions)
+                page.screenshot(path=str(run / ('lost-' + fault_name + '.png')))
+                result['stage'] += '-reconnect'
+                page.locator('#reconnect').click()
                 page.locator('body[data-state="connected"]').wait_for()
                 focus_browser('Luma Desktop')
                 assert leases[-1] != old_lease
                 assert http('/release', cookie=cookie, origin=True, data={'lease': old_lease})[0] == 409
+                assert http('/disconnect', cookie=cookie, origin=True, data={'lease': old_lease})[0] == 409
                 editor()
                 page.keyboard.press('Control+End')
                 page.keyboard.type('-fresh', delay=30)
@@ -548,18 +736,64 @@ try:
                 wait(lambda: held_input()['keys'], 'new lease held modifier')
                 connection['blocked'] = set()
                 wait(lambda: connection['closed'], 'retire old TCP relay')
-                assert connection['late_write_attempted'] > 100
+                if 'up' in directions:
+                    assert connection['late_write_attempted'] > 100
                 page.wait_for_timeout(250)
                 assert held_input()['keys'], 'old connection released new lease modifier'
                 page.keyboard.up('Control')
                 wait(lambda: held_input() == {'keys': [], 'buttons': 0}, 'new modifier release')
                 assert client_state()['text'] == expected and 'STALE' not in expected
-                old_page.close()
-                record('blackhole ' + '+'.join(directions) + ': release, app preservation, new lease, late input rejected',
-                       disconnect_s=round(elapsed, 4), transport=stats,
+                record('blackhole ' + fault_name + ': visible loss, blocked browser input, same-page reconnect and retired input rejected',
+                       browser_loss_s=round(browser_elapsed, 4), browser_reason=reason,
+                       disconnect_s=round(elapsed, 4), transport=stats, post_loss_binary_messages=0,
+                       http_control_blackholed=http_blackhole,
                        delayed_old_bytes_attempted=connection['late_write_attempted'], injected_one_way_delay_ms=40)
 
+            exporter = next(pid for pid in manifest()['remote_pids']
+                            if str(ROOT / '.local/remote/usr/bin/x11vnc').encode() in Path(f'/proc/{pid}/cmdline').read_bytes())
+            result['stage'] = 'frozen-exporter'
+            editor()
+            page.keyboard.press('Control+End')
+            page.locator('header strong').click()
+            page.wait_for_timeout(1000)
+            before = dict(health_frames)
+            suspended_exporter = exporter
+            started = time.monotonic()
+            os.kill(exporter, signal.SIGSTOP)
+            wait(lambda: Path(f'/proc/{exporter}/stat').read_text().split(') ', 1)[1].startswith('T'),
+                 'private exporter stopped')
+            assert page.evaluate("fetch('/session').then(response => response.status)") == 200
+            page.locator('body[data-state="lost"]').wait_for(timeout=5000)
+            elapsed = time.monotonic() - started
+            assert page.evaluate('document.body.dataset.healthReason') == 'graphics_timeout'
+            echoes = health_frames['received'] - before['received']
+            assert echoes >= 2, (echoes, health_frames, before)
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            page.screenshot(path=str(run / 'lost-exporter.png'))
+            wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'frozen exporter lease retired')
+            reconnect_started = time.monotonic()
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="lost"]').wait_for(timeout=10000)
+            handshake_elapsed = time.monotonic() - reconnect_started
+            assert page.evaluate('document.body.dataset.healthReason') == 'connect_timeout'
+            assert page.locator('#reconnect').is_enabled()
+            os.kill(exporter, signal.SIGCONT)
+            suspended_exporter = None
+            wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'frozen exporter lease retired')
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-exporter', delay=30)
+            expected += '-exporter'
+            wait(lambda: client_state()['text'] == expected, 'input after exporter resume and explicit reconnect')
+            record('frozen exporter detected despite healthy HTTP and WebSocket echo; same app resumes after explicit reconnect',
+                   browser_loss_s=round(elapsed, 4), websocket_echoes_while_exporter_stopped=echoes,
+                   blocked_rfb_handshake_s=round(handshake_elapsed, 4),
+                   already_delivered_downstream_input='not_covered')
+
         # Abruptly kill only this new browser, with a key and mouse button held.
+        result['stage'] = 'browser-crash'
         editor()
         page.keyboard.down('Control')
         page.mouse.down()
@@ -587,6 +821,7 @@ try:
         record('abrupt browser death releases keys/buttons; fresh browser resumes same app')
 
         old_gateway = manifest()['remote']['pid']
+        result['stage'] = 'gateway-crash'
         os.kill(old_gateway, signal.SIGKILL)
         fresh = wait(lambda: (m if (m := manifest())['remote']['pid'] != old_gateway else None), 'gateway supervised restart')
         assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
@@ -607,15 +842,53 @@ try:
         browser.close()
         browser = None
     result['passed'] = True
+    result.pop('stage', None)
 except Exception as error:
     # Playwright errors may include the authentication fragment; redact it.
     message = str(error)
+    error_traceback = traceback.format_exc()
     for credential in (locals().get('token'), locals().get('link', '').partition('#token=')[2]):
         if credential:
             message = message.replace(credential, '<redacted>')
-    result.update(passed=False, error=message)
+            error_traceback = error_traceback.replace(credential, '<redacted>')
+    result.update(passed=False, error=message, error_traceback=error_traceback)
+    if 'page' in locals():
+        try:
+            result['browser_failure'] = page.evaluate("""() => ({
+              state: document.body.dataset.state, reason: document.body.dataset.healthReason,
+              status: document.querySelector('#status')?.textContent,
+              focused: document.hasFocus(), hidden: document.hidden,
+              sockets: (window.__lumaTestSockets || []).map(socket => ({
+                state: socket.readyState, buffered: socket.bufferedAmount
+              }))
+            })""")
+            page.screenshot(path=str(run / 'failure.png'))
+        except Exception:
+            pass
+    if fault_proxy:
+        result['fault_connections'] = [{**item, 'blocked': sorted(item['blocked'])}
+                                       for item in fault_proxy.connections]
+    if (run / 'remote-transport.json').exists():
+        result['last_transport'] = json.loads((run / 'remote-transport.json').read_text())
+    if session:
+        result['remote_process_states'] = []
+        for pid in manifest()['remote_pids']:
+            try:
+                result['remote_process_states'].append({'pid': pid,
+                    'state': Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1].split()[0],
+                    'wchan': Path(f'/proc/{pid}/wchan').read_text()})
+            except OSError:
+                pass
     raise SystemExit(message) from None
 finally:
+    for stopped, thread in lease_watchers:
+        stopped.set()
+        thread.join(timeout=3.5)
+    if suspended_exporter:
+        try:
+            os.kill(suspended_exporter, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
     if fault_proxy:
         try:
             fault_proxy.close()
@@ -663,6 +936,9 @@ finally:
         if not cleaned:
             result['passed'] = False
     if run.exists():
+        result['source_changes'] = [name for name, digest in result['sources'].items()
+                                    if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest]
+        result['sources_unchanged'] = not result['source_changes']
         (run / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
     print(run)
 

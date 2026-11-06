@@ -5,6 +5,7 @@ header { display: flex; align-items: center; gap: 24px; min-height: 64px; paddin
 strong { display: flex; gap: 9px; align-items: center; font-size: 20px; }
 .mark { background: #5364e8; color: white; border-radius: 10px; width: 34px; height: 34px; text-align: center; line-height: 34px; }
 #status { color: #526079; }
+body[data-state="lost"] #status, body[data-state="failed"] #status { color: #a33225; }
 .actions { margin-left: auto; display: flex; align-items: center; gap: 12px; }
 button { font: inherit; background: white; border: 1px solid #cdd4e0; border-radius: 7px; padding: 7px 12px; cursor: pointer; }
 button:disabled { opacity: .4; cursor: default; }

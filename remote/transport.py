@@ -5,6 +5,7 @@ On expiry we terminate the connection, discard its queues, and let the
 gateway release its input lease. Desktop processes have a separate lifetime.
 """
 from collections import deque
+import re
 import secrets
 import select
 import socket
@@ -25,6 +26,14 @@ LIMITS = {
     'control_frames': 8,
     'queue_chunks': 128,
 }
+BROWSER_LIMITS = {
+    'connect_timeout_s': 8.0,
+    'probe_interval_s': 1.0,
+    'probe_timeout_s': 3.0,
+    'graphics_timeout_s': 3.0,
+    'send_bytes': 64 * 1024,
+    'send_age_s': 1.0,
+}
 CHUNK = 64 * 1024
 
 
@@ -43,6 +52,8 @@ class BoundedWebSocket(CompatibleWebSocket):
         self.message_started = None
         self.fragment_bytes = 0
         self.fragmenting = False
+        self.health_replies = deque()
+        self.health_reply_count = 0
 
     def handle_ping(self, data):
         # All writes go through one scheduler. Calling upstream pong() here
@@ -68,7 +79,7 @@ class BoundedWebSocket(CompatibleWebSocket):
         opcode = buf[0] & 15
         final = bool(buf[0] & 128)
         size = buf[1] & 127
-        if buf[0] & 112 or not buf[1] & 128 or opcode not in (0, 2, 8, 9, 10):
+        if buf[0] & 112 or not buf[1] & 128 or opcode not in (0, 1, 2, 8, 9, 10):
             raise Expired('frame_protocol')
         if size == 126:
             if len(buf) < 4:
@@ -82,7 +93,12 @@ class BoundedWebSocket(CompatibleWebSocket):
             size = struct.unpack('>Q', buf[2:10])[0]
             if size < 65536:
                 raise Expired('frame_protocol')
-        if opcode >= 8:
+        if opcode == 1:
+            # The only text message is a fixed, unfragmented browser probe.
+            # It never enters the RFB stream or mutates the desktop clipboard.
+            if not final or self.fragmenting or size != 44:
+                raise Expired('health_protocol')
+        elif opcode >= 8:
             if not final or size > 125:
                 raise Expired('frame_protocol')
         else:
@@ -92,7 +108,7 @@ class BoundedWebSocket(CompatibleWebSocket):
                 raise Expired('message_limit')
         frame = super()._decode_hybi(buf)
         if frame:
-            if opcode < 8:
+            if opcode in (0, 2):
                 self.fragmenting = not final
                 self.fragment_bytes = self.fragment_bytes + size if not final else 0
             if not self.fragmenting:
@@ -104,7 +120,33 @@ class BoundedWebSocket(CompatibleWebSocket):
         # One upstream recv is 4096 bytes. Bound its decoded object queue too.
         if len(self._recv_queue) > 64:
             raise Expired('frame_queue_limit')
+        frames = []
+        for frame in self._recv_queue:
+            if frame['opcode'] != 1:
+                frames.append(frame)
+                continue
+            if not re.fullmatch(b'luma-health:[0-9a-f]{32}', frame['payload']):
+                raise Expired('health_protocol')
+            if len(self.health_replies) >= LIMITS['control_frames']:
+                raise Expired('health_limit')
+            self.health_replies.append((frame['payload'], time.monotonic()))
+        self._recv_queue = frames
         return result
+
+    def send_health(self, data):
+        # Same partial-write contract as upstream sendmsg()/ping(). All of
+        # them run through proxy's one pending frame, so bytes cannot interleave.
+        if self._previous_sendmsg is not None:
+            if self._previous_sendmsg != data:
+                raise ValueError('Changed pending health reply')
+            self._flush()
+            self._previous_sendmsg = None
+            return
+        try:
+            self._sendmsg(1, data)
+        except WebSocketWantWriteError:
+            self._previous_sendmsg = data
+            raise
 
 
 def proxy(websocket, target):
@@ -133,6 +175,8 @@ def proxy(websocket, target):
             raise Expired('output_timeout')
         if websocket.message_started is not None and now - websocket.message_started >= LIMITS['input_age_s']:
             raise Expired('message_timeout')
+        if websocket.health_replies and now - websocket.health_replies[0][1] >= BROWSER_LIMITS['probe_timeout_s']:
+            raise Expired('health_timeout')
 
     try:
         while True:
@@ -148,6 +192,8 @@ def proxy(websocket, target):
                     pending = ('ping', pending_ping)
                 elif websocket.pongs:
                     pending = ('pong', websocket.pongs[0])
+                elif websocket.health_replies:
+                    pending = ('health', websocket.health_replies[0][0])
                 elif outgoing:
                     pending = ('data', outgoing[0][0])
             reads = [websocket]
@@ -195,11 +241,15 @@ def proxy(websocket, target):
             if websocket in writable:
                 kind, data = pending
                 try:
-                    {'data': websocket.sendmsg, 'ping': websocket.ping, 'pong': websocket.pong}[kind](data)
+                    {'data': websocket.sendmsg, 'ping': websocket.ping, 'pong': websocket.pong,
+                     'health': websocket.send_health}[kind](data)
                     if kind == 'data':
                         output_size -= len(outgoing.popleft()[0])
                     elif kind == 'ping':
                         pending_ping = None
+                    elif kind == 'health':
+                        websocket.health_replies.popleft()
+                        websocket.health_reply_count += 1
                     else:
                         websocket.pongs.popleft()
                     pending = None
@@ -223,6 +273,7 @@ def proxy(websocket, target):
     finally:
         stats.update(lifetime_s=round(time.monotonic() - started, 4),
                      pong_count=websocket.pong_count,
+                     browser_probe_count=websocket.health_reply_count,
                      max_pong_rtt_ms=round(websocket.max_pong_rtt_ms, 3),
                      discarded_input_bytes=input_size, discarded_output_bytes=output_size)
     return stats

@@ -302,6 +302,9 @@ def main():
                                '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
                                '-id', host_window, '-xrandr', 'resize',
                                '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
+                               # Avoid x11vnc's blocking auto-rate probe on the private Unix socket.
+                               # Scheduling hints only; these are not measured end-to-end rates.
+                               '-speeds', '0,100000,1',
                                '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect', '-noxdamage', '-clear_all'],
                               f'remote-exporter-{remote_generation}', remote_env)
             remote_processes.append(exporter)

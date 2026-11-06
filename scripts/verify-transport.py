@@ -116,15 +116,17 @@ try:
                 received.extend(payload)
         assert received == original
         # A fragmented client message, with a ping between fragments.
-        client.sendall(frame(b'first', final=False) + frame(b'control', opcode=9)
+        probe = b'luma-health:' + b'a' * 32
+        client.sendall(frame(probe, opcode=1) + frame(b'first', final=False) + frame(b'control', opcode=9)
                        + frame(b'-last', opcode=0))
         assert read_exact(backend, 10) == b'first-last'
-        opcode, payload = read_frame(client)
-        assert (opcode, payload) == (10, b'control')
+        replies = [read_frame(client), read_frame(client)]
+        assert sorted(replies) == [(1, probe), (10, b'control')], replies
         client.shutdown(socket.SHUT_RDWR)
         finished(thread, stats, {'peer_closed', 'socket_error'})
         assert stats['pong_count'] == 3
-        record('idle heartbeats, exact binary bytes, fragmented input and interleaved control', stats)
+        assert stats['browser_probe_count'] == 1
+        record('idle heartbeats, browser probe excluded from RFB, exact binary bytes and interleaved control', stats)
 
     with connection(frontend_buffer=4096) as (client, backend, _, stats, thread):
         original = bytes(range(256)) * 10000
@@ -133,16 +135,21 @@ try:
         # Send a control frame while the first data frame cannot fit in the
         # real socket buffer. Its pong must wait without corrupting that data.
         time.sleep(.05)
-        client.sendall(frame(b'control-during-data', opcode=9))
+        probe = b'luma-health:' + b'b' * 32
+        client.sendall(frame(b'control-during-data', opcode=9) + frame(probe, opcode=1))
         received = bytearray()
         control_reply = False
-        while len(received) < len(original) or not control_reply:
+        health_reply = False
+        while len(received) < len(original) or not control_reply or not health_reply:
             opcode, payload = read_frame(client)
             if opcode == 9:
                 client.sendall(frame(payload, opcode=10))
             elif opcode == 10:
                 assert payload == b'control-during-data'
                 control_reply = True
+            elif opcode == 1:
+                assert payload == probe
+                health_reply = True
             else:
                 assert opcode == 2
                 received.extend(payload)
@@ -153,7 +160,8 @@ try:
         client.shutdown(socket.SHUT_RDWR)
         finished(thread, stats, {'peer_closed', 'socket_error'})
         assert stats['pong_count'] >= 1
-        record('partial writes serialize data and control under sustained backpressure', stats)
+        assert stats['browser_probe_count'] == 1
+        record('partial writes serialize binary data, text health and control under sustained backpressure', stats)
 
     with connection() as (client, _, _, stats, thread):
         # Unsolicited/wrong pongs must not extend the deadline.
@@ -176,6 +184,10 @@ try:
         ('partial client frame expires', frame(b'x', advertised=100), 'message_timeout'),
         ('control flood bounded', frame(b'ping', opcode=9) * 9, 'control_limit'),
         ('decoded frame object queue bounded', frame(b'') * 65, 'frame_queue_limit'),
+        ('oversized browser probe rejected before body', frame(b'', opcode=1, advertised=1024), 'health_protocol'),
+        ('invalid browser probe rejected', frame(b'x' * 44, opcode=1), 'health_protocol'),
+        ('fragmented browser probe rejected', frame(b'luma-health:' + b'c' * 32, opcode=1, final=False), 'health_protocol'),
+        ('browser probe flood bounded', frame(b'luma-health:' + b'd' * 32, opcode=1) * 9, 'health_limit'),
     ):
         with connection() as (client, _, _, stats, thread):
             client.sendall(data)
