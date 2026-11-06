@@ -1,0 +1,91 @@
+//! Apply a remote lease transition before acknowledging it on the control socket.
+use crate::{remote_input::InputEffect, Luma};
+use smithay::{
+    backend::input::{ButtonState, KeyState},
+    desktop::PopupUngrabStrategy,
+    input::{
+        keyboard::FilterResult,
+        pointer::{ButtonEvent, MotionEvent},
+    },
+    utils::SERIAL_COUNTER,
+};
+
+impl Luma {
+    pub(crate) fn apply_remote_input_effect(&mut self, effect: InputEffect) {
+        match effect {
+            InputEffect::None => {}
+            InputEffect::Resume => {
+                if let Some(window) = self.remote_return_target.take() {
+                    self.restore_remote_focus(window);
+                }
+            }
+            InputEffect::Quarantine => self.quarantine_remote_seat(),
+        }
+    }
+
+    fn quarantine_remote_seat(&mut self) {
+        debug_assert!(!self.remote_input.allows_input());
+        if let Some(target) = self.remote_focus_target() {
+            self.remote_return_target = Some(target);
+        }
+        self.cancel_switcher_input();
+        self.pending_activation = None;
+        self.shell_popup_focus = None;
+        if let Some(mut popup) = self.popup_grab.take() {
+            popup.ungrab(PopupUngrabStrategy::All);
+        }
+        // Never flush a pending key or a synthetic release through a retiring
+        // IME. It could echo that event asynchronously into the next lease.
+        self.ime_gate.quarantine();
+        self.ime_keyboard_grab = None;
+        let time = self.start_time.elapsed().as_millis() as u32;
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.unset_grab(self);
+            keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+            let mut held = keyboard.pressed_keys();
+            held.extend(keyboard.forwarded_pressed_keys());
+            for key in held {
+                keyboard.input::<(), _>(
+                    self,
+                    key,
+                    KeyState::Released,
+                    SERIAL_COUNTER.next_serial(),
+                    time,
+                    |_, _, _| FilterResult::Forward,
+                );
+            }
+            // Lock/latch state can outlive its physical key. No focus remains
+            // to receive a stale modifier update; the next enter starts neutral.
+            keyboard.set_modifier_state(Default::default());
+        }
+        self.system_keys.reset();
+        if let Some(pointer) = self.seat.get_pointer() {
+            let mut held = std::mem::take(&mut self.pressed_pointer_buttons);
+            held.extend(pointer.pressed_buttons());
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location: pointer.current_location(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            for button in held {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button,
+                        state: ButtonState::Released,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time,
+                    },
+                );
+            }
+            pointer.frame(self);
+        }
+        self.pressed_pointer_buttons.clear();
+        self.needs_redraw = true;
+    }
+}

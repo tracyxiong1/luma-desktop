@@ -12,6 +12,8 @@ mod gtk_shell;
 mod ime_gate;
 mod input;
 mod modal;
+mod remote_input;
+mod remote_seat;
 mod state;
 mod switcher;
 mod switcher_input;
@@ -31,6 +33,7 @@ use smithay::reexports::{
 pub use state::Luma;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let remote_input = remote_input::RemoteInput::from_env()?;
     // Block handled signals before rendering libraries create worker threads.
     let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT])?;
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
@@ -43,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);
+    data.remote_input = remote_input;
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;
     data.control = Some(control::Control::new()?);

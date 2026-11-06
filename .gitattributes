@@ -1,2 +1,3 @@
 # Unified-diff context uses a single space for an empty source line.
 /dependencies/qt-wayland/*.patch -whitespace
+/dependencies/smithay/*.patch -whitespace

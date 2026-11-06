@@ -1,0 +1,31 @@
+--- a/src/input/keyboard/mod.rs
++++ b/src/input/keyboard/mod.rs
+@@ -1064,6 +1064,14 @@
+         guard.pressed_keys.clone()
+     }
+ 
++    /// Return key codes already forwarded to a focus or keyboard grab.
++    ///
++    /// This can differ from `pressed_keys()` when a virtual keyboard echoes
++    /// input asynchronously. Both sets must drain before a source is replaced.
++    pub fn forwarded_pressed_keys(&self) -> HashSet<Keycode> {
++        self.arc.internal.lock().unwrap().forwarded_pressed_keys.clone()
++    }
++
+     /// Iterate over the keysyms of the currently pressed keys.
+     pub fn with_pressed_keysyms<F, R>(&self, f: F) -> R
+     where
+--- a/src/input/pointer/mod.rs
++++ b/src/input/pointer/mod.rs
+@@ -198,6 +198,11 @@
+         !matches!(guard.grab, GrabStatus::None)
+     }
+ 
++    /// Return buttons still held by the seat, including a pointer grab.
++    pub fn pressed_buttons(&self) -> Vec<u32> {
++        self.inner.lock().unwrap().pressed_buttons.clone()
++    }
++
+     /// Returns the start data for the grab, if any.
+     pub fn grab_start_data(&self) -> Option<GrabStartData<D>> {
+         let guard = self.inner.lock().unwrap();

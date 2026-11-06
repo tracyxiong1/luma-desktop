@@ -102,6 +102,9 @@ impl Luma {
     }
 
     fn x11_grab(&self, surface: &X11Surface) -> Option<(Window, GrabStartData<Self>)> {
+        if !self.remote_input.allows_input() {
+            return None;
+        }
         let window = self.x11_window(surface)?;
         if self.window_is_constrained(&window) || self.space.element_location(&window).is_none() {
             return None;

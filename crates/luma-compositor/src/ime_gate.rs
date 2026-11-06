@@ -60,6 +60,7 @@ struct Counters {
     max_wait_us: u64,
     virtual_keys_blocked: u64,
     virtual_modifiers_blocked: u64,
+    remote_text_blocked: u64,
 }
 
 #[derive(Default)]
@@ -79,6 +80,17 @@ pub struct ImeGate {
 }
 
 impl ImeGate {
+    pub(crate) fn quarantine(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.counters.discarded_keys += pending.keys.len() as u64;
+        }
+        self.suppressed.clear();
+        self.pending_text_input.clear();
+        // Keep the outstanding activation count. The leave/enter callbacks
+        // require a newer grab themselves; reserving another activation here
+        // would double-count the next text-input enable and never become ready.
+    }
+
     // Called by KeyboardTarget, without re-entering Smithay's keyboard lock.
     pub fn focus_changed(&mut self) {
         self.focus_epoch += 1;
@@ -104,7 +116,8 @@ impl Luma {
     /// deactivate/activate. Its new grab is the pinned frontend's ordered
     /// acknowledgement; virtual keys have no focus epoch of their own.
     pub(crate) fn allow_ime_virtual_input(&mut self, current_ime: bool, is_key: bool) -> bool {
-        let ready = current_ime
+        let ready = self.remote_input.allows_input()
+            && current_ime
             && self.input_method_connected
             && self
                 .seat
@@ -117,6 +130,24 @@ impl Luma {
             } else {
                 self.ime_gate.counters.virtual_modifiers_blocked += 1;
             }
+        }
+        ready
+    }
+
+    pub(crate) fn allow_ime_text_input(&mut self, current_ime: bool) -> bool {
+        if !self.remote_input.enabled() {
+            return true;
+        }
+        let ready = self.remote_input.allows_input()
+            && current_ime
+            && self.input_method_connected
+            && self
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .is_some_and(|focus| self.ime_ready_for(&focus));
+        if !ready {
+            self.ime_gate.counters.remote_text_blocked += 1;
         }
         ready
     }
@@ -260,6 +291,10 @@ impl Luma {
     }
 
     pub fn refresh_ime_gate(&mut self) {
+        if !self.remote_input.allows_input() {
+            self.ime_gate.quarantine();
+            return;
+        }
         let Some(pending) = self.ime_gate.pending.as_ref() else {
             return;
         };
@@ -297,6 +332,9 @@ impl Luma {
     }
 
     pub fn release_host_keys(&mut self) {
+        if !self.remote_input.allows_input() {
+            return;
+        }
         self.cancel_switcher_input();
         self.discard_pending_ime_keys();
         let held = self.seat.get_keyboard().unwrap().pressed_keys();

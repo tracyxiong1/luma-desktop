@@ -63,7 +63,8 @@ impl Luma {
     }
 
     pub fn start_switcher(&mut self, mode: &str, reverse: bool, keyboard: bool) -> bool {
-        if !matches!(mode, "applications" | "windows")
+        if !self.remote_input.allows_input()
+            || !matches!(mode, "applications" | "windows")
             || self.shell_pid.is_none()
             || !self.switcher_pointer_ready()
         {
@@ -270,6 +271,9 @@ impl Luma {
     }
 
     pub fn confirm_switcher(&mut self) -> bool {
+        if !self.remote_input.allows_input() {
+            return false;
+        }
         self.control_model();
         let target = self
             .switcher

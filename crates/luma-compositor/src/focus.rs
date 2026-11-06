@@ -136,6 +136,28 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
 }
 
 impl Luma {
+    pub(crate) fn remote_focus_target(&self) -> Option<Window> {
+        self.shell_popup_focus
+            .as_ref()
+            .map(|saved| saved.target.clone())
+            .or_else(|| {
+                self.seat
+                    .get_keyboard()?
+                    .current_focus()
+                    .and_then(|focus| self.window_for_keyboard_focus(&focus))
+            })
+            .filter(|window| self.popup_return_target_valid(window))
+    }
+
+    pub(crate) fn restore_remote_focus(&mut self, window: Window) {
+        if self.popup_return_target_valid(&window) {
+            let target = self.modal_target(&window);
+            if self.popup_return_target_valid(&target) {
+                self.activate(&target);
+            }
+        }
+    }
+
     fn window_for_keyboard_focus(&self, focus: &KeyboardFocus) -> Option<Window> {
         use smithay::{desktop::find_popup_root_surface, wayland::compositor::get_parent};
         let mut surface = focus.surface().clone();
@@ -232,6 +254,13 @@ impl Luma {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        if !self.remote_input.allows_input() {
+            self.ime_keyboard_grab = None;
+            if keyboard.is_grabbed() {
+                keyboard.unset_grab(self);
+            }
+            return;
+        }
         let current_ime = keyboard
             .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().cloned())
             .flatten();

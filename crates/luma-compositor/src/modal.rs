@@ -134,6 +134,9 @@ impl Luma {
     }
 
     pub fn refresh_modal_pointer(&mut self) {
+        if !self.remote_input.allows_input() {
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

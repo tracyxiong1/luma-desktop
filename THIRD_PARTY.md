@@ -78,6 +78,12 @@ or host installation is edited. Preparation verifies the complete file tree and
 refuses to overwrite local changes. Build and bootstrap scripts prepare it
 before Cargo; standalone Cargo commands require this preparation first.
 
+`0009-forwarded-key-state.patch` adds read-only accessors for keys already
+forwarded to a keyboard target/grab and the pointer's held buttons. Luma uses
+them to drain both seat bookkeeping sets after withdrawing remote input focus;
+the accessors do not change normal event dispatch. The patch is checksum-locked
+in the same Smithay manifest and retains the upstream MIT notice.
+
 The software XWayland build uses the unmodified X.Org release archives
 `xwayland-24.1.14` and `xorgproto-2024.1`. Their SHA-256 hashes are in
 `dependencies/xwayland-sources.sha256`; download URLs and build options are in

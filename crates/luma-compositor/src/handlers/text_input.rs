@@ -324,10 +324,28 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         init: &mut DataInit<'_, Self>,
     ) {
         let grabbed = matches!(&request, zwp_input_method_v2::Request::GrabKeyboard { .. });
+        if matches!(
+            &request,
+            zwp_input_method_v2::Request::CommitString { .. }
+                | zwp_input_method_v2::Request::SetPreeditString { .. }
+                | zwp_input_method_v2::Request::DeleteSurroundingText { .. }
+                | zwp_input_method_v2::Request::Commit { .. }
+        ) {
+            let current_ime = client
+                .get_data::<crate::state::ClientState>()
+                .and_then(|data| data.pid)
+                == Some(state.input_method_pid.load(Ordering::Relaxed));
+            if !state.allow_ime_text_input(current_ime) {
+                return;
+            }
+        }
         <InputMethodManagerState as Dispatch<ZwpInputMethodV2, InputMethodUserData<Self>, Self>>::request(
             state, client, resource, request, data, display, init);
         if grabbed {
             state.ime_gate.grab_generation += 1;
+            if !state.remote_input.allows_input() {
+                state.refresh_keyboard_grab();
+            }
         }
     }
 

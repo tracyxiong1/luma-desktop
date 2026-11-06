@@ -137,6 +137,9 @@ impl XdgShellHandler for Luma {
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        if !self.remote_input.allows_input() {
+            return;
+        }
         let seat = Seat::from_resource(&seat).unwrap();
 
         let wl_surface = surface.wl_surface();
@@ -176,6 +179,9 @@ impl XdgShellHandler for Luma {
         serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
+        if !self.remote_input.allows_input() {
+            return;
+        }
         let seat = Seat::from_resource(&seat).unwrap();
 
         let wl_surface = surface.wl_surface();
@@ -217,6 +223,10 @@ impl XdgShellHandler for Luma {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        if !self.remote_input.allows_input() {
+            surface.send_popup_done();
+            return;
+        }
         let Some(seat) = Seat::from_resource(&seat) else {
             return;
         };

@@ -12,6 +12,22 @@ use crate::state::Luma;
 
 impl Luma {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        // This gate precedes shortcuts, grabs, pointer accounting and IME.
+        // F23 is an ordered source boundary, never an application key.
+        match &event {
+            InputEvent::Keyboard { event, .. } => {
+                let (marker, effect) = self.remote_input.marker(
+                    event.key_code().raw(),
+                    event.state() == smithay::backend::input::KeyState::Pressed,
+                );
+                self.apply_remote_input_effect(effect);
+                if marker || !self.remote_input.allows_input() {
+                    return;
+                }
+            }
+            _ if !self.remote_input.allows_input() => return,
+            _ => {}
+        }
         self.needs_redraw = true;
         match event {
             InputEvent::Keyboard { event, .. } => {

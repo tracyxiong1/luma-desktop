@@ -29,6 +29,7 @@ const SWITCHER_MODEL_BUDGET: usize = MAX_QUEUE - MAX_MESSAGE - 1024;
 const MAX_PEERS: usize = 16;
 
 struct Peer {
+    id: u64,
     stream: UnixStream,
     pid: i32,
     input: Vec<u8>,
@@ -97,6 +98,7 @@ pub struct Control {
     listener: UnixListener,
     token: String,
     peers: Vec<Peer>,
+    next_peer_id: u64,
     epoch: String,
     revision: u64,
     model: Value,
@@ -116,6 +118,7 @@ impl Control {
             listener,
             token,
             peers: Vec::new(),
+            next_peer_id: 1,
             epoch: format!(
                 "{}-{}",
                 std::process::id(),
@@ -161,7 +164,12 @@ impl Control {
                     {
                         continue;
                     }
+                    let Some(next_peer_id) = self.next_peer_id.checked_add(1) else {
+                        tracing::error!("control peer identity exhausted");
+                        continue;
+                    };
                     self.peers.push(Peer {
+                        id: self.next_peer_id,
                         stream,
                         pid: credentials.pid.as_raw_nonzero().get(),
                         input: Vec::new(),
@@ -173,6 +181,7 @@ impl Control {
                         closed: false,
                         connected: Instant::now(),
                     });
+                    self.next_peer_id = next_peer_id;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => {
@@ -194,6 +203,16 @@ impl Control {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
                 let mut reply = json!({"event":"reply", "id":id, "epoch":self.epoch, "revision":self.revision, "status":"rejected"});
                 let command = request["command"].as_str().unwrap_or("");
+                let remote_authorization = if matches!(
+                    command,
+                    "configure_output" | "set_scale" | "cancel_switcher_input"
+                ) {
+                    state
+                        .remote_input
+                        .authorize_owner(peer.id, peer.pid, &request)
+                } else {
+                    Ok(())
+                };
                 if !peer.authenticated {
                     if command == "hello"
                         && request["version"] == 1
@@ -207,8 +226,45 @@ impl Control {
                     }
                 } else if request["epoch"].as_str() != Some(&self.epoch) {
                     reply["reason"] = json!("stale_epoch");
+                } else if !state.remote_input.allows_input()
+                    && matches!(
+                        command,
+                        "activate"
+                            | "minimize"
+                            | "maximize"
+                            | "unmaximize"
+                            | "fullscreen"
+                            | "unfullscreen"
+                            | "activate_application"
+                            | "switcher_start"
+                            | "switcher_cycle"
+                            | "switcher_select"
+                            | "switcher_confirm"
+                            | "switcher_cancel"
+                            | "cancel_switcher_input"
+                            | "set_scale"
+                            | "configure_output"
+                    )
+                {
+                    reply["reason"] = json!("remote_input_not_active");
+                } else if let Err(reason) = remote_authorization {
+                    reply["reason"] = json!(reason);
                 } else {
                     match command {
+                        "register_remote_owner"
+                        | "remote_input_acquire"
+                        | "remote_input_begin_retire"
+                        | "remote_input_status" => {
+                            let (result, effect) = state
+                                .remote_input
+                                .command(peer.id, peer.pid, command, &request);
+                            state.apply_remote_input_effect(effect);
+                            match result {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                            reply["remote_input"] = state.remote_input.snapshot();
+                        }
                         "subscribe" => {
                             peer.subscribed = true;
                             reply["status"] = json!("accepted");
@@ -324,6 +380,10 @@ impl Control {
                                 json!(state.seat.get_pointer().is_some_and(|p| p.is_grabbed()));
                             reply["pointer_buttons_pressed"] =
                                 json!(state.pressed_pointer_buttons.len());
+                            reply["pointer_internal_pressed_count"] = json!(state
+                                .seat
+                                .get_pointer()
+                                .map_or(0, |p| p.pressed_buttons().len()));
                             reply["rendered_frames"] = json!(state.rendered_frames);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
@@ -331,9 +391,24 @@ impl Control {
                             reply["frame_trace"] = state.frame_trace.snapshot();
                             reply["ime_gate"] = state.ime_gate.snapshot();
                             reply["system_keys"] = state.system_keys.snapshot();
+                            reply["remote_input"] = state.remote_input.snapshot();
                             let keyboard = state.seat.get_keyboard().unwrap();
                             reply["keyboard_pressed_count"] = json!(keyboard.pressed_keys().len());
+                            reply["keyboard_forwarded_pressed_count"] =
+                                json!(keyboard.forwarded_pressed_keys().len());
                             reply["keyboard_ctrl"] = json!(keyboard.modifier_state().ctrl);
+                            let mods = keyboard.modifier_state();
+                            reply["keyboard_modifiers"] = json!({
+                                "ctrl": mods.ctrl, "alt": mods.alt, "shift": mods.shift,
+                                "logo": mods.logo, "caps_lock": mods.caps_lock,
+                                "num_lock": mods.num_lock,
+                                "serialized": {
+                                    "depressed": mods.serialized.depressed,
+                                    "latched": mods.serialized.latched,
+                                    "locked": mods.serialized.locked,
+                                    "layout": mods.serialized.layout_effective,
+                                },
+                            });
                         }
                         "trace_frames" => {
                             if let Some(enabled) = request["enabled"].as_bool() {
@@ -376,6 +451,10 @@ impl Control {
                 peer.queue(&reply);
             }
             peer.flush();
+        }
+        for peer in self.peers.iter().filter(|p| p.closed) {
+            let effect = state.remote_input.owner_closed(peer.id);
+            state.apply_remote_input_effect(effect);
         }
         for peer in self.peers.iter().filter(|p| p.closed && p.shell) {
             if state.shell_pid == Some(peer.pid) {
@@ -446,7 +525,8 @@ impl Luma {
     }
 
     pub fn activate(&mut self, window: &Window) {
-        if !self.mapped_windows.contains(window)
+        if !self.remote_input.allows_input()
+            || !self.mapped_windows.contains(window)
             || window
                 .x11_surface()
                 .is_some_and(|x| x.is_override_redirect())
