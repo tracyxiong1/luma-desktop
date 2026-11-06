@@ -19,14 +19,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--backend', choices=['wayland', 'x11'], default='wayland')
     parser.add_argument('--check-gtk-parent-unset', action='store_true',
                         help='reproduce the upstream GtkWindow Wayland parent-unset failure')
     args = parser.parse_args()
-    run = ROOT / '.local/verification' / f"modal-gtk-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    run = ROOT / '.local/verification' / f"modal-gtk-{args.backend}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     process = fixture = session = None
-    result = {'scope': 'GTK 3.24.38 native gtk_shell1 modal hints, software backend', 'checks': []}
+    result = {'scope': f'GTK 3.24.38 {args.backend} modal hints, software backend', 'checks': []}
     try:
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-remote',
+        flags = ['--with-x11'] if args.backend == 'x11' else []
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-remote', *flags,
             '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -46,6 +48,10 @@ def main():
             LUMA_GTK_TITLE='Luma GTK Modal', LUMA_GTK_STATE_LOG=str(run / 'gtk-state.json'),
             LUMA_GTK_GEOMETRY_LOG=str(run / 'gtk-geometry.json'))
         environment.pop('DISPLAY', None)
+        if args.backend == 'x11':
+            environment.update(GDK_BACKEND='x11', GTK_IM_MODULE='gtk-im-context-simple',
+                               DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+            environment.pop('WAYLAND_DISPLAY', None)
         with (run / 'fixture.log').open('wb') as log:
             fixture = subprocess.Popen(['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_modal_probe.py')],
                 env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
@@ -91,6 +97,8 @@ def main():
                 assert dialog()['modal_hint'] and parent()['blocked_by'] == dialog()['id']
 
             wait(lambda: client() and parent() and window('Luma Notes'), 'clients mapped')
+            if args.backend == 'x11':
+                wait(lambda: window('Luma X11 Probe'), 'launcher X11 client mapped')
             wait(lambda: (run / 'gtk-geometry.json').exists(), 'GTK controls laid out')
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
             open_dialog()
@@ -115,13 +123,40 @@ def main():
             widget('entry')
             ev('type', '--clearmodifiers', 'released')
             wait(lambda: client()['text'] == 'released', 'parent after unset')
+            if args.backend == 'x11':
+                xenv = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+                xid = subprocess.check_output(['xdotool', 'search', '--all', '--pid', str(fixture.pid), '--name',
+                    '^Luma GTK Modal Dialog$'], env=xenv, text=True).strip()
+                assert len(xid.splitlines()) == 1
+                def hint(action, value, slot=1):
+                    subprocess.run(['/usr/bin/python3', str(ROOT / 'scripts/x11-modal-state.py'),
+                        xid, action, '--slot', str(slot)], env=xenv, check=True)
+                    wait(lambda: dialog()['modal_hint'] == value, 'EWMH ' + action)
+                    property_text = subprocess.check_output(['xprop', '-id', xid, '_NET_WM_STATE'], env=xenv, text=True)
+                    assert ('_NET_WM_STATE_MODAL' in property_text) == value, property_text
+                hint('add', True, 2)
+                assert not client()['modal'], 'GTK itself must not filter parent input in this check'
+                activate(parent(), 'Luma GTK Modal Dialog'); widget('entry')
+                ev('type', '--clearmodifiers', 'external')
+                wait(lambda: client()['dialog_text'] == 'modalexternal', 'raw EWMH routes real keyboard input')
+                assert client()['text'] == 'released'
+                assert subprocess.check_output(['xdotool', 'getwindowfocus', 'getwindowname'],
+                                               env=xenv, text=True).strip() == 'Luma GTK Modal Dialog'
+                hint('toggle', False); activate(parent(), 'Luma GTK Modal')
+                hint('toggle', True, 2); activate(parent(), 'Luma GTK Modal Dialog')
+                hint('remove', False)
+                hint('invalid', False)
+                hint('toggle', True); hint('remove', False)
+                record('raw EWMH add/remove/toggle, both slots and invalid action; X focus and input without GTK filtering')
+            activate(parent(), 'Luma GTK Modal')
+            previous_text = client()['dialog_text']
             command('modal', enabled=True)
             wait(lambda: dialog()['active'] and dialog()['modal_hint'], 'set GTK modal')
             ev('type', '--clearmodifiers', 'again')
-            wait(lambda: client()['dialog_text'] == 'modalagain', 'dialog after modal set')
+            wait(lambda: client()['dialog_text'] == previous_text + 'again', 'dialog after modal set')
             record('live unset and set modal release and restore parent blocking')
 
-            if args.check_gtk_parent_unset:
+            if args.check_gtk_parent_unset or args.backend == 'x11':
                 command('parent', enabled=False)
                 wait(lambda: dialog()['parent'] is None, 'GTK parent unset')
                 activate(parent(), 'Luma GTK Modal')
@@ -129,7 +164,7 @@ def main():
                 command('parent', enabled=True)
                 wait(lambda: dialog()['parent'] == parent()['id'] and dialog()['active'], 'GTK parent restored')
                 record('live GtkWindow parent unset and restoration')
-            else:
+            if not args.check_gtk_parent_unset:
                 command('replace_parent')
                 wait(lambda: (w := window('Luma GTK Independent')) and dialog()['parent'] == w['id'],
                      'GTK parent replacement')
@@ -155,29 +190,33 @@ def main():
 
             start = parent()
             # GTK's CSD resize input border sits just outside the xdg geometry.
-            sx, sy = start['x'] + start['width'] + 2, start['y'] + start['height'] + 2
+            edge = -2 if args.backend == 'x11' else 2
+            sx, sy = start['x'] + start['width'] + edge, start['y'] + start['height'] + edge
             ev('mousemove', sx, sy, 'mousedown', 1, 'sleep', .15, 'mousemove', sx + 80, sy + 40,
                'sleep', .2, 'mouseup', 1)
             wait(lambda: parent()['width'] == start['width'] + 80 and parent()['height'] == start['height'] + 40,
                  'native GTK CSD resize')
-            record('GTK edge constraints keep native CSD resize working', before=[start['width'], start['height']],
+            record('GTK native CSD resize remains functional', before=[start['width'], start['height']],
                    after=[parent()['width'], parent()['height']])
 
-            configuration = control.request('configure_output', width=1280, height=800, scale=2)
-            assert configuration['status'] == 'accepted'
-            wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], '2x output')
-            command('geometry')
-            open_dialog(2)
-            wait(lambda: dialog()['buffer']['scale'] == 2, 'GTK native 2x buffer')
-            activate(parent(), 'Luma GTK Modal Dialog')
-            ev('type', '--clearmodifiers', 'hidpi')
-            wait(lambda: client()['dialog_text'] == 'hidpi', '2x modal text')
-            time.sleep(.25)
-            capture(session['display'], session['xauthority'], run / 'gtk-modal-2x.png', session['host_window'])
-            command('close')
-            wait(lambda: not dialog() and parent()['active'], '2x parent restoration')
-            record('2x GTK modal buffer, real input and close restoration')
+            if args.backend == 'wayland':
+                configuration = control.request('configure_output', width=1280, height=800, scale=2)
+                assert configuration['status'] == 'accepted'
+                wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], '2x output')
+                command('geometry')
+                open_dialog(2)
+                wait(lambda: dialog()['buffer']['scale'] == 2, 'GTK native 2x buffer')
+                activate(parent(), 'Luma GTK Modal Dialog')
+                ev('type', '--clearmodifiers', 'hidpi')
+                wait(lambda: client()['dialog_text'] == 'hidpi', '2x modal text')
+                time.sleep(.25)
+                capture(session['display'], session['xauthority'], run / 'gtk-modal-2x.png', session['host_window'])
+                command('close')
+                wait(lambda: not dialog() and parent()['active'], '2x parent restoration')
+                record('2x GTK modal buffer, real input and close restoration')
             result['windows'] = windows()
+            if args.backend == 'x11':
+                capture(session['display'], session['xauthority'], run / 'x11-modal-restored.png', session['host_window'])
         result['passed'] = True
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
@@ -198,10 +237,13 @@ def main():
         if session:
             result['cleanup'] = not Path(session['runtime']).exists() and not (run / 'remote-url').exists() and all(
                 not Path(f'/proc/{pid}').exists() for pid in [session['session_pid'], session['compositor_pid'],
-                session['shell_pid'], session['demo_pid'], *session['remote_pids'], *([fixture.pid] if fixture else [])])
+                session['shell_pid'], session['demo_pid'], *session['remote_pids'], *([fixture.pid] if fixture else []),
+                *[session[key] for key in ('x11_pid', 'xwayland_pid') if session.get(key)]])
             result['passed'] = result.get('passed', False) and result['cleanup']
         files = [*sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
-                 ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/gtk_modal_probe.py', ROOT / 'protocols/gtk-shell.xml']
+                 ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/gtk_modal_probe.py', ROOT / 'protocols/gtk-shell.xml',
+                 ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',
+                 ROOT / 'scripts/x11-modal-state.py']
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

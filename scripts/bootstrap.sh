@@ -26,3 +26,4 @@ rustc --version
 pkg-config --modversion wayland-server xkbcommon egl glesv2
 .local/venv/bin/python -c 'from PySide6.QtCore import qVersion; print("Qt", qVersion())'
 scripts/bootstrap-qt-wayland.sh
+/usr/bin/python3 scripts/bootstrap-smithay.py

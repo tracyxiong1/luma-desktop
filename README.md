@@ -42,6 +42,10 @@ scripts/run-session.sh --with-demo
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
 
+Smithay 0.7.0 带 X11 模态状态的最小补丁，来源与摘要在 `dependencies/smithay/source.json`。
+`build.sh` 自动准备并校验 `.local/smithay-patched`；独立运行 Cargo 前先执行
+`/usr/bin/python3 scripts/bootstrap-smithay.py`。准备脚本拒绝覆盖这份依赖源码中的本地修改。
+
 Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用繁忙时鼠标释放撤销后续全选、
 输入法提交越过已排队删除，以及重新聚焦时重复启用输入法的问题。`bootstrap.sh` 会从固定官方源码构建该组件，
 只供本项目的 Shell/Notes 使用。已有环境升级时先运行 `scripts/bootstrap-qt-wayland.sh`。
@@ -182,7 +186,8 @@ cargo clippy --locked --all-targets -- -D warnings
 新增 [GTK/Chromium/XWayland 兼容记录](docs/verification/2026-11-06-m0-compat.md)，
 以及 [原生模态与兼容缺口](docs/verification/2026-11-06-m0-modal.md)：Qt/xdg-dialog 的父窗口阻塞、
 嵌套与恢复已有实际检查；[GTK3 模态与 resize](docs/verification/2026-11-06-m0-modal-gtk.md)7 项通过，
-X11 模态和 GTK3 撤销 parent 仍有失败；[GTK 输入过渡期修复](docs/verification/2026-11-06-m0-ime-transition.md)
+[X11 模态](docs/verification/2026-11-06-m0-modal-x11.md)8 项通过，原生 GTK3 撤销 parent 仍有失败；
+[GTK 输入过渡期修复](docs/verification/2026-11-06-m0-ime-transition.md)
 已消除已复现的旧 IME grab 前缀丢失路径，完整输入矩阵仍未验收。
 以及 [原生中文输入与恢复](docs/verification/2026-11-06-m0-ime.md)，
 新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，

@@ -1,0 +1,132 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -330,6 +330,11 @@
+     fn property_notify(&mut self, xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+         let _ = (xwm, window, property);
+     }
++    /// Window requests to set or clear its modal hint.
++    /// Accept it with [`X11Surface::set_modal`] and update the compositor policy.
++    fn modal_request(&mut self, xwm: XwmId, window: X11Surface, modal: bool) {
++        let _ = (xwm, window, modal);
++    }
+     /// Window requests to be maximized.
+     fn maximize_request(&mut self, xwm: XwmId, window: X11Surface) {
+         let _ = (xwm, window);
+@@ -1475,6 +1480,7 @@
+         Event::MapRequest(r) => {
+             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == r.window).cloned() {
+                 if surface.state.lock().unwrap().mapped_onto.is_none() {
++                    surface.update_initial_modal()?;
+                     // we reparent windows, because a lot of stuff expects, that we do
+                     let geo = conn.get_geometry(r.window)?.reply()?;
+                     let win = r.window;
+@@ -2357,13 +2363,26 @@
+                             .map(|reply| String::from_utf8(reply.name)),
+                     );
+                     if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
++                        let modal_atom = xwm.atoms._NET_WM_STATE_MODAL;
++                        let maximize_horz = xwm.atoms._NET_WM_STATE_MAXIMIZED_HORZ;
++                        let maximize_vert = xwm.atoms._NET_WM_STATE_MAXIMIZED_VERT;
++                        let fullscreen_atom = xwm.atoms._NET_WM_STATE_FULLSCREEN;
+                         drop(_guard);
++                        if !surface.is_override_redirect() && data[1..=2].contains(&modal_atom) {
++                            let modal = match data[0] {
++                                0 => Some(false),
++                                1 => Some(true),
++                                2 => Some(!surface.is_popup()),
++                                _ => None,
++                            };
++                            if let Some(modal) = modal {
++                                state.modal_request(xwm_id, surface.clone(), modal);
++                            }
++                        }
+                         match &data[1..=2] {
+                             &[x, y]
+-                                if (x == xwm.atoms._NET_WM_STATE_MAXIMIZED_HORZ
+-                                    && y == xwm.atoms._NET_WM_STATE_MAXIMIZED_VERT)
+-                                    || (x == xwm.atoms._NET_WM_STATE_MAXIMIZED_VERT
+-                                        && y == xwm.atoms._NET_WM_STATE_MAXIMIZED_HORZ) =>
++                                if (x == maximize_horz && y == maximize_vert)
++                                    || (x == maximize_vert && y == maximize_horz) =>
+                             {
+                                 match data[0] {
+                                     0 => {
+@@ -2386,20 +2405,18 @@
+                                     _ => {}
+                                 }
+                             }
+-                            actions if actions.contains(&xwm.atoms._NET_WM_STATE_FULLSCREEN) => {
+-                                match data[0] {
+-                                    0 => state.unfullscreen_request(xwm_id, surface),
+-                                    1 => state.fullscreen_request(xwm_id, surface),
+-                                    2 => {
+-                                        if surface.is_fullscreen() {
+-                                            state.unfullscreen_request(xwm_id, surface)
+-                                        } else {
+-                                            state.fullscreen_request(xwm_id, surface)
+-                                        }
++                            actions if actions.contains(&fullscreen_atom) => match data[0] {
++                                0 => state.unfullscreen_request(xwm_id, surface),
++                                1 => state.fullscreen_request(xwm_id, surface),
++                                2 => {
++                                    if surface.is_fullscreen() {
++                                        state.unfullscreen_request(xwm_id, surface)
++                                    } else {
++                                        state.fullscreen_request(xwm_id, surface)
+                                     }
+-                                    _ => {}
+                                 }
+-                            }
++                                _ => {}
++                            },
+                             _ => {}
+                         }
+                     }
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -539,6 +539,45 @@
+         Ok(())
+     }
+ 
++    /// Sets the parent/window-group modal hint, preserving other WM states.
++    pub fn set_modal(&self, modal: bool) -> Result<(), ConnectionError> {
++        if modal {
++            self.change_net_state(&[self.atoms._NET_WM_STATE_MODAL], &[])
++        } else {
++            self.change_net_state(&[], &[self.atoms._NET_WM_STATE_MODAL])
++        }
++    }
++
++    /// Read the client's modal hint before accepting a withdrawn window's map.
++    /// Live state changes use _NET_WM_STATE client messages instead.
++    pub(super) fn update_initial_modal(&self) -> Result<(), ConnectionError> {
++        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
++        let modal = match conn
++            .get_property(
++                false,
++                self.window,
++                self.atoms._NET_WM_STATE,
++                AtomEnum::ATOM,
++                0,
++                1024,
++            )?
++            .reply_unchecked()
++        {
++            Ok(Some(reply)) => reply
++                .value32()
++                .is_some_and(|mut values| values.any(|atom| atom == self.atoms._NET_WM_STATE_MODAL)),
++            Ok(None) | Err(ConnectionError::ParseError(_)) => false,
++            Err(error) => return Err(error),
++        };
++        let mut state = self.state.lock().unwrap();
++        if modal {
++            state.net_state.insert(self.atoms._NET_WM_STATE_MODAL);
++        } else {
++            state.net_state.remove(&self.atoms._NET_WM_STATE_MODAL);
++        }
++        Ok(())
++    }
++
+     /// Sets the window as activated or not.
+     ///
+     /// Allows the client to reflect this state in their UI.

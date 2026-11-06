@@ -51,6 +51,22 @@ The popup-grab and X11 integration follows Smithay's Anvil example at the same
 clipboard scope and lifecycle handling. The Smithay MIT notice also covers that
 reference implementation.
 
+Smithay remains version `0.7.0` / commit
+`a166cf4c94b5aedc332a65aa1dd753e8148829c3`, with a small Luma XWM patch in
+`dependencies/smithay/0001-x11-modal-state.patch`. It reads the initial modal hint
+at map request, exposes a modal setter/request callback, and handles EWMH modal
+add/remove/toggle messages. `dependencies/smithay/source.json` pins the official
+crate archive and patch SHA-256. The archive checksum is the same one previously
+locked by Cargo. Upstream source:
+https://github.com/Smithay/smithay/tree/v0.7.0/src/xwayland/xwm .
+
+`scripts/bootstrap-smithay.py` verifies and extracts that source into the ignored
+`.local/smithay-patched` directory; Cargo's patch table selects it. The original
+MIT notice stays in the source and in `licenses/Smithay-MIT.txt`. No Cargo cache
+or host installation is edited. Preparation verifies the complete file tree and
+refuses to overwrite local changes. Build and bootstrap scripts prepare it
+before Cargo; standalone Cargo commands require this preparation first.
+
 The software XWayland build uses the unmodified X.Org release archives
 `xwayland-24.1.14` and `xorgproto-2024.1`. Their SHA-256 hashes are in
 `dependencies/xwayland-sources.sha256`; download URLs and build options are in

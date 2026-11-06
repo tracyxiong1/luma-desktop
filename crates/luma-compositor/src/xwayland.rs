@@ -177,6 +177,29 @@ impl XwmHandler for Luma {
     fn new_window(&mut self, _: XwmId, _: X11Surface) {}
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
+    fn modal_request(&mut self, _: XwmId, surface: X11Surface, modal: bool) {
+        if let Err(error) = surface.set_modal(modal) {
+            tracing::warn!(%error, "X11 modal state update failed");
+            return;
+        }
+        self.enforce_modal_focus();
+    }
+
+    fn property_notify(
+        &mut self,
+        _: XwmId,
+        surface: X11Surface,
+        property: smithay::xwayland::xwm::WmWindowProperty,
+    ) {
+        if property == smithay::xwayland::xwm::WmWindowProperty::TransientFor {
+            if let Some(window) = self.x11_window(&surface) {
+                self.refresh_window_parent(&window);
+                self.enforce_modal_focus();
+            }
+        }
+        self.needs_redraw = true;
+    }
+
     fn map_window_request(&mut self, _: XwmId, surface: X11Surface) {
         if let Err(error) = surface.set_mapped(true) {
             tracing::warn!(%error, "X11 map failed");
