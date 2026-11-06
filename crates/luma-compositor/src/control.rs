@@ -242,14 +242,22 @@ impl Control {
                                 .find(|(_, id)| Some(**id) == request["window"].as_u64())
                                 .map(|(window, _)| window.clone())
                             {
-                                state.activate(&window);
-                                reply["status"] = json!("accepted");
+                                if state.mapped_windows.contains(&window) {
+                                    state.activate(&window);
+                                    reply["status"] = json!("accepted");
+                                } else {
+                                    reply["reason"] = json!("unmapped_window");
+                                }
                             } else {
                                 reply["reason"] = json!("unknown_window");
                             }
                         }
                         "metrics" => {
                             reply["status"] = json!("accepted");
+                            reply["pointer_grabbed"] =
+                                json!(state.seat.get_pointer().is_some_and(|p| p.is_grabbed()));
+                            reply["pointer_buttons_pressed"] =
+                                json!(state.pressed_pointer_buttons.len());
                             reply["rendered_frames"] = json!(state.rendered_frames);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
@@ -369,9 +377,10 @@ impl Luma {
     }
 
     pub fn activate(&mut self, window: &Window) {
-        if window
-            .x11_surface()
-            .is_some_and(|x| x.is_override_redirect())
+        if !self.mapped_windows.contains(window)
+            || window
+                .x11_surface()
+                .is_some_and(|x| x.is_override_redirect())
         {
             return;
         }
@@ -434,10 +443,12 @@ impl Luma {
         let windows: Vec<_> = self
             .space
             .elements()
+            .chain(self.unmapped_windows.keys())
             .filter_map(|window| {
                 let surface = window.wl_surface()?;
                 let id = self.window_ids.get(window)?;
-                let location = self.space.element_location(window)?;
+                let location = self.space.element_location(window)
+                    .or_else(|| self.unmapped_windows.get(window).copied())?;
             let geometry = window.geometry();
             let buffer = with_renderer_surface_state(&surface, |state| {
                 let size = state.buffer().and_then(|buffer| buffer_dimensions(buffer));
@@ -482,6 +493,7 @@ impl Luma {
                 "popup_count":smithay::desktop::PopupManager::popups_for_surface(&surface).count(),
                 "input_popups":input_popups,
                 "buffer":buffer,
+                "mapped":self.mapped_windows.contains(window),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
             })

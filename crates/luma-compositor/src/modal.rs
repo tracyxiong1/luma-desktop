@@ -73,7 +73,10 @@ impl Luma {
             top.parent().and_then(|surface| {
                 self.space
                     .elements()
-                    .find(|w| w.wl_surface().is_some_and(|s| *s == surface))
+                    .find(|w| {
+                        self.mapped_windows.contains(*w)
+                            && w.wl_surface().is_some_and(|s| *s == surface)
+                    })
                     .cloned()
             })
         } else {
@@ -102,6 +105,17 @@ impl Luma {
             self.window_parents.insert(window.clone(), parent.clone());
         } else {
             self.window_parents.remove(window);
+            if let Some(top) = window.toplevel() {
+                with_states(top.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .parent = None;
+                });
+            }
         }
         parent
     }

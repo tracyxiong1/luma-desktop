@@ -165,6 +165,8 @@ def main():
                 wait(lambda: dialog()['parent'] == parent()['id'] and dialog()['active'], 'GTK parent restored')
                 record('live GtkWindow parent unset and restoration')
             if not args.check_gtk_parent_unset:
+                command('prepare_parent')
+                wait(lambda: window('Luma GTK Independent'), 'replacement parent has committed a buffer')
                 command('replace_parent')
                 wait(lambda: (w := window('Luma GTK Independent')) and dialog()['parent'] == w['id'],
                      'GTK parent replacement')

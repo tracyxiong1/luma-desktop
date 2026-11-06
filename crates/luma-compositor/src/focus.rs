@@ -162,13 +162,33 @@ impl Luma {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         if let Some(pointer) = self.seat.get_pointer() {
             if pointer.has_grab(grab.serial()) {
+                let location = pointer.current_location();
+                let under = self.surface_under(location);
+                pointer.motion(
+                    self,
+                    under,
+                    &smithay::input::pointer::MotionEvent {
+                        location,
+                        serial,
+                        time: self.start_time.elapsed().as_millis() as u32,
+                    },
+                );
                 pointer.unset_grab(self, serial, self.start_time.elapsed().as_millis() as u32);
+                pointer.frame(self);
             }
         }
         if let Some(keyboard) = self.seat.get_keyboard() {
             if keyboard.has_grab(grab.serial()) {
                 keyboard.unset_grab(self);
-                keyboard.set_focus(self, grab.current_grab().filter(IsAlive::alive), serial);
+                let next = grab.current_grab().filter(IsAlive::alive).filter(|focus| {
+                    self.space.elements().any(|window| {
+                        self.mapped_windows.contains(window)
+                            && window
+                                .wl_surface()
+                                .is_some_and(|surface| *surface == *focus.surface())
+                    })
+                });
+                keyboard.set_focus(self, next, serial);
             }
         }
     }
@@ -191,9 +211,10 @@ impl Luma {
             .space
             .elements()
             .find(|window| {
-                window
-                    .wl_surface()
-                    .is_some_and(|surface| Some(&*surface) == root.as_ref())
+                self.mapped_windows.contains(*window)
+                    && window
+                        .wl_surface()
+                        .is_some_and(|surface| Some(&*surface) == root.as_ref())
             })
             .cloned();
         for window in self.space.elements() {
@@ -215,6 +236,10 @@ impl Luma {
         {
             return;
         }
+        if let Some(location) = self.unmapped_windows.remove(window) {
+            self.space.map_element(window.clone(), location, false);
+        }
+        self.send_scale(&surface);
         if self.is_shell(window) {
             self.layout_shell();
             return;
@@ -254,21 +279,81 @@ impl Luma {
         self.enforce_modal_focus();
     }
 
+    /// Stop presenting a native role without destroying its compositor identity.
+    pub fn unmap_window(&mut self, window: &Window) {
+        if let Some(location) = self.space.element_location(window) {
+            self.unmapped_windows.insert(window.clone(), location);
+        }
+        self.withdraw_window(window);
+        if let Some(top) = window.toplevel() {
+            use smithay::wayland::{
+                compositor::with_states,
+                shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
+            };
+            with_states(top.wl_surface(), |states| {
+                *states
+                    .data_map
+                    .get::<XdgToplevelSurfaceData>()
+                    .unwrap()
+                    .lock()
+                    .unwrap() = Default::default();
+                let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                *cached.pending() = Default::default();
+                *cached.current() = Default::default();
+            });
+        }
+    }
+
     pub fn remove_window(&mut self, window: &Window) {
+        self.withdraw_window(window);
+        self.window_ids.remove(window);
+        self.unmapped_windows.remove(window);
+    }
+
+    /// Remove focus, stacking and interactive operations for unmap or destruction.
+    fn withdraw_window(&mut self, window: &Window) {
         let was_active = self.active_window.as_ref() == Some(window);
         let parent = self.window_parents.remove(window);
-        self.window_parents.retain(|_, p| p != window);
         self.space.unmap_elem(window);
-        self.window_ids.remove(window);
         self.mapped_windows.remove(window);
+        // xdg-shell transfers surviving children to the vanished parent's parent.
+        // Update the protocol attributes too, so a later refresh cannot revive it.
+        let children: Vec<_> = self
+            .window_parents
+            .iter()
+            .filter(|(_, p)| *p == window)
+            .map(|(w, _)| w.clone())
+            .collect();
+        for child in children {
+            if let Some(top) = child.toplevel() {
+                smithay::wayland::compositor::with_states(top.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .parent = parent
+                        .as_ref()
+                        .and_then(|p| p.wl_surface().map(|s| s.into_owned()));
+                });
+            }
+            if let Some(parent) = parent.as_ref().filter(|p| self.mapped_windows.contains(*p)) {
+                self.window_parents.insert(child, parent.clone());
+            } else {
+                self.window_parents.remove(&child);
+            }
+        }
+        self.cancel_window_interactions(window);
         if was_active {
             let next = parent
-                .filter(|p| self.space.element_location(p).is_some())
+                .filter(|p| self.mapped_windows.contains(p))
                 .or_else(|| {
                     self.space
                         .elements()
                         .rfind(|w| {
-                            !self.is_shell(w)
+                            self.mapped_windows.contains(*w)
+                                && !self.is_shell(w)
                                 && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                         })
                         .cloned()
@@ -283,6 +368,90 @@ impl Luma {
                 );
             }
         }
+        self.enforce_modal_focus();
         self.needs_redraw = true;
+    }
+
+    fn cancel_window_interactions(&mut self, window: &Window) {
+        use crate::grabs::{MoveSurfaceGrab, ResizeSurfaceGrab};
+        use smithay::{
+            desktop::{find_popup_root_surface, PopupManager},
+            input::pointer::Focus,
+            wayland::compositor::get_parent,
+        };
+        let Some(surface) = window.wl_surface() else {
+            return;
+        };
+        let belongs = |focus: &WlSurface| {
+            let mut root = focus.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            if let Some(popup) = self.popups.find_popup(&root) {
+                if let Ok(parent) = find_popup_root_surface(&popup) {
+                    root = parent;
+                }
+            }
+            root == *surface
+        };
+        let pointer = self.seat.get_pointer().unwrap();
+        let cancelled = pointer
+            .with_grab(|_, grab| {
+                let owns = grab
+                    .start_data()
+                    .focus
+                    .as_ref()
+                    .is_some_and(|(s, _)| belongs(s))
+                    || grab
+                        .downcast_ref::<MoveSurfaceGrab>()
+                        .is_some_and(|g| g.window.as_ref() == Some(window))
+                    || grab
+                        .downcast_ref::<ResizeSurfaceGrab>()
+                        .is_some_and(|g| g.window() == window);
+                owns.then(|| grab.start_data().clone())
+            })
+            .flatten();
+        let popups: Vec<_> = PopupManager::popups_for_surface(&surface)
+            .map(|(p, _)| p)
+            .collect();
+        for popup in popups {
+            let _ = PopupManager::dismiss_popup(&surface, &popup);
+        }
+        self.cleanup_popup_grab();
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        if let Some(mut start_data) = cancelled {
+            // Drain the old press sequence without delivering releases to a
+            // new target, even if the original role is destroyed or remapped.
+            start_data.focus = None;
+            pointer.set_grab(
+                self,
+                MoveSurfaceGrab {
+                    start_data,
+                    window: None,
+                    initial_window_location: (0, 0).into(),
+                },
+                serial,
+                Focus::Clear,
+            );
+            let location = pointer.current_location();
+            let under = self.surface_under(location);
+            pointer.motion(
+                self,
+                under,
+                &smithay::input::pointer::MotionEvent {
+                    location,
+                    serial,
+                    time: self.start_time.elapsed().as_millis() as u32,
+                },
+            );
+            if self.pressed_pointer_buttons.is_empty() {
+                pointer.unset_grab(self, serial, self.start_time.elapsed().as_millis() as u32);
+            }
+            pointer.frame(self);
+        }
+        if window.toplevel().is_some() {
+            crate::grabs::resize_grab::cancel(&surface);
+        }
+        self.refresh_modal_pointer();
     }
 }

@@ -3,7 +3,7 @@ use smithay::{
     delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
-        PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space, Window,
+        PopupManager, PopupPointerGrab, PopupUngrabStrategy, Window,
     },
     input::{
         pointer::{Focus, GrabStartData as PointerGrabStartData},
@@ -39,19 +39,18 @@ impl XdgShellHandler for Luma {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let count = self.space.elements().count() as i32;
+        let count = (self.window_ids.len() % 4) as i32;
         let window = Window::new_wayland_window(surface);
         self.window_ids.insert(window.clone(), self.next_window_id);
         self.next_window_id += 1;
-        self.space
-            .map_element(window, (80 + count * 60, 70 + count * 50), false);
-        self.layout_shell();
+        self.unmapped_windows
+            .insert(window, (80 + count * 60, 70 + count * 50).into());
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let window = self
-            .space
-            .elements()
+            .window_ids
+            .keys()
             .find(|w| w.toplevel() == Some(&surface))
             .cloned();
         if let Some(window) = window {
@@ -62,8 +61,8 @@ impl XdgShellHandler for Luma {
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
         let window = self
-            .space
-            .elements()
+            .window_ids
+            .keys()
             .find(|w| w.toplevel() == Some(&surface))
             .cloned();
         if let Some(window) = window {
@@ -107,13 +106,15 @@ impl XdgShellHandler for Luma {
                     w.toplevel()
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
-                .unwrap()
-                .clone();
+                .cloned();
+            let Some(window) = window.filter(|w| self.mapped_windows.contains(w)) else {
+                return;
+            };
             let initial_window_location = self.space.element_location(&window).unwrap();
 
             let grab = MoveSurfaceGrab {
                 start_data,
-                window,
+                window: Some(window),
                 initial_window_location,
             };
 
@@ -142,8 +143,10 @@ impl XdgShellHandler for Luma {
                     w.toplevel()
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
-                .unwrap()
-                .clone();
+                .cloned();
+            let Some(window) = window.filter(|w| self.mapped_windows.contains(w)) else {
+                return;
+            };
             let initial_window_location = self.space.element_location(&window).unwrap();
             let initial_window_size = window.geometry().size;
 
@@ -243,10 +246,13 @@ fn check_grab(
 }
 
 /// Should be called on `WlSurface::commit`
-pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
+pub fn handle_commit<'a>(
+    popups: &mut PopupManager,
+    mut windows: impl Iterator<Item = &'a Window>,
+    surface: &WlSurface,
+) {
     // Handle toplevel commits.
-    if let Some(window) = space
-        .elements()
+    if let Some(window) = windows
         .find(|w| w.toplevel().is_some_and(|top| top.wl_surface() == surface))
         .cloned()
     {

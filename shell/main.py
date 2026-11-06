@@ -71,7 +71,8 @@ class Desktop(QObject):
                 if message["revision"] < self.revision:
                     continue
                 self.revision = message["revision"]
-                self._windows = [w for w in message["state"]["windows"] if w["role"] == "application"]
+                self._windows = [w for w in message["state"]["windows"]
+                                 if w["role"] == "application" and w.get("mapped", True)]
                 self._connected = True
                 self.changed.emit()
                 if os.environ.get("LUMA_SHELL_STATE_LOG"):

@@ -54,6 +54,11 @@ impl Luma {
                 let button = event.button_code();
 
                 let button_state = event.state();
+                if button_state == ButtonState::Pressed {
+                    self.pressed_pointer_buttons.insert(button);
+                } else {
+                    self.pressed_pointer_buttons.remove(&button);
+                }
 
                 if button_state == ButtonState::Pressed {
                     self.cancel_ime_gate_for_pointer();

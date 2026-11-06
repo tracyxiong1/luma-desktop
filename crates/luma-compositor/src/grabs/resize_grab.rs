@@ -51,6 +51,10 @@ pub struct ResizeSurfaceGrab {
 }
 
 impl ResizeSurfaceGrab {
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
     pub fn start(
         start_data: PointerGrabStartData<Luma>,
         window: Window,
@@ -88,6 +92,9 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
     ) {
         // While the grab is active, no client has pointer focus
         handle.motion(data, None, event);
+        if !data.mapped_windows.contains(&self.window) {
+            return;
+        }
 
         let mut delta = event.location - self.start_data.location;
 
@@ -302,7 +309,18 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
         &self.start_data
     }
 
-    fn unset(&mut self, _data: &mut Luma) {}
+    fn unset(&mut self, _data: &mut Luma) {
+        if let Some(top) = self.window.toplevel() {
+            cancel(top.wl_surface());
+            top.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Resizing);
+            });
+        }
+    }
+}
+
+pub fn cancel(surface: &WlSurface) {
+    ResizeSurfaceState::with(surface, |state| *state = ResizeSurfaceState::Idle);
 }
 
 /// State of the resize operation.

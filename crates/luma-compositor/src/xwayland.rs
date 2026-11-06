@@ -265,7 +265,7 @@ impl XwmHandler for Luma {
         let initial_window_location = self.space.element_location(&window).unwrap();
         let grab = MoveSurfaceGrab {
             start_data,
-            window,
+            window: Some(window),
             initial_window_location,
         };
         self.seat.get_pointer().unwrap().set_grab(

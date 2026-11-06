@@ -48,17 +48,25 @@ impl CompositorHandler for Luma {
                 root = parent;
             }
             let window = self
-                .space
-                .elements()
+                .window_ids
+                .keys()
                 .find(|w| w.wl_surface().is_some_and(|s| *s == root))
                 .cloned();
             if let Some(window) = window {
                 window.on_commit();
+                if window.toplevel().is_some()
+                    && self.mapped_windows.contains(&window)
+                    && !self.window_has_buffer(&window)
+                {
+                    self.unmap_window(&window);
+                    // Reinitialization starts on the client's next empty commit.
+                    return;
+                }
                 self.handle_first_map(&window);
             }
         };
 
-        xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        xdg_shell::handle_commit(&mut self.popups, self.window_ids.keys(), surface);
         if let Some(smithay::desktop::PopupKind::InputMethod(popup)) =
             self.popups.find_popup(surface)
         {

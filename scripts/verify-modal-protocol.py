@@ -67,8 +67,8 @@ def main():
         def ev(*args):
             subprocess.run(['xdotool', *map(str, args)], env=dict(os.environ, DISPLAY=session['display'],
                 XAUTHORITY=session['xauthority']), check=True, capture_output=True)
-        def record(name):
-            result['checks'].append({'name': name, 'passed': True})
+        def record(name, **details):
+            result['checks'].append({'name': name, 'passed': True, **details})
             print(name, flush=True)
         with ControlClient(session['runtime']) as control:
             def window(index):
@@ -134,6 +134,126 @@ def main():
             press(1, 3)
             record('destroying the dialog protocol object releases its effects while the window survives')
 
+            command('parent 2 0')
+            activate(2)
+            hidden_id = window(2)['id']
+            command('hide 2')
+            wait(lambda: window(2) is None, 'null buffer is not visible')
+            wait(lambda: state()['keyboard'] == 0 and window(0)['active'], 'unmapped dialog returns focus to parent')
+            before = state()['windows'][2]['keys']
+            press(0, 2)
+            assert state()['windows'][2]['keys'] == before
+            reply = control.request('activate', window=hidden_id)
+            assert reply['status'] == 'rejected' and reply['reason'] == 'unmapped_window', reply
+            hidden = next(w for w in control.state()['state']['windows'] if w['id'] == hidden_id)
+            assert not hidden['mapped'] and not hidden['active'] and not hidden['modal_hint']
+            assert hidden['title'] == hidden['app_id'] == '' and hidden['parent'] is None
+            configures = state()['windows'][2]['configures']
+            command('sync')
+            assert state()['windows'][2]['configures'] == configures
+            command('show 2 0 1')
+            wait(lambda: window(2) and state()['keyboard'] == 2, 'empty commit then configure remaps dialog')
+            assert window(2)['id'] == hidden_id
+            record('null-buffer unmap restores parent input, rejects activation and remaps the same window identity',
+                   hidden=hidden, remapped_id=window(2)['id'])
+
+            for cycle in range(6):
+                command('hide 2')
+                wait(lambda: state()['keyboard'] == 0, 'cycle unmap focus')
+                press(0, state()['windows'][0]['keys'] + 1)
+                command(f'show 2 0 {cycle % 2}')
+                wait(lambda: window(2) and state()['keyboard'] == 2, 'cycle remap focus')
+                assert window(2)['id'] == hidden_id and window(2)['mapped']
+                assert window(2)['modal_hint'] == bool(cycle % 2)
+                press(2, state()['windows'][2]['keys'] + 1)
+            activate(1)
+            command('hide 2')
+            assert state()['keyboard'] == 1 and window(1)['active']
+            command('show 2 0 1')
+            wait(lambda: window(2), 'background remap')
+            assert state()['keyboard'] == 1 and window(1)['active']
+            press(1, state()['windows'][1]['keys'] + 1)
+            record('six remap cycles preserve identity and input; background hide and remap preserve unrelated focus', cycles=6)
+
+            activate(0, 2)
+            command('create 3 2 1')
+            wait(lambda: window(3) and state()['keyboard'] == 3, 'nested modal before parent unmap')
+            command('hide 2')
+            assert window(3)['parent'] == window(0)['id'] and state()['keyboard'] == 3
+            activate(0, 3)
+            command('show 2 0 0')
+            wait(lambda: window(2), 'middle parent remapped')
+            assert window(3)['parent'] == window(0)['id']
+            command('hide 0')
+            assert window(2)['parent'] is None and window(3)['parent'] is None
+            assert state()['keyboard'] == 3
+            command('parent 3 0')
+            assert window(3)['parent'] is None
+            command('show 0 -1 0')
+            wait(lambda: window(0), 'root remapped')
+            assert window(3)['parent'] is None and window(2)['parent'] is None
+            activate(0)
+            press(0, state()['windows'][0]['keys'] + 1)
+            command('destroy 3')
+            record('unmapped parents transfer children to mapped ancestors and remapping never revives old relations')
+
+            command('parent 2 0')
+            for operation in ['click', 'move', 'resize']:
+                activate(2)
+                w = window(2)
+                pressed = state()['windows'][2]['presses']
+                ev('mousemove', w['x'] + 16, w['y'] + 16, 'mousedown', 1)
+                wait(lambda: state()['windows'][2]['presses'] == pressed + 1, 'real press before ' + operation)
+                if operation != 'click':
+                    command(operation + ' 2')
+                    wait(lambda: state()['pointer'] == -1, 'interactive grab starts')
+                    if operation == 'resize':
+                        wait(lambda: state()['windows'][2]['resizing'], 'client observes resize state')
+                        count = state()['windows'][2]['configures']
+                        ev('mousemove', w['x'] + 36, w['y'] + 26)
+                        wait(lambda: state()['windows'][2]['configures'] > count, 'resize motion configures client')
+                    else:
+                        ev('mousemove', w['x'] + 36, w['y'] + 26)
+                        wait(lambda: window(2)['x'] == w['x'] + 20, 'move actually changes position')
+                command('hide 2')
+                wait(lambda: window(2) is None and state()['keyboard'] == 0, 'hide during ' + operation)
+                command('show 2 0 0')
+                wait(lambda: window(2), 'remap before button release')
+                remapped = window(2)
+                assert not state()['windows'][2]['resizing']
+                parent = window(0)
+                old_parent = state()['windows'][0].copy()
+                ev('mousemove', parent['x'] + 16, parent['y'] + 16, 'mouseup', 1)
+                click(0)
+                wait(lambda: state()['windows'][0]['presses'] == old_parent['presses'] + 1
+                     and state()['windows'][0]['releases'] >= old_parent['releases'] + 1, 'fresh paired click')
+                assert state()['windows'][0]['releases'] == old_parent['releases'] + 1
+                assert (window(2)['x'], window(2)['y']) == (remapped['x'], remapped['y'])
+                assert not control.request('metrics')['pointer_grabbed']
+                assert control.request('metrics')['pointer_buttons_pressed'] == 0
+                record(operation + ' cancelled on unmap; remap before release does not resume or leak a release',
+                       stable_location=[remapped['x'], remapped['y']], pointer_buttons_pressed=0, pointer_grabbed=False)
+
+            # Destroy a role while its live move request is still holding BTN_LEFT.
+            activate(1)
+            w = window(1); destroyed_id = w['id']
+            pressed = state()['windows'][1]['presses']
+            ev('mousemove', w['x'] + 16, w['y'] + 16, 'mousedown', 1)
+            wait(lambda: state()['windows'][1]['presses'] == pressed + 1, 'press before role destruction')
+            command('move 1')
+            wait(lambda: state()['pointer'] == -1, 'destroyed move starts')
+            command('destroy 1')
+            ev('mousemove', 60, 60, 'mouseup', 1)
+            activate(0)
+            click(0)
+            press(0, state()['windows'][0]['keys'] + 1)
+            assert all(w['id'] != destroyed_id for w in control.state()['state']['windows'])
+            assert not control.request('metrics')['pointer_grabbed']
+            record('destroying a dragged role cannot reinsert a ghost window; subsequent pointer and keys work')
+
+            command('hide 2')
+            assert state()['keyboard'] == 0
+
             activate(0)
             command('create 3 0 1')
             wait(lambda: window(3), 'second modal')
@@ -172,6 +292,8 @@ def main():
                 [session['session_pid'], session['compositor_pid'], session['shell_pid'], session['demo_pid'],
                  *([fixture.pid] if fixture else [])])
             result['passed'] = result.get('passed', False) and result['cleanup']
+        sources += [ROOT / 'shell/main.py', ROOT / 'dependencies/smithay/source.json',
+                    ROOT / 'dependencies/smithay/0001-x11-modal-state.patch']
         sources += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
         run.mkdir(parents=True, exist_ok=True)

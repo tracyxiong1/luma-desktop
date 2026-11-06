@@ -14,7 +14,8 @@ use smithay::{
 
 pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Luma>,
-    pub window: Window,
+    /// None drains a cancelled press sequence until all buttons are released.
+    pub window: Option<Window>,
     pub initial_window_location: Point<i32, Logical>,
 }
 
@@ -29,16 +30,27 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         // While the grab is active, no client has pointer focus
         handle.motion(data, None, event);
 
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|w| !data.mapped_windows.contains(w))
+        {
+            self.window = None;
+        }
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+
         let delta = event.location - self.start_data.location;
         let new_location = self.initial_window_location.to_f64() + delta;
-        if let Some(x11) = self.window.x11_surface() {
+        if let Some(x11) = window.x11_surface() {
             let _ = x11.configure(smithay::utils::Rectangle::new(
                 new_location.to_i32_round(),
-                self.window.geometry().size,
+                window.geometry().size,
             ));
         }
         data.space
-            .map_element(self.window.clone(), new_location.to_i32_round(), true);
+            .map_element(window.clone(), new_location.to_i32_round(), false);
     }
 
     fn relative_motion(
@@ -63,7 +75,9 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         // Linux kernel's linux/input-event-codes.h header file, e.g. BTN_LEFT.
         const BTN_LEFT: u32 = 0x110;
 
-        if !handle.current_pressed().contains(&BTN_LEFT) {
+        if (self.window.is_none() && handle.current_pressed().is_empty())
+            || (self.window.is_some() && !handle.current_pressed().contains(&BTN_LEFT))
+        {
             // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
         }

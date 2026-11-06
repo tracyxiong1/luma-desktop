@@ -24,10 +24,11 @@ class ModalProbe(Probe):
             self.dialog.set_modal(request['enabled'])
         elif request['op'] == 'parent':
             self.dialog.set_transient_for(self.window if request['enabled'] else None)
-        elif request['op'] == 'replace_parent':
+        elif request['op'] == 'prepare_parent':
             self.independent = Gtk.ApplicationWindow(application=self, title='Luma GTK Independent')
             self.independent.set_default_size(300, 220)
             self.independent.show_all()
+        elif request['op'] == 'replace_parent':
             self.dialog.set_transient_for(self.independent)
         elif request['op'] == 'close_independent':
             self.independent.destroy()
