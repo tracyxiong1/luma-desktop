@@ -41,15 +41,72 @@ ApplicationWindow {
                     height: parent.height
                     spacing: 8
                     Repeater {
-                        model: desktop.windows
-                        Button {
-                            required property var windowInfo
+                        model: desktop.applications
+                        Item {
+                            id: applicationEntry
+                            required property var applicationInfo
                             height: 54
                             width: 120
-                            text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || windowInfo.app_id || "Application")
-                            Accessible.name: (windowInfo.minimized ? "Restore " : "Activate ") + (windowInfo.title || windowInfo.app_id || "Application")
-                            highlighted: windowInfo.active
-                            onClicked: desktop.activate(windowInfo.id)
+                            Button {
+                                id: applicationButton
+                                anchors.fill: parent
+                                anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
+                                text: (applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
+                                Accessible.name: (applicationInfo.minimized ? "Restore " : "Activate ") + applicationInfo.name
+                                Accessible.description: applicationInfo.window_count + " windows. Press Down to choose a window."
+                                highlighted: applicationInfo.active
+                                contentItem: Label {
+                                    text: applicationButton.text
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                }
+                                onClicked: desktop.activateApplication(applicationInfo.application_id)
+                                onPressAndHold: windowsMenu.popup()
+                                Keys.onDownPressed: windowsMenu.popup()
+                                Keys.onMenuPressed: windowsMenu.popup()
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: windowsMenu.popup()
+                                }
+                            }
+                            ToolButton {
+                                id: windowChooser
+                                anchors.right: parent.right
+                                height: parent.height
+                                width: 28
+                                visible: applicationInfo.window_count > 1
+                                padding: 0
+                                text: applicationInfo.window_count + "▾"
+                                contentItem: Label {
+                                    text: windowChooser.text
+                                    font.pixelSize: 12
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                Accessible.name: "Choose window for " + applicationInfo.name
+                                onClicked: windowsMenu.popup()
+                            }
+                            Menu {
+                                id: windowsMenu
+                                parent: applicationEntry
+                                popupType: Popup.Window
+                                width: 260
+                                x: 0
+                                y: -height - 8
+                                onOpened: currentIndex = -1
+                                Instantiator {
+                                    model: applicationInfo.windowsModel
+                                    delegate: MenuItem {
+                                        required property var windowInfo
+                                        text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || "Untitled window")
+                                        Accessible.name: text
+                                        onTriggered: desktop.activate(windowInfo.id)
+                                    }
+                                    onObjectAdded: (index, object) => windowsMenu.insertItem(index, object)
+                                    onObjectRemoved: (index, object) => windowsMenu.removeItem(object)
+                                }
+                            }
                         }
                     }
                 }

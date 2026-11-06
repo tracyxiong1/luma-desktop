@@ -97,6 +97,9 @@ impl XdgShellHandler for Luma {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        // Toolkits may reuse a hidden wl_surface after destroying its popup
+        // role. It was outside the tracked tree during output scale changes.
+        self.send_scale(surface.wl_surface());
         self.unconstrain_popup(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }

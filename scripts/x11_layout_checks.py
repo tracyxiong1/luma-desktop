@@ -109,15 +109,28 @@ def check_layout(control, session, run, fixture, command, client, ev, record):
     record('fullscreen X11 transient input and parent blocking survive unrelated native activation')
 
     pid = session['xwayland_pid']
+    suspension = {'requests': []}
+    resumed = threading.Event()
+    def resume_server():
+        resumed.set()
+        os.kill(pid, signal.SIGCONT)
+    def stopped():
+        return Path('/proc', str(pid), 'stat').read_text().rsplit(') ', 1)[1].split()[0] == 'T'
     os.kill(pid, signal.SIGSTOP)
-    timer = threading.Timer(3, lambda: os.kill(pid, signal.SIGCONT)); timer.start()
+    timer = threading.Timer(3, resume_server); timer.start()
     try:
+        wait(stopped, 'XWayland actually stopped', 1)
         for mode in ['maximize', 'fullscreen', 'unmaximize', 'unfullscreen']:
+            started = time.monotonic()
             layout(mode)
+            suspension['requests'].append({'command': mode, 'seconds': time.monotonic()-started, 'still_stopped': stopped()})
         w = parent()
+        suspension.update(snapshot=w, safety_timer_fired=resumed.is_set())
+        assert not resumed.is_set() and stopped(), suspension
         assert w['layout_pending'] and not w['fullscreen'] and rect(w)[:2] == floating[:2], w
     finally:
         os.kill(pid, signal.SIGCONT); timer.cancel(); timer.join()
+        (run/'xwayland-suspension.json').write_text(json.dumps(suspension, indent=2)+'\n')
     expect(floating)
     for _ in range(4):
         for mode in ['maximize', 'fullscreen', 'unfullscreen', 'unmaximize']:

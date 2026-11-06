@@ -48,12 +48,19 @@ class WindowModel(QAbstractListModel):
                 self.dataChanged.emit(self.index(row), self.index(row), [self.WindowRole])
 
 
+class ApplicationModel(WindowModel):
+    def roleNames(self):
+        return {self.WindowRole: b"applicationInfo"}
+
+
 class Desktop(QObject):
     changed = Signal()
 
     def __init__(self):
         super().__init__()
-        self._windows = WindowModel(self)
+        self._applications = ApplicationModel(self)
+        self._window_models = {}
+        self._next_dock_id = 0
         self._connected = False
         self._registered = False
         self.epoch = None
@@ -69,8 +76,8 @@ class Desktop(QObject):
         self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock"))
 
     @Property(QObject, constant=True)
-    def windows(self):
-        return self._windows
+    def applications(self):
+        return self._applications
 
     @Property(bool, notify=changed)
     def ready(self):
@@ -116,26 +123,67 @@ class Desktop(QObject):
                 if message["revision"] < self.revision:
                     continue
                 self.revision = message["revision"]
-                self._windows.update([w for w in message["state"]["windows"]
-                                      if w["role"] == "application" and w.get("mapped", True)])
+                self.update_applications(message["state"])
                 self._connected = True
                 self.changed.emit()
                 if os.environ.get("LUMA_SHELL_STATE_LOG"):
                     destination = Path(os.environ["LUMA_SHELL_STATE_LOG"])
                     temporary = destination.with_suffix(".tmp")
-                    temporary.write_text(json.dumps(message))
+                    diagnostic = dict(message, dock_applications=[
+                        {key: value for key, value in row.items() if key != 'windowsModel'}
+                        for row in self._applications.rows])
+                    temporary.write_text(json.dumps(diagnostic))
                     temporary.replace(destination)
 
     def disconnected(self):
         self._connected = False
         self._registered = False
-        self._windows.update([])
+        self._applications.update([])
+        for model in self._window_models.values():
+            model.deleteLater()
+        self._window_models.clear()
         self.epoch = None
         self.revision = -1
         self.pending.clear()
         self.buffer.clear()
         self.changed.emit()
         QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))
+
+    def update_applications(self, state):
+        windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}
+        rows, used = [], set()
+        # Preserve the button when a previously unregistered window acquires a
+        # launch identity. Merging groups keeps the oldest overlapping button.
+        for application in sorted(state['applications'], key=lambda a: min(a['window_ids'])):
+            members = [windows[identity] for identity in application['mapped_window_ids'] if identity in windows]
+            if not members:
+                continue
+            old = next((r for r in self._applications.rows if r['id'] not in used
+                        and r['application_id'] == application['id']), None)
+            if old is None:
+                old = next((r for r in self._applications.rows if r['id'] not in used
+                            and set(r['window_ids']).intersection(application['window_ids'])), None)
+            if old:
+                dock_id = old['id']
+            else:
+                self._next_dock_id += 1
+                dock_id = self._next_dock_id
+            used.add(dock_id)
+            if dock_id not in self._window_models:
+                self._window_models[dock_id] = WindowModel(self)
+            self._window_models[dock_id].update(members)
+            name = application['name'] if application['desktop_id'] else (members[0]['title'] or application['name'])
+            rows.append(dict(application, id=dock_id, application_id=application['id'], name=name,
+                             window_count=len(members), windowsModel=self._window_models[dock_id]))
+        self._applications.update(rows)
+        for identity in list(self._window_models):
+            if identity not in used:
+                self._window_models.pop(identity).deleteLater()
+
+    @Slot(int)
+    def activateApplication(self, application_id):
+        if self._connected:
+            self.command("activate_application", application=application_id)
 
     @Slot(int)
     def activate(self, window_id):
