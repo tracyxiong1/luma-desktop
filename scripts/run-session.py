@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Own only the processes in a new isolated Luma validation session."""
 import argparse
+import ctypes as C
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import secrets
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,116 @@ from qt_runtime import prepare as prepare_qt
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure
 
 ROOT = Path(__file__).resolve().parents[1]
+
+HOST_KEYBOARD_SOURCE = 'LUMA_PRIVATE_X11_KEYBOARD_SOURCE'
+
+
+def private_x11_keyboard_profile(environment, lease, server):
+    """Inspect only this launcher's new Xvfb; never enumerate a shared display.
+
+    The environment selection is a trusted launcher convention, not a security
+    credential. This profile supports the one recorded XTest key source. Any
+    other raw source or later hierarchy change permanently fences core keyboard
+    input until a new private session; it does not aggregate physical keyboards.
+    """
+    display = environment['DISPLAY']
+    if (lease.fd is None or not 100 <= lease.number < 200
+            or display != f':{lease.number}' or server.poll() is not None):
+        raise RuntimeError('Private host keyboard profile requires the owned live Xvfb')
+    socket = Path(f'/tmp/.X11-unix/X{lease.number}')
+    info = socket.stat()
+    if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid()
+            or int(Path(f'/tmp/.X{lease.number}-lock').read_text().strip()) != server.pid):
+        raise RuntimeError('Private Xvfb socket or lock identity changed')
+
+    class ClassInfo(C.Structure):
+        _fields_ = [('type', C.c_int), ('sourceid', C.c_int)]
+
+    class DeviceInfo(C.Structure):
+        _fields_ = [('deviceid', C.c_int), ('name', C.c_char_p), ('use', C.c_int),
+                    ('attachment', C.c_int), ('enabled', C.c_int), ('num_classes', C.c_int),
+                    ('classes', C.POINTER(C.POINTER(ClassInfo)))]
+
+    x11 = C.CDLL('libX11.so.6')
+    xi = C.CDLL('libXi.so.6')
+    x11.XOpenDisplay.argtypes = [C.c_char_p]
+    x11.XOpenDisplay.restype = C.c_void_p
+    x11.XCloseDisplay.argtypes = [C.c_void_p]
+    x11.XCloseDisplay.restype = C.c_int
+    xi.XIQueryVersion.argtypes = [C.c_void_p, C.POINTER(C.c_int), C.POINTER(C.c_int)]
+    xi.XIQueryVersion.restype = C.c_int
+    xi.XIQueryDevice.argtypes = [C.c_void_p, C.c_int, C.POINTER(C.c_int)]
+    xi.XIQueryDevice.restype = C.POINTER(DeviceInfo)
+    xi.XIFreeDeviceInfo.argtypes = [C.POINTER(DeviceInfo)]
+    xi.XIFreeDeviceInfo.restype = None
+    previous_authority = os.environ.get('XAUTHORITY')
+    os.environ['XAUTHORITY'] = environment['XAUTHORITY']
+    try:
+        connection = x11.XOpenDisplay(display.encode())
+    finally:
+        if previous_authority is None:
+            os.environ.pop('XAUTHORITY', None)
+        else:
+            os.environ['XAUTHORITY'] = previous_authority
+    if not connection:
+        raise RuntimeError('Cannot inspect the owned Xvfb XInput devices')
+    devices = []
+    try:
+        major, minor = C.c_int(2), C.c_int(0)
+        if xi.XIQueryVersion(connection, C.byref(major), C.byref(minor)) != 0 or major.value < 2:
+            raise RuntimeError('Private host keyboard profile requires XInput 2')
+        count = C.c_int()
+        device_info = xi.XIQueryDevice(connection, 0, C.byref(count))  # XIAllDevices
+        if not device_info:
+            raise RuntimeError('Cannot query the private XInput device inventory')
+        try:
+            if not 1 <= count.value <= 64:
+                raise RuntimeError('Unexpected private XInput device inventory size')
+            for index in range(count.value):
+                item = device_info[index]
+                if not 0 <= item.num_classes <= 32:
+                    raise RuntimeError('Unexpected private XInput device class count')
+                classes = []
+                for class_index in range(item.num_classes):
+                    cls = item.classes[class_index].contents
+                    classes.append({'type': cls.type, 'source_id': cls.sourceid})
+                devices.append({'id': item.deviceid, 'name': (item.name or b'').decode('utf-8', 'strict'),
+                                'use': item.use, 'attachment': item.attachment,
+                                'enabled': bool(item.enabled), 'classes': classes})
+        finally:
+            xi.XIFreeDeviceInfo(device_info)
+    finally:
+        x11.XCloseDisplay(connection)
+
+    xtest = [d for d in devices if d['name'] == 'Virtual core XTEST keyboard'
+             and d['use'] == 4 and d['enabled']]  # XISlaveKeyboard
+    masters = [d for d in devices if d['use'] == 2 and d['enabled']]  # XIMasterKeyboard
+    supported = (len(xtest) == 1 and len(masters) == 1
+                 and masters[0]['name'] == 'Virtual core keyboard'
+                 and xtest[0]['attachment'] == masters[0]['id']
+                 and 2 <= xtest[0]['id'] <= 65535
+                 and len({d['id'] for d in devices}) == len(devices)
+                 and any(c['type'] == 0 for c in xtest[0]['classes']))
+    # Xvfb also creates an idle Xvfb keyboard. Keep it explicit in the profile;
+    # a raw event from it is unsupported and permanently invalidates recovery.
+    keyboard_sources = [d for d in devices if d['enabled'] and d['use'] != 2
+                        and any(c['type'] == 0 for c in d['classes'])]
+    supported = supported and all(d['use'] == 4 and d['attachment'] == masters[0]['id']
+                                 and d['name'] in ('Virtual core XTEST keyboard', 'Xvfb keyboard')
+                                 for d in keyboard_sources)
+    current = socket.stat()
+    if (server.poll() is not None
+            or (current.st_dev, current.st_ino, current.st_uid) != (info.st_dev, info.st_ino, info.st_uid)):
+        raise RuntimeError('Private Xvfb changed while inspecting input devices')
+    return {'schema': 1, 'profile': 'owned-xvfb-single-xtest-v1',
+            'status': 'enabled' if supported else 'unsupported_inventory',
+            'expected_source': xtest[0]['id'] if supported else None,
+            'display': display, 'xvfb_pid': server.pid,
+            'xvfb_start_ticks': Path(f'/proc/{server.pid}/stat').read_text().split(') ', 1)[1].split()[19],
+            'socket': {'path': str(socket), 'device': info.st_dev, 'inode': info.st_ino, 'uid': info.st_uid},
+            'xinput_version': [major.value, minor.value], 'devices': devices,
+            'source_kind': 'XTest server input; not physical human provenance',
+            'on_invalidation': 'permanent core keyboard fence until new private session'}
 
 
 def wait_until(check, children, timeout=20):
@@ -96,6 +208,7 @@ def main():
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.pop('LUMA_QT_GUI_LIBRARY', None)
     env.pop('LUMA_QT_GUI_LIBRARY_SHA256', None)
+    env.pop(HOST_KEYBOARD_SOURCE, None)
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
                XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
@@ -207,6 +320,18 @@ def main():
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
                       pass_fds=(display_lease.fd,))
         wait_xserver(xvfb, display)
+        host_keyboard = {'schema': 1, 'status': 'disabled_remote'}
+        if source_epoch is None:
+            try:
+                host_keyboard = private_x11_keyboard_profile(env, display_lease, xvfb)
+            except Exception as error:
+                host_keyboard = {'schema': 1, 'status': 'inspection_failed',
+                                 'error': type(error).__name__, 'message': str(error)}
+                (run / 'host-keyboard.json').write_text(json.dumps(host_keyboard, indent=2) + '\n')
+                raise
+        (run / 'host-keyboard.json').write_text(json.dumps(host_keyboard, indent=2) + '\n')
+        if source_epoch is None and host_keyboard['status'] != 'enabled':
+            raise RuntimeError('Private host keyboard inventory is unsupported; see host-keyboard.json')
         if source_epoch is not None:
             subprocess.run(['/usr/bin/python3', 'remote/input_state.py', '--configure-remote-keys'],
                            env=env, check=True, capture_output=True, timeout=3)
@@ -225,7 +350,11 @@ def main():
             subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
-        compositor = launch([str(compositor_binary)], "compositor", pass_fds=compositor_fds)
+        compositor_env = env.copy()
+        if source_epoch is None:
+            compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
+        compositor = launch([str(compositor_binary)], "compositor", process_env=compositor_env,
+                            pass_fds=compositor_fds)
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
         if source_epoch is not None:
             # This socket must be created in the compositor's actual parent.
@@ -469,6 +598,7 @@ def main():
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "compositor_build": compositor_build,
+                    "host_keyboard": host_keyboard,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,
                     "qt_build": qt_build,

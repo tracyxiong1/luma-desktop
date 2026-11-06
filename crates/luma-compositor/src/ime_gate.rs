@@ -349,9 +349,9 @@ impl Luma {
         }
     }
 
-    /// Only for the trusted Dock escape after claiming all currently held host
-    /// keys, with no pointer/popup or non-IME keyboard grab. Never dispatch a
-    /// queued or synthetic release into a Shell control or the returning app.
+    /// For the trusted Dock escape after claiming all held host keys, or a
+    /// permanently fenced private host after releasing its popup grab. Never
+    /// dispatch queued or synthetic releases into a control or returning app.
     pub(crate) fn drain_dock_keyboard_seat(&mut self, time: u32) {
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.unset_grab(self);
@@ -378,6 +378,10 @@ impl Luma {
         let dock_return = self.dock_return_on_host_loss();
         self.cancel_dock_keyboard();
         self.shell_input.revoke();
+        if !self.remote_input.enabled() {
+            self.native_host_keys
+                .capture_cancelled(self.shell_input.cancelled_host_keys());
+        }
         self.shell_input_delivery = None;
         self.cancel_pending_activation();
         if !self.remote_input.allows_input() {

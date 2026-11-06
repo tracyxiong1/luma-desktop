@@ -139,6 +139,23 @@ pub enum GestureError {
 struct Held<O> {
     id: u64,
     origin: Option<O>,
+    cancelled: bool,
+}
+
+/// A specific cancelled key slot, captured only after revoking its authority.
+/// This is not an input edge: a separately ordered host-up observation may
+/// remove this exact slot without making its old record consumable again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CancelledKey<O> {
+    code: u32,
+    id: u64,
+    origin: Option<O>,
+}
+
+impl<O> CancelledKey<O> {
+    pub fn code(&self) -> u32 {
+        self.code
+    }
 }
 
 /// One seat / one ordered host source. The fixed code domains bound held slots
@@ -239,7 +256,14 @@ impl<O: Copy + Eq> GestureTracker<O> {
                 release_order: None,
                 status: GestureStatus::Pressed,
             });
-            self.held.insert(slot, Held { id, origin });
+            self.held.insert(
+                slot,
+                Held {
+                    id,
+                    origin,
+                    cancelled: false,
+                },
+            );
             debug_assert!(self.held.len() <= MAX_HELD_SLOTS);
             Some(GestureEdge {
                 id: Some(id),
@@ -368,11 +392,44 @@ impl<O: Copy + Eq> GestureTracker<O> {
     /// Revoke pending authority, retaining physical held slots until real up.
     /// A synthetic seat release is not evidence that a host key has gone up.
     pub fn cancel_all(&mut self) {
+        for held in self.held.values_mut() {
+            held.cancelled = true;
+        }
         for record in &mut self.records {
             if record.status != GestureStatus::Spent {
                 record.status = GestureStatus::Cancelled;
             }
         }
+    }
+
+    /// Cancellation remains attached to the bounded held slots after their
+    /// records expire or are evicted. Buttons are deliberately not returned.
+    pub fn cancelled_keys(&self) -> Vec<CancelledKey<O>> {
+        self.held
+            .iter()
+            .filter_map(|(&(kind, code), held)| {
+                (kind == GestureKind::Key && held.cancelled).then_some(CancelledKey {
+                    code,
+                    id: held.id,
+                    origin: held.origin,
+                })
+            })
+            .collect()
+    }
+
+    /// Only a caller with separate, ordered proof of real host up may use this.
+    /// A late observation cannot remove a replacement slot with the same code.
+    /// No edge, order, ID, record status or exhaustion state is changed.
+    pub fn release_cancelled_key(&mut self, key: CancelledKey<O>) -> bool {
+        let slot = (GestureKind::Key, key.code);
+        let matches = self
+            .held
+            .get(&slot)
+            .is_some_and(|held| held.cancelled && held.id == key.id && held.origin == key.origin);
+        if matches {
+            self.held.remove(&slot);
+        }
+        matches
     }
 
     /// Only for a separately proven neutral source boundary (for example the
@@ -718,6 +775,80 @@ mod tests {
             .observe(origin, GestureKind::Key, 30, true, now)
             .is_none());
         assert_eq!(tracker.last_order, u64::MAX);
+    }
+
+    #[test]
+    fn proven_cancelled_key_up_preserves_old_revocation_and_cannot_clear_a_replacement() {
+        let now = Instant::now();
+        let origin = Some(Origin::Native);
+        let mut tracker = Tracker::new();
+        let old = key(&mut tracker, origin, 125, true, now);
+        tracker.observe(origin, GestureKind::Button, FIRST_BUTTON_CODE, true, now);
+        assert!(tracker.cancelled_keys().is_empty());
+        tracker.cancel_all();
+        let guards = tracker.cancelled_keys();
+        assert_eq!(guards.len(), 1);
+        assert_eq!(guards[0].code(), 125);
+        let order = tracker.last_order();
+        let id = tracker.last_id;
+        assert!(tracker.release_cancelled_key(guards[0]));
+        assert_eq!(tracker.held_count(), 1); // The button was not touched.
+        assert_eq!((tracker.last_order(), tracker.last_id), (order, id));
+        assert_eq!(
+            tracker.inspect(old, origin, now),
+            Err(GestureError::Cancelled)
+        );
+        let fresh = key(&mut tracker, origin, 125, true, now);
+        assert!(fresh.id() > old.id());
+        assert!(!tracker.release_cancelled_key(guards[0]));
+        tracker.cancel_all();
+        assert!(!tracker.release_cancelled_key(guards[0]));
+        assert_eq!(tracker.held_count(), 2);
+        let current = tracker.cancelled_keys()[0];
+        assert!(tracker.release_cancelled_key(current));
+        assert_eq!(tracker.held_count(), 1);
+    }
+
+    #[test]
+    fn cancelled_key_identity_survives_record_expiry_eviction_and_origin_change() {
+        let now = Instant::now();
+        let origin = Some(Origin::Native);
+        let mut tracker = Tracker::new();
+        key(&mut tracker, origin, 125, true, now);
+        for _ in 0..MAX_GESTURES {
+            key(&mut tracker, origin, 30, true, now);
+            key(&mut tracker, origin, 30, false, now);
+        }
+        tracker.prune(now + HOST_TTL);
+        assert_eq!(tracker.record_count(), 0);
+        tracker.cancel_all();
+        let guard = tracker.cancelled_keys()[0];
+        assert!(tracker.release_cancelled_key(guard));
+        let new_origin = Some(Origin::Lease(3));
+        key(&mut tracker, new_origin, 125, true, now + HOST_TTL);
+        tracker.cancel_all();
+        assert!(!tracker.release_cancelled_key(guard));
+        assert_eq!(tracker.held_count(), 1);
+    }
+
+    #[test]
+    fn cancelled_host_cleanup_never_recovers_counter_exhaustion() {
+        let now = Instant::now();
+        let origin = Some(Origin::Native);
+        let mut tracker = Tracker::new();
+        key(&mut tracker, origin, 125, true, now);
+        tracker.last_order = u64::MAX;
+        assert!(tracker
+            .observe(origin, GestureKind::Key, 30, true, now)
+            .is_none());
+        assert!(tracker.exhausted());
+        let guard = tracker.cancelled_keys()[0];
+        assert!(tracker.release_cancelled_key(guard));
+        assert_eq!(tracker.last_order(), u64::MAX);
+        assert!(tracker.exhausted());
+        assert!(tracker
+            .observe(origin, GestureKind::Key, 125, true, now)
+            .is_none());
     }
 
     #[test]

@@ -1,0 +1,156 @@
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -471,6 +471,11 @@
+ pub enum DeviceEvent {
+     Added,
+     Removed,
++
++    /// Explicit XInput configuration invalidations, emitted only after Luma's
++    /// private X11 opt-in. Neither event is a device release or ordinary input.
++    LumaX11HierarchyChanged { flags: u32 },
++    LumaX11DeviceChanged { reason: i32 },
+ 
+     /// Change in physical position of a pointing device.
+     ///
+--- a/src/platform/x11.rs
++++ b/src/platform/x11.rs
+@@ -2,6 +2,7 @@
+ #[cfg(feature = "serde")]
+ use serde::{Deserialize, Serialize};
+ 
++use crate::event::DeviceId;
+ use crate::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
+ use crate::monitor::MonitorHandle;
+ use crate::window::{Window, WindowAttributes};
+@@ -101,12 +102,40 @@
+ pub trait EventLoopExtX11 {
+     /// True if the [`EventLoop`] uses X11.
+     fn is_x11(&self) -> bool;
++
++    /// Enable checked configuration-change observations for Luma's private
++    /// X11 keyboard lifecycle. Disabled by default; false if unavailable.
++    fn luma_listen_x11_device_changes(&self) -> bool;
+ }
+ 
+ impl<T: 'static> EventLoopExtX11 for EventLoop<T> {
+     #[inline]
+     fn is_x11(&self) -> bool {
+         !self.event_loop.is_wayland()
++    }
++
++    fn luma_listen_x11_device_changes(&self) -> bool {
++        match &self.event_loop.window_target().p {
++            crate::platform_impl::ActiveEventLoop::X(target) => target.luma_listen_device_changes(),
++            #[cfg(wayland_platform)]
++            crate::platform_impl::ActiveEventLoop::Wayland(_) => false,
++        }
++    }
++}
++
++/// Exact XInput identifiers, without Debug parsing or private-layout casts.
++/// Raw and window input can have different device identifiers.
++pub trait DeviceIdExtX11 {
++    fn x11_device_id(&self) -> Option<u16>;
++}
++
++impl DeviceIdExtX11 for DeviceId {
++    fn x11_device_id(&self) -> Option<u16> {
++        match self.0 {
++            crate::platform_impl::DeviceId::X(device) => Some(device.luma_raw_id()),
++            #[cfg(wayland_platform)]
++            crate::platform_impl::DeviceId::Wayland(_) => None,
++        }
+     }
+ }
+ 
+--- a/src/platform_impl/linux/x11/mod.rs
++++ b/src/platform_impl/linux/x11/mod.rs
+@@ -138,6 +138,7 @@
+     redraw_sender: WakeSender<WindowId>,
+     activation_sender: WakeSender<ActivationToken>,
+     device_events: Cell<DeviceEvents>,
++    luma_device_changes: Cell<bool>,
+ }
+ 
+ pub struct EventLoop<T: 'static> {
+@@ -303,6 +304,7 @@
+                 waker: waker.clone(),
+             },
+             device_events: Default::default(),
++            luma_device_changes: Cell::new(false),
+         };
+ 
+         // Set initial device event filter.
+@@ -653,6 +655,25 @@
+         self.device_events.set(allowed);
+     }
+ 
++    pub(crate) fn luma_listen_device_changes(&self) -> bool {
++        let raw = xinput::XIEventMask::RAW_MOTION | xinput::XIEventMask::RAW_BUTTON_PRESS
++            | xinput::XIEventMask::RAW_BUTTON_RELEASE | xinput::XIEventMask::RAW_KEY_PRESS
++            | xinput::XIEventMask::RAW_KEY_RELEASE;
++        let configuration = xinput::XIEventMask::HIERARCHY | xinput::XIEventMask::DEVICE_CHANGED;
++        for (device, mask) in [(ALL_DEVICES, configuration), (ALL_MASTER_DEVICES, raw)] {
++            match self.xconn.select_xinput_events(self.root, device, mask) {
++                Ok(cookie) => {
++                    if cookie.check().is_err() {
++                        return false;
++                    }
++                },
++                Err(_) => return false,
++            }
++        }
++        self.luma_device_changes.set(true);
++        true
++    }
++
+     /// Update the device event based on window focus.
+     pub fn update_listen_device_events(&self, focus: bool) {
+         let device_events = self.device_events.get() == DeviceEvents::Always
+@@ -771,6 +792,10 @@
+ pub struct DeviceId(xinput::DeviceId);
+ 
+ impl DeviceId {
++    pub(crate) const fn luma_raw_id(self) -> u16 {
++        self.0
++    }
++
+     #[allow(unused)]
+     pub const fn dummy() -> Self {
+         DeviceId(0)
+--- a/src/platform_impl/linux/x11/event_processor.rs
++++ b/src/platform_impl/linux/x11/event_processor.rs
+@@ -303,6 +303,18 @@
+                         let xev: &XIHierarchyEvent = unsafe { xev.as_event() };
+                         self.xinput2_hierarchy_changed(xev, &mut callback);
+                     },
++                    xinput2::XI_DeviceChanged if wt.luma_device_changes.get() => {
++                        let xev: &xinput2::XIDeviceChangedEvent = unsafe { xev.as_event() };
++                        // SlaveSwitch selects an already attached source for a
++                        // master. It is not a class/attachment configuration
++                        // change; actual raw keys still retain their sourceid.
++                        if xev.reason != xinput2::XISlaveSwitch {
++                            callback(&self.target, Event::DeviceEvent {
++                                device_id: mkdid(xev.deviceid as xinput::DeviceId),
++                                event: DeviceEvent::LumaX11DeviceChanged { reason: xev.reason },
++                            });
++                        }
++                    },
+                     _ => {},
+                 }
+             },
+@@ -1520,6 +1532,14 @@
+ 
+         // Set the timestamp.
+         wt.xconn.set_timestamp(xev.time as xproto::Timestamp);
++        if wt.luma_device_changes.get() {
++            // Preserve the server event's position before derived Added/Removed
++            // callbacks. Enable/disable/attach/detach cannot imply a key up.
++            callback(&self.target, Event::DeviceEvent {
++                device_id: mkdid(super::ALL_DEVICES),
++                event: DeviceEvent::LumaX11HierarchyChanged { flags: xev.flags as u32 },
++            });
++        }
+         let infos = unsafe { slice::from_raw_parts(xev.info, xev.num_info as usize) };
+         for info in infos {
+             if 0 != info.flags & (xinput2::XISlaveAdded | xinput2::XIMasterAdded) {

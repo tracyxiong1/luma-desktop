@@ -1,0 +1,282 @@
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -28,12 +28,14 @@
+ use wayland_egl as wegl;
+ use winit::platform::pump_events::PumpStatus;
+ use winit::platform::scancode::PhysicalKeyExtScancode;
++use winit::platform::x11::{DeviceIdExtX11, EventLoopExtX11};
+ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+ use winit::{
+     application::ApplicationHandler,
+     dpi::LogicalSize,
+-    event::{ElementState, Touch, TouchPhase, WindowEvent},
+-    event_loop::{ActiveEventLoop, EventLoop},
++    event::{DeviceEvent, DeviceId, ElementState, Touch, TouchPhase, WindowEvent},
++    event_loop::{ActiveEventLoop, DeviceEvents, EventLoop},
++    keyboard::{NativeKeyCode, PhysicalKey},
+     platform::pump_events::EventLoopExtPumpEvents,
+     window::{Window as WinitWindow, WindowAttributes, WindowId},
+ };
+@@ -204,6 +206,8 @@
+                 key_counter: 0,
+                 window,
+                 is_x11,
++                dispatch_started: false,
++                host_keyboard: None,
+             },
+             fake_token: None,
+             event_loop,
+@@ -360,6 +364,28 @@
+     key_counter: u32,
+     is_x11: bool,
+     scale_factor: f64,
++    dispatch_started: bool,
++    host_keyboard: Option<HostKeyboardObserver>,
++}
++
++#[derive(Debug)]
++struct HostKeyboardObserver {
++    expected_source: u16,
++    epoch: u64,
++    focused: Option<bool>,
++    invalidated: bool,
++}
++
++fn host_key_scancode(key: PhysicalKey) -> Option<u32> {
++    // Winit maps fully Unidentified to Some(240), so Some alone is not proof
++    // of a concrete key. Xkb carries the exact Linux scancode for unmapped
++    // named keys; restrict this X11 profile to its 8..255 server keycode range.
++    match key {
++        PhysicalKey::Code(_) | PhysicalKey::Unidentified(NativeKeyCode::Xkb(_)) => {
++            key.to_scancode().filter(|code| (1..=247).contains(code))
++        }
++        _ => None,
++    }
+ }
+ 
+ /// Abstracted event loop of a [`WinitWindow`].
+@@ -377,6 +403,41 @@
+ }
+ 
+ impl WinitEventLoop {
++    /// Observe ordered key lifecycle events on a launcher's private X11 host.
++    ///
++    /// Disabled by default. The caller must validate the single expected source
++    /// and enable this before the first pump. Observations are not input and
++    /// must never create gestures, receipts, or client keyboard delivery.
++    pub fn enable_private_x11_host_keyboard_observation(
++        &mut self,
++        expected_source: u16,
++    ) -> Result<(), &'static str> {
++        if !self.inner.is_x11 {
++            return Err("host keyboard observation requires X11");
++        }
++        if self.inner.dispatch_started || self.inner.host_keyboard.is_some() {
++            return Err("host keyboard observation must be enabled once before dispatch");
++        }
++        if expected_source <= 1 {
++            return Err("host keyboard observation requires a concrete XInput source");
++        }
++        // SAFETY: this does not drop the calloop-owned event loop.
++        let event_loop = unsafe { self.event_loop.get_mut() };
++        if !event_loop.luma_listen_x11_device_changes() {
++            return Err("X11 host keyboard observation event selection unavailable");
++        }
++        // Pinned Winit selected raw events during construction. Set Always
++        // before its first FocusOut can deselect them, not after losing focus.
++        event_loop.listen_device_events(DeviceEvents::Always);
++        self.inner.host_keyboard = Some(HostKeyboardObserver {
++            expected_source,
++            epoch: 0,
++            focused: None,
++            invalidated: false,
++        });
++        Ok(())
++    }
++
+     /// Processes new events of the underlying event loop and calls the provided callback.
+     ///
+     /// You need to periodically call this function to keep the underlying event loop and
+@@ -394,6 +455,7 @@
+     where
+         F: FnMut(WinitEvent),
+     {
++        self.inner.dispatch_started = true;
+         // SAFETY: we don't drop event loop ourselves.
+         let event_loop = unsafe { self.event_loop.get_mut() };
+ 
+@@ -416,6 +478,33 @@
+     fn timestamp(&self) -> u64 {
+         self.inner.clock.now().as_micros()
+     }
++
++    fn invalidate_host_keyboard(&mut self, reason: HostKeyboardInvalidation) {
++        if let Some(observer) = self.inner.host_keyboard.as_mut().filter(|o| !o.invalidated) {
++            observer.invalidated = true;
++            (self.callback)(WinitEvent::HostKeyboard(HostKeyboardObservation::Invalidated {
++                epoch: observer.epoch,
++                reason,
++            }));
++        }
++    }
++
++    fn observe_host_focus(&mut self, focused: bool) {
++        if let Some(observer) = self.inner.host_keyboard.as_mut().filter(|o| !o.invalidated) {
++            if observer.focused != Some(focused) {
++                let Some(epoch) = observer.epoch.checked_add(1) else {
++                    self.invalidate_host_keyboard(HostKeyboardInvalidation::EpochExhausted);
++                    return;
++                };
++                observer.epoch = epoch;
++                observer.focused = Some(focused);
++                (self.callback)(WinitEvent::HostKeyboard(HostKeyboardObservation::Focus {
++                    epoch,
++                    focused,
++                }));
++            }
++        }
++    }
+ }
+ 
+ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
+@@ -425,7 +514,10 @@
+         }));
+     }
+ 
+-    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
++    fn window_event(&mut self, _event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
++        if window_id != self.inner.window.id() {
++            return;
++        }
+         match event {
+             WindowEvent::Resized(size) => {
+                 trace!("Resizing window to {size:?}");
+@@ -455,7 +547,28 @@
+                 (self.callback)(WinitEvent::CloseRequested);
+             }
+             WindowEvent::Focused(focused) => {
++                // This observation and the original focus event remain adjacent
++                // in the same dispatch/pending_events FIFO.
++                self.observe_host_focus(focused);
+                 (self.callback)(WinitEvent::Focus(focused));
++            }
++            WindowEvent::KeyboardInput {
++                event,
++                is_synthetic: true,
++                ..
++            } if event.state == ElementState::Pressed => {
++                if let Some(observer) = self.inner.host_keyboard.as_ref().filter(|o| !o.invalidated) {
++                    if observer.focused == Some(true) {
++                        if let Some(code) = host_key_scancode(event.physical_key) {
++                            (self.callback)(WinitEvent::HostKeyboard(HostKeyboardObservation::FocusInHeld {
++                                epoch: observer.epoch,
++                                code,
++                            }));
++                        } else {
++                            self.invalidate_host_keyboard(HostKeyboardInvalidation::UnknownKey);
++                        }
++                    }
++                }
+             }
+             WindowEvent::KeyboardInput {
+                 event, is_synthetic, ..
+@@ -615,6 +728,42 @@
+             | WindowEvent::ActivationTokenDone { .. } => (),
+         }
+     }
++
++    fn device_event(&mut self, _event_loop: &ActiveEventLoop, device_id: DeviceId, event: DeviceEvent) {
++        let Some(observer) = self.inner.host_keyboard.as_ref().filter(|o| !o.invalidated) else {
++            return;
++        };
++        match event {
++            DeviceEvent::LumaX11HierarchyChanged { .. }
++            | DeviceEvent::LumaX11DeviceChanged { .. }
++            | DeviceEvent::Added
++            | DeviceEvent::Removed => {
++                self.invalidate_host_keyboard(HostKeyboardInvalidation::DeviceConfigurationChanged);
++            }
++            DeviceEvent::Key(event) => {
++                let Some(source) = device_id.x11_device_id() else {
++                    self.invalidate_host_keyboard(HostKeyboardInvalidation::UnknownSource);
++                    return;
++                };
++                if source != observer.expected_source {
++                    self.invalidate_host_keyboard(HostKeyboardInvalidation::UnexpectedSource);
++                    return;
++                }
++                let Some(code) = host_key_scancode(event.physical_key) else {
++                    self.invalidate_host_keyboard(HostKeyboardInvalidation::UnknownKey);
++                    return;
++                };
++                (self.callback)(WinitEvent::HostKeyboard(HostKeyboardObservation::RawKey {
++                    epoch: observer.epoch,
++                    focused: observer.focused.unwrap_or(false),
++                    source,
++                    code,
++                    pressed: event.state == ElementState::Pressed,
++                }));
++            }
++            _ => {}
++        }
++    }
+ }
+ 
+ impl EventSource for WinitEventLoop {
+@@ -683,6 +832,46 @@
+     }
+ }
+ 
++/// Reasons the private host keyboard observations permanently stopped.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum HostKeyboardInvalidation {
++    /// The device has no exact XInput source identifier.
++    UnknownSource,
++    /// The raw key came from another source than the startup profile.
++    UnexpectedSource,
++    /// The device hierarchy changed after startup.
++    DeviceConfigurationChanged,
++    /// The event cannot be represented as a concrete scancode.
++    UnknownKey,
++    /// The focus epoch cannot advance without wrapping.
++    EpochExhausted,
++}
++
++/// Ordered bookkeeping only; these events never authorize or deliver input.
++#[allow(missing_docs)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum HostKeyboardObservation {
++    Focus {
++        epoch: u64,
++        focused: bool,
++    },
++    RawKey {
++        epoch: u64,
++        focused: bool,
++        source: u16,
++        code: u32,
++        pressed: bool,
++    },
++    FocusInHeld {
++        epoch: u64,
++        code: u32,
++    },
++    Invalidated {
++        epoch: u64,
++        reason: HostKeyboardInvalidation,
++    },
++}
++
+ /// Specific events generated by Winit
+ #[derive(Debug)]
+ pub enum WinitEvent {
+@@ -697,6 +886,9 @@
+     /// The focus state of the window changed
+     Focus(bool),
+ 
++    /// Private host keyboard lifecycle bookkeeping, only after explicit opt-in.
++    HostKeyboard(HostKeyboardObservation),
++
+     /// An input event occurred.
+     Input(InputEvent<WinitInput>),
+ 

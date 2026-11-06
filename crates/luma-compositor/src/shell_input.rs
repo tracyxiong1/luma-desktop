@@ -332,6 +332,19 @@ impl ShellInput {
         self.gestures.reset_after_physical_cleanup();
     }
 
+    pub(crate) fn cancelled_host_keys(
+        &self,
+    ) -> Vec<crate::shell_gestures::CancelledKey<InputOrigin>> {
+        self.gestures.cancelled_keys()
+    }
+
+    pub(crate) fn release_cancelled_host_key(
+        &mut self,
+        key: crate::shell_gestures::CancelledKey<InputOrigin>,
+    ) -> bool {
+        self.gestures.release_cancelled_key(key)
+    }
+
     pub(crate) fn last_order(&self) -> u64 {
         self.gestures.last_order()
     }

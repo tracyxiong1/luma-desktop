@@ -13,6 +13,7 @@ mod gtk_shell;
 mod ime_gate;
 mod input;
 mod modal;
+mod native_host_keys;
 mod pointer_focus;
 mod remote_input;
 mod remote_seat;

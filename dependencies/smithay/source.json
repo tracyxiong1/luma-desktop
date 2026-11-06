@@ -39,6 +39,10 @@
     {
       "path": "dependencies/smithay/0009-forwarded-key-state.patch",
       "sha256": "2cb45fb5e81ecf5fd2094123dd5fe436f05af88d1b642495cc8ab51b8fcc5311"
+    },
+    {
+      "path": "dependencies/smithay/0010-private-host-keyboard-observer.patch",
+      "sha256": "a004eadac350893357ee2b61ebc0ae4e11e825c5072a4ccb922d8405739903b6"
     }
   ]
 }

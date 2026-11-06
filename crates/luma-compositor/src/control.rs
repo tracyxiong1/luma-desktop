@@ -435,6 +435,7 @@ impl Control {
                             reply["frame_trace"] = state.frame_trace.snapshot();
                             reply["ime_gate"] = state.ime_gate.snapshot();
                             reply["system_keys"] = state.system_keys.snapshot();
+                            reply["native_host_keys"] = state.native_host_keys.snapshot();
                             reply["remote_input"] = state.remote_input.snapshot();
                             let keyboard = state.seat.get_keyboard().unwrap();
                             reply["keyboard_pressed_count"] = json!(keyboard.pressed_keys().len());

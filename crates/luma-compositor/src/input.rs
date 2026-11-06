@@ -34,6 +34,14 @@ impl Luma {
         self.needs_redraw = true;
         match event {
             InputEvent::Keyboard { event, .. } => {
+                if !self.remote_input.enabled()
+                    && self.native_host_keys.input_blocked(
+                        event.key_code().raw().saturating_sub(8),
+                        event.state() == smithay::backend::input::KeyState::Pressed,
+                    )
+                {
+                    return;
+                }
                 let gesture = self.shell_input.observe(
                     origin,
                     crate::shell_gestures::GestureKind::Key,

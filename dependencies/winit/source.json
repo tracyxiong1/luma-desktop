@@ -1,0 +1,12 @@
+{
+  "version": "0.30.13",
+  "archive": "winit-0.30.13.crate",
+  "url": "https://static.crates.io/crates/winit/winit-0.30.13.crate",
+  "sha256": "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d",
+  "patches": [
+    {
+      "path": "dependencies/winit/0001-private-x11-keyboard-observer.patch",
+      "sha256": "e3970ae51486eb6ac8c0ef011a9e2bd9bdf2ff376eac780678162446ea05d4d5"
+    }
+  ]
+}

@@ -110,13 +110,33 @@ pub fn init_winit(
         state.output_max_size = (width.parse()?, height.parse()?);
     }
 
-    let (mut backend, winit) = winit::init_from_attributes::<GlesRenderer>(
+    let (mut backend, mut winit) = winit::init_from_attributes::<GlesRenderer>(
         smithay::reexports::winit::window::Window::default_attributes()
             .with_title("Luma Desktop")
             .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(
                 1280.0, 800.0,
             )),
     )?;
+
+    // The owned-session launcher selects one XTEST keyboard on its new Xvfb.
+    // This opt-in is a launcher contract, not a client-provided input receipt.
+    // Direct/shared-display launches and every remote mode remain unchanged.
+    if let Some(source) = std::env::var_os("LUMA_PRIVATE_X11_KEYBOARD_SOURCE") {
+        if state.remote_input.enabled() {
+            return Err(
+                "Private Native host keyboard observation cannot be enabled remotely".into(),
+            );
+        }
+        let source: u16 = source
+            .to_str()
+            .ok_or("Invalid private host keyboard source")?
+            .parse()?;
+        if source == 0 {
+            return Err("Invalid private host keyboard source".into());
+        }
+        winit.enable_private_x11_host_keyboard_observation(source)?;
+        state.native_host_keys.enable(source);
+    }
 
     let egl = backend.renderer().egl_context().display();
     state.render_backend = serde_json::json!({
@@ -197,6 +217,7 @@ pub fn init_winit(
                     state.apply_output_size(size);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
+                WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => state.release_host_keys(),
                 WinitEvent::Redraw => {
                     let trace = state.frame_trace.begin();
