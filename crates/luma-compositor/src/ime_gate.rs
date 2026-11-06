@@ -58,6 +58,8 @@ struct Counters {
     discarded_keys: u64,
     max_pending_keys: usize,
     max_wait_us: u64,
+    virtual_keys_blocked: u64,
+    virtual_modifiers_blocked: u64,
 }
 
 #[derive(Default)]
@@ -98,6 +100,27 @@ impl ImeGate {
 }
 
 impl Luma {
+    /// Fcitx may still echo a key from the previous focus before processing
+    /// deactivate/activate. Its new grab is the pinned frontend's ordered
+    /// acknowledgement; virtual keys have no focus epoch of their own.
+    pub(crate) fn allow_ime_virtual_input(&mut self, current_ime: bool, is_key: bool) -> bool {
+        let ready = current_ime
+            && self.input_method_connected
+            && self
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .is_some_and(|focus| self.ime_ready_for(&focus));
+        if !ready {
+            if is_key {
+                self.ime_gate.counters.virtual_keys_blocked += 1;
+            } else {
+                self.ime_gate.counters.virtual_modifiers_blocked += 1;
+            }
+        }
+        ready
+    }
+
     pub fn cancel_ime_gate_for_pointer(&mut self) {
         if self.ime_gate.pending.is_some() {
             // A click can change the editable item without changing wl_surface.

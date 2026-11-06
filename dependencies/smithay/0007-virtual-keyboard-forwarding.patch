@@ -1,0 +1,67 @@
+--- a/src/wayland/virtual_keyboard/virtual_keyboard_handle.rs
++++ b/src/wayland/virtual_keyboard/virtual_keyboard_handle.rs
+@@ -28,6 +28,7 @@
+ #[derive(Debug, Default)]
+ pub(crate) struct VirtualKeyboard {
+     state: Option<VirtualKeyboardState>,
++    forwarding_blocked: bool,
+ }
+ 
+ struct VirtualKeyboardState {
+@@ -60,6 +61,15 @@
+ pub struct VirtualKeyboardUserData<D: SeatHandler> {
+     pub(super) handle: VirtualKeyboardHandle,
+     pub(crate) seat: Seat<D>,
++}
++
++impl<D: SeatHandler> VirtualKeyboardUserData<D> {
++    /// Suppress delivery to the focused client while retaining keymap and
++    /// modifier bookkeeping. An input-method integration can use this while
++    /// waiting for its current focus handshake to complete.
++    pub fn set_forwarding_blocked(&self, blocked: bool) {
++        self.handle.inner.lock().unwrap().forwarding_blocked = blocked;
++    }
+ }
+ 
+ impl<D: SeatHandler> fmt::Debug for VirtualKeyboardUserData<D> {
+@@ -93,6 +103,7 @@
+             zwp_virtual_keyboard_v1::Request::Key { time, key, state } => {
+                 // Ensure keymap was initialized.
+                 let mut virtual_data = data.handle.inner.lock().unwrap();
++                let forwarding_blocked = virtual_data.forwarding_blocked;
+                 let vk_state = match virtual_data.state.as_mut() {
+                     Some(vk_state) => vk_state,
+                     None => {
+@@ -100,6 +111,10 @@
+                         return;
+                     }
+                 };
++
++                if forwarding_blocked {
++                    return;
++                }
+ 
+                 // Ensure virtual keyboard's keymap is active.
+                 let keyboard_handle = data.seat.get_keyboard().unwrap();
+@@ -129,6 +144,7 @@
+             } => {
+                 // Ensure keymap was initialized.
+                 let mut virtual_data = data.handle.inner.lock().unwrap();
++                let forwarding_blocked = virtual_data.forwarding_blocked;
+                 let state = match virtual_data.state.as_mut() {
+                     Some(state) => state,
+                     None => {
+@@ -142,6 +158,13 @@
+                     .state
+                     .update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                 state.mods.update_with(&state.state);
++
++                // Do not leave a stale modifier mask behind when a release
++                // arrives during a focus transition, even though its delivery
++                // to the new client must be suppressed.
++                if forwarding_blocked {
++                    return;
++                }
+ 
+                 // Ensure virtual keyboard's keymap is active.
+                 let keyboard_handle = data.seat.get_keyboard().unwrap();

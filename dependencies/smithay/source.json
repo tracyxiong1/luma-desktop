@@ -27,6 +27,10 @@
     {
       "path": "dependencies/smithay/0006-x11-prepared-selection.patch",
       "sha256": "4aa18808612da7782780ae6810403e6238bd0cea2ba4edd4ca7cc78757b83cb5"
+    },
+    {
+      "path": "dependencies/smithay/0007-virtual-keyboard-forwarding.patch",
+      "sha256": "98c6faf7500a149d517b0c5f07bc88b7f2298134c281ed81c8f9328cc6c50c5f"
     }
   ]
 }

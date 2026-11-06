@@ -1,7 +1,6 @@
 //! Native text-input-v3 and the authenticated session input method.
 use crate::Luma;
 use smithay::{
-    delegate_virtual_keyboard_manager,
     desktop::{utils::bbox_from_surface_tree, PopupKind, PopupManager},
     reexports::wayland_server::{protocol::wl_surface::WlSurface, DisplayHandle},
     utils::{Logical, Rectangle},
@@ -132,8 +131,6 @@ impl Luma {
     }
 }
 
-delegate_virtual_keyboard_manager!(Luma);
-
 // Delegate normal protocol work to Smithay, but clear preedit before its
 // destroyed callback sends leave and forgets the active text-input instance.
 use smithay::reexports::{
@@ -147,6 +144,10 @@ use smithay::reexports::{
         zwp_input_method_v2::{self, ZwpInputMethodV2},
         zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
     },
+    wayland_protocols_misc::zwp_virtual_keyboard_v1::server::{
+        zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+        zwp_virtual_keyboard_v1::{self, ZwpVirtualKeyboardV1},
+    },
     wayland_server::{
         backend::ClientId, delegate_dispatch, delegate_global_dispatch, Client, DataInit, Dispatch,
         Resource,
@@ -158,7 +159,54 @@ use smithay::wayland::{
         InputMethodUserData,
     },
     text_input::{TextInputHandle, TextInputUserData},
+    virtual_keyboard::{VirtualKeyboardManagerGlobalData, VirtualKeyboardUserData},
 };
+
+delegate_global_dispatch!(Luma: [ZwpVirtualKeyboardManagerV1: VirtualKeyboardManagerGlobalData] => VirtualKeyboardManagerState);
+delegate_dispatch!(Luma: [ZwpVirtualKeyboardManagerV1: ()] => VirtualKeyboardManagerState);
+
+impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Luma>> for Luma {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        resource: &ZwpVirtualKeyboardV1,
+        request: zwp_virtual_keyboard_v1::Request,
+        data: &VirtualKeyboardUserData<Self>,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let is_key = matches!(&request, zwp_virtual_keyboard_v1::Request::Key { .. });
+        if is_key || matches!(&request, zwp_virtual_keyboard_v1::Request::Modifiers { .. }) {
+            let current_ime = client
+                .get_data::<crate::state::ClientState>()
+                .and_then(|data| data.pid)
+                == Some(state.input_method_pid.load(Ordering::Relaxed));
+            let allowed = state.allow_ime_virtual_input(current_ime, is_key);
+            // Still process modifier masks internally, including releases.
+            // Dropping the entire request would preserve stale virtual mods
+            // that could be sent with a later keymap after the new grab.
+            data.set_forwarding_blocked(!allowed);
+        }
+        <VirtualKeyboardManagerState as Dispatch<
+            ZwpVirtualKeyboardV1,
+            VirtualKeyboardUserData<Self>,
+            Self,
+        >>::request(state, client, resource, request, data, display, init);
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        resource: &ZwpVirtualKeyboardV1,
+        data: &VirtualKeyboardUserData<Self>,
+    ) {
+        <VirtualKeyboardManagerState as Dispatch<
+            ZwpVirtualKeyboardV1,
+            VirtualKeyboardUserData<Self>,
+            Self,
+        >>::destroyed(state, client, resource, data);
+    }
+}
 
 delegate_global_dispatch!(Luma: [ZwpTextInputManagerV3: ()] => TextInputManagerState);
 delegate_dispatch!(Luma: [ZwpTextInputManagerV3: ()] => TextInputManagerState);
