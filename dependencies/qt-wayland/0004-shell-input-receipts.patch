@@ -1,0 +1,886 @@
+--- a/src/plugins/platforms/wayland/CMakeLists.txt
++++ b/src/plugins/platforms/wayland/CMakeLists.txt
+@@ -63,6 +63,7 @@
+         qwaylandtextinputv3.cpp qwaylandtextinputv3_p.h
+         qwaylandtextinputinterface.cpp qwaylandtextinputinterface_p.h
+         qwaylandinputdevice.cpp qwaylandinputdevice_p.h
++        qwaylandlumainput.cpp qwaylandlumainput_p.h
+         qwaylandinputmethodcontext.cpp qwaylandinputmethodcontext_p.h
+         qwaylandintegration.cpp qwaylandintegration_p.h
+         qwaylandnativeinterface.cpp qwaylandnativeinterface_p.h
+@@ -136,6 +137,7 @@
+ qt6_generate_wayland_protocol_client_sources(WaylandClient
+     PRIVATE_CODE
+     FILES
++        ${CMAKE_CURRENT_SOURCE_DIR}/luma-shell-input-v1.xml
+         ${CMAKE_CURRENT_SOURCE_DIR}/../../../3rdparty/wayland/protocols/appmenu/appmenu.xml
+         ${CMAKE_CURRENT_SOURCE_DIR}/../../../3rdparty/wayland/protocols/cursor-shape/cursor-shape-v1.xml
+         ${CMAKE_CURRENT_SOURCE_DIR}/../../../3rdparty/wayland/protocols/pointer-gestures/pointer-gestures-unstable-v1.xml
+--- a/src/plugins/platforms/wayland/qwaylanddisplay.cpp
++++ b/src/plugins/platforms/wayland/qwaylanddisplay.cpp
+@@ -4,6 +4,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwaylanddisplay_p.h"
++#include "qwaylandlumainput_p.h"
+ 
+ #include "qwaylandappmenu_p.h"
+ #include "qwaylandintegration_p.h"
+@@ -366,6 +367,7 @@
+         wl_callback_destroy(mSyncCallback);
+ 
+     qDeleteAll(std::exchange(mInputDevices, {}));
++    LumaInput::removeDisplay(this);
+ 
+     for (QWaylandScreen *screen : std::exchange(mScreens, {})) {
+         QWindowSystemInterface::handleScreenRemoved(screen);
+@@ -453,6 +455,7 @@
+     mWaylandIntegration->reset();
+ 
+     qDeleteAll(std::exchange(mInputDevices, {}));
++    LumaInput::removeDisplay(this);
+     mLastInputDevice = nullptr;
+ 
+     for (const RegistryGlobal &global : mRegistryGlobals) {
+@@ -658,7 +661,9 @@
+         return;
+     }
+ 
+-    if (interface == QLatin1String(QtWayland::wl_output::interface()->name)) {
++    if (interface == QLatin1String("luma_shell_input_manager_v1")) {
++        LumaInput::bindManager(this, registry, id, version);
++    } else if (interface == QLatin1String(QtWayland::wl_output::interface()->name)) {
+         mWaitingScreens << mWaylandIntegration->createPlatformScreen(this, version, id);
+     } else if (interface == QLatin1String(QtWayland::wl_compositor::interface()->name)) {
+         mGlobals.compositor.reset(
+@@ -848,6 +853,7 @@
+ 
+ void QWaylandDisplay::registry_global_remove(uint32_t id)
+ {
++    LumaInput::removeGlobal(this, id);
+     for (int i = 0, ie = mRegistryGlobals.size(); i != ie; ++i) {
+         RegistryGlobal &global = mRegistryGlobals[i];
+         if (global.id == id) {
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -4,6 +4,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwaylandinputdevice_p.h"
++#include "qwaylandlumainput_p.h"
+ 
+ #include "qwaylandintegration_p.h"
+ #include "qwaylandtextinputv3_p.h"
+@@ -96,6 +97,7 @@
+     : mParent(p)
+ {
+     init(p->get_keyboard());
++    LumaInput::addKeyboard(p->display(), object());
+     mRepeatTimer.callOnTimeout(this, [&]() {
+         if (!focusWindow()) {
+             // We destroyed the keyboard focus surface, but the server didn't get the message yet...
+@@ -142,6 +144,7 @@
+ 
+ QWaylandInputDevice::Keyboard::~Keyboard()
+ {
++    LumaInput::removeKeyboard(object());
+     if (mFocus)
+         QWindowSystemInterface::handleFocusWindowChanged(nullptr);
+     if (version() >= 3)
+@@ -159,6 +162,7 @@
+     : mParent(seat)
+ {
+     init(seat->get_pointer());
++    LumaInput::addPointer(seat->display(), object());
+ #if QT_CONFIG(cursor)
+     if (auto cursorShapeManager = seat->mQDisplay->cursorShapeManager()) {
+         mCursor.shape.reset(new QWaylandCursorShape(cursorShapeManager->get_pointer(object())));
+@@ -175,6 +179,8 @@
+ 
+ QWaylandInputDevice::Pointer::~Pointer()
+ {
++    LumaInput::forgetFrame(mFrameData.event.get());
++    LumaInput::removePointer(object());
+     if (version() >= 3)
+         wl_pointer_release(object());
+     else
+@@ -682,6 +688,7 @@
+ void QWaylandInputDevice::Pointer::pointer_enter(uint32_t serial, struct wl_surface *surface,
+                                                  wl_fixed_t sx, wl_fixed_t sy)
+ {
++    LumaInput::clearPointer(object());
+     if (!surface)
+         return;
+ 
+@@ -730,6 +737,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_leave(uint32_t serial, struct wl_surface *surface)
+ {
++    LumaInput::clearPointer(object());
+     Q_UNUSED(serial);
+ 
+     invalidateFocus();
+@@ -761,6 +769,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_motion(uint32_t time, wl_fixed_t surface_x, wl_fixed_t surface_y)
+ {
++    LumaInput::clearPointer(object());
+     QWaylandWindow *window = focusWindow();
+     if (!window) {
+         // We destroyed the pointer focus surface, but the server didn't get the message yet...
+@@ -813,6 +822,7 @@
+ void QWaylandInputDevice::Pointer::pointer_button(uint32_t serial, uint32_t time,
+                                                   uint32_t button, uint32_t state)
+ {
++    const auto receipt = LumaInput::takePointer(object(), mFocus, serial, button, state);
+     mParent->mQDisplay->flushPendingActivation();
+     // Flushing activation can close an old popup; resolve the focus afterwards.
+     QWaylandWindow *window = focusWindow();
+@@ -869,10 +879,13 @@
+         window = grab;
+     }
+ 
++    QWaylandPointerEvent *event;
+     if (state)
+-        setFrameEvent(new PressEvent(window, time, pos, global, mButtons, qt_button, mParent->modifiers()));
++        event = new PressEvent(window, time, pos, global, mButtons, qt_button, mParent->modifiers());
+     else
+-        setFrameEvent(new ReleaseEvent(window, time, pos, global, mButtons, qt_button, mParent->modifiers()));
++        event = new ReleaseEvent(window, time, pos, global, mButtons, qt_button, mParent->modifiers());
++    LumaInput::bindFrame(event, receipt, object());
++    setFrameEvent(event);
+ }
+ 
+ void QWaylandInputDevice::Pointer::invalidateFocus()
+@@ -914,6 +927,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_axis(uint32_t time, uint32_t axis, int32_t value)
+ {
++    LumaInput::clearPointer(object());
+     if (!focusWindow()) {
+         // We destroyed the pointer focus surface, but the server didn't get the message yet...
+         // or the server didn't send an enter event first. In either case, ignore the event.
+@@ -943,6 +957,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_frame()
+ {
++    LumaInput::clearPointer(object());
+     const bool buttonEvent = mFrameData.event
+             && (mFrameData.event->type == QEvent::MouseButtonPress
+                 || mFrameData.event->type == QEvent::MouseButtonRelease);
+@@ -961,6 +976,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_axis_source(uint32_t source)
+ {
++    LumaInput::clearPointer(object());
+     switch (source) {
+     case axis_source_wheel:
+         qCDebug(lcQpaWaylandInput) << "Axis source wheel";
+@@ -979,6 +995,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_axis_stop(uint32_t time, uint32_t axis)
+ {
++    LumaInput::clearPointer(object());
+     if (!focusWindow())
+         return;
+ 
+@@ -1001,6 +1018,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_axis_discrete(uint32_t axis, int32_t value)
+ {
++    LumaInput::clearPointer(object());
+     if (!focusWindow())
+         return;
+ 
+@@ -1024,6 +1042,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_axis_value120(uint32_t axis, int32_t value)
+ {
++    LumaInput::clearPointer(object());
+     if (!focusWindow())
+         return;
+ 
+@@ -1044,6 +1063,7 @@
+ 
+ void QWaylandInputDevice::Pointer::pointer_axis_relative_direction(uint32_t axis, uint32_t direction)
+ {
++    LumaInput::clearPointer(object());
+     const bool inverted = direction == axis_relative_direction_inverted;
+     switch (axis) {
+     case axis_vertical_scroll:
+@@ -1067,15 +1087,24 @@
+ 
+ void QWaylandInputDevice::Pointer::setFrameEvent(QWaylandPointerEvent *event)
+ {
+-    qCDebug(lcQpaWaylandInput) << "Setting frame event " << event->type;
+-    if (mFrameData.event && mFrameData.event->type != event->type) {
+-        qCDebug(lcQpaWaylandInput) << "Flushing; previous was " << mFrameData.event->type;
+-        flushFrameEvent();
+-    }
+-
++    if (!LumaInput::enabled()) {
++        if (mFrameData.event && mFrameData.event->type != event->type) flushFrameEvent();
++        mFrameData.event.reset(event);
++        maybePointerFrame();
++        return;
++    }
++    // Publish the new event before dispatching the old one: nested Wayland
++    // dispatch can then consume the actual next event instead of overwriting it.
++    LumaInput::FrameOwner previous(mFrameData.event.take());
+     mFrameData.event.reset(event);
+-
+-    maybePointerFrame();
++    const QPointer<Pointer> self(this);
++    if (previous && (previous->type != event->type || previous->type == QEvent::MouseButtonPress
++                     || previous->type == QEvent::MouseButtonRelease)) {
++        dispatchFrameEvent(*previous);
++        if (!self) return;
++        flushScrollEvent();
++    }
++    if (self) maybePointerFrame();
+ }
+ 
+ void QWaylandInputDevice::Pointer::FrameData::resetScrollData()
+@@ -1217,28 +1246,35 @@
+     mFrameData.resetScrollData();
+ }
+ 
++void QWaylandInputDevice::Pointer::dispatchFrameEvent(const QWaylandPointerEvent &event)
++{
++    if (auto window = event.surface) {
++        window->handleMouse(mParent, event);
++    } else if (event.type == QEvent::MouseButtonRelease) {
++        // Cleanup release has no physical target and must never carry a receipt.
++        QWindowSystemInterface::handleMouseEvent(nullptr, event.timestamp,
++                QPointingDevice::primaryPointingDevice(mParent->seatname()), event.local,
++                event.global, event.buttons, event.button, event.type, event.modifiers);
++    }
++}
++
+ void QWaylandInputDevice::Pointer::flushFrameEvent()
+ {
++    if (!LumaInput::enabled()) {
++        mEventCompression.delayTimer.stop();
++        if (auto *event = mFrameData.event.get()) {
++            dispatchFrameEvent(*event);
++            mFrameData.event.reset();
++        }
++        flushScrollEvent();
++        return;
++    }
+     mEventCompression.delayTimer.stop();
+-
+-    if (auto *event = mFrameData.event.get()) {
+-        if (auto window = event->surface) {
+-            window->handleMouse(mParent, *event);
+-        } else if (mFrameData.event->type == QEvent::MouseButtonRelease) {
+-            // If the window has been destroyed, we still need to report an up event, but it can't
+-            // be handled by the destroyed window (obviously), so send the event here instead.
+-            QWindowSystemInterface::handleMouseEvent(
+-                    nullptr, event->timestamp,
+-                    QPointingDevice::primaryPointingDevice(mParent->seatname()), event->local,
+-                    event->global, event->buttons, event->button, event->type,
+-                    event->modifiers); // , Qt::MouseEventSource source =
+-                                       // Qt::MouseEventNotSynthesized);
+-        }
+-        mFrameData.event.reset();
+-    }
+-
+-    //TODO: do modifiers get passed correctly here?
+-    flushScrollEvent();
++    const QPointer<Pointer> self(this);
++    // Retain the exact old object across nested dispatch; never reset a newer frame.
++    LumaInput::FrameOwner event(mFrameData.event.take());
++    if (event) dispatchFrameEvent(*event);
++    if (self) flushScrollEvent();
+ }
+ 
+ bool QWaylandInputDevice::Pointer::isDefinitelyTerminated(QtWayland::wl_pointer::axis_source source) const
+@@ -1248,6 +1284,7 @@
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_keymap(uint32_t format, int32_t fd, uint32_t size)
+ {
++    LumaInput::clearKeyboard(object());
+     mKeymapFormat = format;
+ #if QT_CONFIG(xkbcommon)
+     if (format == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP)
+@@ -1285,6 +1322,7 @@
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_enter(uint32_t serial, struct wl_surface *surface, struct wl_array *keys)
+ {
++    LumaInput::clearKeyboard(object());
+     Q_UNUSED(serial);
+     Q_UNUSED(keys);
+ 
+@@ -1311,6 +1349,7 @@
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_leave(uint32_t serial, struct wl_surface *surface)
+ {
++    LumaInput::clearKeyboard(object());
+     Q_UNUSED(serial);
+ 
+     if (!surface) {
+@@ -1336,6 +1375,15 @@
+                                               Qt::KeyboardModifiers modifiers, quint32 nativeScanCode,
+                                               quint32 nativeVirtualKey, quint32 nativeModifiers,
+                                               const QString &text, bool autorepeat, ushort count)
++{
++    handleKeyWithReceipt(timestamp, type, key, modifiers, nativeScanCode, nativeVirtualKey,
++                         nativeModifiers, text, autorepeat, count, {});
++}
++
++void QWaylandInputDevice::Keyboard::handleKeyWithReceipt(ulong timestamp, QEvent::Type type, int key,
++        Qt::KeyboardModifiers modifiers, quint32 nativeScanCode, quint32 nativeVirtualKey,
++        quint32 nativeModifiers, const QString &text, bool autorepeat, ushort count,
++        const LumaInputReceipt &receipt)
+ {
+     QPlatformInputContext *inputContext = QGuiApplicationPrivate::platformIntegration()->inputContext();
+     bool filtered = false;
+@@ -1347,8 +1395,9 @@
+         filtered = inputContext->filterEvent(&event);
+     }
+ 
+-    if (!filtered) {
++    if (!filtered && focusWindow()) {
+         auto window = focusWindow()->window();
++        const auto exactReceipt = receipt.surface == mFocus ? receipt : LumaInputReceipt{};
+ 
+         if (type == QEvent::KeyPress && key == Qt::Key_Menu) {
+             auto cursor = window->screen()->handle()->cursor();
+@@ -1359,8 +1408,8 @@
+             }
+         }
+ 
+-        QWindowSystemInterface::handleExtendedKeyEvent(window, timestamp, type, key, modifiers,
+-                nativeScanCode, nativeVirtualKey, nativeModifiers, text, autorepeat, count);
++        LumaInput::key(window, timestamp, type, key, modifiers,
++                nativeScanCode, nativeVirtualKey, nativeModifiers, text, autorepeat, count, exactReceipt);
+ 
+         // Text-input protocol callbacks deliver QInputMethodEvent synchronously.
+         // Deliver earlier native keys before the next Wayland callback, so an
+@@ -1371,6 +1420,7 @@
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_key(uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
+ {
++    const auto receipt = LumaInput::takeKeyboard(object(), mFocus, serial, key, state);
+     if (mKeymapFormat != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && mKeymapFormat != WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
+         qCWarning(lcQpaWayland) << Q_FUNC_INFO << "unknown keymap format:" << mKeymapFormat;
+         return;
+@@ -1415,7 +1465,8 @@
+         if (isAutoRepeat)
+             handleKey(time, QEvent::KeyRelease, qtkey, modifiers, code, sym, mNativeModifiers, text, isAutoRepeat);
+ 
+-        handleKey(time, type, qtkey, modifiers, code, sym, mNativeModifiers, text, isAutoRepeat);
++        handleKeyWithReceipt(time, type, qtkey, modifiers, code, sym, mNativeModifiers, text, isAutoRepeat, 1,
++                             isAutoRepeat ? LumaInputReceipt{} : receipt);
+ 
+         if (state == WL_KEYBOARD_KEY_STATE_PRESSED && xkb_keymap_key_repeats(mXkbKeymap.get(), code) && mRepeatRate > 0) {
+             mRepeatKey.key = qtkey;
+@@ -1458,6 +1509,7 @@
+                                              uint32_t mods_locked,
+                                              uint32_t group)
+ {
++    LumaInput::clearKeyboard(object());
+     Q_UNUSED(serial);
+ #if QT_CONFIG(xkbcommon)
+     if (mXkbState)
+@@ -1475,6 +1527,7 @@
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_repeat_info(int32_t rate, int32_t delay)
+ {
++    LumaInput::clearKeyboard(object());
+     mRepeatRate = rate;
+     mRepeatDelay = delay;
+ }
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
+@@ -293,6 +293,9 @@
+ #if QT_CONFIG(xkbcommon)
+     bool createDefaultKeymap();
+ #endif
++    void handleKeyWithReceipt(ulong timestamp, QEvent::Type type, int key, Qt::KeyboardModifiers modifiers,
++                   quint32 nativeScanCode, quint32 nativeVirtualKey, quint32 nativeModifiers,
++                   const QString &text, bool autorepeat, ushort count, const struct LumaInputReceipt &receipt);
+     void handleKey(ulong timestamp, QEvent::Type type, int key, Qt::KeyboardModifiers modifiers,
+                    quint32 nativeScanCode, quint32 nativeVirtualKey, quint32 nativeModifiers,
+                    const QString &text, bool autorepeat = false, ushort count = 1);
+@@ -396,6 +399,7 @@
+ 
+     void maybePointerFrame();
+ 
++    void dispatchFrameEvent(const QWaylandPointerEvent &event);
+     void setFrameEvent(QWaylandPointerEvent *event);
+     void flushScrollEvent();
+     void flushFrameEvent();
+--- a/src/plugins/platforms/wayland/qwaylandwindow.cpp
++++ b/src/plugins/platforms/wayland/qwaylandwindow.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "qwaylandsessionmanager_p.h"
+ #include "qwaylandwindow_p.h"
++#include "qwaylandlumainput_p.h"
+ 
+ #include "qwaylandbuffer_p.h"
+ #include "qwaylandcursor_p.h"
+@@ -1277,7 +1278,7 @@
+             case QEvent::MouseButtonPress:
+             case QEvent::MouseButtonRelease:
+             case QEvent::MouseMove:
+-                QWindowSystemInterface::handleMouseEvent(window(), e.timestamp, device, e.local, e.global, e.buttons, e.button, e.type, e.modifiers);
++                LumaInput::mouse(this, e, device, e.local, e.global);
+                 break;
+             case QEvent::Wheel:
+                 QWindowSystemInterface::handleWheelEvent(window(), e.timestamp, device, e.local, e.global,
+@@ -1475,7 +1476,7 @@
+             case QEvent::MouseButtonPress:
+             case QEvent::MouseButtonRelease:
+             case QEvent::MouseMove:
+-                QWindowSystemInterface::handleMouseEvent(window(), e.timestamp, device, localTranslated, globalTranslated, e.buttons, e.button, e.type, e.modifiers);
++                LumaInput::mouse(this, e, device, localTranslated, globalTranslated);
+                 break;
+             case QEvent::Wheel: {
+                 QWindowSystemInterface::handleWheelEvent(window(), e.timestamp, device,
+--- /dev/null
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -0,0 +1,317 @@
++// Isolated prototype: no action authorization or current-lease fallback.
++#include "qwaylandlumainput_p.h"
++#include "qwaylanddisplay_p.h"
++#include "qwaylandinputdevice_p.h"
++#include "qwaylandsurface_p.h"
++#include "qwaylandwindow_p.h"
++#include "wayland-luma-shell-input-v1-client-protocol.h"
++#include <QtCore/QAbstractEventDispatcher>
++#include <QtCore/QCoreApplication>
++#include <QtCore/QJsonArray>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++#include <QtCore/QThread>
++#include <QtGui/QInputEvent>
++#include <QtGui/private/qguiapplication_p.h>
++#include <QtGui/private/qhighdpiscaling_p.h>
++#include <qpa/qwindowsysteminterface_p.h>
++#include <atomic>
++#include <limits>
++#include <map>
++#include <optional>
++#include <vector>
++
++QT_BEGIN_NAMESPACE
++namespace QtWaylandClient::LumaInput {
++using Wsi = QWindowSystemInterfacePrivate;
++struct Pending {
++    bool present = false;
++    LumaInputReceipt receipt;
++    uint32_t serial = 0, code = 0, state = 0;
++};
++struct Keyboard {
++    QWaylandDisplay *display = nullptr;
++    wl_keyboard *device = nullptr;
++    luma_shell_keyboard_v1 *feed = nullptr;
++    Pending pending;
++    ~Keyboard() { if (feed) luma_shell_keyboard_v1_destroy(feed); }
++};
++struct Pointer {
++    QWaylandDisplay *display = nullptr;
++    wl_pointer *device = nullptr;
++    luma_shell_pointer_v1 *feed = nullptr;
++    Pending pending;
++    ~Pointer() { if (feed) luma_shell_pointer_v1_destroy(feed); }
++};
++struct Manager {
++    uint32_t id = 0;
++    luma_shell_input_manager_v1 *object = nullptr;
++    ~Manager() { if (object) luma_shell_input_manager_v1_destroy(object); }
++};
++struct FrameReceipt { LumaInputReceipt receipt; wl_pointer *device; };
++// All maps belong to the default Wayland queue, dispatched on the GUI thread.
++static std::map<QWaylandDisplay *, std::unique_ptr<Manager>> managers;
++static std::map<wl_keyboard *, std::unique_ptr<Keyboard>> keyboards;
++static std::map<wl_pointer *, std::unique_ptr<Pointer>> pointers;
++static std::map<const QWaylandPointerEvent *, FrameReceipt> frames;
++static QJsonArray trace;
++static unsigned matched = 0, unmatched = 0, collisions = 0, created = 0, destroyed = 0;
++static void record(QJsonObject object) { if (trace.size() < 8192) trace.append(object); }
++bool enabled() { static const bool value = qEnvironmentVariable("LUMA_SHELL_INPUT_RECEIPTS") == u"1"; return value; }
++static void metadata(Pending &pending, wl_surface *surface, uint32_t serial, uint32_t code,
++                     uint32_t state, uint32_t hi, uint32_t lo, const char *kind)
++{
++    if (pending.present) {
++        // Two metadata events without an intervening native event are ambiguous.
++        pending.receipt = {}; ++collisions;
++    } else {
++        pending.present = true;
++        pending.receipt = {(quint64(hi) << 32) | lo, QWaylandSurface::fromWlSurface(surface)};
++        pending.serial = serial; pending.code = code; pending.state = state;
++    }
++    record({{"stage", "metadata"}, {"kind", kind}, {"receipt", QString::number(pending.receipt.value)},
++            {"serial", int(serial)}, {"code", int(code)}, {"state", int(state)}});
++}
++static const luma_shell_keyboard_v1_listener keyboardListener = {
++    [](void *data, luma_shell_keyboard_v1 *, wl_surface *s, uint32_t serial, uint32_t code,
++       uint32_t state, uint32_t hi, uint32_t lo) {
++        metadata(static_cast<Keyboard *>(data)->pending, s, serial, code, state, hi, lo, "key");
++    }
++};
++static const luma_shell_pointer_v1_listener pointerListener = {
++    [](void *data, luma_shell_pointer_v1 *, wl_surface *s, uint32_t serial, uint32_t code,
++       uint32_t state, uint32_t hi, uint32_t lo) {
++        metadata(static_cast<Pointer *>(data)->pending, s, serial, code, state, hi, lo, "button");
++    }
++};
++static void bind(Keyboard &k, Manager &m) {
++    if (k.feed) return;
++    k.feed = luma_shell_input_manager_v1_get_keyboard(m.object, k.device);
++    // The original devices and manager use the default event queue. Keep feeds there.
++    wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(k.feed), nullptr);
++    luma_shell_keyboard_v1_add_listener(k.feed, &keyboardListener, &k);
++}
++static void bind(Pointer &p, Manager &m) {
++    if (p.feed) return;
++    p.feed = luma_shell_input_manager_v1_get_pointer(m.object, p.device);
++    wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(p.feed), nullptr);
++    luma_shell_pointer_v1_add_listener(p.feed, &pointerListener, &p);
++}
++void bindManager(QWaylandDisplay *d, wl_registry *registry, uint32_t id, uint32_t version) {
++    if (!enabled() || managers.count(d)) return;
++    auto manager = std::make_unique<Manager>(); manager->id = id;
++    manager->object = static_cast<luma_shell_input_manager_v1 *>(wl_registry_bind(
++        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(1))));
++    wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(manager->object), nullptr);
++    for (auto &[device, k] : keyboards) if (k->display == d) bind(*k, *manager);
++    for (auto &[device, p] : pointers) if (p->display == d) bind(*p, *manager);
++    managers[d] = std::move(manager);
++}
++void addKeyboard(QWaylandDisplay *d, wl_keyboard *device) {
++    if (!enabled()) return;
++    auto k = std::make_unique<Keyboard>(); k->display = d; k->device = device;
++    if (auto m = managers.find(d); m != managers.end()) bind(*k, *m->second);
++    keyboards.emplace(device, std::move(k));
++}
++void addPointer(QWaylandDisplay *d, wl_pointer *device) {
++    if (!enabled()) return;
++    auto p = std::make_unique<Pointer>(); p->display = d; p->device = device;
++    if (auto m = managers.find(d); m != managers.end()) bind(*p, *m->second);
++    pointers.emplace(device, std::move(p));
++}
++void removeKeyboard(wl_keyboard *device) { keyboards.erase(device); }
++void removePointer(wl_pointer *device) {
++    for (auto it = frames.begin(); it != frames.end();) {
++        if (it->second.device == device) it = frames.erase(it); else ++it;
++    }
++    pointers.erase(device);
++}
++void removeDisplay(QWaylandDisplay *d) {
++    for (auto it = keyboards.begin(); it != keyboards.end();) {
++        if (it->second->display == d) it = keyboards.erase(it); else ++it;
++    }
++    for (auto it = pointers.begin(); it != pointers.end();) {
++        if (it->second->display == d) { auto *device = it->first; ++it; removePointer(device); }
++        else ++it;
++    }
++    managers.erase(d);
++}
++void removeGlobal(QWaylandDisplay *d, uint32_t id) {
++    auto it = managers.find(d);
++    if (it == managers.end() || it->second->id != id) return;
++    for (auto &[device, k] : keyboards) if (k->display == d) {
++        if (k->feed) luma_shell_keyboard_v1_destroy(k->feed);
++        k->feed = nullptr; k->pending = {};
++    }
++    for (auto &[device, p] : pointers) if (p->display == d) {
++        if (p->feed) luma_shell_pointer_v1_destroy(p->feed);
++        p->feed = nullptr; p->pending = {};
++        for (auto f = frames.begin(); f != frames.end();) {
++            if (f->second.device == device) f = frames.erase(f); else ++f;
++        }
++    }
++    managers.erase(it);
++}
++void clearKeyboard(wl_keyboard *device) {
++    if (auto it = keyboards.find(device); it != keyboards.end()) it->second->pending = {};
++}
++void clearPointer(wl_pointer *device) {
++    if (auto it = pointers.find(device); it != pointers.end()) it->second->pending = {};
++}
++static LumaInputReceipt take(Pending &slot, QWaylandSurface *surface, uint32_t serial, uint32_t code, uint32_t state, const char *kind) {
++    auto p = std::exchange(slot, {});
++    const bool ok = p.present && p.receipt.value && surface && p.receipt.surface == surface
++        && p.serial == serial && p.code == code && p.state == state && state <= 1;
++    if (ok) ++matched; else ++unmatched;
++    record({{"stage", "match"}, {"kind", kind}, {"receipt", QString::number(ok ? p.receipt.value : 0)},
++            {"serial", int(serial)}, {"code", int(code)}, {"state", int(state)}, {"matched", ok}});
++    return ok ? p.receipt : LumaInputReceipt{};
++}
++LumaInputReceipt takeKeyboard(wl_keyboard *d, QWaylandSurface *s, uint32_t serial, uint32_t code, uint32_t state) {
++    auto it = keyboards.find(d); return it == keyboards.end() ? LumaInputReceipt{} : take(it->second->pending, s, serial, code, state, "key");
++}
++LumaInputReceipt takePointer(wl_pointer *d, QWaylandSurface *s, uint32_t serial, uint32_t code, uint32_t state) {
++    auto it = pointers.find(d); return it == pointers.end() ? LumaInputReceipt{} : take(it->second->pending, s, serial, code, state, "button");
++}
++void bindFrame(const QWaylandPointerEvent *event, const LumaInputReceipt &r, wl_pointer *device) {
++    if (r.value && r.surface && event->surface && event->surface->waylandSurface() == r.surface)
++        frames.emplace(event, FrameReceipt{r, device});
++}
++void forgetFrame(const QWaylandPointerEvent *event) { frames.erase(event); }
++void FrameDeleter::operator()(QWaylandPointerEvent *event) const { forgetFrame(event); delete event; }
++
++struct Carrier { const quint64 receipt; explicit Carrier(quint64 r): receipt(r) { ++created; } virtual ~Carrier() { ++destroyed; } };
++struct TaggedKey final : Wsi::KeyEvent, Carrier {
++    TaggedKey(QWindow *w, ulong time, QEvent::Type type, int key, Qt::KeyboardModifiers mods,
++              quint32 scan, quint32 nativeKey, quint32 nativeMods, const QString &text,
++              bool repeat, ushort count, quint64 receipt)
++        : Wsi::KeyEvent(w, time, type, key, mods, scan, nativeKey, nativeMods, text, repeat, count), Carrier(receipt) {}
++};
++struct TaggedMouse final : Wsi::MouseEvent, Carrier {
++    TaggedMouse(QWindow *w, ulong time, const QPointF &local, const QPointF &global,
++                Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, Qt::MouseButton button,
++                QEvent::Type type, const QPointingDevice *device, quint64 receipt)
++        : Wsi::MouseEvent(w, time, local, global, buttons, mods, button, type,
++                         Qt::MouseEventNotSynthesized, false, device), Carrier(receipt) {}
++};
++template<class Event, class... Args> static void submit(Args... args) {
++    if (Wsi::synchronousWindowSystemEvents && QThread::isMainThread()) {
++        Event e(args...);
++        if (Wsi::eventHandler) Wsi::eventHandler->sendEvent(&e);
++        else QGuiApplicationPrivate::processWindowSystemEvent(&e);
++    } else {
++        Wsi::windowSystemEventQueue.append(new Event(args...));
++        if (auto *dispatcher = QGuiApplicationPrivate::qt_qpa_core_dispatcher()) dispatcher->wakeUp();
++        if (Wsi::synchronousWindowSystemEvents) QWindowSystemInterface::flushWindowSystemEvents();
++    }
++}
++void key(QWindow *window, ulong time, QEvent::Type type, int key, Qt::KeyboardModifiers mods,
++         quint32 scan, quint32 nativeKey, quint32 nativeMods, const QString &text, bool repeat,
++         ushort count, const LumaInputReceipt &r) {
++    if (!r.value || !r.surface || repeat) {
++        QWindowSystemInterface::handleExtendedKeyEvent(window, time, type, key, mods, scan, nativeKey, nativeMods, text, repeat, count);
++        return;
++    }
++    submit<TaggedKey>(window, time, type, key, mods, scan, nativeKey, nativeMods, text, repeat, count, r.value);
++}
++void mouse(QWaylandWindow *target, const QWaylandPointerEvent &e, const QPointingDevice *device,
++           const QPointF &local, const QPointF &global) {
++    quint64 receipt = 0;
++    if (auto it = frames.find(&e); it != frames.end()) {
++        auto r = it->second.receipt;
++        // Never transfer a physical target's receipt to a popup/grab/recreated surface.
++        if (r.surface && r.surface == target->waylandSurface() && e.surface == target) receipt = r.value;
++        // One frame may emit at most one tagged WSI object.
++        frames.erase(it);
++    }
++    auto *w = target->window();
++    if (!receipt) {
++        QWindowSystemInterface::handleMouseEvent(w, e.timestamp, device, local, global, e.buttons, e.button, e.type, e.modifiers);
++        return;
++    }
++    submit<TaggedMouse>(w, e.timestamp, QHighDpi::fromNativeLocalPosition(local, w),
++        QHighDpi::fromNativeGlobalPosition(global, w), e.buttons, e.modifiers, e.button, e.type, device, receipt);
++}
++
++// Frozen prototype semantics: actual event object, GUI isolation, root claim once,
++// exact live-QEvent forwarding only, monotonic scope tokens, permanent fault on misuse.
++static std::atomic<QThread *> guiThread{nullptr};
++static std::atomic<bool> bridgeFault{false};
++static bool onGuiThread() { return guiThread.load(std::memory_order_acquire) == QThread::currentThread(); }
++struct Frame {
++    quint64 receipt = 0;
++    QWindow *window = nullptr; QEvent::Type type = QEvent::None; ulong timestamp = 0;
++    size_t baseDepth = 0; bool claimed = false;
++};
++static Frame *nativeFrame = nullptr;
++static quint64 current = 0, nextToken = 0;
++struct Notice { quint64 token, previous; QEvent *event; quint64 receipt; };
++static std::vector<Notice> notifications;
++static void disableBridge() { bridgeFault.store(true, std::memory_order_release); current = 0; notifications.clear(); }
++struct FrameScope { Frame *previous; explicit FrameScope(Frame &f): previous(nativeFrame) { nativeFrame = &f; } ~FrameScope() { nativeFrame = previous; } };
++class Handler final : public QWindowSystemEventHandler {
++    bool sendEvent(Wsi::WindowSystemEvent *e) override {
++        if (!onGuiThread()) { bridgeFault.store(true, std::memory_order_release); return false; }
++        Frame f; f.baseDepth = notifications.size();
++        if (auto c = dynamic_cast<Carrier *>(e)) f.receipt = c->receipt;
++        if (auto k = dynamic_cast<Wsi::KeyEvent *>(e)) { f.window = k->window; f.type = k->keyType; f.timestamp = k->timestamp; }
++        else if (auto m = dynamic_cast<Wsi::MouseEvent *>(e)) { f.window = m->window; f.type = m->buttonType; f.timestamp = m->timestamp; }
++        FrameScope scope(f);
++        return QWindowSystemEventHandler::sendEvent(e);
++    }
++};
++static std::unique_ptr<Handler> handler;
++}
++QT_END_NAMESPACE
++
++using namespace QtWaylandClient::LumaInput;
++extern "C" {
++Q_DECL_EXPORT bool luma_input_install() {
++    if (!enabled() || !QCoreApplication::instance() || !QThread::isMainThread() || Wsi::eventHandler || handler || bridgeFault.load()) return false;
++    guiThread.store(QThread::currentThread(), std::memory_order_release);
++    handler = std::make_unique<Handler>(); Wsi::installWindowSystemEventHandler(handler.get());
++    return Wsi::eventHandler == handler.get();
++}
++Q_DECL_EXPORT quint64 luma_input_begin_notify(void *r, void *e) {
++    if (!onGuiThread()) return 0;
++    if (bridgeFault.load() || nextToken == std::numeric_limits<quint64>::max()) { disableBridge(); return 0; }
++    auto receiver = static_cast<QObject *>(r); auto event = static_cast<QEvent *>(e);
++    const auto previous = current; current = 0;
++    for (auto it = notifications.rbegin(); it != notifications.rend(); ++it)
++        if (it->event == event && it->receipt) { current = it->receipt; break; }
++    const auto token = ++nextToken; notifications.push_back({token, previous, event, current});
++    if (nativeFrame && nativeFrame->receipt && !nativeFrame->claimed &&
++        notifications.size() - 1 == nativeFrame->baseDepth && receiver == nativeFrame->window &&
++        event->type() == nativeFrame->type && event->spontaneous()) {
++        if (auto input = dynamic_cast<QInputEvent *>(event); input && input->timestamp() == nativeFrame->timestamp) {
++            current = nativeFrame->receipt; nativeFrame->claimed = true;
++        }
++    }
++    notifications.back().receipt = current;
++    if (current) record({{"stage", "notify"}, {"type", int(event->type())}, {"receipt", QString::number(current)},
++                         {"receiver", receiver->metaObject()->className()}});
++    return token;
++}
++Q_DECL_EXPORT bool luma_input_end_notify(quint64 token) {
++    if (!onGuiThread()) return token == 0;
++    if (!token) { if (bridgeFault.load()) return true; disableBridge(); return false; }
++    if (bridgeFault.load() || notifications.empty() || notifications.back().token != token) { disableBridge(); return false; }
++    current = notifications.back().previous; notifications.pop_back(); return true;
++}
++Q_DECL_EXPORT quint64 luma_input_current_receipt() { return onGuiThread() && !bridgeFault.load() ? current : 0; }
++Q_DECL_EXPORT bool luma_input_disabled() { return bridgeFault.load(); }
++Q_DECL_EXPORT const char *luma_input_diagnostics() {
++    static QByteArray result;
++    if (!onGuiThread()) return "{}";
++    result = QJsonDocument(QJsonObject{{"matched", int(matched)}, {"unmatched", int(unmatched)},
++        {"collisions", int(collisions)}, {"created", int(created)}, {"destroyed", int(destroyed)},
++        {"frames", int(frames.size())}, {"keyboards", int(keyboards.size())}, {"pointers", int(pointers.size())},
++        {"scope_depth", int(notifications.size())}, {"disabled", bridgeFault.load()}, {"trace", trace}}).toJson();
++    return result.constData();
++}
++Q_DECL_EXPORT bool luma_input_remove() {
++    if (!onGuiThread() || !handler || !notifications.empty() || nativeFrame) return false;
++    Wsi::removeWindowSystemEventhandler(handler.get()); handler.reset();
++    guiThread.store(nullptr, std::memory_order_release); return !Wsi::eventHandler && !current && created == destroyed;
++}
++}
+--- /dev/null
++++ b/src/plugins/platforms/wayland/qwaylandlumainput_p.h
+@@ -0,0 +1,39 @@
++// Experimental immutable Shell input provenance; same-DSO sidecars preserve Qt ABI.
++#ifndef QWAYLANDLUMAINPUT_P_H
++#define QWAYLANDLUMAINPUT_P_H
++#include <QtCore/QPointer>
++#include <QtGui/QWindow>
++#include <memory>
++struct wl_registry; struct wl_keyboard; struct wl_pointer;
++QT_BEGIN_NAMESPACE
++namespace QtWaylandClient {
++class QWaylandDisplay; class QWaylandSurface; class QWaylandWindow; class QWaylandPointerEvent;
++struct LumaInputReceipt {
++    quint64 value = 0;
++    QPointer<QWaylandSurface> surface;
++};
++namespace LumaInput {
++bool enabled();
++void bindManager(QWaylandDisplay *, wl_registry *, uint32_t id, uint32_t version);
++void removeGlobal(QWaylandDisplay *, uint32_t id);
++void removeDisplay(QWaylandDisplay *);
++void addKeyboard(QWaylandDisplay *, wl_keyboard *);
++void removeKeyboard(wl_keyboard *);
++void addPointer(QWaylandDisplay *, wl_pointer *);
++void removePointer(wl_pointer *);
++void clearKeyboard(wl_keyboard *);
++void clearPointer(wl_pointer *);
++LumaInputReceipt takeKeyboard(wl_keyboard *, QWaylandSurface *, uint32_t serial, uint32_t code, uint32_t state);
++LumaInputReceipt takePointer(wl_pointer *, QWaylandSurface *, uint32_t serial, uint32_t code, uint32_t state);
++void bindFrame(const QWaylandPointerEvent *, const LumaInputReceipt &, wl_pointer *);
++void forgetFrame(const QWaylandPointerEvent *);
++struct FrameDeleter { void operator()(QWaylandPointerEvent *) const; };
++using FrameOwner = std::unique_ptr<QWaylandPointerEvent, FrameDeleter>;
++void key(QWindow *, ulong timestamp, QEvent::Type, int key, Qt::KeyboardModifiers,
++         quint32 scan, quint32 nativeKey, quint32 nativeModifiers, const QString &, bool repeat,
++         ushort count, const LumaInputReceipt &);
++void mouse(QWaylandWindow *, const QWaylandPointerEvent &, const QPointingDevice *, const QPointF &local, const QPointF &global);
++}
++}
++QT_END_NAMESPACE
++#endif
+--- /dev/null
++++ b/src/plugins/platforms/wayland/luma-shell-input-v1.xml
+@@ -0,0 +1,79 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="luma_shell_input_v1">
++  <copyright>
++    Copyright 2026 Luma Desktop contributors
++    SPDX-License-Identifier: MIT
++  </copyright>
++  <interface name="luma_shell_input_manager_v1" version="1">
++    <description summary="private input receipts for the registered Luma Shell">
++      This private protocol associates an immutable receipt with one actual
++      wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
++      an action. The compositor must validate and consume the receipt using the
++      current control connection, compositor epoch and original input authority.
++
++      A feed may be created before Shell control registration. Only the current
++      Shell receives receipts, and input queued before its registration cannot
++      acquire the new registration's authority. Unknown or unmatched input has
++      no receipt. Clients must never substitute the latest serial or receipt.
++
++      Put a feed on the same dispatch queue as its corresponding input device.
++      One live feed per device is permitted. Releasing a device or destroying a
++      feed invalidates its outstanding receipts. Destroying the manager leaves
++      its feeds alive. This version only describes physical key/button events;
++      it does not assign origins to IME, accessibility, shortcuts or gestures.
++    </description>
++    <enum name="error">
++      <entry name="invalid_device" value="0" summary="device is not on the supported seat or owned by this client"/>
++      <entry name="duplicate_feed" value="1" summary="this device already has a live feed"/>
++      <entry name="limit" value="2" summary="too many live feeds"/>
++    </enum>
++    <request name="destroy" type="destructor"/>
++    <request name="get_keyboard">
++      <arg name="id" type="new_id" interface="luma_shell_keyboard_v1"/>
++      <arg name="keyboard" type="object" interface="wl_keyboard"/>
++    </request>
++    <request name="get_pointer">
++      <arg name="id" type="new_id" interface="luma_shell_pointer_v1"/>
++      <arg name="pointer" type="object" interface="wl_pointer"/>
++    </request>
++  </interface>
++  <interface name="luma_shell_keyboard_v1" version="1">
++    <request name="destroy" type="destructor"/>
++    <event name="input">
++      <description summary="receipt immediately preceding the matching keyboard key">
++        Matches the bound wl_keyboard's next key by actual focused surface,
++        serial, evdev code (without the XKB offset) and wl_keyboard.key_state.
++        The nonzero 64-bit receipt is receipt_hi times 2^32 plus receipt_lo.
++        Matching consumes this metadata exactly once; a mismatch discards it.
++        Preserve the value through all later queues. Serial/time are not unique
++        authority identities and a repeated or synthetic key must not obtain a
++        newer receipt. There is no fallback when this event is absent.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="serial" type="uint"/>
++      <arg name="code" type="uint"/>
++      <arg name="state" type="uint"/>
++      <arg name="receipt_hi" type="uint"/>
++      <arg name="receipt_lo" type="uint"/>
++    </event>
++  </interface>
++  <interface name="luma_shell_pointer_v1" version="1">
++    <request name="destroy" type="destructor"/>
++    <event name="input">
++      <description summary="receipt immediately preceding the matching pointer button">
++        Matches the bound wl_pointer's next button by actual focused surface,
++        serial, Linux button code and wl_pointer.button_state. Receipt encoding
++        and one-time matching follow luma_shell_keyboard_v1.input. Preserve the
++        receipt in pointer frame storage before any callback or queued dispatch.
++        Press and release receipts describe separate events; an old press and a
++        new release do not constitute one authorized gesture.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="serial" type="uint"/>
++      <arg name="code" type="uint"/>
++      <arg name="state" type="uint"/>
++      <arg name="receipt_hi" type="uint"/>
++      <arg name="receipt_lo" type="uint"/>
++    </event>
++  </interface>
++</protocol>

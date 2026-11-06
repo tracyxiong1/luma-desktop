@@ -70,7 +70,7 @@ def popup_subtree(nodes):
 
 
 def source_hashes():
-    paths = ['shell/main.py', 'shell/Shell.qml', 'shell/Probe.qml',
+    paths = ['shell/main.py', 'shell/input_receipts.py', 'shell/Shell.qml', 'shell/Probe.qml',
              'scripts/run-session.sh', 'scripts/run-session.py', 'scripts/env.sh',
              'scripts/qt_runtime.py', 'scripts/control_client.py', 'scripts/validation.py',
              'scripts/capture.py', 'scripts/display_lease.py', 'scripts/application_model.py',
@@ -79,6 +79,7 @@ def source_hashes():
              'tests/clients/atspi_probe.py', 'tests/clients/launcher_probe.py',
              'scripts/launch-ime.py', 'dependencies/ime-host-packages.tsv',
              'scripts/bootstrap-qt-wayland.sh', 'dependencies/qt-wayland-sources.sha256',
+             'protocols/luma-shell-input-v1.xml',
              'dependencies/qt-build-packages.txt', 'dependencies/qt-build-packages.sha256',
              'dependencies/build-tools.txt', 'shell/requirements.txt',
              'dependencies/smithay/source.json', 'Cargo.toml', 'Cargo.lock']
@@ -464,8 +465,42 @@ def main():
             wait(lambda: any(w['active'] and w['id'] == started['window_ids'][0] for w in state()['windows']), 'fixture origin')
             open_directory()
             editor = note()
-            # The left part of Notes is outside the popup above the centered Dock.
-            ev('mousemove', editor['x']+100, editor['y']+200, 'click', 1)
+            # A fixed Notes-local point can be covered by the newly launched
+            # foreground client. Read the real text area and exclude every
+            # other visible window, as well as the actual native popup.
+            try:
+                assert accessibility.request('retarget', pid=editor['pid'])
+                text_node = accessibility.node('Note text', 'text')
+                note_frame = accessibility.node(editor['title'], 'frame')
+            finally:
+                assert accessibility.request('retarget', pid=session['shell_pid'])
+            hit_state = state()
+            shell = next(w for w in hit_state['windows'] if w['role'] == 'shell' and w['mapped'])
+            shell_frame = accessibility.node(shell['title'], 'frame')
+            popup = accessibility.node('Applications', 'dialog')
+
+            def global_rect(node, frame, window):
+                x, y, width, height = node['rect']
+                fx, fy, _, _ = frame['rect']
+                return [window['x'] + x - fx, window['y'] + y - fy, width, height]
+
+            text_rect = global_rect(text_node, note_frame, editor)
+            blocked = [[w['x'], w['y'], w['width'], w['height']] for w in hit_state['windows']
+                       if w['id'] != editor['id'] and w['visible']]
+            blocked.append(global_rect(popup, shell_frame, shell))
+            left, top, width, height = text_rect
+            point = next(((x, y) for y in range(top + 8, top + height - 8, 8)
+                          for x in range(left + 8, left + width - 8, 8)
+                          if not any(bx <= x < bx + bw and by <= y < by + bh
+                                     for bx, by, bw, bh in blocked)), None)
+            result['outside_click'] = dict(state=hit_state, text_rect=text_rect,
+                blocked_rects=blocked, point=point, text_node=text_node, note_frame=note_frame,
+                popup=popup, shell_frame=shell_frame)
+            capture(session['display'], session['xauthority'], run/'outside-click-before.png')
+            save()
+            assert point is not None, 'No visible unoccluded Notes text area outside the popup'
+            scale = hit_state['outputs'][0]['scale']
+            ev('mousemove', round(point[0]*scale), round(point[1]*scale), 'click', 1)
             returned('-outside')
             record('an actual outside click retains its new application target instead of restoring the old popup origin', text=expected_text)
 

@@ -68,6 +68,10 @@ def main():
         parser.error('Build the selected compositor first with scripts/build.sh'
                      + (' --release' if args.profile == 'release' else ''))
     qt_base_environment, qt_build = prepare_qt(os.environ, args.qt_wayland)
+    # Upstream remains available for application diagnostics. The product
+    # Shell always needs the pinned receipt ABI, even in those sessions.
+    shell_qt_environment, shell_qt_build = ((qt_base_environment, qt_build)
+        if args.qt_wayland == 'luma' else prepare_qt(os.environ, 'luma'))
     exporter_build = None
     if args.with_remote:
         for required in ('usr/share/novnc/core/rfb.js',
@@ -89,6 +93,7 @@ def main():
     # safely contain the Wayland socket. mkdtemp creates a private 0700 directory.
     runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-"))
     env = os.environ.copy()
+    env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
                XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
@@ -272,7 +277,8 @@ def main():
             env['GTK_IM_MODULE'] = 'wayland'
         qt_env = dict(env)
         qt_env['LD_LIBRARY_PATH'] = qt_base_environment['LD_LIBRARY_PATH']
-        shell_env = dict(qt_env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
+        shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
+                         LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",
@@ -452,6 +458,7 @@ def main():
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,
                     "qt_build": qt_build,
+                    "shell_qt_build": shell_qt_build,
                     "gtk_pid": gtk.pid if gtk else None, "chromium_pid": chromium.pid if chromium else None,
                     "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),

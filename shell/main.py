@@ -9,6 +9,7 @@ from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, QUrl,
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
+from input_receipts import ReceiptApplication
 
 
 class WindowModel(QAbstractListModel):
@@ -198,6 +199,10 @@ class Desktop(QObject):
         self._connected = False
         self._registered = False
         self.epoch = None
+        # The private Wayland receipt is a u64 within one core lifetime. Never
+        # relabel queued native input with a new core's potentially reused ID.
+        self._pinned_epoch = None
+        self._retiring = False
         self.revision = -1
         self.sequence = 0
         self.pending = {}
@@ -266,6 +271,14 @@ class Desktop(QObject):
             if message.get("event") == "reply":
                 command = self.pending.pop(message.get("id"), None)
                 if command == "hello" and message.get("status") == "accepted":
+                    if self._pinned_epoch is not None and message["epoch"] != self._pinned_epoch:
+                        self._retiring = True
+                        self._directory.timer.stop()
+                        self.socket.abort()
+                        print("Core epoch changed; restarting the Shell", file=sys.stderr, flush=True)
+                        QGuiApplication.exit(1)
+                        return
+                    self._pinned_epoch = message["epoch"]
                     self.epoch = message["epoch"]
                     self.command("subscribe")
                     self.command("register_shell")
@@ -322,7 +335,14 @@ class Desktop(QObject):
         self.buffer.clear()
         self._switcher_ui.clear()
         self.changed.emit()
-        QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))
+        if not self._retiring:
+            QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))
+
+    @Slot(result=str)
+    def captureInput(self):
+        # Called synchronously from the actual QML input callback. No last
+        # receipt cache: timers, synthetic input and unrelated callbacks get ''.
+        return QGuiApplication.instance().input_receipt() if self.ready else ''
 
     def update_applications(self, state):
         windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}
@@ -459,7 +479,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
-    app = QGuiApplication(sys.argv)
+    if args.demo:
+        os.environ.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
+        app = QGuiApplication(sys.argv)
+    else:
+        os.environ['LUMA_SHELL_INPUT_RECEIPTS'] = '1'
+        app = ReceiptApplication(sys.argv)
+        app.install_input_receipts()
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
     engine = QQmlApplicationEngine()
@@ -469,7 +495,7 @@ def main():
     if desktop:
         engine.rootContext().setContextProperty("desktop", desktop)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
-    if not engine.rootObjects():
+    if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):
         return 1
     return app.exec()
 

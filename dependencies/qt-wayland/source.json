@@ -1,0 +1,75 @@
+{
+  "schema": "luma.qt-wayland-source.v1",
+  "version": "6.11.3",
+  "archives": {
+    "qtbase-everywhere-src-6.11.3.tar.xz": {
+      "sha256": "46de0710b594945a5d446ae44354daa386141c6903c53781b2ca547bc62f8f8f",
+      "bytes": 50715968
+    },
+    "qtbase-6.11.3-sdk.7z": {
+      "sha256": "ce282da4d8a83dc216ed96b715202872d655177189c16205dc5fab09b41a9f09",
+      "bytes": 22883961
+    }
+  },
+  "patches": [
+    {
+      "path": "dependencies/qt-wayland/0001-order-native-keys-before-ime.patch",
+      "sha256": "e30c8d80e250c29c5fa24bc6e029435b76ba8174637ec4db58ed0243b0d40dfe",
+      "bytes": 1549
+    },
+    {
+      "path": "dependencies/qt-wayland/0002-order-text-input-focus-activation.patch",
+      "sha256": "ab578420f8d11e9070d3e4b377b129209f169042d1372e1ff7d87c7214606830",
+      "bytes": 2330
+    },
+    {
+      "path": "dependencies/qt-wayland/0003-order-pointer-after-focus-activation.patch",
+      "sha256": "f4dd7dd329985cc550a2ea57bdbe91017a43aed1df68dda08b4092d33633e027",
+      "bytes": 1804
+    },
+    {
+      "path": "dependencies/qt-wayland/0004-shell-input-receipts.patch",
+      "sha256": "e196a46f5ba048a07471d1aed9cbf2eb8ebed543e94c90c782952e090e619263",
+      "bytes": 42040
+    }
+  ],
+  "protocol": {
+    "path": "protocols/luma-shell-input-v1.xml",
+    "sha256": "dccf137fd4d769c92e243a3a08ec34bd56be7ef66bb2c034276ff1efa2662bd1",
+    "bytes": 4196
+  },
+  "patched_files": {
+    "src/plugins/platforms/wayland/CMakeLists.txt": {
+      "sha256": "5da7a5a11aacf372eb7059b4c1319f96fdc68092a4c1217fa400742addaee425",
+      "bytes": 11391
+    },
+    "src/plugins/platforms/wayland/qwaylanddisplay.cpp": {
+      "sha256": "d5dd1527e4f363aac84a8122b028f8711efc54ecd5cec7d9e82060987d26b617",
+      "bytes": 45084
+    },
+    "src/plugins/platforms/wayland/qwaylandinputdevice.cpp": {
+      "sha256": "5ba91161e60e5948de4cdf8088c8bcc6620a5f221cf5843e8baafc00545b7a6d",
+      "bytes": 59053
+    },
+    "src/plugins/platforms/wayland/qwaylandinputdevice_p.h": {
+      "sha256": "71b61eed7001b7951e6433fa685743a4eb17725b3aef9949219998989f6e4cb0",
+      "bytes": 17551
+    },
+    "src/plugins/platforms/wayland/qwaylandwindow.cpp": {
+      "sha256": "1b5aaf3224c11426cc1c77c03db1d18f5ebfd4510959f2ade4179c6405e7ea04",
+      "bytes": 67513
+    },
+    "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
+      "sha256": "d32cb528cbcad4aa0834b97be12fe57a8daea57101ccf5ccbb01d6c2a8016226",
+      "bytes": 17019
+    },
+    "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
+      "sha256": "20def64067eb6e3b267ab598d9b4e95b8adc69e7dd04383602739041c97a6d96",
+      "bytes": 1849
+    },
+    "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
+      "sha256": "dccf137fd4d769c92e243a3a08ec34bd56be7ef66bb2c034276ff1efa2662bd1",
+      "bytes": 4196
+    }
+  }
+}
