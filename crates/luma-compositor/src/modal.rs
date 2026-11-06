@@ -71,8 +71,8 @@ impl Luma {
     pub fn refresh_window_parent(&mut self, window: &Window) -> Option<Window> {
         let parent = if let Some(top) = window.toplevel() {
             top.parent().and_then(|surface| {
-                self.space
-                    .elements()
+                self.window_ids
+                    .keys()
                     .find(|w| {
                         self.mapped_windows.contains(*w)
                             && w.wl_surface().is_some_and(|s| *s == surface)
@@ -172,8 +172,24 @@ impl Luma {
             }
             chain.push(parent.clone());
         }
-        for window in chain.iter().rev() {
-            self.raise_window(window);
+        // Raise the whole transient tree, with the focused branch last. Raising
+        // only the root would cover non-modal children when restoring its group.
+        let mut pending = vec![chain.last().unwrap().clone()];
+        let mut raised = Vec::new();
+        while let Some(window) = pending.pop() {
+            if raised.contains(&window) {
+                continue;
+            }
+            raised.push(window.clone());
+            self.raise_window(&window);
+            let mut children: Vec<_> = self
+                .space
+                .elements()
+                .filter(|child| self.window_parents.get(*child) == Some(&window))
+                .cloned()
+                .collect();
+            children.sort_by_key(|child| chain.contains(child));
+            pending.extend(children.into_iter().rev());
         }
     }
 }

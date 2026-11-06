@@ -44,6 +44,7 @@ pub struct Luma {
     pub mapped_windows: HashSet<Window>,
     /// Retain roles and IDs across native unmap, outside the visible Space.
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
+    pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
     pub pressed_pointer_buttons: HashSet<u32>,
     pub window_parents: HashMap<Window, Window>,
     pub active_window: Option<Window>,
@@ -142,6 +143,7 @@ impl Luma {
             window_ids: HashMap::new(),
             mapped_windows: HashSet::new(),
             unmapped_windows: HashMap::new(),
+            minimized_windows: HashMap::new(),
             pressed_pointer_buttons: HashSet::new(),
             window_parents: HashMap::new(),
             active_window: None,

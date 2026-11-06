@@ -46,8 +46,8 @@ ApplicationWindow {
                             required property var modelData
                             height: 54
                             width: 120
-                            text: modelData.title || modelData.app_id || "Application"
-                            Accessible.name: "Activate " + text
+                            text: (modelData.minimized ? "↙ " : "") + (modelData.title || modelData.app_id || "Application")
+                            Accessible.name: (modelData.minimized ? "Restore " : "Activate ") + (modelData.title || modelData.app_id || "Application")
                             highlighted: modelData.active
                             onClicked: desktop.activate(modelData.id)
                         }

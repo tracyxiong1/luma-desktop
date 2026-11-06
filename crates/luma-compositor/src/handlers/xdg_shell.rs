@@ -67,7 +67,19 @@ impl XdgShellHandler for Luma {
             .cloned();
         if let Some(window) = window {
             self.refresh_window_parent(&window);
+            self.sync_minimized_parent(&window);
             self.enforce_modal_focus();
+        }
+    }
+
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        let window = self
+            .window_ids
+            .keys()
+            .find(|w| w.toplevel() == Some(&surface))
+            .cloned();
+        if let Some(window) = window {
+            self.minimize_window(&window);
         }
     }
 

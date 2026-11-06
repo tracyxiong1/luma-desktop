@@ -253,7 +253,7 @@ impl Luma {
         let parent = self.refresh_window_parent(window);
         if let Some(parent) = parent {
             self.window_parents.insert(window.clone(), parent.clone());
-            if let Some(parent_rect) = self.space.element_geometry(&parent) {
+            if let Some(parent_rect) = self.retained_geometry(&parent) {
                 let size = window.geometry().size;
                 let location = parent_rect.loc
                     + smithay::utils::Point::from((
@@ -264,6 +264,9 @@ impl Luma {
                     let _ = x11.configure(smithay::utils::Rectangle::new(location, size));
                 }
                 self.space.map_element(window.clone(), location, false);
+            }
+            if self.sync_minimized_parent(window) {
+                return;
             }
             // A transient of an inactive app must not steal another app's focus.
             if self.active_window.as_ref() == Some(&parent) {
@@ -281,7 +284,11 @@ impl Luma {
 
     /// Stop presenting a native role without destroying its compositor identity.
     pub fn unmap_window(&mut self, window: &Window) {
-        if let Some(location) = self.space.element_location(window) {
+        if let Some(location) = self
+            .space
+            .element_location(window)
+            .or_else(|| self.minimized_windows.get(window).copied())
+        {
             self.unmapped_windows.insert(window.clone(), location);
         }
         self.withdraw_window(window);
@@ -316,6 +323,7 @@ impl Luma {
         let parent = self.window_parents.remove(window);
         self.space.unmap_elem(window);
         self.mapped_windows.remove(window);
+        self.minimized_windows.remove(window);
         // xdg-shell transfers surviving children to the vanished parent's parent.
         // Update the protocol attributes too, so a later refresh cannot revive it.
         let children: Vec<_> = self
@@ -346,33 +354,37 @@ impl Luma {
         }
         self.cancel_window_interactions(window);
         if was_active {
-            let next = parent
-                .filter(|p| self.mapped_windows.contains(p))
-                .or_else(|| {
-                    self.space
-                        .elements()
-                        .rfind(|w| {
-                            self.mapped_windows.contains(*w)
-                                && !self.is_shell(w)
-                                && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
-                        })
-                        .cloned()
-                });
-            if let Some(next) = next {
-                self.activate(&next);
-            } else {
-                self.seat.get_keyboard().unwrap().set_focus(
-                    self,
-                    None,
-                    smithay::utils::SERIAL_COUNTER.next_serial(),
-                );
-            }
+            self.focus_next_window(parent);
         }
         self.enforce_modal_focus();
         self.needs_redraw = true;
     }
 
-    fn cancel_window_interactions(&mut self, window: &Window) {
+    pub fn focus_next_window(&mut self, parent: Option<Window>) {
+        let next = parent
+            .filter(|p| self.mapped_windows.contains(p) && self.space.element_location(p).is_some())
+            .or_else(|| {
+                self.space
+                    .elements()
+                    .rfind(|w| {
+                        self.mapped_windows.contains(*w)
+                            && !self.is_shell(w)
+                            && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
+                    })
+                    .cloned()
+            });
+        if let Some(next) = next {
+            self.activate(&next);
+        } else {
+            self.seat.get_keyboard().unwrap().set_focus(
+                self,
+                None,
+                smithay::utils::SERIAL_COUNTER.next_serial(),
+            );
+        }
+    }
+
+    pub fn cancel_window_interactions(&mut self, window: &Window) {
         use crate::grabs::{MoveSurfaceGrab, ResizeSurfaceGrab};
         use smithay::{
             desktop::{find_popup_root_surface, PopupManager},

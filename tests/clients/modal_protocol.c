@@ -206,6 +206,7 @@ int main(void) {
                 wl_surface_attach(w->surface,NULL,0,0); wl_surface_commit(w->surface);
             } else if (!strcmp(op,"show")) show(id,value,modal);
             else if (!strcmp(op,"move")) xdg_toplevel_move(w->top,input_seat,press_serial);
+            else if (!strcmp(op,"minimize")) xdg_toplevel_set_minimized(w->top);
             else if (!strcmp(op,"resize")) xdg_toplevel_resize(w->top,input_seat,press_serial,XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT);
             else if (!strcmp(op,"destroy")) {
                 if (w->dialog) xdg_dialog_v1_destroy(w->dialog);

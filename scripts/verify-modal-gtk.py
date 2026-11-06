@@ -101,6 +101,20 @@ def main():
                 wait(lambda: window('Luma X11 Probe'), 'launcher X11 client mapped')
             wait(lambda: (run / 'gtk-geometry.json').exists(), 'GTK controls laid out')
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+            if args.backend == 'wayland':
+                original = parent()
+                activate(original, 'Luma GTK Modal')
+                command('minimize')
+                wait(lambda: parent()['minimized'] and not parent()['active'], 'GTK iconify request')
+                wait(lambda: original['id'] not in control.request('metrics')['presented_windows'], 'GTK hidden frame')
+                assert parent()['mapped'] and parent()['buffer']['width']
+                activate(parent(), 'Luma GTK Modal')
+                widget('entry'); ev('type', '--clearmodifiers', 'restored')
+                wait(lambda: client()['text'] == 'restored', 'restored GTK input')
+                ev('key', 'ctrl+a', 'BackSpace')
+                wait(lambda: client()['text'] == '', 'clear GTK setup text')
+                assert parent()['id'] == original['id']
+                record('GTK iconify retains its role and restores actual input with the same window ID')
             open_dialog()
             activate(parent(), 'Luma GTK Modal Dialog')
             widget('entry')

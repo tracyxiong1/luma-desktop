@@ -79,6 +79,8 @@ class Probe(QObject):
             self.windows[name]['window'].hide()
         elif request['op'] == 'show':
             self.windows[name]['window'].show()
+        elif request['op'] == 'minimize':
+            self.windows[name]['window'].showMinimized()
         elif request['op'] == 'parent':
             parent = self.windows[request['parent']]['window'].windowHandle() if request.get('parent') else None
             self.windows[name]['window'].windowHandle().setTransientParent(parent)

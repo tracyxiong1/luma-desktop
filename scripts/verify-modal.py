@@ -88,6 +88,12 @@ def main():
                 wait(lambda: not window(name), 'destroyed ' + name)
 
             wait(lambda: window('parent'), 'parent mapped')
+            original_parent = window('parent')
+            command('minimize', name='parent')
+            wait(lambda: window('parent')['minimized'] and not window('parent')['active'], 'Qt Widgets minimize request')
+            activate('parent')
+            assert window('parent')['id'] == original_parent['id'] and window('parent')['visible']
+            record('Qt Widgets client minimize request restores the same mapped window')
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
             activate('parent')
             dialog = create('dialog', 'parent', True)

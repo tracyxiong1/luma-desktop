@@ -235,7 +235,7 @@ impl Control {
                             peer.input_method = true;
                             reply["status"] = json!("accepted");
                         }
-                        "activate" => {
+                        "activate" | "minimize" => {
                             if let Some(window) = state
                                 .window_ids
                                 .iter()
@@ -243,8 +243,15 @@ impl Control {
                                 .map(|(window, _)| window.clone())
                             {
                                 if state.mapped_windows.contains(&window) {
-                                    state.activate(&window);
-                                    reply["status"] = json!("accepted");
+                                    if command == "activate" {
+                                        state.activate(&window);
+                                        reply["status"] = json!("accepted");
+                                    } else if state.minimize_window(&window) {
+                                        reply["status"] = json!("accepted");
+                                    } else {
+                                        reply["reason"] =
+                                            json!("unsupported_window_role_or_backend");
+                                    }
                                 } else {
                                     reply["reason"] = json!("unmapped_window");
                                 }
@@ -384,6 +391,7 @@ impl Luma {
         {
             return;
         }
+        self.restore_minimized(window);
         let window = self.modal_target(window);
         let window = &window;
         if let Some(grab) = self.popup_grab.as_mut() {
@@ -444,11 +452,13 @@ impl Luma {
             .space
             .elements()
             .chain(self.unmapped_windows.keys())
+            .chain(self.minimized_windows.keys())
             .filter_map(|window| {
                 let surface = window.wl_surface()?;
                 let id = self.window_ids.get(window)?;
                 let location = self.space.element_location(window)
-                    .or_else(|| self.unmapped_windows.get(window).copied())?;
+                    .or_else(|| self.unmapped_windows.get(window).copied())
+                    .or_else(|| self.minimized_windows.get(window).copied())?;
             let geometry = window.geometry();
             let buffer = with_renderer_surface_state(&surface, |state| {
                 let size = state.buffer().and_then(|buffer| buffer_dimensions(buffer));
@@ -494,6 +504,8 @@ impl Luma {
                 "input_popups":input_popups,
                 "buffer":buffer,
                 "mapped":self.mapped_windows.contains(window),
+                "minimized":self.minimized_windows.contains_key(window),
+                "visible":self.mapped_windows.contains(window) && !self.minimized_windows.contains_key(window),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
             })

@@ -17,6 +17,14 @@ ApplicationWindow {
         color: "#ece8e0"
         Text { anchors.centerIn: parent; text: "Notes"; color: "#272b33"; font.pixelSize: 16 }
         MouseArea { anchors.fill: parent; onPressed: root.startSystemMove() }
+        ToolButton {
+            anchors.right: parent.right
+            width: 48
+            height: parent.height
+            text: "−"
+            Accessible.name: "Minimize Notes"
+            onClicked: root.showMinimized()
+        }
     }
     ColumnLayout {
         anchors.fill: parent

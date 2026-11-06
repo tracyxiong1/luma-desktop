@@ -7,6 +7,10 @@
     {
       "path": "dependencies/smithay/0001-x11-modal-state.patch",
       "sha256": "9e41e396e170b56f29863393e36d16b20cfe2cccdbe2d93a3c128440c5a6cb8a"
+    },
+    {
+      "sha256": "821b83026b7b80f42896a6ea63a481cb570f8819b7e862f1b1b91a9f08807b1e",
+      "path": "dependencies/smithay/0002-keyboard-focus-cleared.patch"
     }
   ]
 }

@@ -55,8 +55,13 @@ Smithay remains version `0.7.0` / commit
 `a166cf4c94b5aedc332a65aa1dd753e8148829c3`, with a small Luma XWM patch in
 `dependencies/smithay/0001-x11-modal-state.patch`. It reads the initial modal hint
 at map request, exposes a modal setter/request callback, and handles EWMH modal
-add/remove/toggle messages. `dependencies/smithay/source.json` pins the official
-crate archive and patch SHA-256. The archive checksum is the same one previously
+add/remove/toggle messages. `0002-keyboard-focus-cleared.patch` also delivers
+the missing `SeatHandler::focus_changed(None)` callback when keyboard focus is
+cleared, keeping activation and clipboard focus in sync after the last window
+is minimized or the background is clicked. Upstream keyboard source:
+https://github.com/Smithay/smithay/blob/v0.7.0/src/input/keyboard/mod.rs .
+`dependencies/smithay/source.json` pins the official
+crate archive and patch SHA-256 values. The archive checksum is the same one previously
 locked by Cargo. Upstream source:
 https://github.com/Smithay/smithay/tree/v0.7.0/src/xwayland/xwm .
 

@@ -40,6 +40,8 @@ class ModalProbe(Probe):
             self.close_dialog()
         elif request['op'] == 'geometry':
             self.record_geometry()
+        elif request['op'] == 'minimize':
+            self.window.iconify()
         else:
             raise ValueError(request)
         self.sequence = request['sequence']

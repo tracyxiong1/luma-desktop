@@ -136,6 +136,51 @@ def main():
 
             command('parent 2 0')
             activate(2)
+            identities = [window(i)['id'] for i in [0, 2]]
+            command('minimize 2')
+            wait(lambda: all(window(i)['minimized'] and not window(i)['visible'] for i in [0, 2])
+                 and state()['keyboard'] == 1, 'transient group minimized')
+            wait(lambda: not set(identities).intersection(control.request('metrics')['presented_windows']), 'group leaves render set')
+            before = state()['windows'][2]['keys']
+            press(1, state()['windows'][1]['keys'] + 1)
+            assert state()['windows'][2]['keys'] == before
+            assert all(window(i)['mapped'] and window(i)['buffer']['width'] for i in [0, 2])
+            record('minimizing a transient hides its group while retaining mapped roles and routing keys elsewhere')
+
+            command('create 3 2 1')
+            wait(lambda: window(3) and window(3)['minimized'], 'new dialog of minimized parent')
+            assert window(3)['parent'] == window(2)['id'] and state()['keyboard'] == 1
+            assert control.request('minimize', window=window(0)['id'])['status'] == 'accepted'
+            assert state()['keyboard'] == 1
+            record('a newly mapped dialog joins its minimized parent without taking focus; repeat minimize is idempotent')
+
+            activate(2, 3)
+            assert all(window(i)['visible'] and not window(i)['minimized'] for i in [0, 2, 3])
+            assert [window(i)['id'] for i in [0, 2]] == identities
+            press(3, state()['windows'][3]['keys'] + 1)
+            command('destroy 3')
+            activate(0)
+            stack = [w['id'] for w in control.state()['state']['windows'] if w['visible']]
+            assert stack.index(window(0)['id']) < stack.index(window(2)['id'])
+            record('restoring preserves IDs, resolves modal focus and keeps non-modal children above their parent')
+
+            command('minimize 0')
+            command('hide 2')
+            wait(lambda: window(2) is None, 'client unmap while minimized')
+            activate(0)
+            assert window(2) is None
+            command('show 2 0 0')
+            wait(lambda: window(2) and window(2)['active'], 'client remaps after minimized unmap')
+            assert window(2)['id'] == identities[1] and not window(2)['minimized']
+            command('create 3 -1 0')
+            wait(lambda: window(3), 'temporary minimize target')
+            temporary_id = window(3)['id']
+            command('minimize 3'); command('destroy 3')
+            assert all(w['id'] != temporary_id for w in control.state()['state']['windows'])
+            record('client unmap and destruction while minimized remove the restore entry without resurrecting a window')
+
+            command('parent 2 0')
+            activate(2)
             hidden_id = window(2)['id']
             command('hide 2')
             wait(lambda: window(2) is None, 'null buffer is not visible')
