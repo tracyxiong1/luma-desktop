@@ -197,6 +197,10 @@ Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前�
 [Fcitx 在途键修复](docs/verification/2026-11-06-m1-ime-inflight.md)阻止新焦点握手前的旧虚拟键回送，
 普通键/Shift 专项、预算拒绝、Shell 重启及相关回归共 78 项和浏览器中文重新聚焦 40 轮通过。
 多布局、跨空间、完整异步输入法矩阵和断链旧输入仍待验证。
+[核心远程租约专项](docs/verification/2026-11-06-m1-remote-input-core.md)新增显式 source、连接 owner、
+输入退役与终止标记门禁；65 项运行检查及 24 项状态测试通过，包含冻结 Fcitx 的真实旧英文/中文回送阻断。
+该入口尚未接到默认远程 launcher；受控 exporter 的 modifier 构建另有 28 项独立检查，
+不能把两组独立通过视为浏览器断链后的完整交接保证。接口与后续接线见[核心协议](docs/tasks/m1-remote-input-core.md)。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。
