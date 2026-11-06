@@ -208,7 +208,7 @@ Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前�
 完整接线已用真实下游旧输入队列、网关崩溃、导出器死亡与旧 HTTP 请求验证；
 范围、失败历史及剩余边界见[远程输入交接验证](docs/verification/2026-11-06-m1-remote-input-integration.md)。
 固定 `us(altgr-intl)` 映射下的受限 modifier 路径可用；持久 lock/latch 或映射变化会拒绝交接，尚无原会话恢复策略。
-接口见[核心协议](docs/tasks/m1-remote-input-core.md)，source 替换及 Shell 跨租约迟到命令仍未验收。
+接口见[核心协议](docs/tasks/m1-remote-input-core.md)。[Shell 跨租约迟到命令](docs/verification/2026-11-06-m1-shell-input-lease.md)已确认仍会改变新连接焦点，正在按[原始输入归属任务](docs/tasks/m1-shell-input-authority.md)修复；source 替换仍未验收。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。
