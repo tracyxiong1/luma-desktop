@@ -155,9 +155,11 @@ scripts/bootstrap-video.sh
 结果与端点限制见 [输入到画布测量](docs/verification/2026-11-06-m0-latency.md)。
 这项测量不覆盖物理显示，不能替代完整 input-to-photon 验收。
 
-原生 Wayland 窗口可最小化后从 Dock 还原；Notes 标题栏右侧的减号可直接操作。
+原生 Wayland 与受管 X11 窗口可最小化后从 Dock 还原；Notes 标题栏右侧的减号可直接操作。
 [验证记录](docs/verification/2026-11-06-m1-minimize.md)覆盖内容/矩形保留、父子窗口、Shell 重启和 2× 输出变化；
-X11 最小化、跨工作区和动画尚未实现。运行 `python3 scripts/verify-minimize.py` 可复现。
+X11 恢复等待实际 buffer，支持 GTK 自身 deiconify；隐藏期间退出/崩溃会清理条目。
+跨工作区和动画尚未实现。运行 `python3 scripts/verify-minimize.py` 或
+`python3 scripts/verify-modal-gtk.py --backend x11` 可复现，[X11 验证记录](docs/verification/2026-11-06-m1-minimize-x11.md)包含故障检查。
 
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
