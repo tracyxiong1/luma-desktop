@@ -161,13 +161,18 @@ X11 恢复等待实际 buffer，支持 GTK 自身 deiconify；隐藏期间退出
 跨工作区和动画尚未实现。运行 `python3 scripts/verify-minimize.py` 或
 `python3 scripts/verify-modal-gtk.py --backend x11` 可复现，[X11 验证记录](docs/verification/2026-11-06-m1-minimize-x11.md)包含故障检查。
 
+原生 Wayland 窗口支持填满和全屏。Notes 的 **Fill** 填满 Dock 上方工作区，**Back** 恢复原矩形；
+**Full / F11** 进入全屏，**Exit / F11** 返回进入前的状态。Qt Widgets/GTK 的对应请求也已验证。
+全屏只呈现该窗口及其子窗口，透明区域以黑色填充；退出、最小化和输出缩小时保留可恢复的矩形。
+X11 填满/全屏仍待接入，详见 [原生验证](docs/verification/2026-11-06-m1-window-layout.md)。
+
 Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启后停止自动重试，应用保持运行。
 可用启动时输出的会话目录检查或恢复，工具会校验进程身份，避免对已退出会话的旧 PID 发信号：
 
 ```bash
 /usr/bin/python3 scripts/lumactl.py <会话目录> snapshot
 /usr/bin/python3 scripts/lumactl.py <会话目录> set-scale 1.5
-/usr/bin/python3 scripts/lumactl.py <会话目录> minimize <原生窗口ID>
+/usr/bin/python3 scripts/lumactl.py <会话目录> minimize <窗口ID>
 /usr/bin/python3 scripts/lumactl.py <会话目录> activate <窗口ID>
 /usr/bin/python3 scripts/sessionctl.py <会话目录> restart-shell
 /usr/bin/python3 scripts/sessionctl.py <会话目录> stop
