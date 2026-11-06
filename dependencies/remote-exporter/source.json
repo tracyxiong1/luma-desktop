@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "status": "opt-in prototype, not connected to the product launcher",
+  "architecture": "amd64",
+  "archives": [
+    {
+      "kind": "source",
+      "file": "x11vnc_0.9.16.orig.tar.gz",
+      "url": "https://deb.debian.org/debian/pool/main/x/x11vnc/x11vnc_0.9.16.orig.tar.gz",
+      "size": 1708026,
+      "sha256": "ce203e7d4cfaba859502b958824511f328f6f142945277251d3c452406374377"
+    },
+    {
+      "kind": "source",
+      "file": "x11vnc_0.9.16-9.debian.tar.xz",
+      "url": "https://deb.debian.org/debian/pool/main/x/x11vnc/x11vnc_0.9.16-9.debian.tar.xz",
+      "size": 22880,
+      "sha256": "02e5e18ecb8ae3576e24b2e8ac3cf7ce946e439be8422eaf81bd34c2490a84d2"
+    },
+    {
+      "kind": "source",
+      "file": "libvncserver_0.9.14+dfsg.orig.tar.xz",
+      "url": "https://deb.debian.org/debian/pool/main/libv/libvncserver/libvncserver_0.9.14+dfsg.orig.tar.xz",
+      "size": 441384,
+      "sha256": "917b1b2cdb7853fd2c5f016a5a2468f74f94970d00e5995397cfba5f4564424d"
+    },
+    {
+      "kind": "source",
+      "file": "libvncserver_0.9.14+dfsg-1+deb12u2.debian.tar.xz",
+      "url": "https://deb.debian.org/debian/pool/main/libv/libvncserver/libvncserver_0.9.14+dfsg-1+deb12u2.debian.tar.xz",
+      "size": 17700,
+      "sha256": "ca60b388eb440585581985edc3e6b8487404345c292d41099b32fb277a3eea1e"
+    },
+    {
+      "kind": "source",
+      "file": "x11vnc_0.9.16-9.dsc",
+      "url": "https://deb.debian.org/debian/pool/main/x/x11vnc/x11vnc_0.9.16-9.dsc",
+      "size": 2208,
+      "sha256": "5a6e54f68c32c10bf8d1bebe93674d2620c62901883a2ae14c0b5d1263188faa"
+    },
+    {
+      "kind": "source",
+      "file": "libvncserver_0.9.14+dfsg-1+deb12u2.dsc",
+      "url": "https://deb.debian.org/debian/pool/main/libv/libvncserver/libvncserver_0.9.14+dfsg-1+deb12u2.dsc",
+      "size": 2348,
+      "sha256": "23fd1d7707943657e7a8b9da616ba93d24c96967c357e6b2d5570806f5b15008"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libsasl2-dev",
+      "version": "2.1.28+dfsg-10",
+      "file": "libsasl2-dev_2.1.28+dfsg-10_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/c/cyrus-sasl2/libsasl2-dev_2.1.28+dfsg-10_amd64.deb",
+      "size": 234508,
+      "sha256": "10d19a79adfebe333a124d0f171cc4d727716374bce30d3ffd247e1081ef4ead"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libvncserver-dev",
+      "version": "0.9.14+dfsg-1+deb12u2",
+      "file": "libvncserver-dev_0.9.14+dfsg-1+deb12u2_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libv/libvncserver/libvncserver-dev_0.9.14+dfsg-1+deb12u2_amd64.deb",
+      "size": 195412,
+      "sha256": "7aa739a17878d209a3686caf1e4d095cfe2fe22596d13f9de1815e69243b04de"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxdamage-dev",
+      "version": "1:1.1.6-1",
+      "file": "libxdamage-dev_1.1.6-1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxdamage/libxdamage-dev_1.1.6-1_amd64.deb",
+      "size": 14984,
+      "sha256": "ccf1dc86fa8a8a959ec4f87e3c389f791a60c266b635cd8d484731e3e68e8bc8"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxext-dev",
+      "version": "2:1.3.4-1+b1",
+      "file": "libxext-dev_1.3.4-1+b1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxext/libxext-dev_1.3.4-1+b1_amd64.deb",
+      "size": 106884,
+      "sha256": "591456aba90eeed7a1c1b044d469fd7704bf7d83af9dc574bbe2efc4a2fd1dba"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxfixes-dev",
+      "version": "1:6.0.0-2",
+      "file": "libxfixes-dev_6.0.0-2_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxfixes/libxfixes-dev_6.0.0-2_amd64.deb",
+      "size": 24732,
+      "sha256": "75fd16d0f67f5d4eb718d81bfa15d0b2163637293e48f1e24e2c11f9af590dda"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxi-dev",
+      "version": "2:1.8-1+b1",
+      "file": "libxi-dev_1.8-1+b1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxi/libxi-dev_1.8-1+b1_amd64.deb",
+      "size": 245680,
+      "sha256": "80cd30f783e90a46b0190990d6194dc83d9c24d67a81cc2346f69b8e2ddc9590"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxinerama-dev",
+      "version": "2:1.1.4-3",
+      "file": "libxinerama-dev_1.1.4-3_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxinerama/libxinerama-dev_1.1.4-3_amd64.deb",
+      "size": 20100,
+      "sha256": "6eef91a823011cfe8a082624deadc30ac9ce886827832fea482603b1fdc0bd25"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxrandr-dev",
+      "version": "2:1.5.2-2+b1",
+      "file": "libxrandr-dev_1.5.2-2+b1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxrandr/libxrandr-dev_1.5.2-2+b1_amd64.deb",
+      "size": 47064,
+      "sha256": "a0048d088226403419d9b0856e2d6d29a4facdd1708b6ceda095d7190f819ff3"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxrender-dev",
+      "version": "1:0.9.10-1.1",
+      "file": "libxrender-dev_0.9.10-1.1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxrender/libxrender-dev_0.9.10-1.1_amd64.deb",
+      "size": 41072,
+      "sha256": "51be2e92b7bb9a81f8dbcad7a0086a58c779761c17f8aa13893b843bced0ae9b"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxss-dev",
+      "version": "1:1.2.3-1",
+      "file": "libxss-dev_1.2.3-1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxss/libxss-dev_1.2.3-1_amd64.deb",
+      "size": 23488,
+      "sha256": "11968b1ac7a10de3731be164b343a3c960633a003ee5629770e06927222ef36b"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libxtst-dev",
+      "version": "2:1.2.3-1.1",
+      "file": "libxtst-dev_1.2.3-1.1_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libxtst/libxtst-dev_1.2.3-1.1_amd64.deb",
+      "size": 32188,
+      "sha256": "e81d9780229d2d5892148f95fa73d7aaa33ad9af0a14623782001a27034d1633"
+    },
+    {
+      "kind": "build-deb",
+      "package": "x11proto-dev",
+      "version": "2022.1-1",
+      "file": "x11proto-dev_2022.1-1_all.deb",
+      "url": "https://deb.debian.org/debian/pool/main/x/xorgproto/x11proto-dev_2022.1-1_all.deb",
+      "size": 598924,
+      "sha256": "3cab66a6591774188a568f9b54c4e7956f18da76e0e0fc4a779db5f6bcc3f148"
+    },
+    {
+      "kind": "build-deb",
+      "package": "libx11-dev",
+      "version": "2:1.8.4-2+deb12u2",
+      "file": "libx11-dev_1.8.4-2+deb12u2_amd64.deb",
+      "url": "https://deb.debian.org/debian/pool/main/libx/libx11/libx11-dev_1.8.4-2+deb12u2_amd64.deb",
+      "size": 836976,
+      "sha256": "8493220d4309af1907a1f2f6eeb204c8103dafcc368394fbc4a0858c28612ff9"
+    }
+  ],
+  "runtime_packages": [
+    {
+      "file": "x11vnc_0.9.16-9_amd64.deb",
+      "size": 1017048,
+      "sha256": "60ff2c43b4c5e3e839a60f2cf004ce10302a29b12310bd3e2b273e7f577ac6e4",
+      "cache": ".local/remote-debs/x11vnc_0.9.16-9_amd64.deb",
+      "member": "./usr/bin/x11vnc",
+      "member_sha256": "84af9b01b1961384e4f6e3f9d41bee5adb54c304fe81da2b8db2e61b22ad0652",
+      "installed": ".local/remote/usr/bin/x11vnc"
+    },
+    {
+      "file": "libvncserver1_0.9.14+dfsg-1+deb12u2_amd64.deb",
+      "size": 242204,
+      "sha256": "9a09b592a8351e4bec19de71a283980ae6fc616f7015075ad1b33d15c560a377",
+      "cache": ".local/remote-debs/libvncserver1_0.9.14+dfsg-1+deb12u2_amd64.deb",
+      "member": "./usr/lib/x86_64-linux-gnu/libvncserver.so.0.9.14",
+      "member_sha256": "ad0006939ef1de5df74cea4dae6495b446cc99977402a55ca942fa3109abd21c",
+      "installed": ".local/remote/usr/lib/x86_64-linux-gnu/libvncserver.so.0.9.14"
+    },
+    {
+      "file": "libvncclient1_0.9.14+dfsg-1+deb12u2_amd64.deb",
+      "size": 186104,
+      "sha256": "1af5703a6f535428f8287600ea35e4b5d4cbe788071cbb09ec556f232a18e77f",
+      "cache": ".local/remote-debs/libvncclient1_0.9.14+dfsg-1+deb12u2_amd64.deb",
+      "member": "./usr/lib/x86_64-linux-gnu/libvncclient.so.0.9.14",
+      "member_sha256": "6c22f6cdf5afc2d7135880dd7a798b393f6c57046b1d51812be0aed3666718ae",
+      "installed": ".local/remote/usr/lib/x86_64-linux-gnu/libvncclient.so.0.9.14"
+    }
+  ],
+  "patches": [
+    {
+      "file": "patches/0001-private-terminal-fence-prototype.patch",
+      "sha256": "b41699ac7f669834a6551ecf8c5d1c7bb2c0df94523dd5aeebfd280ac4115eae",
+      "size": 9011
+    },
+    {
+      "file": "patches/0002-initialize-unix-peer-address-length.patch",
+      "sha256": "2b15f00d454b735b89a5a75e2aa8c87f30f980e767b371fe3eed80ce19838aed",
+      "size": 240
+    }
+  ],
+  "source_packages": [
+    {
+      "name": "x11vnc",
+      "version": "0.9.16-9",
+      "dsc": "x11vnc_0.9.16-9.dsc",
+      "directory": "x11vnc"
+    },
+    {
+      "name": "libvncserver",
+      "version": "0.9.14+dfsg-1+deb12u2",
+      "dsc": "libvncserver_0.9.14+dfsg-1+deb12u2.dsc",
+      "directory": "libvncserver",
+      "audit_only": true
+    }
+  ],
+  "configure": [
+    "--without-avahi"
+  ],
+  "cflags": "-O0 -g -fno-omit-frame-pointer",
+  "dsc_signature_verified": false,
+  "debian_bit_reproducible": false
+}

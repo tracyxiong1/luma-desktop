@@ -1,0 +1,11 @@
+--- a/src/inet.c
++++ b/src/inet.c
+@@ -697,7 +697,7 @@
+ 	return -1;
+ #else
+ 	int fd;
+-	socklen_t fromlen;
++	socklen_t fromlen = sizeof(struct sockaddr_un);
+ 	struct sockaddr_un fsaun;
+ 
+ 	fd = accept(s, (struct sockaddr *)&fsaun, &fromlen);
