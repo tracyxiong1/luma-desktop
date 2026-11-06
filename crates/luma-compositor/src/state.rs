@@ -44,6 +44,7 @@ pub struct Luma {
     pub mapped_windows: HashSet<Window>,
     /// Retain roles and IDs across native unmap, outside the visible Space.
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
+    pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
     pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
     /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
     pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
@@ -147,6 +148,7 @@ impl Luma {
             mapped_windows: HashSet::new(),
             unmapped_windows: HashMap::new(),
             minimized_windows: HashMap::new(),
+            window_layouts: HashMap::new(),
             restoring_windows: HashMap::new(),
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),
@@ -248,8 +250,7 @@ impl Luma {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.space
-            .element_under(pos)
+        self.window_under(pos)
             .filter(|(window, _)| self.modal_target(window) == **window)
             .and_then(|(window, location)| {
                 window

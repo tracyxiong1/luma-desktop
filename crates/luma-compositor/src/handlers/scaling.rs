@@ -75,6 +75,10 @@ impl Luma {
                 self.space.map_element(window, position, false);
             }
         }
+        let constrained: Vec<_> = self.window_layouts.keys().cloned().collect();
+        for window in constrained {
+            self.configure_window_layout(&window);
+        }
         self.layout_shell();
         self.space.refresh();
         self.needs_redraw = true;

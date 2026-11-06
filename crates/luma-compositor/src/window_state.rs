@@ -166,7 +166,7 @@ impl Luma {
         })
     }
 
-    fn clamp_window_location(
+    pub fn clamp_window_location(
         &self,
         window: &Window,
         location: Point<i32, Logical>,

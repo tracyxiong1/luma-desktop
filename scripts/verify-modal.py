@@ -96,6 +96,18 @@ def main():
             record('Qt Widgets client minimize request restores the same mapped window')
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
             activate('parent')
+            floating = [window('parent')[k] for k in ['x','y','width','height']]
+            for mode_name, flag, expected in [('maximize','maximized',[0,0,1280,680]),('fullscreen','fullscreen',[0,0,1280,800])]:
+                command('layout', name='parent', mode=mode_name)
+                wait(lambda: window('parent')[flag] and not window('parent')['layout_pending'] and
+                     [window('parent')[k] for k in ['x','y','width','height']] == expected, 'Qt ' + mode_name)
+                widget('parent','entry'); ev('type','--clearmodifiers',mode_name);text('parent',mode_name)
+                ev('key','ctrl+a','BackSpace');text('parent','')
+                command('layout', name='parent', mode='normal')
+                wait(lambda: not window('parent')['maximized'] and not window('parent')['fullscreen'] and
+                     not window('parent')['layout_pending'] and [window('parent')[k] for k in ['x','y','width','height']] == floating,
+                     'Qt returns to floating geometry')
+            record('Qt Widgets real fill/fullscreen requests resize, receive input and restore the exact floating rectangle')
             dialog = create('dialog', 'parent', True)
             wait(lambda: active('dialog'), 'initial modal focus')
             assert dialog['parent'] == window('parent')['id'] and dialog['modal_hint']

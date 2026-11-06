@@ -20,6 +20,8 @@ struct window {
     struct xdg_dialog_v1 *dialog;
     struct wl_buffer *buffer;
     unsigned keys, presses, releases, configures;
+    uint32_t first_held, last_held;
+    bool hold_configures;
     int width, height;
     bool active, visible, resizing;
 };
@@ -130,6 +132,10 @@ static void removed(void *d, struct wl_registry *r, uint32_t id) { (void)d; (voi
 static const struct wl_registry_listener registry_listener = {.global=global, .global_remove=removed};
 static void configure(void *data, struct xdg_surface *surface, uint32_t serial) {
     struct window *w = data;
+    if (w->hold_configures) {
+        if (!w->first_held) w->first_held = serial;
+        w->last_held = serial; w->configures++; save(); return;
+    }
     xdg_surface_ack_configure(surface, serial);
     w->configures++;
     save();
@@ -160,20 +166,23 @@ static void show(int id, int parent, int modal) {
     if (modal) xdg_dialog_v1_set_modal(w->dialog); else xdg_dialog_v1_unset_modal(w->dialog);
     wl_surface_commit(w->surface);
 }
-static void create(int id, int parent, int modal) {
-    if (id < 0 || id >= 4 || windows[id].surface || parent >= 4) abort();
-    struct window *w = &windows[id];
-    w->width = id < 2 ? 520 : 320;
-    w->height = id < 2 ? 360 : 200;
+static void make_buffer(struct window *w, uint32_t color) {
     int fd = memfd_create("luma-modal-protocol", MFD_CLOEXEC);
     const size_t size = (size_t)w->width * w->height * 4;
     if (fd < 0 || ftruncate(fd, size) != 0) abort();
     uint32_t *pixels = mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
     if (pixels == MAP_FAILED) abort();
-    for (size_t i = 0; i < size/4; i++) pixels[i] = 0xff204060 + id * 0x00301008;
+    for (size_t i = 0; i < size/4; i++) pixels[i] = color;
     struct wl_shm_pool *pool = wl_shm_create_pool(shm,fd,size);
-    w->buffer = wl_shm_pool_create_buffer(pool,0,w->width,w->height,w->width*4,WL_SHM_FORMAT_XRGB8888);
+    w->buffer = wl_shm_pool_create_buffer(pool,0,w->width,w->height,w->width*4,WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool); munmap(pixels,size); close(fd);
+}
+static void create(int id, int parent, int modal) {
+    if (id < 0 || id >= 4 || windows[id].surface || parent >= 4) abort();
+    struct window *w = &windows[id];
+    w->width = id < 2 ? 520 : 320;
+    w->height = id < 2 ? 360 : 200;
+    make_buffer(w, 0xff204060 + id * 0x00301008);
     w->surface = wl_compositor_create_surface(compositor);
     w->xdg = xdg_wm_base_get_xdg_surface(wm,w->surface); xdg_surface_add_listener(w->xdg,&surface_listener,w);
     w->top = xdg_surface_get_toplevel(w->xdg); xdg_toplevel_add_listener(w->top,&top_listener,w);
@@ -206,6 +215,27 @@ int main(void) {
                 wl_surface_attach(w->surface,NULL,0,0); wl_surface_commit(w->surface);
             } else if (!strcmp(op,"show")) show(id,value,modal);
             else if (!strcmp(op,"move")) xdg_toplevel_move(w->top,input_seat,press_serial);
+            else if (!strcmp(op,"hold")) {
+                w->hold_configures = true; w->first_held = w->last_held = 0;
+            } else if (!strcmp(op,"ack_first") || !strcmp(op,"ack_latest")) {
+                bool latest = !strcmp(op,"ack_latest");
+                uint32_t serial = latest ? w->last_held : w->first_held;
+                if (!serial) abort();
+                if (latest) w->hold_configures = false;
+                xdg_surface_ack_configure(w->xdg,serial);
+                wl_surface_attach(w->surface,w->buffer,0,0);
+                wl_surface_damage(w->surface,0,0,w->width,w->height);
+                wl_surface_commit(w->surface);
+            }
+            else if (!strcmp(op,"fullscreen")) xdg_toplevel_set_fullscreen(w->top,NULL);
+            else if (!strcmp(op,"unfullscreen")) xdg_toplevel_unset_fullscreen(w->top);
+            else if (!strcmp(op,"alpha")) {
+                wl_buffer_destroy(w->buffer);
+                make_buffer(w, value ? 0x80102030 : 0xff204060);
+                wl_surface_attach(w->surface,w->buffer,0,0);
+                wl_surface_damage(w->surface,0,0,w->width,w->height);
+                wl_surface_commit(w->surface);
+            }
             else if (!strcmp(op,"minimize")) xdg_toplevel_set_minimized(w->top);
             else if (!strcmp(op,"resize")) xdg_toplevel_resize(w->top,input_seat,press_serial,XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT);
             else if (!strcmp(op,"destroy")) {

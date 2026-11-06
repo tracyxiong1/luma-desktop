@@ -325,6 +325,7 @@ impl Luma {
         self.space.unmap_elem(window);
         self.mapped_windows.remove(window);
         self.minimized_windows.remove(window);
+        self.window_layouts.remove(window);
         self.restoring_windows.remove(window);
         if self.pending_activation.as_ref() == Some(window) {
             self.pending_activation = None;

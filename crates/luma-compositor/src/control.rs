@@ -235,7 +235,8 @@ impl Control {
                             peer.input_method = true;
                             reply["status"] = json!("accepted");
                         }
-                        "activate" | "minimize" => {
+                        "activate" | "minimize" | "maximize" | "unmaximize" | "fullscreen"
+                        | "unfullscreen" => {
                             if let Some(window) = state
                                 .window_ids
                                 .iter()
@@ -246,7 +247,11 @@ impl Control {
                                     if command == "activate" {
                                         state.activate(&window);
                                         reply["status"] = json!("accepted");
-                                    } else if state.minimize_window(&window) {
+                                    } else if if command == "minimize" {
+                                        state.minimize_window(&window)
+                                    } else {
+                                        state.set_window_layout(&window, command)
+                                    } {
                                         reply["status"] = json!("accepted");
                                     } else {
                                         reply["reason"] =
@@ -437,7 +442,10 @@ impl Luma {
             .cloned()
             .collect();
         for window in shells {
-            let size = (520.min(geometry.size.w - 32).max(1), 88);
+            let size = (
+                520.min(geometry.size.w - 32).max(1),
+                crate::window_layout::DOCK_HEIGHT,
+            );
             if let Some(top) = window.toplevel() {
                 top.with_pending_state(|s| s.size = Some(size.into()));
                 crate::gtk_shell::send_pending_configure(top);
@@ -446,7 +454,7 @@ impl Luma {
                 window.clone(),
                 (
                     (geometry.size.w - size.0) / 2,
-                    geometry.size.h - size.1 - 16,
+                    geometry.size.h - size.1 - crate::window_layout::DOCK_MARGIN,
                 ),
                 false,
             );
@@ -517,7 +525,10 @@ impl Luma {
                 "mapped":self.mapped_windows.contains(window),
                 "minimized":self.minimized_windows.contains_key(window),
                 "restoring":self.restoring_windows.contains_key(window),
-                "visible":self.mapped_windows.contains(window) && self.space.element_location(window).is_some() && self.window_has_buffer(window),
+                "visible":self.window_is_presented(window),
+                "maximized":self.window_is_maximized(window),
+                "fullscreen":self.window_is_fullscreen(window),
+                "layout_pending":self.window_layouts.get(window).is_some_and(|s| s.pending.is_some()),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
             })
@@ -532,6 +543,7 @@ impl Luma {
                 "scale":output.current_scale().fractional_scale(),
                 "physical_width":output.current_mode().map(|mode| mode.size.w),
                 "physical_height":output.current_mode().map(|mode| mode.size.h),
+                "work_area":self.work_area().map(|r| json!({"x":r.loc.x,"y":r.loc.y,"width":r.size.w,"height":r.size.h})),
                 "configuration_id":self.output_applied_serial,
                 "pending_configuration_id":self.pending_output.map(|request| request.serial),
                 "max_physical_size":[self.output_max_size.0,self.output_max_size.1]}),

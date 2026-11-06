@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -12,12 +13,43 @@ ApplicationWindow {
     title: "Luma Notes"
     color: "#f8f6f2"
 
+    property bool filledBeforeFullscreen: false
+    function toggleFullscreen() {
+        if (visibility === Window.FullScreen) {
+            if (filledBeforeFullscreen) showMaximized(); else showNormal();
+        } else {
+            filledBeforeFullscreen = visibility === Window.Maximized;
+            showFullScreen();
+        }
+    }
+    Shortcut { sequence: "F11"; onActivated: root.toggleFullscreen() }
     header: Rectangle {
         height: 48
         color: "#ece8e0"
         Text { anchors.centerIn: parent; text: "Notes"; color: "#272b33"; font.pixelSize: 16 }
         MouseArea { anchors.fill: parent; onPressed: root.startSystemMove() }
         ToolButton {
+            anchors.right: fillButton.left
+            width: 48
+            height: parent.height
+            text: root.visibility === Window.FullScreen ? "Exit" : "Full"
+            font.pixelSize: 12
+            Accessible.name: root.visibility === Window.FullScreen ? "Exit fullscreen" : "Fullscreen Notes"
+            onClicked: root.toggleFullscreen()
+        }
+        ToolButton {
+            id: fillButton
+            anchors.right: minimizeButton.left
+            width: 48
+            height: parent.height
+            text: root.visibility === Window.Maximized ? "Back" : "Fill"
+            font.pixelSize: 12
+            Accessible.name: root.visibility === Window.Maximized ? "Restore Notes size" : "Fill work area"
+            enabled: root.visibility !== Window.FullScreen
+            onClicked: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
+        }
+        ToolButton {
+            id: minimizeButton
             anchors.right: parent.right
             width: 48
             height: parent.height
@@ -58,6 +90,7 @@ ApplicationWindow {
         width: 16
         height: 16
         cursorShape: Qt.SizeFDiagCursor
+        enabled: root.visibility === Window.Windowed
         onPressed: root.startSystemResize(Qt.RightEdge | Qt.BottomEdge)
     }
 }

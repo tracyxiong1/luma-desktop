@@ -12,7 +12,7 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            protocol::{wl_seat, wl_surface::WlSurface},
+            protocol::{wl_output, wl_seat, wl_surface::WlSurface},
             Resource,
         },
     },
@@ -83,6 +83,19 @@ impl XdgShellHandler for Luma {
         }
     }
 
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.request_layout(&surface, "maximize");
+    }
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.request_layout(&surface, "unmaximize");
+    }
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<wl_output::WlOutput>) {
+        self.request_layout(&surface, "fullscreen");
+    }
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.request_layout(&surface, "unfullscreen");
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
@@ -119,7 +132,9 @@ impl XdgShellHandler for Luma {
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
                 .cloned();
-            let Some(window) = window.filter(|w| self.mapped_windows.contains(w)) else {
+            let Some(window) = window
+                .filter(|w| self.mapped_windows.contains(w) && !self.window_is_constrained(w))
+            else {
                 return;
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
@@ -156,7 +171,9 @@ impl XdgShellHandler for Luma {
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
                 .cloned();
-            let Some(window) = window.filter(|w| self.mapped_windows.contains(w)) else {
+            let Some(window) = window
+                .filter(|w| self.mapped_windows.contains(w) && !self.window_is_constrained(w))
+            else {
                 return;
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
@@ -300,6 +317,19 @@ pub fn handle_commit<'a>(
 }
 
 impl Luma {
+    fn request_layout(&mut self, surface: &ToplevelSurface, command: &str) {
+        if let Some(window) = self
+            .window_ids
+            .keys()
+            .find(|w| w.toplevel() == Some(surface))
+            .cloned()
+        {
+            if !self.set_window_layout(&window, command) {
+                crate::gtk_shell::send_configure(surface);
+            }
+        }
+    }
+
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;

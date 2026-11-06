@@ -8,7 +8,8 @@ use std::{
 use smithay::{
     backend::{
         renderer::{
-            damage::OutputDamageTracker, element::surface::WaylandSurfaceRenderElement,
+            damage::OutputDamageTracker,
+            element::{surface::WaylandSurfaceRenderElement, AsRenderElements},
             gles::GlesRenderer,
         },
         winit::{self, WinitEvent},
@@ -203,37 +204,73 @@ pub fn init_winit(
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
 
+                    let presented: Vec<_> = state
+                        .space
+                        .elements()
+                        .filter(|w| state.window_is_presented(w))
+                        .cloned()
+                        .collect();
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        smithay::desktop::space::render_output::<
-                            _,
-                            WaylandSurfaceRenderElement<GlesRenderer>,
-                            _,
-                            _,
-                        >(
-                            &output,
-                            renderer,
-                            &mut framebuffer,
-                            1.0,
-                            0,
-                            [&state.space],
-                            &[],
-                            &mut damage_tracker,
-                            [0.1, 0.1, 0.1, 1.0],
-                        )
-                        .unwrap();
+                        if state.foreground_fullscreen().is_some() {
+                            let scale = output.current_scale().fractional_scale();
+                            let origin = state.space.output_geometry(&output).unwrap().loc;
+                            let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                                presented
+                                    .iter()
+                                    .rev()
+                                    .flat_map(|window| {
+                                        let location =
+                                            state.space.element_location(window).unwrap()
+                                                - window.geometry().loc
+                                                - origin;
+                                        window.render_elements(
+                                            renderer,
+                                            location.to_physical_precise_round(scale),
+                                            scale.into(),
+                                            1.0,
+                                        )
+                                    })
+                                    .collect();
+                            damage_tracker
+                                .render_output(
+                                    renderer,
+                                    &mut framebuffer,
+                                    0,
+                                    &elements,
+                                    [0.0, 0.0, 0.0, 1.0],
+                                )
+                                .unwrap();
+                        } else {
+                            smithay::desktop::space::render_output::<
+                                _,
+                                WaylandSurfaceRenderElement<GlesRenderer>,
+                                _,
+                                _,
+                            >(
+                                &output,
+                                renderer,
+                                &mut framebuffer,
+                                1.0,
+                                0,
+                                [&state.space],
+                                &[],
+                                &mut damage_tracker,
+                                [0.1, 0.1, 0.1, 1.0],
+                            )
+                            .unwrap();
+                        }
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
                     let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;
-                    state.presented_windows = state
-                        .space
-                        .elements()
+                    state.presented_windows = presented
+                        .iter()
                         .filter_map(|window| state.window_ids.get(window).copied())
                         .collect();
 
-                    state.space.elements().for_each(|window| {
+                    presented.iter().for_each(|window| {
                         window.send_frame(
                             &output,
                             state.start_time.elapsed(),

@@ -104,6 +104,25 @@ def main():
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
             original = parent()
             activate(original, 'Luma GTK Modal')
+            if args.backend == 'wayland':
+                floating = [original[k] for k in ['x','y','width','height']]
+                command('layout', mode='maximize')
+                wait(lambda: parent()['maximized'] and not parent()['layout_pending'] and
+                     [parent()[k] for k in ['x','y','width','height']] == [0,0,1280,680], 'GTK fills work area')
+                command('layout', mode='fullscreen')
+                wait(lambda: parent()['fullscreen'] and not parent()['layout_pending'] and
+                     [parent()[k] for k in ['x','y','width','height']] == [0,0,1280,800], 'GTK fullscreen')
+                assert parent()['maximized']
+                command('geometry');widget('entry');ev('type','--clearmodifiers','layout')
+                wait(lambda:client()['text']=='layout','GTK fullscreen input')
+                ev('key','ctrl+a','BackSpace');wait(lambda:client()['text']=='','clear layout text')
+                command('layout',mode='unfullscreen')
+                wait(lambda:parent()['maximized'] and not parent()['fullscreen'] and parent()['height']==680,'GTK returns to fill')
+                command('layout',mode='unmaximize')
+                wait(lambda:not parent()['maximized'] and not parent()['layout_pending'] and
+                     [parent()[k] for k in ['x','y','width','height']]==floating,'GTK floating rectangle restored')
+                command('geometry')
+                record('GTK CSD fill/fullscreen and nested state restoration preserve the exact rectangle and real input')
             command('minimize')
             if args.backend == 'x11':
                 xenv = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
@@ -277,6 +296,7 @@ def main():
                  ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/gtk_modal_probe.py', ROOT / 'protocols/gtk-shell.xml',
                  ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',
                  ROOT / 'scripts/x11-modal-state.py', ROOT / 'scripts/x11_minimize_checks.py',
+                 ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'shell/Probe.qml',
                  *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
         run.mkdir(parents=True, exist_ok=True)

@@ -70,8 +70,7 @@ impl Luma {
                     let location = pointer.current_location();
                     let under = self.surface_under(location);
                     if let Some((window, _loc)) = self
-                        .space
-                        .element_under(pointer.current_location())
+                        .window_under(pointer.current_location())
                         .map(|(w, l)| (w.clone(), l))
                     {
                         self.activate(&window);

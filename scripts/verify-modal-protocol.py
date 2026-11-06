@@ -9,6 +9,7 @@ import subprocess
 import time
 import traceback
 
+from capture import capture
 from control_client import ControlClient
 from validation import wait
 
@@ -298,6 +299,55 @@ def main():
 
             command('hide 2')
             assert state()['keyboard'] == 0
+
+            activate(0)
+            floating = {k:window(0)[k] for k in ['x','y','width','height']}
+            command('hold 0');command('fullscreen 0');command('unfullscreen 0')
+            assert not window(0)['fullscreen'] and window(0)['layout_pending']
+            command('ack_first 0')
+            wait(lambda:window(0)['fullscreen'],'older full configure actually committed')
+            assert window(0)['layout_pending']
+            assert [window(0)['x'],window(0)['y']] == [(1280-floating['width'])//2,(800-floating['height'])//2], window(0)
+            command('ack_latest 0')
+            wait(lambda:not window(0)['fullscreen'] and not window(0)['layout_pending'],'latest floating configure committed')
+            assert {k:window(0)[k] for k in floating} == floating
+            record('an older committed fullscreen configure gets correct geometry while the newer exit request stays pending')
+            command('fullscreen 0')
+            wait(lambda: window(0)['fullscreen'] and not window(0)['layout_pending'], 'raw fullscreen commit')
+            assert [window(0)['x'],window(0)['y']] == [(1280-floating['width'])//2,(800-floating['height'])//2]
+            wait(lambda: set(control.request('metrics')['presented_windows']) == {window(0)['id']}, 'isolated raw fullscreen')
+            command('alpha 0 1')
+            def alpha_frame():
+                image = capture(session['display'], session['xauthority'], run/'fullscreen-alpha.png', session['host_window'])
+                w=window(0)
+                return image.getpixel((w['x']+10,w['y']+10)) == (16,32,48) and image
+            image=wait(alpha_frame,'transparent fullscreen blends with black only')
+            assert image.getpixel((640,740)) == (0,0,0) and image.getpixel((10,10)) == (0,0,0)
+            count=state()['windows'][0]['keys']
+            ev('mousemove',640,740,'click',1);ev('key','x');command('sync')
+            assert state()['keyboard'] == -1 and state()['windows'][0]['keys'] == count
+            assert window(0)['fullscreen'] and not any(w['active'] for w in control.state()['state']['windows'])
+            record('undersized alpha fullscreen is centered on black; hidden Dock receives no pointer or keyboard input')
+
+            note=next(w for w in control.state()['state']['windows'] if w['title']=='Luma Notes')
+            control.request('activate',window=note['id'])
+            wait(lambda:any(w['role']=='shell' and w['visible'] for w in control.state()['state']['windows']), 'another app reveals desktop')
+            assert window(0)['fullscreen']
+            activate(0)
+            command('create 3 0 1');wait(lambda: window(3) and state()['keyboard']==3,'modal within fullscreen')
+            wait(lambda: set(control.request('metrics')['presented_windows'])=={window(0)['id'],window(3)['id']}, 'fullscreen transient scene')
+            press(3,state()['windows'][3]['keys']+1)
+            command('destroy 3');wait(lambda:state()['keyboard']==0,'fullscreen parent after modal destruction')
+            record('fullscreen transient receives real input; unrelated activation reveals desktop and reactivation restores fullscreen')
+
+            command('alpha 0 0');command('unfullscreen 0')
+            wait(lambda:not window(0)['fullscreen'] and not window(0)['layout_pending'], 'raw fullscreen exit')
+            assert {k:window(0)[k] for k in floating} == floating
+            command('fullscreen 0');wait(lambda:window(0)['fullscreen'],'fullscreen before unmap')
+            command('hide 0');wait(lambda:not window(0),'fullscreen client unmap')
+            command('show 0 -1 0');wait(lambda:window(0) and window(0)['active'],'remapped floating role')
+            assert not window(0)['fullscreen'] and not window(0)['maximized']
+            record('fullscreen exit restores the exact rectangle; null-buffer unmap clears the role layout state')
 
             activate(0)
             command('create 3 0 1')

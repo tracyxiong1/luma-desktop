@@ -8,7 +8,7 @@ from control_client import ControlClient
 
 parser = argparse.ArgumentParser(description="Inspect one explicitly selected Luma session")
 parser.add_argument("session", type=Path, help="directory printed by run-session.sh")
-parser.add_argument("command", choices=["snapshot", "metrics", "activate", "minimize", "set-scale"])
+parser.add_argument("command", choices=["snapshot", "metrics", "activate", "minimize", "maximize", "unmaximize", "fullscreen", "unfullscreen", "set-scale"])
 parser.add_argument("value", nargs="?")
 args = parser.parse_args()
 manifest = json.loads((args.session / "session.json").read_text())

@@ -79,6 +79,9 @@ class Probe(QObject):
             self.windows[name]['window'].hide()
         elif request['op'] == 'show':
             self.windows[name]['window'].show()
+        elif request['op'] == 'layout':
+            window = self.windows[name]['window']
+            {'maximize': window.showMaximized, 'normal': window.showNormal, 'fullscreen': window.showFullScreen}[request['mode']]()
         elif request['op'] == 'minimize':
             self.windows[name]['window'].showMinimized()
         elif request['op'] == 'parent':

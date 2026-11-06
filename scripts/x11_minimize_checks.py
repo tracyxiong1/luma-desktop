@@ -79,14 +79,17 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
     def replacement_shell():
         current = json.loads((run/'session.json').read_text())
         shell = titled('Luma')
-        return current['shell_pid'] != old_shell and shell and shell['pid'] == current['shell_pid'] and shell['visible'] and shell
+        return current['shell_pid'] != old_shell and shell and shell['pid'] == current['shell_pid'] and shell['role'] == 'shell' and shell['visible'] and shell['x'] == 380 and shell['y'] == 696 and shell
     shell = wait(replacement_shell, 'fresh Shell')
     session['shell_pid'] = shell['pid']
     wait(lambda: any(w['id'] == original['id'] and w['minimized'] for w in
          json.loads((run/'shell-state.json').read_text())['state']['windows']), 'new Dock receives hidden X11 identity')
+    activate(note())
+    wait(lambda: shell['id'] in control.request('metrics')['presented_windows'], 'registered Dock presented')
+    (run/'dock-click.json').write_text(json.dumps(shell,indent=2)+'\n')
     capture(session['display'], session['xauthority'], run/'x11-minimized.png', session['host_window'])
     # Only Notes and the minimized GTK parent remain; the latter is button two.
-    ev('mousemove', shell['x']+358, shell['y']+44, 'click', 1)
+    ev('mousemove', shell['x']+358, shell['y']+44, 'mousedown', 1, 'sleep', .3, 'mouseup', 1)
     wait(lambda: parent()['active'] and parent()['visible'], 'actual Dock restores X11')
     assert parent()['id'] == original['id'] and parent()['x11_id'] == original['x11_id']
     expected = client()['text'] + '-dock'; type_parent('-dock', expected)
@@ -101,7 +104,9 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
             command('deiconify')
             wait(lambda: parent()['active'] and parent()['visible'], 'GTK deiconify via MapWindow')
         else:
-            activate(original)
+            activate(note())
+            ev('mousemove', shell['x']+358, shell['y']+44, 'mousedown', 1, 'sleep', .15, 'mouseup', 1)
+            wait(lambda: parent()['active'] and parent()['visible'], 'held Dock click after focus snapshot')
         expected += f'-{index}'; type_parent(f'-{index}', expected)
         state(parent(), False); lists()
         assert parent()['id'] == original['id']

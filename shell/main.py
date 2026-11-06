@@ -5,10 +5,47 @@ import os
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QObject, Slot, QUrl, Property, Signal, QTimer
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, QUrl, Property, Signal, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
+
+
+class WindowModel(QAbstractListModel):
+    """Keep delegate identity and creation order while live window data changes."""
+    WindowRole = int(Qt.UserRole) + 1
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows = []
+
+    def roleNames(self):
+        return {self.WindowRole: b"windowInfo"}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if role == self.WindowRole and index.isValid() and 0 <= index.row() < len(self.rows):
+            return self.rows[index.row()]
+        return None
+
+    def update(self, windows):
+        windows = sorted(windows, key=lambda w: w['id'])
+        ids = {w['id'] for w in windows}
+        for row in range(len(self.rows)-1, -1, -1):
+            if self.rows[row]['id'] not in ids:
+                self.beginRemoveRows(QModelIndex(), row, row)
+                self.rows.pop(row)
+                self.endRemoveRows()
+        for row, window in enumerate(windows):
+            if row == len(self.rows) or self.rows[row]['id'] != window['id']:
+                self.beginInsertRows(QModelIndex(), row, row)
+                self.rows.insert(row, window)
+                self.endInsertRows()
+            elif self.rows[row] != window:
+                self.rows[row] = window
+                self.dataChanged.emit(self.index(row), self.index(row), [self.WindowRole])
 
 
 class Desktop(QObject):
@@ -16,8 +53,9 @@ class Desktop(QObject):
 
     def __init__(self):
         super().__init__()
-        self._windows = []
+        self._windows = WindowModel(self)
         self._connected = False
+        self._registered = False
         self.epoch = None
         self.revision = -1
         self.sequence = 0
@@ -30,9 +68,13 @@ class Desktop(QObject):
         self.socket.disconnected.connect(self.disconnected)
         self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock"))
 
-    @Property("QVariantList", notify=changed)
+    @Property(QObject, constant=True)
     def windows(self):
         return self._windows
+
+    @Property(bool, notify=changed)
+    def ready(self):
+        return self._connected and self._registered
 
     @Property(bool, notify=changed)
     def connected(self):
@@ -65,14 +107,17 @@ class Desktop(QObject):
                     self.epoch = message["epoch"]
                     self.command("subscribe")
                     self.command("register_shell")
+                elif command == "register_shell" and message.get("status") == "accepted":
+                    self._registered = True
+                    self.changed.emit()
                 elif message.get("status") == "rejected":
                     print("Control request rejected:", command, message.get("reason"), flush=True)
             elif message.get("event") == "snapshot" and message.get("epoch") == self.epoch:
                 if message["revision"] < self.revision:
                     continue
                 self.revision = message["revision"]
-                self._windows = [w for w in message["state"]["windows"]
-                                 if w["role"] == "application" and w.get("mapped", True)]
+                self._windows.update([w for w in message["state"]["windows"]
+                                      if w["role"] == "application" and w.get("mapped", True)])
                 self._connected = True
                 self.changed.emit()
                 if os.environ.get("LUMA_SHELL_STATE_LOG"):
@@ -83,7 +128,8 @@ class Desktop(QObject):
 
     def disconnected(self):
         self._connected = False
-        self._windows = []
+        self._registered = False
+        self._windows.update([])
         self.epoch = None
         self.revision = -1
         self.pending.clear()

@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 ApplicationWindow {
-    visible: true
+    visible: desktop.ready
     width: 520
     height: 88
     title: "Luma"
@@ -43,13 +43,13 @@ ApplicationWindow {
                     Repeater {
                         model: desktop.windows
                         Button {
-                            required property var modelData
+                            required property var windowInfo
                             height: 54
                             width: 120
-                            text: (modelData.minimized ? "↙ " : "") + (modelData.title || modelData.app_id || "Application")
-                            Accessible.name: (modelData.minimized ? "Restore " : "Activate ") + (modelData.title || modelData.app_id || "Application")
-                            highlighted: modelData.active
-                            onClicked: desktop.activate(modelData.id)
+                            text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || windowInfo.app_id || "Application")
+                            Accessible.name: (windowInfo.minimized ? "Restore " : "Activate ") + (windowInfo.title || windowInfo.app_id || "Application")
+                            highlighted: windowInfo.active
+                            onClicked: desktop.activate(windowInfo.id)
                         }
                     }
                 }

@@ -63,6 +63,7 @@ impl CompositorHandler for Luma {
                     return;
                 }
                 self.handle_first_map(&window);
+                self.apply_window_layout(&window);
             }
         };
 

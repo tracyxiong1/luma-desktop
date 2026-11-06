@@ -48,6 +48,9 @@ class ModalProbe(Probe):
             self.window.show_all()
         elif request['op'] == 'deiconify':
             self.window.deiconify()
+        elif request['op'] == 'layout':
+            {'maximize': self.window.maximize, 'unmaximize': self.window.unmaximize,
+             'fullscreen': self.window.fullscreen, 'unfullscreen': self.window.unfullscreen}[request['mode']]()
         elif request['op'] == 'minimize':
             self.window.iconify()
         else:
