@@ -213,7 +213,7 @@ Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前�
 接口见[核心协议](docs/tasks/m1-remote-input-core.md)。[Shell 跨租约迟到命令](docs/verification/2026-11-06-m1-shell-input-lease.md)已确认仍会改变新连接焦点，正在按[原始输入归属任务](docs/tasks/m1-shell-input-authority.md)修复；source 替换仍未验收。
 [唯一 Shell 控制连接与恢复](docs/verification/2026-11-06-m1-shell-registration.md)已实现并通过真实登记/原生辅助技术及恢复回归。
 [Qt 输入来源原型](docs/verification/2026-11-06-m1-qt-input-receipt-prototype.md)验证主要Quick携带路径，Shortcut仍有两项失败；两项前置工作均不代表跨租约故障已修复。
-[产品 Qt 与 Shell 输入桥](docs/verification/2026-11-06-m1-shell-input-bridge.md)已接入固定构建和实际Shell；普通应用不启用私有feed。[Dock原始手势消费](docs/verification/2026-11-06-m1-shell-actions.md)已接现有应用左键，真实跨租约迟到新API请求被拒绝，新输入保持可用。[AT-SPI按键复制](docs/verification/2026-11-06-m1-atspi-key-copy.md)已修复，保留监听的Space/长按、实际消费与跨租约旧副本拒绝已有证据；固定QtGui与Wayland双库并由自有Python入口选择，外部应用保持自身库。旧菜单/切换器/启动入口、首次纯键盘入口及完整隔离仍未验收；一次GTK→Chromium剪贴板超时继续待定位。
+[产品 Qt 与 Shell 输入桥](docs/verification/2026-11-06-m1-shell-input-bridge.md)已接入固定构建和实际Shell；普通应用不启用私有feed。[Dock原始手势消费](docs/verification/2026-11-06-m1-shell-actions.md)已接现有应用左键，真实跨租约迟到新API请求被拒绝，新输入保持可用。[AT-SPI按键复制](docs/verification/2026-11-06-m1-atspi-key-copy.md)已修复，保留监听的Space/长按、实际消费与跨租约旧副本拒绝已有证据；固定QtGui与Wayland双库并由自有Python入口选择，外部应用保持自身库。[显式最小化顺序](docs/verification/2026-11-06-m1-minimize-intent.md)已修复并有原生/X11对照；[首次纯键盘入口](docs/verification/2026-11-06-m1-keyboard-entry.md)实测仍缺失。旧菜单/切换器/启动入口及完整隔离仍未验收，一次GTK→Chromium剪贴板超时继续待定位。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。
