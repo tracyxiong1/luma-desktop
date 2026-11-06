@@ -34,6 +34,16 @@ impl Luma {
         group
     }
 
+    /// An accepted explicit request supersedes earlier complete focus gestures.
+    /// Passive parent/child state synchronization must not create this barrier.
+    pub fn request_minimize_window(&mut self, window: &Window) -> bool {
+        if !self.minimize_window(window) {
+            return false;
+        }
+        self.note_control_focus_choice();
+        true
+    }
+
     pub fn minimize_window(&mut self, window: &Window) -> bool {
         if !self.mapped_windows.contains(window)
             || window

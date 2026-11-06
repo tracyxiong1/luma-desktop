@@ -331,7 +331,7 @@ impl Control {
                                         state.activate(&window);
                                         reply["status"] = json!("accepted");
                                     } else if if command == "minimize" {
-                                        state.minimize_window(&window)
+                                        state.request_minimize_window(&window)
                                     } else {
                                         state.set_window_layout(&window, command)
                                     } {

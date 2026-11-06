@@ -196,6 +196,8 @@ def main():
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--high-button-only', action='store_true',
                         help='Separate button-21/0x120 focus-barrier probe; unsupported host input is not a pass')
+    parser.add_argument('--minimize-barrier-only', choices=['control', 'native'],
+                        help='Delay a real unspent gesture across a later explicit minimize request')
     args = parser.parse_args()
     run = (args.output_dir or ROOT / '.local/verification' /
            f"shell-actions-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}").resolve()
@@ -227,11 +229,15 @@ def main():
               'passed': False, 'gpu_validation': False, 'qt_validation': False,
               'remote_validation': False, 'action_consumption_validation': True,
               'global_mutation_enforcement': False,
-              'mode': 'high-button-only' if args.high_button_only else 'native-complete-pair',
+              'mode': ('minimize-barrier-' + args.minimize_barrier_only if args.minimize_barrier_only
+                       else 'high-button-only' if args.high_button_only else 'native-complete-pair'),
               'limitations': ['Raw native probe has no Qt, Fcitx, XWayland, AT-SPI or actual Shell UI.',
                               'Only the new native complete-pointer-pair activate_window action is exercised.',
                               'Legacy control mutations and applications.sock are not closed or accepted as positive substitutes.',
                               'No remote lease, popup-destroy, deferred X11 activation, launch, TTL or capacity runtime claim.']}
+    if args.minimize_barrier_only:
+        result['scope'] = ('Native real unspent Shell gestures across later accepted ' +
+                           args.minimize_barrier_only + ' minimize requests; no global authority closure')
     shutil.copy2(__file__, run / 'verification-script.py')
     shutil.copy2(ROOT / 'tests/clients/shell_action_probe.c', run / 'shell_action_probe.c')
     shutil.copy2(ROOT / 'protocols/luma-shell-input-v1.xml', run / 'luma-shell-input-v1.xml')
@@ -450,7 +456,67 @@ def main():
                app_a.state()['receipts'] == app_b.state()['receipts'] == 0,
                app_a=calibration_a, app_b=calibration_b)
 
-        if args.high_button_only:
+        if args.minimize_barrier_only:
+            def minimize(client):
+                if args.minimize_barrier_only == 'control':
+                    reply = control.request('minimize', window=identities[client.mode])
+                    assert reply['status'] == 'accepted', reply
+                    request = {'protocol': 'control', 'reply': reply}
+                else:
+                    before = client.state()
+                    after = client.command('minimize')
+                    request = {'protocol': 'xdg_toplevel.set_minimized',
+                               'before': before, 'after_roundtrip': after}
+                wait(lambda: window(client)['minimized'] and not window(client)['active'],
+                     client.mode + ' explicitly minimized')
+                return {**request, 'state': control.state(), 'clients': sync_all(), 'metrics': metrics()}
+
+            # Invalid requests must not supersede a valid physical intention.
+            # This negative case also proves the baseline pair can be consumed.
+            pairs, capture = pointer_pairs()
+            pair = pairs[shell.state()['pointer']]
+            denied = control.request('minimize', window=identities[shell.mode])
+            assert denied['status'] == 'rejected' and denied['reason'] == 'unsupported_window_role_or_backend', denied
+            valid = submit(action(pair, app_a))
+            proof = accepted(valid, app_a, 'c')
+            record('rejected Shell minimize leaves the original valid gesture usable',
+                   capture=capture, denied=denied, action=valid, editor=proof)
+
+            # No additional host key/click intervenes between the original pair
+            # and minimizing. Thus the minimize itself must cancel the old
+            # intention, including when a background/already hidden app asks.
+            for state in ['active', 'inactive', 'already-minimized']:
+                if state == 'active':
+                    choose_physical(app_a)
+                else:
+                    choose_physical(app_b)
+                if state == 'already-minimized':
+                    minimize(app_a)
+                pairs, capture = pointer_pairs()
+                payload = action(pairs[shell.state()['pointer']], app_a)
+                minimized = minimize(app_a)
+                assert window(app_b)['active'] and not window(app_a)['visible']
+                entry = submit(payload)
+                # Save the exact old/new ordering even on a failing baseline.
+                evidence = {'target_state': state, 'capture': capture,
+                            'minimized': minimized, 'action': entry}
+                result.setdefault('minimize_attempts', []).append(evidence)
+                proof = rejected(entry, app_b, 'd', 'stale_focus_choice')
+                assert window(app_a)['minimized'] and not window(app_a)['visible']
+                record('accepted ' + state + ' minimize rejects the unspent older gesture',
+                       **evidence, editor=proof)
+                pairs, capture = pointer_pairs()
+                entry = submit(action(pairs[shell.state()['pointer']], app_a))
+                proof = accepted(entry, app_a, 'e')
+                assert not window(app_a)['minimized'] and window(app_a)['visible']
+                record('fresh gesture restores after ' + state + ' minimize',
+                       capture=capture, action=entry, editor=proof)
+            final = metrics()
+            record('minimize barrier leaves actual key/button state drained',
+                   final['keyboard_pressed_count'] == final['keyboard_forwarded_pressed_count'] == 0 and
+                   final['pointer_buttons_pressed'] == final['pointer_internal_pressed_count'] == 0,
+                   metrics=final, clients=sync_all())
+        elif args.high_button_only:
             pairs, capture = pointer_pairs()
             original_pair = pairs[shell.state()['pointer']]
             original_payload = action(original_pair, app_b)

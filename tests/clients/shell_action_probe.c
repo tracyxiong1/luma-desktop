@@ -433,6 +433,7 @@ int main(int argc, char **argv) {
             else if (!strcmp(op, "feeds_on")) feeds_on();
             else if (!strcmp(op, "devices_off")) devices_off();
             else if (!strcmp(op, "devices_on")) devices_on();
+            else if (!strcmp(op, "minimize")) xdg_toplevel_set_minimized(top);
             else if (strcmp(op, "sync")) return fail(13);
             struct wl_callback *callback = wl_display_sync(display);
             wl_callback_add_listener(callback, &sync_listener, (void *)(uintptr_t)seq); save();

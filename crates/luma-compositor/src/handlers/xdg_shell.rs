@@ -79,7 +79,7 @@ impl XdgShellHandler for Luma {
             .find(|w| w.toplevel() == Some(&surface))
             .cloned();
         if let Some(window) = window {
-            self.minimize_window(&window);
+            self.request_minimize_window(&window);
         }
     }
 

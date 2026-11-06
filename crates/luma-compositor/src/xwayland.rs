@@ -188,7 +188,7 @@ impl XwmHandler for Luma {
 
     fn minimize_request(&mut self, _: XwmId, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
-            self.minimize_window(&window);
+            self.request_minimize_window(&window);
         }
     }
 
