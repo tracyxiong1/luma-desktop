@@ -126,6 +126,10 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 网关每秒探测连接，3 秒收不到对应 pong 就结束连接并释放按键；输入/输出应用队列分别限制为
 64 KiB / 2 MiB，过期或超限时断开。应用继续运行，可重新连接。完整预算与适用边界见
 [网络故障验证](docs/verification/2026-11-06-m0-network.md)。
+浏览器另外检查同一连接的往返与画面解码进度；失联后暂停操作并显示重新连接入口。
+静态桌面、单向/双向黑洞、导出器冻结和同页恢复已通过真实浏览器检查。
+x11vnc 自动速率探测导致的重连等待已修复；证据及未覆盖范围见
+[浏览器失联与恢复](docs/verification/2026-11-06-m1-remote-health.md)。
 
 ```bash
 .local/venv/bin/python scripts/verify-remote.py
@@ -224,6 +228,7 @@ cargo clippy --locked --all-targets -- -D warnings
 新增 [浏览器无损传输与恢复](docs/verification/2026-11-06-m0-remote.md)，
 以及 [Qt 输入顺序回归与修复](docs/verification/2026-11-06-m0-input-order.md)，
 新增 [远程网络失联与缓冲限额](docs/verification/2026-11-06-m0-network.md)，
+以及 [浏览器失联反馈与重连修复](docs/verification/2026-11-06-m1-remote-health.md)，
 以及 [浏览器 DPR 和动态输出](docs/verification/2026-11-06-m0-remote-display.md)，
 持续状态见 [进度](docs/progress/status.md) 与 [逐项清单](docs/progress/features.csv)。
 这些检查只覆盖 M0 的部分能力；没有 GPU 性能、完整输入法/兼容矩阵或日常使用验收结论。
