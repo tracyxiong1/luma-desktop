@@ -60,6 +60,9 @@ the missing `SeatHandler::focus_changed(None)` callback when keyboard focus is
 cleared, keeping activation and clipboard focus in sync after the last window
 is minimized or the background is clicked. Upstream keyboard source:
 https://github.com/Smithay/smithay/blob/v0.7.0/src/input/keyboard/mod.rs .
+`0003-x11-iconify-lifecycle.patch` adds managed client/frame iconification,
+ignores WM-originated unmap events while retaining client withdrawal, handles
+MapWindow deiconification, and keeps remapped clients unique in the root lists.
 `dependencies/smithay/source.json` pins the official
 crate archive and patch SHA-256 values. The archive checksum is the same one previously
 locked by Cargo. Upstream source:

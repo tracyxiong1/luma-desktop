@@ -80,6 +80,7 @@ impl Luma {
                             .get_keyboard()
                             .unwrap()
                             .set_focus(self, None, serial);
+                        self.pending_activation = None;
                     }
                     pointer.motion(
                         self,

@@ -1,0 +1,103 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -931,6 +931,35 @@
+         self.id
+     }
+ 
++    /// Iconify or restore a managed client and its reparenting frame together.
++    /// Unlike withdrawing a client, WM-originated unmap must preserve its identity.
++    pub fn set_minimized(&mut self, window: &X11Surface, minimized: bool) -> Result<(), X11SurfaceError> {
++        if window.is_override_redirect() {
++            return Err(X11SurfaceError::UnsupportedForOverrideRedirect);
++        }
++        if window.mapped_window_id().is_none() {
++            return Ok(());
++        }
++        let conn = self.conn.clone();
++        conn.grab_server()?;
++        let _guard = scopeguard::guard((), |_| {
++            let _ = conn.ungrab_server();
++            let _ = conn.flush();
++        });
++        if minimized {
++            let cookie = conn.unmap_window(window.window_id())?;
++            // Other clients cannot interleave a withdrawal with this sequence.
++            // Keep ignoring the corresponding real UnmapNotify, but accept a
++            // later synthetic withdrawal even when the client is already hidden.
++            self.sequences_to_ignore.push(Reverse(cookie.sequence_number() as u16));
++        } else {
++            conn.map_window(window.window_id())?;
++        }
++        window.set_mapped(!minimized)?;
++        window.set_suspended(minimized)?;
++        Ok(())
++    }
++
+     /// Raises a window in the internal X11 state
+     ///
+     /// Needs to be called to match raising of windows inside the compositor to keep the stacking order
+@@ -1534,6 +1563,10 @@
+ 
+                     drop(_guard);
+                     state.map_window_request(xwm_id, surface);
++                } else {
++                    // An iconic client maps itself to request deiconification.
++                    drop(_guard);
++                    state.unminimize_request(xwm_id, surface);
+                 }
+             }
+         }
+@@ -1555,22 +1588,26 @@
+                     drop(_guard);
+                     state.mapped_override_redirect_window(xwm_id, surface);
+                 } else {
+-                    xwm.client_list.push(surface.window_id());
+-                    xwm.client_list_stacking.push(surface.window_id());
+-                    conn.change_property32(
+-                        PropMode::APPEND,
+-                        xwm.screen.root,
+-                        xwm.atoms._NET_CLIENT_LIST,
+-                        AtomEnum::WINDOW,
+-                        &[surface.window_id()],
+-                    )?;
+-                    conn.change_property32(
+-                        PropMode::APPEND,
+-                        xwm.screen.root,
+-                        xwm.atoms._NET_CLIENT_LIST_STACKING,
+-                        AtomEnum::WINDOW,
+-                        &[surface.window_id()],
+-                    )?;
++                    // Iconifying preserves the managed client and its place
++                    // in both lists. Its frame MapNotify on restore is not a new client.
++                    if !xwm.client_list.contains(&surface.window_id()) {
++                        xwm.client_list.push(surface.window_id());
++                        xwm.client_list_stacking.push(surface.window_id());
++                        conn.change_property32(
++                            PropMode::APPEND,
++                            xwm.screen.root,
++                            xwm.atoms._NET_CLIENT_LIST,
++                            AtomEnum::WINDOW,
++                            &[surface.window_id()],
++                        )?;
++                        conn.change_property32(
++                            PropMode::APPEND,
++                            xwm.screen.root,
++                            xwm.atoms._NET_CLIENT_LIST_STACKING,
++                            AtomEnum::WINDOW,
++                            &[surface.window_id()],
++                        )?;
++                    }
+                     drop(_guard);
+                     state.map_window_notify(xwm_id, surface);
+                 }
+@@ -1717,6 +1754,10 @@
+                         }
+                     }
+                 }
++                // Complete client withdrawal, including a synthetic UnmapNotify
++                // received while the actual client window was already iconic.
++                conn.delete_property(surface.window_id(), xwm.atoms.WM_STATE)?;
++                surface.set_suspended(false)?;
+                 drop(_guard);
+                 state.unmapped_window(xwm_id, surface.clone());
+                 {

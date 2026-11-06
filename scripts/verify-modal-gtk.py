@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -79,7 +80,7 @@ def main():
             def window(title):
                 return next((w for w in windows() if w['title'] == title and w['buffer'] and w['buffer']['width']), None)
             def parent():
-                return window('Luma GTK Modal')
+                return next((w for w in windows() if w['title'] == 'Luma GTK Modal'), None)
             def dialog():
                 return window('Luma GTK Modal Dialog')
             def activate(w, expected):
@@ -101,20 +102,33 @@ def main():
                 wait(lambda: window('Luma X11 Probe'), 'launcher X11 client mapped')
             wait(lambda: (run / 'gtk-geometry.json').exists(), 'GTK controls laid out')
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+            original = parent()
+            activate(original, 'Luma GTK Modal')
+            command('minimize')
+            if args.backend == 'x11':
+                xenv = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+                def properties():
+                    return subprocess.check_output(['xprop', '-id', str(parent()['x11_id']), 'WM_STATE', '_NET_WM_STATE'], env=xenv, text=True)
+                wait(lambda: 'Iconic' in properties() and '_NET_WM_STATE_HIDDEN' in properties(), 'X11 Iconic/Hidden properties')
+            wait(lambda: parent()['minimized'] and not parent()['active'], 'GTK iconify request')
+            wait(lambda: original['id'] not in control.request('metrics')['presented_windows'], 'GTK hidden frame')
+            assert parent()['mapped']
             if args.backend == 'wayland':
-                original = parent()
-                activate(original, 'Luma GTK Modal')
-                command('minimize')
-                wait(lambda: parent()['minimized'] and not parent()['active'], 'GTK iconify request')
-                wait(lambda: original['id'] not in control.request('metrics')['presented_windows'], 'GTK hidden frame')
-                assert parent()['mapped'] and parent()['buffer']['width']
-                activate(parent(), 'Luma GTK Modal')
-                widget('entry'); ev('type', '--clearmodifiers', 'restored')
-                wait(lambda: client()['text'] == 'restored', 'restored GTK input')
-                ev('key', 'ctrl+a', 'BackSpace')
-                wait(lambda: client()['text'] == '', 'clear GTK setup text')
-                assert parent()['id'] == original['id']
-                record('GTK iconify retains its role and restores actual input with the same window ID')
+                assert parent()['buffer']['width']
+            activate(parent(), 'Luma GTK Modal')
+            widget('entry'); ev('type', '--clearmodifiers', 'restored')
+            wait(lambda: client()['text'] == 'restored', 'restored GTK input')
+            ev('key', 'ctrl+a', 'BackSpace')
+            wait(lambda: client()['text'] == '', 'clear GTK setup text')
+            assert parent()['id'] == original['id']
+            if args.backend == 'x11':
+                restored_properties = properties()
+                assert 'Normal' in restored_properties and '_NET_WM_STATE_HIDDEN' not in restored_properties, restored_properties
+                client_lists = subprocess.check_output(['xprop', '-root', '_NET_CLIENT_LIST', '_NET_CLIENT_LIST_STACKING'], env=xenv, text=True)
+                for line in client_lists.splitlines():
+                    ids = re.findall(r'0x[0-9a-fA-F]+', line)
+                    assert len(ids) == len(set(ids)), client_lists
+            record('GTK iconify retains its role and restores actual input with the same window ID')
             open_dialog()
             activate(parent(), 'Luma GTK Modal Dialog')
             widget('entry')
@@ -233,6 +247,9 @@ def main():
             result['windows'] = windows()
             if args.backend == 'x11':
                 capture(session['display'], session['xauthority'], run / 'x11-modal-restored.png', session['host_window'])
+                from x11_minimize_checks import check_minimize
+                check_minimize(control, session, run, fixture, command, client, ev, record)
+                result['windows'] = windows()
         result['passed'] = True
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
@@ -259,7 +276,8 @@ def main():
         files = [*sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
                  ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/gtk_modal_probe.py', ROOT / 'protocols/gtk-shell.xml',
                  ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',
-                 ROOT / 'scripts/x11-modal-state.py']
+                 ROOT / 'scripts/x11-modal-state.py', ROOT / 'scripts/x11_minimize_checks.py',
+                 *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

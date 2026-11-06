@@ -11,6 +11,10 @@
     {
       "sha256": "821b83026b7b80f42896a6ea63a481cb570f8819b7e862f1b1b91a9f08807b1e",
       "path": "dependencies/smithay/0002-keyboard-focus-cleared.patch"
+    },
+    {
+      "path": "dependencies/smithay/0003-x11-iconify-lifecycle.patch",
+      "sha256": "4a09786478370f3748b81d366168017058cb49bc561776030981901d795a7258"
     }
   ]
 }

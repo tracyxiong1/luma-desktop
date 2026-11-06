@@ -1,4 +1,4 @@
-//! Native minimization preserves protocol mapping and transient relationships.
+//! Minimization preserves window identity and transient relationships.
 use smithay::{
     desktop::Window,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -36,7 +36,9 @@ impl Luma {
 
     pub fn minimize_window(&mut self, window: &Window) -> bool {
         if !self.mapped_windows.contains(window)
-            || window.toplevel().is_none()
+            || window
+                .x11_surface()
+                .is_some_and(|x| x.is_override_redirect())
             || self.is_shell(window)
         {
             return false;
@@ -47,10 +49,28 @@ impl Luma {
             .as_ref()
             .is_some_and(|w| group.contains(w));
         for window in &group {
-            if let Some(location) = self.space.element_location(window) {
+            if let Some(location) = self
+                .space
+                .element_location(window)
+                .or_else(|| self.restoring_windows.get(window).copied())
+            {
+                if let Some(x11) = window.x11_surface() {
+                    if let Err(error) = self.xwm.as_mut().unwrap().set_minimized(x11, true) {
+                        tracing::warn!(%error, "X11 minimize failed");
+                        continue;
+                    }
+                }
+                self.restoring_windows.remove(window);
                 self.minimized_windows.insert(window.clone(), location);
                 self.space.unmap_elem(window);
             }
+        }
+        if self
+            .pending_activation
+            .as_ref()
+            .is_some_and(|w| group.contains(w))
+        {
+            self.pending_activation = None;
         }
         for window in &group {
             self.cancel_window_interactions(window);
@@ -74,6 +94,16 @@ impl Luma {
         for window in self.window_group(window) {
             if let Some(location) = self.minimized_windows.remove(&window) {
                 let location = self.clamp_window_location(&window, location);
+                if let Some(x11) = window.x11_surface() {
+                    if let Err(error) = self.xwm.as_mut().unwrap().set_minimized(x11, false) {
+                        tracing::warn!(%error, "X11 restore failed");
+                        self.minimized_windows.insert(window.clone(), location);
+                        continue;
+                    }
+                    let _ = x11.configure(Rectangle::new(location, window.geometry().size));
+                    self.restoring_windows.insert(window, location);
+                    continue;
+                }
                 self.space.map_element(window.clone(), location, false);
                 if let Some(surface) = window.wl_surface() {
                     self.send_scale(&surface);
@@ -86,6 +116,38 @@ impl Luma {
                 }
             }
         }
+    }
+
+    /// XWayland may replace wl_surface when its frame is remapped. Wait for
+    /// its actual buffer before presenting or sending keyboard enter.
+    pub fn finish_window_restore(&mut self, window: &Window) {
+        if let Some(location) = self.restoring_windows.remove(window) {
+            self.space.map_element(window.clone(), location, false);
+            if let Some(surface) = window.wl_surface() {
+                self.send_scale(&surface);
+            }
+            self.complete_pending_activation();
+            if let Some(active) = self.active_window.clone() {
+                self.raise_window_ancestors(&active);
+            }
+            self.layout_shell();
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn complete_pending_activation(&mut self) {
+        if let Some(target) = self.pending_activation.clone() {
+            if !self.group_is_restoring(&target) {
+                self.pending_activation = None;
+                self.activate(&target);
+            }
+        }
+    }
+
+    pub fn group_is_restoring(&self, window: &Window) -> bool {
+        self.window_group(window)
+            .iter()
+            .any(|w| self.restoring_windows.contains_key(w))
     }
 
     pub fn sync_minimized_parent(&mut self, window: &Window) -> bool {

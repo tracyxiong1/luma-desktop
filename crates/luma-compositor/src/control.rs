@@ -391,7 +391,15 @@ impl Luma {
         {
             return;
         }
+        self.pending_activation = None;
         self.restore_minimized(window);
+        if self.group_is_restoring(window) {
+            self.pending_activation = Some(window.clone());
+            return;
+        }
+        if self.space.element_location(window).is_none() || !self.window_has_buffer(window) {
+            return;
+        }
         let window = self.modal_target(window);
         let window = &window;
         if let Some(grab) = self.popup_grab.as_mut() {
@@ -453,18 +461,20 @@ impl Luma {
             .elements()
             .chain(self.unmapped_windows.keys())
             .chain(self.minimized_windows.keys())
+            .chain(self.restoring_windows.keys())
             .filter_map(|window| {
-                let surface = window.wl_surface()?;
+                let surface = window.wl_surface();
                 let id = self.window_ids.get(window)?;
                 let location = self.space.element_location(window)
                     .or_else(|| self.unmapped_windows.get(window).copied())
-                    .or_else(|| self.minimized_windows.get(window).copied())?;
+                    .or_else(|| self.minimized_windows.get(window).copied())
+                    .or_else(|| self.restoring_windows.get(window).copied())?;
             let geometry = window.geometry();
-            let buffer = with_renderer_surface_state(&surface, |state| {
+            let buffer = surface.as_ref().and_then(|surface| with_renderer_surface_state(surface, |state| {
                 let size = state.buffer().and_then(|buffer| buffer_dimensions(buffer));
                 json!({"width":size.map(|s| s.w), "height":size.map(|s| s.h), "scale":state.buffer_scale()})
-            });
-            let input_popups: Vec<_> = smithay::desktop::PopupManager::popups_for_surface(&surface)
+            }));
+            let input_popups: Vec<_> = surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface))
                 .filter_map(|(popup, _)| {
                     let smithay::desktop::PopupKind::InputMethod(popup) = popup else { return None };
                     let bbox = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
@@ -478,7 +488,7 @@ impl Luma {
                 }).collect();
                 let (app_id, title) = if let Some(x11) = window.x11_surface() {
                     (x11.class(), x11.title())
-                } else { with_states(&surface, |states| {
+                } else { with_states(surface.as_ref()?, |states| {
                     let attributes = states
                         .data_map
                         .get::<XdgToplevelSurfaceData>()
@@ -500,12 +510,14 @@ impl Luma {
                 "blocked_by": (self.modal_target(window) != *window).then(|| self.window_ids.get(&self.modal_target(window))).flatten(),
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
                 "geometry_offset":{"x":geometry.loc.x,"y":geometry.loc.y},
-                "popup_count":smithay::desktop::PopupManager::popups_for_surface(&surface).count(),
+                "popup_count":surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface)).count(),
+                "x11_id":window.x11_surface().map(|x| x.window_id()),
                 "input_popups":input_popups,
                 "buffer":buffer,
                 "mapped":self.mapped_windows.contains(window),
                 "minimized":self.minimized_windows.contains_key(window),
-                "visible":self.mapped_windows.contains(window) && !self.minimized_windows.contains_key(window),
+                "restoring":self.restoring_windows.contains_key(window),
+                "visible":self.mapped_windows.contains(window) && self.space.element_location(window).is_some() && self.window_has_buffer(window),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
             })

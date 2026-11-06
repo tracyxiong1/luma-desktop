@@ -40,6 +40,14 @@ class ModalProbe(Probe):
             self.close_dialog()
         elif request['op'] == 'geometry':
             self.record_geometry()
+        elif request['op'] == 'open':
+            self.open_dialog(None)
+        elif request['op'] == 'hide_parent':
+            self.window.hide()
+        elif request['op'] == 'show_parent':
+            self.window.show_all()
+        elif request['op'] == 'deiconify':
+            self.window.deiconify()
         elif request['op'] == 'minimize':
             self.window.iconify()
         else:

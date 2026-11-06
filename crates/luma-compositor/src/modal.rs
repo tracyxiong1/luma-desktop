@@ -4,7 +4,7 @@ use smithay::{
     delegate_xdg_dialog,
     desktop::Window,
     input::pointer::MotionEvent,
-    utils::SERIAL_COUNTER,
+    utils::{IsAlive, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         seat::WaylandFocus,
@@ -25,7 +25,9 @@ delegate_xdg_dialog!(Luma);
 impl Luma {
     pub fn window_has_buffer(&self, window: &Window) -> bool {
         window.wl_surface().is_some_and(|surface| {
-            with_renderer_surface_state(&surface, |state| state.buffer().is_some()).unwrap_or(false)
+            surface.alive()
+                && with_renderer_surface_state(&surface, |state| state.buffer().is_some())
+                    .unwrap_or(false)
         })
     }
 
@@ -84,8 +86,8 @@ impl Luma {
                 .x11_surface()
                 .and_then(|x| x.is_transient_for())
                 .and_then(|id| {
-                    self.space
-                        .elements()
+                    self.window_ids
+                        .keys()
                         .find(|w| w.x11_surface().is_some_and(|x| x.window_id() == id))
                         .cloned()
                 })

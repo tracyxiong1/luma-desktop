@@ -227,13 +227,14 @@ impl Luma {
     }
 
     pub fn handle_first_map(&mut self, window: &Window) {
-        use smithay::backend::renderer::utils::with_renderer_surface_state;
         let Some(surface) = window.wl_surface() else {
             return;
         };
-        if !with_renderer_surface_state(&surface, |state| state.buffer().is_some()).unwrap_or(false)
-            || !self.mapped_windows.insert(window.clone())
-        {
+        if !self.window_has_buffer(window) {
+            return;
+        }
+        self.finish_window_restore(window);
+        if !self.mapped_windows.insert(window.clone()) {
             return;
         }
         if let Some(location) = self.unmapped_windows.remove(window) {
@@ -324,6 +325,10 @@ impl Luma {
         self.space.unmap_elem(window);
         self.mapped_windows.remove(window);
         self.minimized_windows.remove(window);
+        self.restoring_windows.remove(window);
+        if self.pending_activation.as_ref() == Some(window) {
+            self.pending_activation = None;
+        }
         // xdg-shell transfers surviving children to the vanished parent's parent.
         // Update the protocol attributes too, so a later refresh cannot revive it.
         let children: Vec<_> = self
@@ -356,6 +361,7 @@ impl Luma {
         if was_active {
             self.focus_next_window(parent);
         }
+        self.complete_pending_activation();
         self.enforce_modal_focus();
         self.needs_redraw = true;
     }

@@ -80,8 +80,8 @@ delegate_xwayland_shell!(Luma);
 
 impl Luma {
     fn x11_window(&self, x11: &X11Surface) -> Option<Window> {
-        self.space
-            .elements()
+        self.window_ids
+            .keys()
             .find(|w| w.x11_surface() == Some(x11))
             .cloned()
     }
@@ -177,6 +177,18 @@ impl XwmHandler for Luma {
     fn new_window(&mut self, _: XwmId, _: X11Surface) {}
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
+    fn minimize_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.minimize_window(&window);
+        }
+    }
+
+    fn unminimize_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.activate(&window);
+        }
+    }
+
     fn modal_request(&mut self, _: XwmId, surface: X11Surface, modal: bool) {
         if let Err(error) = surface.set_modal(modal) {
             tracing::warn!(%error, "X11 modal state update failed");
@@ -194,6 +206,7 @@ impl XwmHandler for Luma {
         if property == smithay::xwayland::xwm::WmWindowProperty::TransientFor {
             if let Some(window) = self.x11_window(&surface) {
                 self.refresh_window_parent(&window);
+                self.sync_minimized_parent(&window);
                 self.enforce_modal_focus();
             }
         }
@@ -254,7 +267,15 @@ impl XwmHandler for Luma {
         _: Option<u32>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
-            self.space.map_element(window, geometry.loc, false);
+            if let Some(location) = self
+                .minimized_windows
+                .get_mut(&window)
+                .or_else(|| self.restoring_windows.get_mut(&window))
+            {
+                *location = geometry.loc;
+            } else {
+                self.space.map_element(window, geometry.loc, false);
+            }
         }
         self.needs_redraw = true;
     }
@@ -303,8 +324,8 @@ impl XwmHandler for Luma {
     }
     fn disconnected(&mut self, xwm: XwmId) {
         let windows: Vec<_> = self
-            .space
-            .elements()
+            .window_ids
+            .keys()
             .filter(|w| w.x11_surface().is_some())
             .cloned()
             .collect();
