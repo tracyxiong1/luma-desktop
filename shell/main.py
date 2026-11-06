@@ -53,6 +53,139 @@ class ApplicationModel(WindowModel):
         return {self.WindowRole: b"applicationInfo"}
 
 
+class CatalogModel(WindowModel):
+    def roleNames(self):
+        return {self.WindowRole: b"catalogInfo"}
+
+
+class ApplicationDirectory(QObject):
+    changed = Signal()
+    launchMapped = Signal(str)
+
+    def __init__(self, token, parent=None):
+        super().__init__(parent)
+        self.token, self.epoch = token, None
+        self.sequence, self.revision = 0, -1
+        self.buffer = bytearray()
+        self.entries, self.launches = [], []
+        self.query = self.error = ''
+        self.popup_visible = False
+        self.catalog_errors = []
+        self._ready = False
+        self._model = CatalogModel(self)
+        self.identities = {}
+        self.socket = QLocalSocket(self)
+        self.socket.connected.connect(lambda: self.command('hello', version=1, token=self.token))
+        self.socket.readyRead.connect(self.receive)
+        self.socket.disconnected.connect(self.disconnected)
+        self.timer = QTimer(self)
+        self.timer.setInterval(500)
+        self.timer.timeout.connect(self.connect)
+        self.timer.start()
+        self.connect()
+
+    def connect(self):
+        if self.socket.state() == QLocalSocket.UnconnectedState:
+            self.socket.connectToServer(str(Path(os.environ['XDG_RUNTIME_DIR'])/'applications.sock'))
+
+    @Property(QObject, constant=True)
+    def model(self):
+        return self._model
+
+    @Property(bool, notify=changed)
+    def ready(self):
+        return self._ready
+
+    @Property(str, notify=changed)
+    def message(self):
+        if not self._ready:
+            return 'Application service is reconnecting…'
+        if self.error:
+            return self.error
+        if self.catalog_errors:
+            return 'Some application entries could not be loaded.'
+        return ''
+
+    @Property(int, notify=changed)
+    def count(self):
+        return len(self._model.rows)
+
+    def command(self, command, **values):
+        self.sequence += 1
+        self.socket.write((json.dumps(dict(command=command, id=self.sequence, epoch=self.epoch, **values))+'\n').encode())
+
+    @Slot()
+    def refresh(self):
+        if self._ready:
+            self.error = ''
+            self.command('refresh')
+
+    @Slot(str)
+    def search(self, query):
+        self.query = query
+        self.filter()
+        self.changed.emit()
+
+    @Slot(bool)
+    def popup(self, visible):
+        self.popup_visible = visible
+        self.changed.emit()
+
+    def filter(self):
+        query = self.query.casefold().strip()
+        rows = []
+        for entry in self.entries:
+            if query and not any(query in entry.get(field, '').casefold() for field in ('name', 'desktop_id', 'comment')):
+                continue
+            identity = entry['desktop_id']
+            if identity not in self.identities:
+                self.identities[identity] = len(self.identities)+1
+            rows.append(dict(entry, id=self.identities[identity]))
+        self._model.update(rows)
+
+    def receive(self):
+        self.buffer.extend(bytes(self.socket.readAll()))
+        if len(self.buffer) > 1048576:
+            self.socket.abort(); return
+        while b'\n' in self.buffer:
+            line, _, self.buffer = self.buffer.partition(b'\n')
+            try:
+                message = json.loads(line)
+                if message.get('event') == 'reply':
+                    if message.get('status') == 'accepted' and 'version' in message:
+                        self.epoch = message['epoch']
+                    elif message.get('status') == 'rejected':
+                        self.error = message.get('reason', 'Application request failed')
+                        self.changed.emit()
+                elif message.get('event') == 'snapshot' and message.get('epoch') == self.epoch:
+                    if message['revision'] < self.revision:
+                        continue
+                    self.revision = message['revision']
+                    state = message['state']
+                    previous = {entry['desktop_id']: entry['state'] for entry in self.entries}
+                    self.entries, self.launches = state['catalog'], state['launches']
+                    self.catalog_errors = state['catalog_errors']
+                    self._ready = True
+                    self.filter()
+                    self.changed.emit()
+                    for entry in self.entries:
+                        if entry['state'] == 'running' and entry['application_ids'] and previous.get(entry['desktop_id']) != 'running':
+                            self.launchMapped.emit(entry['desktop_id'])
+            except (ValueError, UnicodeError, KeyError, TypeError):
+                self.socket.abort(); return
+
+    def disconnected(self):
+        self._ready = False
+        self.epoch, self.revision = None, -1
+        self.buffer.clear()
+        self.changed.emit()
+
+    def launch(self, identity):
+        if self._ready:
+            self.error = ''
+            self.command('launch', desktop_id=identity)
+
+
 class Desktop(QObject):
     changed = Signal()
 
@@ -61,6 +194,7 @@ class Desktop(QObject):
         self._applications = ApplicationModel(self)
         self._window_models = {}
         self._next_dock_id = 0
+        self.last_snapshot = None
         self._connected = False
         self._registered = False
         self.epoch = None
@@ -69,6 +203,8 @@ class Desktop(QObject):
         self.pending = {}
         self.buffer = bytearray()
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
+        self._directory = ApplicationDirectory(self.token, self)
+        self._directory.changed.connect(self.directory_changed)
         self.socket = QLocalSocket(self)
         self.socket.connected.connect(self.hello)
         self.socket.readyRead.connect(self.receive)
@@ -78,6 +214,15 @@ class Desktop(QObject):
     @Property(QObject, constant=True)
     def applications(self):
         return self._applications
+
+    @Property(QObject, constant=True)
+    def directory(self):
+        return self._directory
+
+    @Property(int, notify=changed)
+    def outputHeight(self):
+        outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []
+        return outputs[0]['height'] if outputs else 800
 
     @Property(bool, notify=changed)
     def ready(self):
@@ -123,21 +268,34 @@ class Desktop(QObject):
                 if message["revision"] < self.revision:
                     continue
                 self.revision = message["revision"]
+                self.last_snapshot = message
                 self.update_applications(message["state"])
                 self._connected = True
                 self.changed.emit()
-                if os.environ.get("LUMA_SHELL_STATE_LOG"):
-                    destination = Path(os.environ["LUMA_SHELL_STATE_LOG"])
-                    temporary = destination.with_suffix(".tmp")
-                    diagnostic = dict(message, dock_applications=[
-                        {key: value for key, value in row.items() if key != 'windowsModel'}
-                        for row in self._applications.rows])
-                    temporary.write_text(json.dumps(diagnostic))
-                    temporary.replace(destination)
+                self.record_state()
+
+    def directory_changed(self):
+        if self.last_snapshot:
+            self.update_applications(self.last_snapshot['state'])
+            self.record_state()
+
+    def record_state(self):
+        if self.last_snapshot and os.environ.get('LUMA_SHELL_STATE_LOG'):
+            destination = Path(os.environ['LUMA_SHELL_STATE_LOG'])
+            temporary = destination.with_suffix('.tmp')
+            diagnostic = dict(self.last_snapshot, dock_applications=[
+                {key: value for key, value in row.items() if key != 'windowsModel'}
+                for row in self._applications.rows], application_catalog=self._directory.entries,
+                launches=self._directory.launches, application_service_ready=self._directory.ready,
+                catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
+                catalog_popup_visible=self._directory.popup_visible)
+            temporary.write_text(json.dumps(diagnostic))
+            temporary.replace(destination)
 
     def disconnected(self):
         self._connected = False
         self._registered = False
+        self.last_snapshot = None
         self._applications.update([])
         for model in self._window_models.values():
             model.deleteLater()
@@ -154,12 +312,25 @@ class Desktop(QObject):
         rows, used = [], set()
         # Preserve the button when a previously unregistered window acquires a
         # launch identity. Merging groups keeps the oldest overlapping button.
-        for application in sorted(state['applications'], key=lambda a: min(a['window_ids'])):
+        candidates = list(state['applications'])
+        known_instances = {(a['desktop_id'], a['instance']) for a in candidates if a['mapped_window_ids']}
+        for launch in self._directory.launches:
+            if launch['state'] in ('starting', 'running', 'running_no_window', 'failed') and (launch['desktop_id'], launch['instance']) not in known_instances:
+                candidates.append(dict(id=0, desktop_id=launch['desktop_id'], instance=launch['instance'],
+                    name=launch['name'], window_ids=[], mapped_window_ids=[], minimized=False, active=False,
+                    launch_state='running_no_window' if launch['state']=='running' else launch['state'],
+                    detail='Running with no associated windows' if launch['state']=='running' else launch['detail']))
+        for application in sorted(candidates, key=lambda a: min(a['window_ids']) if a['window_ids'] else float('inf')):
             members = [windows[identity] for identity in application['mapped_window_ids'] if identity in windows]
-            if not members:
+            if not members and not application.get('launch_state'):
                 continue
-            old = next((r for r in self._applications.rows if r['id'] not in used
-                        and r['application_id'] == application['id']), None)
+            old = None
+            if application['desktop_id']:
+                old = next((r for r in self._applications.rows if r['id'] not in used
+                            and (r['desktop_id'], r['instance']) == (application['desktop_id'], application['instance'])), None)
+            if old is None:
+                old = next((r for r in self._applications.rows if r['id'] not in used
+                            and application['id'] and r['application_id'] == application['id']), None)
             if old is None:
                 old = next((r for r in self._applications.rows if r['id'] not in used
                             and set(r['window_ids']).intersection(application['window_ids'])), None)
@@ -174,11 +345,20 @@ class Desktop(QObject):
             self._window_models[dock_id].update(members)
             name = application['name'] if application['desktop_id'] else (members[0]['title'] or application['name'])
             rows.append(dict(application, id=dock_id, application_id=application['id'], name=name,
-                             window_count=len(members), windowsModel=self._window_models[dock_id]))
+                             window_count=len(members), windowsModel=self._window_models[dock_id],
+                             launch_state=application.get('launch_state', 'running'), detail=application.get('detail', 'Running')))
         self._applications.update(rows)
         for identity in list(self._window_models):
             if identity not in used:
                 self._window_models.pop(identity).deleteLater()
+
+    @Slot(str)
+    def launchApplication(self, desktop_id):
+        entry = next((entry for entry in self._directory.entries if entry['desktop_id'] == desktop_id), None)
+        if entry and entry['application_ids'] and self._connected:
+            self.command('activate_application', application=entry['application_ids'][0])
+        else:
+            self._directory.launch(desktop_id)
 
     @Slot(int)
     def activateApplication(self, application_id):

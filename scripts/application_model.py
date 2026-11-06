@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from control_client import ControlClient
+from desktop_catalog import identity_error, resolve_entry_path
 
 
 @dataclass(frozen=True)
@@ -29,8 +30,8 @@ def process_start(pid):
         return None
 
 
-def install_fixture_entry(data_home, desktop_id, name, argv):
-    """Install a hidden diagnostic entry in this session's own XDG data tree."""
+def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=()):
+    """Install an explicit entry in this session's data tree; fixtures default hidden."""
     if Path(desktop_id).name != desktop_id or not desktop_id.endswith('.desktop'):
         raise ValueError('Invalid desktop file ID')
     def argument(value):
@@ -42,19 +43,25 @@ def install_fixture_entry(data_home, desktop_id, name, argv):
     command = ' '.join(argument(value) for value in argv).replace('\\', '\\\\')
     destination = Path(data_home)/'applications'/desktop_id
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text('[Desktop Entry]\nType=Application\nNoDisplay=true\nName=' + name + '\nExec=' + command + '\n')
+    destination.write_text('[Desktop Entry]\nType=Application\nNoDisplay=' + ('false' if visible else 'true')
+                           + '\nName=' + name + '\nExec=' + command + '\n'
+                           + ('X-Luma-AppIds=' + ';'.join(app_ids) + ';\n' if app_ids else ''))
     return destination
 
 
 class SessionApplications:
-    def __init__(self, records=(), data_home=None):
-        self.data_home = Path(data_home or os.environ.get('XDG_DATA_HOME', Path.home()/'.local/share'))
+    def __init__(self, records=(), data_home=None, environment=None):
+        self.environment = dict(os.environ if environment is None else environment)
+        self.data_home = Path(data_home or self.environment.get('XDG_DATA_HOME', Path.home()/'.local/share'))
+        self.environment['XDG_DATA_HOME'] = str(self.data_home)
         self.records = list(records)
         self.owned = set()
 
     def track(self, process, desktop_id, instance, name, app_ids):
-        roots = [self.data_home, *map(Path, os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share').split(':'))]
-        if Path(desktop_id).name != desktop_id or not any((root/'applications'/desktop_id).is_file() for root in roots if root.is_absolute()):
+        error = identity_error(desktop_id, name, instance)
+        if error:
+            raise RuntimeError(error)
+        if resolve_entry_path(desktop_id, self.environment) is None:
             raise RuntimeError('The launch record requires an installed desktop file ID')
         ticks = process_start(process.pid)
         if ticks is None or process.poll() is not None:
@@ -97,6 +104,7 @@ class SessionApplications:
                 instance=record.instance, name=record.name)
             if reply['status'] == 'accepted':
                 self.owned.add(window['id'])
+        return state
 
     def serve(self, runtime, stopped, status_path):
         """Optional model work cannot block or end the session supervisor."""

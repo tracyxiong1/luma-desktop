@@ -16,6 +16,7 @@ import threading
 import time
 from control_client import ControlClient
 from application_model import SessionApplications, install_fixture_entry
+from application_service import ApplicationService
 from display_lease import DisplayLease, wait_xserver
 from qt_runtime import prepare as prepare_qt
 
@@ -72,7 +73,7 @@ def main():
     runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-"))
     env = os.environ.copy()
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
-               XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"),
+               XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
                QT_QUICK_BACKEND="software", QT_QPA_PLATFORM="wayland",
                QT_WAYLAND_DISABLE_WINDOWDECORATION="1", RUST_LOG="info")
@@ -209,15 +210,16 @@ def main():
         qt_env['LD_LIBRARY_PATH'] = qt_base_environment['LD_LIBRARY_PATH']
         shell_env = dict(qt_env, LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
-        application_model = SessionApplications(data_home=env["XDG_DATA_HOME"])
+        application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
+        install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",
+            [str(ROOT / ".local/venv/bin/python"), str(ROOT / "shell/main.py"), "--demo"],
+            visible=True, app_ids=["org.luma.Probe"])
         demo = None
         if args.with_demo:
             demo_env = dict(qt_env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
                             LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env)
-            install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Notes.desktop', 'Luma Notes',
-                                  [str(ROOT / '.local/venv/bin/python'), str(ROOT / 'shell/main.py'), '--demo'])
             application_model.track(demo, 'org.luma.Notes.desktop', 'default', 'Luma Notes', ['org.luma.Probe'])
         app_env = dict(env)
         app_env.pop("LUMA_CONTROL_TOKEN", None)
@@ -257,8 +259,9 @@ def main():
                                "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
                               "chromium", app_env)
         application_model.save(run / 'application-launches.json')
-        application_model_worker = threading.Thread(target=application_model.serve,
-            args=(runtime, application_model_stop, run / 'application-model-status.json'), daemon=True)
+        application_service = ApplicationService(application_model, runtime, run, qt_env)
+        application_model_worker = threading.Thread(target=application_service.serve,
+            args=(application_model_stop,), daemon=True, name='luma-applications')
         application_model_worker.start()
         remote_processes = []
         remote_generation = 0
@@ -441,7 +444,7 @@ def main():
     finally:
         application_model_stop.set()
         if application_model_worker is not None:
-            application_model_worker.join(timeout=.3)
+            application_model_worker.join(timeout=7)
         for process in reversed(children):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
