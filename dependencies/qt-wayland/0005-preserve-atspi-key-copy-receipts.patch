@@ -1,0 +1,338 @@
+--- a/src/gui/accessible/linux/qspiapplicationadaptor.cpp
++++ b/src/gui/accessible/linux/qspiapplicationadaptor.cpp
+@@ -6,6 +6,10 @@
+ 
+ #include <QtCore/qcoreapplication.h>
+ #include <QtDBus/qdbuspendingreply.h>
++#include <QtDBus/qdbuspendingcall.h>
++#include <QtCore/qthread.h>
++#include <QtCore/qjsondocument.h>
++#include <QtCore/qjsonobject.h>
+ #include <qdebug.h>
+ 
+ #if QT_CONFIG(accessibility)
+@@ -21,6 +25,57 @@
+ QT_BEGIN_NAMESPACE
+ 
+ using namespace Qt::StringLiterals;
++
++// This factory is installed only by Luma's admitted Wayland input bridge.
++// It is called solely at the controlled copy site below, with the actual source
++// object and original receiver. QtGui never guesses or stores a current receipt.
++using LumaKeyCopyFactory = QKeyEvent *(*)(QObject *, const QKeyEvent *);
++static LumaKeyCopyFactory lumaKeyCopyFactory = nullptr;
++static quint64 lumaAtspiQueued = 0, lumaAtspiPosted = 0, lumaAtspiConsumed = 0;
++static quint64 lumaAtspiReceiverGone = 0, lumaAtspiDestroyed = 0, lumaAtspiErrors = 0;
++static quint64 lumaAtspiCapacity = 0, lumaAtspiCompleted = 0;
++extern "C" Q_DECL_EXPORT bool luma_atspi_install_key_copy_factory_v1(LumaKeyCopyFactory factory)
++{
++    if (!QCoreApplication::instance() || !QThread::isMainThread()
++            || !factory || lumaKeyCopyFactory)
++        return false;
++    lumaKeyCopyFactory = factory;
++    return true;
++}
++extern "C" Q_DECL_EXPORT bool luma_atspi_remove_key_copy_factory_v1(LumaKeyCopyFactory factory)
++{
++    if (!QThread::isMainThread() || factory != lumaKeyCopyFactory || lumaAtspiQueued)
++        return false;
++    lumaKeyCopyFactory = nullptr;
++    return true;
++}
++extern "C" Q_DECL_EXPORT const char *luma_atspi_key_diagnostics_v1()
++{
++    static QByteArray result;
++    if (!QThread::isMainThread())
++        return "{}";
++    result = QJsonDocument(QJsonObject{
++        {"factory_installed", lumaKeyCopyFactory != nullptr},
++        {"queued", QString::number(lumaAtspiQueued)},
++        {"posted", QString::number(lumaAtspiPosted)},
++        {"consumed", QString::number(lumaAtspiConsumed)},
++        {"receiver_gone", QString::number(lumaAtspiReceiverGone)},
++        {"adapter_discarded", QString::number(lumaAtspiDestroyed)},
++        {"errors", QString::number(lumaAtspiErrors)},
++        {"capacity_dropped", QString::number(lumaAtspiCapacity)},
++        {"completed", QString::number(lumaAtspiCompleted)}
++    }).toJson(QJsonDocument::Compact);
++    return result.constData();
++}
++
++struct QSpiApplicationAdaptor::PendingKey {
++    QPointer<QObject> receiver;
++    std::unique_ptr<QKeyEvent> event;
++    bool ready = false;
++    bool consumed = false;
++    QMetaObject::Connection receiverDestroyed;
++    ~PendingKey() { QObject::disconnect(receiverDestroyed); }
++};
+ 
+ /*!
+     \class QSpiApplicationAdaptor
+@@ -158,14 +213,43 @@
+ 
+         // FIXME: this is critical, the timeout should probably be pretty low to allow normal processing
+         int timeout = 100;
+-        bool sent = dbusConnection.callWithCallback(m, this, SLOT(notifyKeyboardListenerCallback(QDBusMessage)),
+-                        SLOT(notifyKeyboardListenerError(QDBusError,QDBusMessage)), timeout);
+-        if (sent) {
+-            //queue the event and send it after callback
+-            keyEvents.enqueue(std::pair{QPointer<QObject>(target), copyKeyEvent(keyEvent)});
++        // Bound Shell's copies without bypassing the registered AT listener
++        // when the budget is exhausted. Ordinary applications install no factory.
++        if (lumaKeyCopyFactory && keyEvents.size() >= 128) {
++            ++lumaAtspiCapacity;
+             return true;
+         }
+-        break;
++        auto pending = std::make_shared<PendingKey>();
++        pending->receiver = target;
++        pending->event.reset(copyKeyEvent(target, keyEvent));
++        keyEvents.push_back(pending);
++        ++lumaAtspiQueued;
++        std::weak_ptr<PendingKey> weak = pending;
++        pending->receiverDestroyed = connect(target, &QObject::destroyed, this, [weak] {
++            if (auto key = weak.lock())
++                key->event.reset();
++        });
++        // Associate the reply with this exact event. An error must not flush
++        // unrelated requests or let its later callback consume a newer key.
++        auto *watcher = new QDBusPendingCallWatcher(dbusConnection.asyncCall(m, timeout), this);
++        const auto finish = [this, weak](QDBusPendingCallWatcher *replyWatcher) {
++            if (auto key = weak.lock(); key && !key->ready) {
++                QDBusPendingReply<bool> reply = *replyWatcher;
++                key->ready = true;
++                ++lumaAtspiCompleted;
++                key->consumed = !reply.isError() && reply.value();
++                if (reply.isError()) {
++                    ++lumaAtspiErrors;
++                    qWarning() << "QSpiApplication::keyEventError" << reply.error();
++                }
++                drainKeyEvents();
++            }
++            replyWatcher->deleteLater();
++        };
++        connect(watcher, &QDBusPendingCallWatcher::finished, this, finish);
++        if (watcher->isFinished())
++            finish(watcher);
++        return true;
+     }
+     default:
+         break;
+@@ -173,37 +257,40 @@
+     return false;
+ }
+ 
+-QKeyEvent* QSpiApplicationAdaptor::copyKeyEvent(QKeyEvent* old)
+-{
+-    return new QKeyEvent(old->type(), old->key(), old->modifiers(),
+-                         old->nativeScanCode(), old->nativeVirtualKey(), old->nativeModifiers(),
+-                         old->text(), old->isAutoRepeat(), old->count());
+-}
+-
+-void QSpiApplicationAdaptor::notifyKeyboardListenerCallback(const QDBusMessage& message)
+-{
+-    if (!keyEvents.size()) {
+-        qWarning("QSpiApplication::notifyKeyboardListenerCallback with no queued key called");
+-        return;
+-    }
+-    Q_ASSERT(message.arguments().size() == 1);
+-    if (message.arguments().at(0).toBool() == true) {
+-        std::pair<QPointer<QObject>, QKeyEvent*> event = keyEvents.dequeue();
+-        delete event.second;
+-    } else {
+-        std::pair<QPointer<QObject>, QKeyEvent*> event = keyEvents.dequeue();
+-        if (event.first)
+-            QCoreApplication::postEvent(event.first.data(), event.second);
+-    }
+-}
+-
+-void QSpiApplicationAdaptor::notifyKeyboardListenerError(const QDBusError& error, const QDBusMessage& /*message*/)
+-{
+-    qWarning() << "QSpiApplication::keyEventError " << error.name() << error.message();
+-    while (!keyEvents.isEmpty()) {
+-        std::pair<QPointer<QObject>, QKeyEvent*> event = keyEvents.dequeue();
+-        if (event.first)
+-            QCoreApplication::postEvent(event.first.data(), event.second);
++QSpiApplicationAdaptor::~QSpiApplicationAdaptor()
++{
++    lumaAtspiQueued -= keyEvents.size();
++    lumaAtspiDestroyed += keyEvents.size();
++    // unique_ptr deletes every not-yet-posted event, including its carrier.
++    keyEvents.clear();
++}
++
++QKeyEvent *QSpiApplicationAdaptor::copyKeyEvent(QObject *receiver, const QKeyEvent *source)
++{
++    if (lumaKeyCopyFactory) {
++        if (auto *copy = lumaKeyCopyFactory(receiver, source))
++            return copy;
++    }
++    return new QKeyEvent(source->type(), source->key(), source->modifiers(),
++                         source->nativeScanCode(), source->nativeVirtualKey(), source->nativeModifiers(),
++                         source->text(), source->isAutoRepeat(), source->count());
++}
++
++void QSpiApplicationAdaptor::drainKeyEvents()
++{
++    // Ready replies may arrive out of order; physical input stays in queue order.
++    while (!keyEvents.empty() && keyEvents.front()->ready) {
++        auto key = keyEvents.front();
++        keyEvents.pop_front();
++        --lumaAtspiQueued;
++        if (!key->receiver || !key->event) {
++            ++lumaAtspiReceiverGone;
++        } else if (key->consumed) {
++            ++lumaAtspiConsumed;
++        } else {
++            ++lumaAtspiPosted;
++            QCoreApplication::postEvent(key->receiver.data(), key->event.release());
++        }
+     }
+ }
+ 
+--- a/src/gui/accessible/linux/qspiapplicationadaptor_p.h
++++ b/src/gui/accessible/linux/qspiapplicationadaptor_p.h
+@@ -18,6 +18,8 @@
+ #include <QtGui/private/qtguiglobal_p.h>
+ #include <QtCore/QPointer>
+ #include <QtCore/QQueue>
++#include <deque>
++#include <memory>
+ #include <QtDBus/QDBusConnection>
+ #include <QtGui/QAccessibleInterface>
+ Q_MOC_INCLUDE(<QtDBus/QDBusMessage>)
+@@ -37,7 +39,7 @@
+ 
+ public:
+     QSpiApplicationAdaptor(const QDBusConnection &connection, QObject *parent);
+-    virtual ~QSpiApplicationAdaptor() {}
++    ~QSpiApplicationAdaptor() override;
+     void sendEvents(bool active);
+ 
+ Q_SIGNALS:
+@@ -46,14 +48,11 @@
+ protected:
+     bool eventFilter(QObject *obj, QEvent *event) override;
+ 
+-private Q_SLOTS:
+-    void notifyKeyboardListenerCallback(const QDBusMessage& message);
+-    void notifyKeyboardListenerError(const QDBusError& error, const QDBusMessage& message);
+-
+ private:
+-    static QKeyEvent* copyKeyEvent(QKeyEvent*);
+-
+-    QQueue<std::pair<QPointer<QObject>, QKeyEvent*> > keyEvents;
++    struct PendingKey;
++    static QKeyEvent *copyKeyEvent(QObject *receiver, const QKeyEvent *source);
++    void drainKeyEvents();
++    std::deque<std::shared_ptr<PendingKey>> keyEvents;
+     QDBusConnection dbusConnection;
+ };
+ 
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -16,12 +16,16 @@
+ #include <QtGui/private/qhighdpiscaling_p.h>
+ #include <qpa/qwindowsysteminterface_p.h>
+ #include <atomic>
++#include <chrono>
++#include <QtCore/QPointer>
+ #include <limits>
+ #include <map>
+ #include <optional>
+ #include <vector>
+ 
+ QT_BEGIN_NAMESPACE
++extern "C" bool luma_atspi_install_key_copy_factory_v1(QKeyEvent *(*)(QObject *, const QKeyEvent *));
++extern "C" bool luma_atspi_remove_key_copy_factory_v1(QKeyEvent *(*)(QObject *, const QKeyEvent *));
+ namespace QtWaylandClient::LumaInput {
+ using Wsi = QWindowSystemInterfacePrivate;
+ struct Pending {
+@@ -247,6 +251,51 @@
+ static quint64 current = 0, nextToken = 0;
+ struct Notice { quint64 token, previous; QEvent *event; quint64 receipt; };
+ static std::vector<Notice> notifications;
++// Receipt lifetime is owned by this exact async event, never by an address map.
++// Destruction covers AT consumption, receiver death, postEvent cancellation and
++// application shutdown. Reposting or cloning cannot claim this receipt again.
++static std::atomic<unsigned> asyncCreated{0}, asyncDestroyed{0}, asyncLive{0};
++static unsigned asyncRejected = 0, asyncClaimed = 0, asyncExpired = 0;
++struct TaggedAsyncKey final : QKeyEvent {
++    const quint64 receipt;
++    const QPointer<QObject> receiver;
++    const std::chrono::steady_clock::time_point createdAt = std::chrono::steady_clock::now();
++    bool claimed = false;
++    TaggedAsyncKey(QObject *target, const QKeyEvent *source, quint64 value)
++        : QKeyEvent(source->type(), source->key(), source->modifiers(),
++                    source->nativeScanCode(), source->nativeVirtualKey(), source->nativeModifiers(),
++                    source->text(), source->isAutoRepeat(), source->count()),
++          receipt(value), receiver(target) { ++asyncCreated; ++asyncLive; }
++    ~TaggedAsyncKey() override { ++asyncDestroyed; --asyncLive; }
++    quint64 claim(QObject *target) {
++        if (claimed) return 0;
++        claimed = true;
++        if (!receiver || receiver != target) { ++asyncRejected; return 0; }
++        if (std::chrono::steady_clock::now() - createdAt >= std::chrono::seconds(30)) {
++            ++asyncExpired; return 0;
++        }
++        ++asyncClaimed;
++        return receipt;
++    }
++};
++static QKeyEvent *copyAtspiKey(QObject *receiver, const QKeyEvent *source) {
++    if (!onGuiThread() || bridgeFault.load() || !receiver || !source
++            || source->isAutoRepeat() || asyncLive.load() >= 256)
++        return nullptr;
++    // This exact source object must already be in a live notify scope. Nested
++    // unrelated input and the current receipt cannot supply authority for it.
++    for (auto it = notifications.rbegin(); it != notifications.rend(); ++it)
++        if (it->event == source) {
++            if (!it->receipt) return nullptr;
++            auto *copy = new TaggedAsyncKey(receiver, source, it->receipt);
++            record({{"stage", "async-copy"}, {"source_event", QString::number(quintptr(source), 16)},
++                {"copied_event", QString::number(quintptr(copy), 16)},
++                {"receiver", QString::number(quintptr(receiver), 16)},
++                {"receipt", QString::number(it->receipt)}});
++            return copy;
++        }
++    return nullptr;
++}
+ static void disableBridge() { bridgeFault.store(true, std::memory_order_release); current = 0; notifications.clear(); }
+ struct FrameScope { Frame *previous; explicit FrameScope(Frame &f): previous(nativeFrame) { nativeFrame = &f; } ~FrameScope() { nativeFrame = previous; } };
+ class Handler final : public QWindowSystemEventHandler {
+@@ -268,6 +317,7 @@
+ extern "C" {
+ Q_DECL_EXPORT bool luma_input_install() {
+     if (!enabled() || !QCoreApplication::instance() || !QThread::isMainThread() || Wsi::eventHandler || handler || bridgeFault.load()) return false;
++    if (!luma_atspi_install_key_copy_factory_v1(copyAtspiKey)) return false;
+     guiThread.store(QThread::currentThread(), std::memory_order_release);
+     handler = std::make_unique<Handler>(); Wsi::installWindowSystemEventHandler(handler.get());
+     return Wsi::eventHandler == handler.get();
+@@ -279,6 +329,8 @@
+     const auto previous = current; current = 0;
+     for (auto it = notifications.rbegin(); it != notifications.rend(); ++it)
+         if (it->event == event && it->receipt) { current = it->receipt; break; }
++    if (!current)
++        if (auto *copy = dynamic_cast<TaggedAsyncKey *>(event)) current = copy->claim(receiver);
+     const auto token = ++nextToken; notifications.push_back({token, previous, event, current});
+     if (nativeFrame && nativeFrame->receipt && !nativeFrame->claimed &&
+         notifications.size() - 1 == nativeFrame->baseDepth && receiver == nativeFrame->window &&
+@@ -306,11 +358,15 @@
+     result = QJsonDocument(QJsonObject{{"matched", int(matched)}, {"unmatched", int(unmatched)},
+         {"collisions", int(collisions)}, {"created", int(created)}, {"destroyed", int(destroyed)},
+         {"frames", int(frames.size())}, {"keyboards", int(keyboards.size())}, {"pointers", int(pointers.size())},
+-        {"scope_depth", int(notifications.size())}, {"disabled", bridgeFault.load()}, {"trace", trace}}).toJson();
++        {"scope_depth", int(notifications.size())},
++        {"async_created", int(asyncCreated.load())}, {"async_destroyed", int(asyncDestroyed.load())},
++        {"async_live", int(asyncLive.load())}, {"async_claimed", int(asyncClaimed)},
++        {"async_rejected", int(asyncRejected)}, {"async_expired", int(asyncExpired)}, {"disabled", bridgeFault.load()}, {"trace", trace}}).toJson();
+     return result.constData();
+ }
+ Q_DECL_EXPORT bool luma_input_remove() {
+-    if (!onGuiThread() || !handler || !notifications.empty() || nativeFrame) return false;
++    if (!onGuiThread() || !handler || !notifications.empty() || nativeFrame || asyncLive.load()) return false;
++    if (!luma_atspi_remove_key_copy_factory_v1(copyAtspiKey)) return false;
+     Wsi::removeWindowSystemEventhandler(handler.get()); handler.reset();
+     guiThread.store(nullptr, std::memory_order_release); return !Wsi::eventHandler && !current && created == destroyed;
+ }

@@ -1,10 +1,12 @@
-"""Validate and select the project Qt Wayland build for owned Qt processes only."""
+"""Validate and select the project Qt Gui/Wayland build for owned Qt processes only."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = '6.11.3'
@@ -13,13 +15,19 @@ PATCH = 'dependencies/qt-wayland/0001-order-native-keys-before-ime.patch'
 FOCUS_PATCH = 'dependencies/qt-wayland/0002-order-text-input-focus-activation.patch'
 POINTER_FOCUS_PATCH = 'dependencies/qt-wayland/0003-order-pointer-after-focus-activation.patch'
 RECEIPT_PATCH = 'dependencies/qt-wayland/0004-shell-input-receipts.patch'
+ATSPI_PATCH = 'dependencies/qt-wayland/0005-preserve-atspi-key-copy-receipts.patch'
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
-BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, SOURCE_LOCK, PROTOCOL,
+BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, SOURCE_LOCK, PROTOCOL,
                 'dependencies/qt-wayland/CMakeLists.txt', 'dependencies/qt-wayland/.cmake.conf',
                 'dependencies/qt-wayland-sources.sha256', 'dependencies/qt-build-packages.txt',
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
+                'dependencies/qt-gui-build-packages.txt', 'dependencies/qt-gui-build-packages.sha256',
+                'dependencies/native-packages.txt', 'dependencies/native-packages.sha256',
                 'shell/requirements.txt', 'scripts/bootstrap-qt-wayland.sh', 'scripts/qt_runtime.py')
+GUI_LIBRARY_ENV = 'LUMA_QT_GUI_LIBRARY'
+GUI_SHA256_ENV = 'LUMA_QT_GUI_LIBRARY_SHA256'
+_preloaded_gui = None
 
 
 def digest(path):
@@ -35,7 +43,7 @@ def source_lock():
     lock = json.loads((ROOT / SOURCE_LOCK).read_text())
     if lock['schema'] != 'luma.qt-wayland-source.v1' or lock['version'] != VERSION:
         raise ValueError('unsupported Qt source lock')
-    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH]:
+    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH]:
         raise ValueError('Qt patch order changed')
     for item in [*lock['patches'], lock['protocol']]:
         if file_info(ROOT / item['path']) != {key: item[key] for key in ('sha256', 'bytes')}:
@@ -58,13 +66,19 @@ def source_state(directory):
     protocol = directory / 'src/plugins/platforms/wayland/luma-shell-input-v1.xml'
     if protocol.read_bytes() != (ROOT / PROTOCOL).read_bytes():
         raise ValueError('private Qt protocol differs from compositor protocol')
-    # Include untouched source files as well: a change during compilation must
-    # not be hidden by only checking the eight patched files.
+    # Hash all sources, not just the patched files.
+    return {'directory': str(directory), 'patched_files': actual, **tree_state(directory)}
+
+
+def tree_state(directory):
+    directory = Path(directory).resolve(strict=True)
     tree = hashlib.sha256()
     count = total = 0
     for path in sorted(directory.rglob('*')):
         if path.is_symlink():
             entry = {'link': os.readlink(path)}
+            if path.is_file():
+                entry['resolved_file'] = file_info(path)
         elif path.is_file():
             entry = file_info(path)
             total += entry['bytes']
@@ -72,8 +86,7 @@ def source_state(directory):
             continue
         tree.update(json.dumps([str(path.relative_to(directory)), entry], sort_keys=True).encode() + b'\n')
         count += 1
-    return {'directory': str(directory), 'patched_files': actual,
-            'tree_sha256': tree.hexdigest(), 'files': count, 'bytes': total}
+    return {'tree_sha256': tree.hexdigest(), 'files': count, 'bytes': total}
 
 
 def runtime_libraries():
@@ -102,30 +115,180 @@ def inputs(libraries):
 
 
 def build_state(directory):
+    directory = Path(directory).resolve()
+    work = directory.parent
     archives = {name: file_info(ROOT / '.local/downloads' / name) for name in source_lock()['archives']}
     if archives != source_lock()['archives']:
         raise ValueError('downloaded Qt archives differ from the lock')
-    tools = [ROOT / '.local/qt-build-tools/usr/bin/cmake', ROOT / '.local/venv/bin/ninja',
-             ROOT / '.local/sysroot/usr/bin/wayland-scanner', Path('/usr/bin/cc'), Path('/usr/bin/c++'),
-             ROOT / '.local/qt-sdk/include/QtGui/6.11.3/QtGui/qpa/qwindowsysteminterface_p.h',
-             ROOT / '.local/qt-sdk/include/QtCore/qscopedpointer.h']
+    tools = [work / 'tools/usr/bin/cmake', ROOT / '.local/venv/bin/ninja',
+             work / 'sysroot/usr/bin/wayland-scanner', Path('/usr/bin/cc'), Path('/usr/bin/c++'), Path('/usr/bin/readelf'),
+             Path('/usr/bin/python3'), Path('/usr/bin/bash'), Path('/usr/bin/patch'), Path('/usr/bin/tar')]
+    for name in ('cc1', 'cc1plus', 'as', 'ld', 'collect2'):
+        value = subprocess.check_output(['/usr/bin/c++', '-print-prog-name=' + name], text=True).strip()
+        tools.append(Path(shutil.which(value) or value))
+    for name in ('moc', 'rcc', 'qvkgen'):
+        tools.append(work / 'sdk/libexec' / name)
+    link_inputs = {}
+    for name in ('libstdc++.so', 'libgcc_s.so.1', 'libgcc.a', 'libgcc_eh.a',
+                 'crtbeginS.o', 'crtendS.o', 'libc.so', 'libc.so.6', 'libm.so', 'libm.so.6'):
+        value = Path(subprocess.check_output(['/usr/bin/c++', '-print-file-name=' + name], text=True).strip())
+        link_inputs[name] = {'resolved': str(value.resolve(strict=True)), **file_info(value)}
+    dependencies = {}
+    for tool in tools:
+        probe = subprocess.run(['/usr/bin/ldd', str(tool)], text=True, capture_output=True)
+        if probe.returncode not in (0, 1):
+            raise RuntimeError('Cannot inspect build tool libraries: ' + str(tool))
+        for value in re.findall(r'(?:=>\s+|^\s*)(/[^\s]+)', probe.stdout, re.MULTILINE):
+            path = Path(value)
+            dependencies[str(path)] = {'resolved': str(path.resolve(strict=True)), **file_info(path)}
+    builtin = Path(subprocess.check_output(['/usr/bin/c++', '-print-file-name=include'], text=True).strip())
+    # SDK and native dependencies are unpacked into this build's private paths.
+    # The complete trees, system headers and compiler inputs are checked again
+    # after compilation. Do not trust a shared SDK merely because its archive is pinned.
+    trees = {'sdk': work / 'sdk', 'sysroot': work / 'sysroot', 'tools': work / 'tools',
+             'system_headers': Path('/usr/include'), 'compiler_headers': builtin,
+             'vulkan_headers': work / 'vulkan-headers'}
     return {'inputs': inputs(runtime_libraries()), 'source': source_state(directory), 'archives': archives,
+            'compiler_link_inputs': link_inputs, 'tool_runtime_dependencies': dependencies,
+            'dependency_trees': {name: {'directory': str(path), **tree_state(path)} for name, path in trees.items()},
             'tools': {str(path): {'resolved': str(path.resolve()), **file_info(path)} for path in tools}}
+
+
+def gui_features(path):
+    return dict(re.findall(r'^#define (QT_FEATURE_\w+) (-?1)$', Path(path).read_text(), re.MULTILINE))
+
+
+def elf_abi(path):
+    raw = subprocess.check_output(['/usr/bin/readelf', '-W', '--dyn-syms', str(path)], text=True)
+    defined = {}
+    for line in raw.splitlines():
+        fields = line.split(None, 7)
+        if len(fields) != 8 or not re.fullmatch(r'\d+:', fields[0]):
+            continue
+        if fields[6] == 'UND' or fields[4] not in ('GLOBAL', 'WEAK', 'UNIQUE') or fields[5] not in ('DEFAULT', 'PROTECTED'):
+            continue
+        name = re.sub(r' \(\d+\)$', '', fields[7])
+        defined[name] = {'type': fields[3], 'size': int(fields[2])}
+    dynamic = subprocess.check_output(['/usr/bin/readelf', '-W', '-d', str(path)], text=True)
+    return {'symbols': defined, 'soname': re.findall(r'\(SONAME\).*\[(.*?)\]', dynamic)}
+
+
+def verify_abi(prefix, libraries):
+    report = {}
+    required = {
+        'Gui': ['luma_atspi_install_key_copy_factory_v1', 'luma_atspi_remove_key_copy_factory_v1',
+                'luma_atspi_key_diagnostics_v1'],
+        'WaylandClient': ['luma_input_install', 'luma_input_begin_notify', 'luma_input_end_notify',
+                          'luma_input_current_receipt', 'luma_input_disabled', 'luma_input_diagnostics',
+                          'luma_input_remove'],
+    }
+    for module in ('Gui', 'WaylandClient'):
+        name = 'libQt6' + module + '.so.6'
+        baseline, candidate = elf_abi(libraries / name), elf_abi(prefix / 'lib' / name)
+        missing = sorted(set(baseline['symbols']) - set(candidate['symbols']))
+        changed = []
+        for symbol in sorted(set(baseline['symbols']) & set(candidate['symbols'])):
+            old, new = baseline['symbols'][symbol], candidate['symbols'][symbol]
+            if old['type'] != new['type'] or (old['type'] in ('OBJECT', 'TLS') and old['size'] != new['size']):
+                changed.append({'symbol': symbol, 'baseline': old, 'candidate': new})
+        for symbol in required[module]:
+            if candidate['symbols'].get(symbol + '@@Qt_6', {}).get('type') != 'FUNC':
+                missing.append(symbol + '@@Qt_6')
+        report[module] = {'baseline_sha256': digest(libraries / name),
+                          'candidate_sha256': digest(prefix / 'lib' / name),
+                          'baseline_exports': len(baseline['symbols']),
+                          'candidate_exports': len(candidate['symbols']),
+                          'missing': missing, 'changed': changed,
+                          'soname_matches': baseline['soname'] == candidate['soname'] == [name]}
+    report['passed'] = all(not item['missing'] and not item['changed'] and item['soname_matches']
+                           for item in report.values())
+    (prefix.parent / 'abi-check.json').write_text(json.dumps(report, indent=2) + '\n')
+    if not report['passed']:
+        raise RuntimeError('Qt ABI export check failed; see ' + str(prefix.parent / 'abi-check.json'))
+    return report
+
+
+def build_outputs(directory, prefix):
+    work = Path(directory).resolve().parent
+    sdk, build = work / 'sdk', work / 'build'
+    configs = {'public': ('include/QtGui/qtgui-config.h', 'gui/qtgui-config.h'),
+               'private': ('include/QtGui/6.11.3/QtGui/private/qtgui-config_p.h', 'gui/qtgui-config_p.h')}
+    features = {}
+    for name, (sdk_path, build_path) in configs.items():
+        actual, expected = gui_features(build / build_path), gui_features(sdk / sdk_path)
+        if actual != expected:
+            raise RuntimeError('rebuilt Gui features differ from the pinned SDK: ' + name)
+        features[name] = actual
+    generated = ('CMakeCache.txt', 'compile_commands.json', 'build.ninja', 'config.summary')
+    return {'abi': verify_abi(prefix, runtime_libraries()), 'gui_features': features,
+            'build_files': {name: file_info(build / name) for name in generated},
+            'compiler_dependencies_sha256': hashlib.sha256(subprocess.check_output([
+                str(ROOT / '.local/venv/bin/ninja'), '-C', str(build), '-t', 'deps'])).hexdigest()}
 
 
 def validate_build(prefix, libraries):
     manifest = json.loads((prefix / 'build.json').read_text())
     library = prefix / 'lib/libQt6WaylandClient.so.6'
+    actual_libraries = {name: file_info(prefix / ('lib/libQt6' + name + '.so.6')) for name in ('Gui', 'WaylandClient')}
     lock = source_lock()
-    if (manifest['schema'] != 'luma.qt-wayland-build.v2' or manifest['version'] != VERSION
+    if (manifest['schema'] != 'luma.qt-wayland-build.v3' or manifest['version'] != VERSION
             or manifest['inputs'] != inputs(libraries)
             or manifest['source']['patched_files'] != lock['patched_files']
             or manifest['archives'] != lock['archives']
+            or manifest['libraries'] != actual_libraries
             or manifest['library_sha256'] != digest(library)
             or manifest['library_bytes'] != library.stat().st_size
             or manifest['inputs_unchanged'] is not True):
         raise ValueError('Qt build inputs, source seal or library changed')
     return manifest
+
+
+def mapped_gui_libraries():
+    """Read actual mapped objects before allowing PySide's DT_RPATH to choose Gui."""
+    mapped = set()
+    for line in Path('/proc/self/maps').read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6:
+            continue
+        path = re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), fields[5])
+        if not Path(path).name.startswith('libQt6Gui.so'):
+            continue
+        if path.endswith(' (deleted)'):
+            raise RuntimeError('A deleted Qt Gui library is already mapped')
+        device = tuple(int(part, 16) for part in fields[3].split(':'))
+        mapped.add((str(Path(path).resolve()), device, int(fields[4])))
+    return mapped
+
+
+def preload_python_gui():
+    """Load the selected Gui globally before the first PySide QtGui import.
+
+    The selection is consumed only by explicit project Python entry points.
+    It is deliberately not LD_PRELOAD: non-Qt subprocesses load no extra Qt.
+    """
+    global _preloaded_gui
+    selected = os.environ.get(GUI_LIBRARY_ENV)
+    expected = os.environ.get(GUI_SHA256_ENV)
+    if selected is None and expected is None:
+        return None
+    if not selected or not expected or not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise RuntimeError('Incomplete or invalid project Qt Gui selection')
+    library = Path(selected)
+    if not library.is_absolute():
+        raise RuntimeError('Project Qt Gui selection must be an absolute path')
+    library = library.resolve(strict=True)
+    if digest(library) != expected:
+        raise RuntimeError('Selected project Qt Gui library changed')
+    stat = library.stat()
+    exact = (str(library), (os.major(stat.st_dev), os.minor(stat.st_dev)), stat.st_ino)
+    if mapped_gui_libraries() - {exact}:
+        raise RuntimeError('A different Qt Gui library is already mapped; preload before PySide QtGui')
+    if _preloaded_gui is None or _preloaded_gui._name != str(library):
+        import ctypes
+        _preloaded_gui = ctypes.CDLL(str(library), mode=os.RTLD_GLOBAL | os.RTLD_NOW)
+    if mapped_gui_libraries() != {exact}:
+        raise RuntimeError('Actual Qt Gui mappings differ from the selected project library')
+    return {'library': str(library), 'sha256': expected}
 
 
 def prepare(environment, mode):
@@ -141,17 +304,20 @@ def prepare(environment, mode):
             manifest = validate_build(prefix, libraries)
             library = prefix / 'lib/libQt6WaylandClient.so.6'
         except (OSError, ValueError, KeyError) as error:
-            raise RuntimeError('Run scripts/bootstrap-qt-wayland.sh to rebuild the pinned Qt input/focus/receipt fixes') from error
+            raise RuntimeError('Run scripts/bootstrap-qt-wayland.sh to rebuild the pinned Qt Gui/Wayland input fixes') from error
         search.insert(0, str(prefix / 'lib'))
         metadata['patch_sha256'] = digest(ROOT / PATCH)
         metadata['focus_patch_sha256'] = digest(ROOT / FOCUS_PATCH)
         metadata['pointer_focus_patch_sha256'] = digest(ROOT / POINTER_FOCUS_PATCH)
         metadata['receipt_patch_sha256'] = digest(ROOT / RECEIPT_PATCH)
+        metadata['atspi_patch_sha256'] = digest(ROOT / ATSPI_PATCH)
         metadata['source_lock_sha256'] = digest(ROOT / SOURCE_LOCK)
         metadata['protocol_sha256'] = digest(ROOT / PROTOCOL)
         metadata['source_tree_sha256'] = manifest['source']['tree_sha256']
         metadata['build_manifest_sha256'] = digest(prefix / 'build.json')
         metadata['receipt_library'] = str(library.resolve())
+        metadata['gui_library'] = str((prefix / 'lib/libQt6Gui.so.6').resolve())
+        metadata['gui_library_sha256'] = manifest['libraries']['Gui']['sha256']
     elif mode != 'upstream':
         raise ValueError('unknown Qt Wayland mode')
     metadata['library_sha256'] = digest(library)
@@ -159,6 +325,11 @@ def prepare(environment, mode):
     # Common application environments must never inherit Shell-only feed
     # admission. The Shell explicitly opts in after prepare(), before Qt init.
     selected.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
+    selected.pop(GUI_LIBRARY_ENV, None)
+    selected.pop(GUI_SHA256_ENV, None)
+    if mode == 'luma':
+        selected[GUI_LIBRARY_ENV] = metadata['gui_library']
+        selected[GUI_SHA256_ENV] = metadata['gui_library_sha256']
     search.extend(filter(None, environment.get('LD_LIBRARY_PATH', '').split(':')))
     selected['LD_LIBRARY_PATH'] = ':'.join(search)
     return selected, metadata
@@ -187,7 +358,8 @@ def activate(prefix):
             # files intact when switching the project-only prefix.
             unreadable_maps.append(int(process.name))
             continue
-        if any(str(base / 'lib/libQt6WaylandClient.so.') in maps for base in (old, PREFIX)):
+        if any(str(base / ('lib/libQt6' + module + '.so.')) in maps
+               for base in (old, PREFIX) for module in ('Gui', 'WaylandClient')):
             raise RuntimeError('project Qt is still mapped by PID ' + process.name)
     temporary = PREFIX.with_name(f'.qt-wayland-next-{os.getpid()}')
     temporary.symlink_to(prefix)
@@ -236,8 +408,11 @@ if __name__ == '__main__':
         if manifest != build_state(args.source_dir):
             raise RuntimeError('Qt build inputs changed during compilation; refusing to seal')
         library = args.prefix / 'lib/libQt6WaylandClient.so.6'
-        manifest.update(schema='luma.qt-wayland-build.v2', version=VERSION, inputs_unchanged=True,
-                        library_sha256=digest(library), library_bytes=library.stat().st_size)
+        manifest.update(schema='luma.qt-wayland-build.v3', version=VERSION, inputs_unchanged=True,
+                        library_sha256=digest(library), library_bytes=library.stat().st_size,
+                        libraries={name: file_info(args.prefix / ('lib/libQt6' + name + '.so.6'))
+                                   for name in ('Gui', 'WaylandClient')},
+                        generated=build_outputs(args.source_dir, args.prefix))
         temporary = args.prefix / 'build.json.tmp'
         temporary.write_text(json.dumps(manifest, indent=2) + '\n')
         temporary.replace(args.prefix / 'build.json')

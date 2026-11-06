@@ -94,6 +94,8 @@ def main():
     runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-"))
     env = os.environ.copy()
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
+    env.pop('LUMA_QT_GUI_LIBRARY', None)
+    env.pop('LUMA_QT_GUI_LIBRARY_SHA256', None)
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
                XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
@@ -277,12 +279,24 @@ def main():
             env['GTK_IM_MODULE'] = 'wayland'
         qt_env = dict(env)
         qt_env['LD_LIBRARY_PATH'] = qt_base_environment['LD_LIBRARY_PATH']
+        for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256'):
+            if key in qt_base_environment:
+                qt_env[key] = qt_base_environment[key]
         shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
+        for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256'):
+            shell_env[key] = shell_qt_environment[key]
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
+        # Pin our built-in client explicitly. Arbitrary desktop entries must
+        # retain their own Qt/PySide libraries and need no project bootstrap.
+        notes_command = ['/usr/bin/env', *[
+            key + '=' + qt_base_environment[key]
+            for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256')
+            if key in qt_base_environment
+        ], str(ROOT / '.local/venv/bin/python'), str(ROOT / 'shell/main.py'), '--demo']
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",
-            [str(ROOT / ".local/venv/bin/python"), str(ROOT / "shell/main.py"), "--demo"],
+            notes_command,
             visible=True, app_ids=["org.luma.Probe"])
         demo = None
         if args.with_demo:
@@ -329,7 +343,7 @@ def main():
                                "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
                               "chromium", app_env)
         application_model.save(run / 'application-launches.json')
-        application_service = ApplicationService(application_model, runtime, run, qt_env)
+        application_service = ApplicationService(application_model, runtime, run, app_env)
         application_model_worker = threading.Thread(target=application_service.serve,
             args=(application_model_stop,), daemon=True, name='luma-applications')
         application_model_worker.start()

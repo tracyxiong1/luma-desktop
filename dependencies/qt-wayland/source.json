@@ -9,6 +9,10 @@
     "qtbase-6.11.3-sdk.7z": {
       "sha256": "ce282da4d8a83dc216ed96b715202872d655177189c16205dc5fab09b41a9f09",
       "bytes": 22883961
+    },
+    "Vulkan-Headers-v1.4.309.tar.gz": {
+      "sha256": "4c744e80c908bcc65c2057482f44e57d7e3d748f6eae4cd759fd593018f4ce35",
+      "bytes": 2573511
     }
   },
   "patches": [
@@ -31,6 +35,11 @@
       "path": "dependencies/qt-wayland/0004-shell-input-receipts.patch",
       "sha256": "e196a46f5ba048a07471d1aed9cbf2eb8ebed543e94c90c782952e090e619263",
       "bytes": 42040
+    },
+    {
+      "path": "dependencies/qt-wayland/0005-preserve-atspi-key-copy-receipts.patch",
+      "sha256": "ac90dbc99e15f5681b5521844b4649316ba13bc7a0f67b3dceaa8c6482fed5b5",
+      "bytes": 15507
     }
   ],
   "protocol": {
@@ -60,8 +69,8 @@
       "bytes": 67513
     },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
-      "sha256": "d32cb528cbcad4aa0834b97be12fe57a8daea57101ccf5ccbb01d6c2a8016226",
-      "bytes": 17019
+      "sha256": "ca9c0e26987c26469b0d5d5990946893388740f065431922d6620a0f8c04ebb7",
+      "bytes": 20266
     },
     "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
       "sha256": "20def64067eb6e3b267ab598d9b4e95b8adc69e7dd04383602739041c97a6d96",
@@ -70,6 +79,21 @@
     "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
       "sha256": "dccf137fd4d769c92e243a3a08ec34bd56be7ef66bb2c034276ff1efa2662bd1",
       "bytes": 4196
+    },
+    "src/gui/accessible/linux/qspiapplicationadaptor.cpp": {
+      "sha256": "0c67cdbbc91561cdec56cfbe258e4a1831e6ef973f1e0f04cd5cadc4ee0807e5",
+      "bytes": 12271
+    },
+    "src/gui/accessible/linux/qspiapplicationadaptor_p.h": {
+      "sha256": "d3235543ff0dcb3a1d8747b9adaad6daf5bb31f7705dd6b4e08250efffd61e26",
+      "bytes": 1481
     }
+  },
+  "vulkan_headers": {
+    "version": "1.4.309",
+    "commit": "952f776f6573aafbb62ea717d871cd1d6816c387",
+    "url": "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/952f776f6573aafbb62ea717d871cd1d6816c387",
+    "archive": "Vulkan-Headers-v1.4.309.tar.gz",
+    "directory": "Vulkan-Headers-952f776f6573aafbb62ea717d871cd1d6816c387"
   }
 }

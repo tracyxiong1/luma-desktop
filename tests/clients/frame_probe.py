@@ -5,6 +5,10 @@ from pathlib import Path
 import sys
 import time
 
+from qt_bootstrap import prepare_python_qt
+
+prepare_python_qt()
+
 from PySide6.QtCore import QSocketNotifier, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine

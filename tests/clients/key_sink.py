@@ -4,6 +4,10 @@ import json
 import os
 from pathlib import Path
 
+from qt_bootstrap import prepare_python_qt
+
+prepare_python_qt()
+
 from PySide6.QtCore import QObject, Slot, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine

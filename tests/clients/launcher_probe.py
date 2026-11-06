@@ -6,6 +6,10 @@ import os
 from pathlib import Path
 import sys
 
+from qt_bootstrap import prepare_python_qt
+
+prepare_python_qt()
+
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget

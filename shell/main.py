@@ -5,6 +5,11 @@ import os
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from qt_runtime import preload_python_gui
+
+preload_python_gui()
+
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, QUrl, Property, Signal, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine

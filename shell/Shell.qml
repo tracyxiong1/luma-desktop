@@ -383,6 +383,15 @@ ApplicationWindow {
                                 property string activationHandle: ""
                                 property bool directoryPress: false
                                 property string pressedDirectoryName: ""
+                                Keys.priority: Keys.BeforeItem
+                                // Repeat releases must not complete or cancel
+                                // the original physical Space gesture.
+                                Keys.onPressed: event => {
+                                    event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
+                                }
+                                Keys.onReleased: event => {
+                                    event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
+                                }
                                 function cancelActivation() {
                                     if (activationHandle.length)
                                         desktop.cancelDockActivation(activationHandle)
