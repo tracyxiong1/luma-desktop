@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Real mouse use of the native Shell switcher, preserving application focus."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+import traceback
+
+from application_model import SessionApplications, install_fixture_entry
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    run = ROOT/'.local/verification'/f'switcher-shell-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    build = ROOT/'.local'/('build-'+run.name)
+    build.mkdir(parents=True, mode=0o700)
+    sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/Shell.qml',
+               ROOT/'scripts/run-session.py', ROOT/'scripts/application_model.py',
+               ROOT/'scripts/application_service.py', ROOT/'scripts/application_process.py',
+               ROOT/'scripts/desktop_catalog.py', ROOT/'scripts/control_client.py',
+               ROOT/'scripts/capture.py', ROOT/'scripts/validation.py',
+               ROOT/'remote/gateway.py', ROOT/'remote/input_state.py', ROOT/'remote/viewer.js',
+               ROOT/'tests/clients/modal_protocol.c', ROOT/'tests/clients/gtk_probe.py',
+               *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
+               *sorted((ROOT/'dependencies/smithay').glob('*.patch'))]
+    result = dict(scope='real Qt Quick switcher mouse controls, native focus, software output',
+                  gpu_validation=False, checks=[],
+                  source_sha256={str(path.relative_to(ROOT)): sha(path) for path in sources})
+    session = process = fixture = None
+    try:
+        scanner = ROOT/'.local/sysroot/usr/bin/wayland-scanner'
+        for name, relative in [('xdg-shell', 'xdg-shell/xdg-shell.xml'), ('xdg-dialog', 'xdg-dialog/xdg-dialog-v1.xml')]:
+            protocol = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'/relative
+            result['source_sha256'][str(protocol.relative_to(ROOT))] = sha(protocol)
+            sources.append(protocol)
+            for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
+                subprocess.run([str(scanner), mode, str(protocol), str(build/(name+suffix))], check=True)
+        binary = build/'protocol'
+        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-I'+str(ROOT/'.local/sysroot/usr/include'), '-I'+str(build),
+                        str(ROOT/'tests/clients/modal_protocol.c'), str(build/'xdg-shell.c'),
+                        str(build/'xdg-dialog.c'), '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
+        result['client_sha256'] = sha(binary)
+        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-ime', '--with-remote',
+                   '--output-dir', str(run)]
+        result['session_command'] = command
+        process = subprocess.Popen(command, env=dict(os.environ, WAYLAND_DEBUG='client'),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+
+        def ready():
+            if process.poll() is not None:
+                raise RuntimeError(process.communicate())
+            return (run/'session.json').exists()
+
+        wait(ready, 'session ready', 40)
+        session = json.loads((run/'session.json').read_text())
+        result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
+        environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
+                           WAYLAND_DISPLAY=session['wayland_display'],
+                           DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+                           LUMA_MODAL_PROTOCOL_LOG=str(run/'protocol.json'))
+        for key in ('DISPLAY', 'XAUTHORITY', 'LUMA_CONTROL_TOKEN'):
+            environment.pop(key, None)
+        with (run/'protocol.log').open('wb') as log:
+            fixture = subprocess.Popen([str(binary)], env=environment, stdin=subprocess.PIPE,
+                                       stdout=log, stderr=log, start_new_session=True)
+        sequence = 0
+
+        def ev(*args):
+            subprocess.run(['xdotool', *map(str, args)], env=dict(os.environ,
+                           DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
+                           capture_output=True, check=True)
+
+        def record(name, **details):
+            result['checks'].append(dict(name=name, passed=True, **details))
+            print(name, flush=True)
+
+        def client():
+            return json.loads((run/'protocol.json').read_text())
+
+        def diagnostic():
+            return json.loads((run/'shell-state.json').read_text())
+
+        def fixture_command(line):
+            nonlocal sequence
+            sequence += 1
+            fixture.stdin.write((line+'\n').encode())
+            fixture.stdin.flush()
+            wait(lambda: client()['sequence']==sequence, 'protocol '+line)
+
+        with ControlClient(session['runtime']) as control:
+            def state():
+                return control.state()['state']
+
+            def window(index):
+                return next((w for w in state()['windows'] if w['title']==f'Luma Protocol {index}'), None)
+
+            def note():
+                return next((w for w in state()['windows'] if w['pid']==session['demo_pid'] and w['mapped']), None)
+
+            def shell():
+                return next((w for w in state()['windows'] if w['role']=='shell' and w['mapped']), None)
+
+            def switcher():
+                return state()['switcher']
+
+            def ui():
+                return diagnostic().get('switcher_ui', {})
+
+            def synced_ui():
+                core, view = switcher(), ui()
+                return view if all(view.get(k)==core[k] for k in ('active', 'generation', 'selected')) else None
+
+            def active():
+                return next((w['id'] for w in state()['windows'] if w['active']), None)
+
+            def click(name, button=1):
+                view = wait(synced_ui, 'current Shell switcher state')
+                rectangle = view['buttons'][name]
+                assert rectangle['visible'] and rectangle['enabled'], (name, rectangle)
+                dock = shell()
+                scale = state()['outputs'][0]['scale']
+                x = dock['x'] + rectangle['x'] + rectangle['width']/2
+                y = dock['y'] + rectangle['y'] + rectangle['height']/2
+                ev('mousemove', round(x*scale), round(y*scale), 'click', button)
+
+            def start(mode):
+                assert not switcher()['active']
+                click('apps' if mode=='applications' else 'windows')
+                wait(lambda: switcher()['active'] and switcher()['mode']==mode, 'mouse starts '+mode)
+                wait(synced_ui, 'Shell shows '+mode)
+                return switcher()
+
+            def choose(predicate):
+                current = switcher()
+                for _ in range(len(current['entries'])+1):
+                    entry = next(e for e in current['entries'] if e['id']==current['selected'])
+                    if predicate(entry):
+                        return entry
+                    previous = current['selected']
+                    click('next')
+                    wait(lambda: switcher()['selected']!=previous, 'mouse advances candidate')
+                    current = switcher()
+                raise AssertionError('Requested candidate was not in the switcher')
+
+            def cancel():
+                click('cancel')
+                wait(lambda: not switcher()['active'], 'mouse cancels selection')
+                if shell()['visible']:
+                    wait(synced_ui, 'normal Dock returns')
+
+            def confirm():
+                selected = next(e for e in switcher()['entries'] if e['id']==switcher()['selected'])
+                click('confirm')
+                wait(lambda: not switcher()['active'] and active()==selected['window'], 'mouse confirms actual window focus')
+                wait(synced_ui, 'Dock restored after confirmation')
+                return selected
+
+            def input_to(index):
+                wait(lambda: window(index)['active'] and client()['keyboard']==index, 'native keyboard focus')
+                before = client()['windows'][index]['keys']
+                ev('key', 'a')
+                wait(lambda: client()['windows'][index]['keys']==before+1, 'native keyboard event after switch')
+
+            def capture_dock(name):
+                wait(synced_ui, 'presented Shell layout before capture')
+                before = control.request('metrics')['rendered_frames']
+                # Move the isolated host pointer out of the Dock to request a
+                # redraw even when the damage-driven renderer is otherwise idle.
+                ev('mousemove', 0, 0)
+                wait(lambda: control.request('metrics')['rendered_frames']>before,
+                     'compositor presents Shell buffer before capture')
+                image = capture(session['display'], session['xauthority'], run/name, session['host_window'])
+                dock, scale = shell(), state()['outputs'][0]['scale']
+                color = image.getpixel((round((dock['x']+10)*scale), round((dock['y']+44)*scale)))
+                assert all(abs(actual-expected)<=8 for actual, expected in zip(color, (232,237,244))), color
+                return dict(path=name, sha256=sha(run/name), dock_background=color)
+
+            wait(lambda: note() and shell() and window(0) and ui(), 'clients and Shell UI ready')
+            wait(lambda: any(w['pid']==session['gtk_pid'] and w['mapped'] for w in state()['windows']), 'GTK mapped')
+            ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+            fixture_command('create 1 -1 0')
+            wait(lambda: window(1) and window(1)['mapped'], 'second protocol root')
+            install_fixture_entry(run/'data', 'org.luma.SwitcherProbe.desktop', 'Switcher Probe', [binary])
+            model = SessionApplications(data_home=run/'data')
+            model.track(fixture, 'org.luma.SwitcherProbe.desktop', 'shell-verification', 'Switcher Probe', ['org.luma.ModalProtocol'])
+            model.update(control)
+            wait(lambda: window(0)['application']==window(1)['application'], 'two roots registered as one application')
+            application = window(0)['application']
+            control.request('activate', window=note()['id'])
+            wait(lambda: note()['active'] and json.loads((run/'qt-ime.json').read_text())['focused'], 'Notes editor focus')
+            origin = active()
+            initial = start('applications')
+            assert len(initial['entries'])>=3 and not initial['keyboard']
+            order = [e['id'] for e in initial['entries']]
+            before = initial['selected']
+            click('next')
+            expected = order[(order.index(before)+1)%len(order)]
+            wait(lambda: switcher()['selected']==expected, 'forward follows core MRU order')
+            click('previous')
+            wait(lambda: switcher()['selected']==before, 'reverse returns to original preview')
+            assert active()==origin and client()['keyboard']==-1
+            assert json.loads((run/'qt-ime.json').read_text())['focused']
+            shot = capture_dock('applications.png')
+            cancel()
+            assert active()==origin and json.loads((run/'qt-ime.json').read_text())['focused']
+            record('mouse start, forward, reverse and cancel keep actual Notes keyboard focus', order=order, screenshot=shot)
+
+            start('applications')
+            chosen = choose(lambda entry: entry['application']==application)
+            confirm()
+            current_index = 0 if chosen['window']==window(0)['id'] else 1
+            input_to(current_index)
+            current = start('windows')
+            assert {entry['window'] for entry in current['entries']}=={window(0)['id'],window(1)['id']}
+            assert all(entry['application']==application for entry in current['entries'])
+            chosen = choose(lambda entry: entry['window']==window(1-current_index)['id'])
+            assert client()['keyboard']==current_index
+            confirm()
+            current_index = 1-current_index
+            input_to(current_index)
+            record('application and same-application window modes confirm real native input targets')
+
+            minimized = 1-current_index
+            control.request('minimize', window=window(minimized)['id'])
+            wait(lambda: window(minimized)['minimized'], 'target minimized')
+            start('windows')
+            chosen = choose(lambda entry: entry['window']==window(minimized)['id'])
+            assert chosen['minimized'] and window(minimized)['minimized']
+            confirm()
+            assert not window(minimized)['minimized']
+            input_to(minimized)
+            record('mouse confirmation restores a selected minimized root and routes native input')
+
+            old = start('applications')
+            cancel()
+            new = start('applications')
+            assert old['generation']!=new['generation']
+            for operation in ('switcher_cycle','switcher_select','switcher_confirm','switcher_cancel'):
+                reply = control.request(operation, generation=old['generation'], reverse=False, entry=old['selected'])
+                assert reply['status']=='rejected', reply
+                assert switcher()==new
+            cancel()
+            record('commands from a canceled generation cannot alter a new visible round', old=old['generation'], new=new['generation'])
+
+            control.request('activate', window=note()['id'])
+            control.request('fullscreen', window=note()['id'])
+            wait(lambda: note()['fullscreen'] and note()['active'] and not shell()['visible'], 'fullscreen hides ordinary Dock')
+            # This starts through the core because the inactive Dock is intentionally
+            # hidden in fullscreen. Selection, confirmation and cancellation use the mouse.
+            assert control.request('switcher_start', mode='applications')['status']=='accepted'
+            wait(lambda: shell()['visible'] and switcher()['active'], 'active switcher presented over fullscreen')
+            wait(synced_ui, 'fullscreen Shell preview')
+            shot = capture_dock('fullscreen.png')
+            cancel()
+            assert note()['active'] and note()['fullscreen'] and not shell()['visible']
+            control.request('switcher_start', mode='applications')
+            wait(lambda: switcher()['active'], 'second fullscreen preview')
+            choose(lambda entry: entry['application']==application)
+            chosen = confirm()
+            target_index = 0 if chosen['window']==window(0)['id'] else 1
+            input_to(target_index)
+            wait(lambda: window(target_index)['visible'] and chosen['window'] in control.request('metrics')['presented_windows'],
+                 'confirmed fullscreen switch target is actually presented')
+            assert note()['fullscreen'] and not note()['active'] and shell()['visible']
+            switched_shot = capture_dock('fullscreen-switched.png')
+            presented = control.request('metrics')['presented_windows']
+            control.request('unfullscreen', window=note()['id'])
+            record('fullscreen shows only the active switcher; mouse cancel and confirm preserve window state',
+                   screenshot=shot, switched_screenshot=switched_shot, start='authenticated core setup',
+                   target=window(target_index), native_keyboard=client()['keyboard'], presented=presented)
+
+            for scale in (2, 1.5):
+                response = control.request('configure_output', width=640, height=480, scale=scale)
+                assert response['status']=='accepted', response
+                wait(lambda: state()['outputs'][0]['configuration_id']==response['configuration_id'], 'scaled output applied')
+                wait(lambda: shell()['buffer']['width']==round(520*scale) and shell()['buffer']['height']==round(88*scale), 'native scaled Dock buffer')
+                start('applications')
+                choose(lambda entry: entry['application']==application)
+                shot = capture_dock(f'switcher-{scale}x.png')
+                chosen = confirm()
+                input_to(0 if chosen['window']==window(0)['id'] else 1)
+                record('scaled Shell uses native buffers and real mouse confirmation', scale=scale, buffer=shell()['buffer'], screenshot=shot)
+
+            start('applications')
+            generation, selected = switcher()['generation'], switcher()['selected']
+            response = control.request('configure_output', width=640, height=480, scale=2)
+            assert response['status']=='accepted', response
+            wait(lambda: state()['outputs'][0]['configuration_id']==response['configuration_id'] and shell()['buffer']['width']==1040, 'open switcher follows scale')
+            assert switcher()['generation']==generation and switcher()['selected']==selected
+            cancel()
+            record('an open preview follows an output scale change without replacing its round or selection')
+
+            click('launcher')
+            wait(lambda: diagnostic()['catalog_popup_visible'] and shell()['popup_count']>0, 'original native launcher popup')
+            ev('key', 'ctrl+a')
+            ev('type', '--clearmodifiers', 'Luma Notes')
+            wait(lambda: diagnostic()['catalog_query']=='Luma Notes', 'actual launcher search input')
+            ev('key', 'Escape')
+            wait(lambda: not diagnostic()['catalog_popup_visible'] and shell()['popup_count']==0, 'launcher Escape closes popup')
+            view = wait(synced_ui, 'normal Dock geometry')
+            row = next(item['geometry'] for item in view['dock_buttons'] if item['application']==application)
+            area = view['dock_area']
+            left, right = max(row['x'],area['x']), min(row['x']+row['width'],area['x']+area['width'])
+            assert right-left>8
+            dock, scale = shell(), state()['outputs'][0]['scale']
+            ev('mousemove', round((dock['x']+(left+right)/2)*scale), round((dock['y']+row['y']+row['height']/2)*scale), 'click', 3)
+            wait(lambda: shell()['popup_count']>0, 'original Dock window menu')
+            ev('key', 'Down', 'Return')
+            wait(lambda: shell()['popup_count']==0, 'Dock item selected')
+            input_to(0)
+            assert not control.request('metrics')['pointer_grabbed']
+            record('original Launcher search and Dock native window-menu selection work after nonactivating Shell clicks')
+            result['final_state'] = state()
+            result['final_ui'] = ui()
+        result['passed'] = True
+    except Exception as error:
+        result.update(passed=False, error=str(error), traceback=traceback.format_exc())
+        if session:
+            try:
+                with ControlClient(session['runtime']) as control:
+                    result['failure_state'] = control.state()['state']
+                result['failure_ui'] = json.loads((run/'shell-state.json').read_text())
+                capture(session['display'], session['xauthority'], run/'failure.png', session['host_window'])
+            except Exception as capture_error:
+                result['capture_error'] = str(capture_error)
+    finally:
+        if fixture:
+            if fixture.poll() is None:
+                os.killpg(fixture.pid, signal.SIGTERM)
+            fixture.wait(timeout=10)
+        current = json.loads((run/'session.json').read_text()) if session else None
+        if process:
+            if process.poll() is None:
+                os.kill(session['session_pid'] if session else process.pid, signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=30)
+            (run/'supervisor.log').write_bytes(stdout+stderr)
+        if current:
+            pids = [value for key,value in current.items() if key.endswith('_pid') and isinstance(value,int)]
+            pids += current.get('remote_pids', []) + ([fixture.pid] if fixture else [])
+            result['cleanup_details'] = dict(runtime_removed=not Path(current['runtime']).exists(),
+                                             remaining_pids=[pid for pid in pids if Path(f'/proc/{pid}').exists()])
+            result['cleanup'] = result['cleanup_details']['runtime_removed'] and not result['cleanup_details']['remaining_pids']
+        result['source_sha256_after'] = {str(path.relative_to(ROOT)): sha(path) for path in sources}
+        result['sources_unchanged'] = result['source_sha256']==result['source_sha256_after']
+        result['passed'] = result.get('passed',False) and result.get('cleanup',False) and result['sources_unchanged']
+        run.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (run/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+        print(run,flush=True)
+    if not result['passed']:
+        raise SystemExit(result.get('error','Switcher verification or cleanup failed'))
+
+
+if __name__ == '__main__':
+    main()

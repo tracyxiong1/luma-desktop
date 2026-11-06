@@ -1,0 +1,229 @@
+//! Arbitrate a fresh Super prefix before keys reach XKB or the asynchronous IME.
+use std::collections::HashSet;
+
+use smithay::backend::input::{KeyState, Keycode};
+
+use crate::{ime_gate::KeyEvent, Luma};
+
+const PREFIX_LIMIT: usize = 32;
+
+fn logo(key: Keycode) -> bool {
+    matches!(key.raw(), 133 | 134)
+}
+fn shift(key: Keycode) -> bool {
+    matches!(key.raw(), 50 | 62)
+}
+fn prefix_modifier(key: Keycode) -> bool {
+    logo(key) || shift(key)
+}
+
+pub struct SystemKeys {
+    physical: HashSet<Keycode>,
+    consumed: HashSet<Keycode>,
+    prefix: Vec<KeyEvent>,
+    // Once ordinary input has received a modifier, do not take it back later.
+    passthrough: bool,
+    // Claimed modifiers drain without ever entering the seat or IME.
+    gesture: bool,
+    cancel_key: Option<u32>,
+}
+
+impl Default for SystemKeys {
+    fn default() -> Self {
+        Self {
+            physical: HashSet::new(),
+            consumed: HashSet::new(),
+            prefix: Vec::new(),
+            passthrough: false,
+            gesture: false,
+            cancel_key: std::env::var("LUMA_REMOTE_CANCEL_KEY")
+                .ok()
+                .and_then(|key| key.parse().ok())
+                .filter(|key| *key == 202),
+        }
+    }
+}
+
+impl SystemKeys {
+    pub fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            "physical_keys": self.physical.len(),
+            "consumed_keys": self.consumed.len(),
+            "pending_prefix": self.prefix.len(),
+            "prefix_limit": PREFIX_LIMIT,
+            "passthrough": self.passthrough,
+            "gesture": self.gesture,
+            "remote_cancel_key": self.cancel_key,
+        })
+    }
+
+    pub fn reset(&mut self) {
+        self.physical.clear();
+        self.consumed.clear();
+        self.prefix.clear();
+        self.passthrough = false;
+        self.gesture = false;
+    }
+}
+
+impl Luma {
+    /// Safe inside a focus callback: never locks the seat or emits input.
+    pub fn cancel_switcher_input(&mut self) {
+        self.cancel_switcher();
+        if !self.system_keys.prefix.is_empty() {
+            self.system_keys.gesture = self
+                .system_keys
+                .physical
+                .iter()
+                .any(|key| prefix_modifier(*key));
+            self.system_keys.prefix.clear();
+        }
+    }
+
+    pub fn flush_system_prefix(&mut self) {
+        let pending = std::mem::take(&mut self.system_keys.prefix);
+        if pending.is_empty() {
+            return;
+        }
+        self.system_keys.passthrough = self
+            .system_keys
+            .physical
+            .iter()
+            .any(|key| prefix_modifier(*key));
+        for event in pending {
+            self.receive_ime_key(event);
+        }
+    }
+
+    pub fn receive_key(&mut self, event: KeyEvent) {
+        if !self.system_key(event) {
+            self.receive_ime_key(event);
+        }
+    }
+
+    fn system_key(&mut self, event: KeyEvent) -> bool {
+        let pressed = event.state == KeyState::Pressed;
+        if self.system_keys.cancel_key == Some(event.code.raw()) {
+            if pressed {
+                self.cancel_switcher_input();
+            }
+            return true;
+        }
+        if pressed {
+            // Hardware repeats are handled by the focused client. Winit already
+            // removes repeats; this also avoids duplicate prefix ownership.
+            if !self.system_keys.physical.insert(event.code) {
+                return true;
+            }
+        } else if !self.system_keys.physical.remove(&event.code) {
+            // Focus loss already released this physical key.
+            return true;
+        }
+        let logo_down = self.system_keys.physical.iter().any(|key| logo(*key));
+        let prefix_down = self
+            .system_keys
+            .physical
+            .iter()
+            .any(|key| prefix_modifier(*key));
+        let reverse = self.system_keys.physical.iter().any(|key| shift(*key));
+
+        if self.system_keys.consumed.contains(&event.code) {
+            if !pressed {
+                self.system_keys.consumed.remove(&event.code);
+            }
+            return true;
+        }
+        if self.system_keys.gesture && prefix_modifier(event.code) {
+            if !pressed
+                && logo(event.code)
+                && !logo_down
+                && self.switcher.active
+                && self.switcher.keyboard
+            {
+                self.confirm_switcher();
+            }
+            if !prefix_down {
+                self.system_keys.gesture = false;
+            }
+            return true;
+        }
+        if self.system_keys.passthrough && !self.switcher.active {
+            if !prefix_down {
+                self.system_keys.passthrough = false;
+            }
+            return false;
+        }
+
+        if self.switcher.active {
+            if !prefix_down {
+                self.system_keys.passthrough = false;
+            }
+            if pressed {
+                let command = match event.code.raw() {
+                    9 => "switcher_cancel",         // Escape
+                    36 | 104 => "switcher_confirm", // Return / keypad Enter
+                    23 | 49 | 111 | 113 | 114 | 116 => "switcher_cycle",
+                    _ => "",
+                };
+                let backwards = reverse || matches!(event.code.raw(), 111 | 113);
+                if !command.is_empty() {
+                    self.switcher_command(
+                        command,
+                        &serde_json::json!({
+                            "generation": self.switcher.generation, "reverse": backwards,
+                        }),
+                    );
+                }
+                // Preview input never edits the still-focused application.
+                self.system_keys.consumed.insert(event.code);
+                return true;
+            }
+            // Ordinary keys pressed before preview still receive their release.
+            return false;
+        }
+        if self.system_keys.gesture {
+            if pressed {
+                self.system_keys.consumed.insert(event.code);
+                return true;
+            }
+            return false;
+        }
+
+        let fresh_logo = pressed
+            && logo(event.code)
+            && self.system_keys.physical.iter().all(|key| logo(*key))
+            && self.switcher_pointer_ready();
+        if fresh_logo || (!self.system_keys.prefix.is_empty() && prefix_modifier(event.code)) {
+            self.system_keys.prefix.push(event);
+            if self.system_keys.prefix.len() >= PREFIX_LIMIT
+                || (!pressed && logo(event.code) && !logo_down)
+            {
+                self.flush_system_prefix();
+            }
+            return true;
+        }
+        if pressed
+            && logo_down
+            && !self.system_keys.prefix.is_empty()
+            && matches!(event.code.raw(), 23 | 49)
+        {
+            let mode = if event.code.raw() == 23 {
+                "applications"
+            } else {
+                "windows"
+            };
+            if self.start_switcher(mode, reverse, true) {
+                self.system_keys.prefix.clear();
+                self.system_keys.gesture = true;
+                self.system_keys.consumed.insert(event.code);
+                return true;
+            }
+        }
+        // Preserve ordinary combinations in their original event order.
+        self.flush_system_prefix();
+        if prefix_modifier(event.code) && prefix_down {
+            self.system_keys.passthrough = true;
+        }
+        false
+    }
+}

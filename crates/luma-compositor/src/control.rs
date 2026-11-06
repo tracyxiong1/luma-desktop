@@ -22,6 +22,10 @@ use smithay::wayland::input_method::InputMethodSeat;
 
 const MAX_MESSAGE: usize = 8192;
 const MAX_QUEUE: usize = 65536;
+// Reserve room for the snapshot envelope and one bounded command reply.
+// This bounds additional preview state, not the pre-existing window model or
+// a slow subscriber that accumulates multiple snapshots without reading.
+const SWITCHER_MODEL_BUDGET: usize = MAX_QUEUE - MAX_MESSAGE - 1024;
 const MAX_PEERS: usize = 16;
 
 struct Peer {
@@ -302,6 +306,18 @@ impl Control {
                                 reply["reason"] = json!("no_activatable_window");
                             }
                         }
+                        "switcher_start" | "switcher_cycle" | "switcher_select"
+                        | "switcher_confirm" | "switcher_cancel" => {
+                            if state.switcher_command(command, &request) {
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_switcher_state_or_generation");
+                            }
+                        }
+                        "cancel_switcher_input" => {
+                            state.cancel_switcher_input();
+                            reply["status"] = json!("accepted");
+                        }
                         "metrics" => {
                             reply["status"] = json!("accepted");
                             reply["pointer_grabbed"] =
@@ -314,6 +330,7 @@ impl Control {
                             reply["presented_windows"] = json!(state.presented_windows);
                             reply["frame_trace"] = state.frame_trace.snapshot();
                             reply["ime_gate"] = state.ime_gate.snapshot();
+                            reply["system_keys"] = state.system_keys.snapshot();
                             let keyboard = state.seat.get_keyboard().unwrap();
                             reply["keyboard_pressed_count"] = json!(keyboard.pressed_keys().len());
                             reply["keyboard_ctrl"] = json!(keyboard.modifier_state().ctrl);
@@ -363,6 +380,7 @@ impl Control {
         for peer in self.peers.iter().filter(|p| p.closed && p.shell) {
             if state.shell_pid == Some(peer.pid) {
                 state.shell_pid = None;
+                state.cancel_switcher_input();
                 state.needs_redraw = true;
             }
         }
@@ -501,7 +519,7 @@ impl Luma {
         }
     }
 
-    fn control_model(&mut self) -> Value {
+    pub(crate) fn control_model(&mut self) -> Value {
         let mut windows: Vec<_> = self
             .space
             .elements()
@@ -580,6 +598,7 @@ impl Luma {
                 .as_u64()
                 .and_then(|id| self.applications.application_for(id)));
         }
+        self.refresh_switcher(&windows);
         let outputs: Vec<_> = self
             .space
             .outputs()
@@ -597,9 +616,33 @@ impl Luma {
                 )
             })
             .collect();
-        json!({"windows":windows, "applications":self.applications.model, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
-            "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()})
+            "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});
+        while self.switcher.active
+            && serde_json::to_vec(&model)
+                .expect("JSON value is serializable")
+                .len()
+                > SWITCHER_MODEL_BUDGET
+        {
+            // Long UTF-8 labels can exceed the transport budget well before
+            // reaching the candidate-count limit. Keep the selected target and
+            // the remaining order; never serialize a different selection from
+            // the one that confirmation would activate.
+            if let Some(index) = self
+                .switcher
+                .entries
+                .iter()
+                .rposition(|entry| Some(entry.id) != self.switcher.selected)
+            {
+                self.switcher.entries.remove(index);
+                self.switcher.truncated = true;
+            } else {
+                self.cancel_switcher();
+            }
+            model["switcher"] = json!(self.switcher);
+        }
+        model
     }
 }

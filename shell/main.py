@@ -202,6 +202,7 @@ class Desktop(QObject):
         self.sequence = 0
         self.pending = {}
         self.buffer = bytearray()
+        self._switcher_ui = {}
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._directory = ApplicationDirectory(self.token, self)
         self._directory.changed.connect(self.directory_changed)
@@ -218,6 +219,15 @@ class Desktop(QObject):
     @Property(QObject, constant=True)
     def directory(self):
         return self._directory
+
+    @Property('QVariantMap', notify=changed)
+    def switcher(self):
+        if self.last_snapshot:
+            state = self.last_snapshot['state'].get('switcher')
+            if state is not None:
+                return state
+        return dict(active=False, generation=0, mode='applications', keyboard=False,
+                    selected=None, entries=[], truncated=False)
 
     @Property(int, notify=changed)
     def outputHeight(self):
@@ -288,7 +298,7 @@ class Desktop(QObject):
                 for row in self._applications.rows], application_catalog=self._directory.entries,
                 launches=self._directory.launches, application_service_ready=self._directory.ready,
                 catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
-                catalog_popup_visible=self._directory.popup_visible)
+                catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui)
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
 
@@ -304,6 +314,7 @@ class Desktop(QObject):
         self.revision = -1
         self.pending.clear()
         self.buffer.clear()
+        self._switcher_ui.clear()
         self.changed.emit()
         QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))
 
@@ -369,6 +380,33 @@ class Desktop(QObject):
     def activate(self, window_id):
         if self._connected:
             self.command("activate", window=window_id)
+
+    @Slot(str)
+    def startSwitcher(self, mode):
+        if self.ready and mode in ('applications', 'windows'):
+            self.command('switcher_start', mode=mode, reverse=False)
+
+    @Slot('qulonglong', bool)
+    def cycleSwitcher(self, generation, reverse):
+        if self.ready:
+            self.command('switcher_cycle', generation=generation, reverse=reverse)
+
+    @Slot('qulonglong')
+    def confirmSwitcher(self, generation):
+        if self.ready:
+            self.command('switcher_confirm', generation=generation)
+
+    @Slot('qulonglong')
+    def cancelSwitcher(self, generation):
+        if self.ready:
+            self.command('switcher_cancel', generation=generation)
+
+    @Slot('QVariantMap')
+    def recordSwitcherUi(self, layout):
+        # Optional diagnostics contain actual QML geometry, never input commands.
+        if os.environ.get('LUMA_SHELL_STATE_LOG') and layout != self._switcher_ui:
+            self._switcher_ui = layout
+            self.record_state()
 
 
 class Probe(QObject):

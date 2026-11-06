@@ -197,6 +197,7 @@ pub fn init_winit(
                     state.apply_output_size(size);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
+                WinitEvent::Focus(false) => state.release_host_keys(),
                 WinitEvent::Redraw => {
                     let trace = state.frame_trace.begin();
                     state.needs_redraw = false;

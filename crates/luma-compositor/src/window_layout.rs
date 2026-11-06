@@ -21,6 +21,23 @@ pub struct WindowLayout {
 }
 
 impl Luma {
+    /// Geometry commits must not raise a background window. Smithay's
+    /// map_element also moves an existing element to the top, so restore the
+    /// original elements above it without changing activation or X11 stacking.
+    pub fn relocate_window(&mut self, window: &Window, location: Point<i32, Logical>) {
+        let above: Vec<_> = self
+            .space
+            .elements()
+            .skip_while(|candidate| *candidate != window)
+            .skip(1)
+            .cloned()
+            .collect();
+        self.space.map_element(window.clone(), location, false);
+        for above in above {
+            self.space.raise_element(&above, false);
+        }
+    }
+
     pub fn output_rect(&self) -> Option<Rectangle<i32, Logical>> {
         self.space
             .outputs()
@@ -170,7 +187,7 @@ impl Luma {
             {
                 *retained = location;
             } else if self.space.element_location(window).is_some() {
-                self.space.map_element(window.clone(), location, false);
+                self.relocate_window(window, location);
             }
         }
         if latest_committed && layout.maximized == (false, false) && !layout.fullscreen {
@@ -225,9 +242,10 @@ impl Luma {
         self.mapped_windows.contains(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)
-            && self
-                .foreground_fullscreen()
-                .is_none_or(|full| self.is_window_descendant(window, &full))
+            && self.foreground_fullscreen().is_none_or(|full| {
+                self.is_window_descendant(window, &full)
+                    || (self.switcher.active && self.is_shell(window))
+            })
     }
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
@@ -237,7 +255,10 @@ impl Luma {
         self.space
             .elements()
             .rev()
-            .filter(|w| self.is_window_descendant(w, &fullscreen))
+            .filter(|w| {
+                self.is_window_descendant(w, &fullscreen)
+                    || (self.switcher.active && self.is_shell(w))
+            })
             .find_map(|w| {
                 let location = self.space.element_location(w)? - w.geometry().loc;
                 if self.space.element_bbox(w)?.to_f64().contains(pos)

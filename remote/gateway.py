@@ -128,7 +128,9 @@ class Handler(ProxyRequestHandler):
                     except OSError:
                         pass
             # The connection owner discards its queues and releases input
-            # before releasing the exclusive lease. No new owner is affected.
+            # before releasing the exclusive lease. release_input() first
+            # waits for core cancellation; this is not a downstream drain of
+            # bytes already accepted by the exporter or its X connection.
             return self.json_response(202, {'disconnecting': True})
         if self.path == '/output' and self.authenticated():
             with self.server.state_lock:

@@ -13,6 +13,8 @@ mod ime_gate;
 mod input;
 mod modal;
 mod state;
+mod switcher;
+mod switcher_input;
 mod window_layout;
 mod window_state;
 mod winit;

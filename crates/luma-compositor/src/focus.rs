@@ -207,6 +207,7 @@ impl Luma {
             }
             surface
         });
+        let previous = self.active_window.clone();
         self.active_window = self
             .space
             .elements()
@@ -217,6 +218,14 @@ impl Luma {
                         .is_some_and(|surface| Some(&*surface) == root.as_ref())
             })
             .cloned();
+        if previous != self.active_window {
+            self.cancel_switcher_input();
+        }
+        if let Some(window) = self.active_window.as_ref().filter(|w| !self.is_shell(w)) {
+            if let Some(id) = self.window_ids.get(window) {
+                self.applications.activated(*id);
+            }
+        }
         for window in self.space.elements() {
             window.set_activated(self.active_window.as_ref() == Some(window));
             if let Some(top) = window.toplevel() {

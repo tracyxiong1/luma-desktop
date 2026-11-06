@@ -23,6 +23,9 @@ impl Luma {
             }
             InputEvent::PointerMotion { .. } => {}
             InputEvent::PointerMotionAbsolute { event, .. } => {
+                if !self.pressed_pointer_buttons.is_empty() {
+                    self.flush_system_prefix();
+                }
                 let output = self.space.outputs().next().unwrap();
 
                 let output_geo = self.space.output_geometry(output).unwrap();
@@ -60,8 +63,15 @@ impl Luma {
                     self.pressed_pointer_buttons.remove(&button);
                 }
 
-                if button_state == ButtonState::Pressed {
+                let shell_target = self
+                    .window_under(pointer.current_location())
+                    .is_some_and(|(window, _)| self.is_shell(window));
+                if button_state == ButtonState::Pressed && !shell_target {
                     self.cancel_ime_gate_for_pointer();
+                    self.flush_system_prefix();
+                    self.cancel_switcher_input();
+                } else if button_state == ButtonState::Pressed && !self.switcher.active {
+                    self.cancel_switcher_input();
                 }
 
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
@@ -73,7 +83,12 @@ impl Luma {
                         .window_under(pointer.current_location())
                         .map(|(w, l)| (w.clone(), l))
                     {
-                        self.activate(&window);
+                        // Dock buttons send activation intent explicitly. Keeping
+                        // keyboard focus here also preserves composition during
+                        // switcher preview; native popups obtain their own grab.
+                        if !self.is_shell(&window) {
+                            self.activate(&window);
+                        }
                     } else {
                         self.seat
                             .get_keyboard()
@@ -105,6 +120,8 @@ impl Luma {
                 self.refresh_modal_pointer();
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.flush_system_prefix();
+                self.cancel_switcher_input();
                 let source = event.source();
 
                 let horizontal_amount = event.amount(Axis::Horizontal).unwrap_or_else(|| {

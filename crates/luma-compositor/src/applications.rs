@@ -58,6 +58,19 @@ fn identifier(value: &Value, limit: usize) -> Option<String> {
 }
 
 impl Applications {
+    /// Record every real activation, including multiple changes between snapshots.
+    /// Shell focus and switcher previews do not change this order.
+    pub fn activated(&mut self, window: u64) {
+        if self.recent.first() != Some(&window) {
+            self.recent.retain(|id| *id != window);
+            self.recent.insert(0, window);
+        }
+    }
+
+    pub fn recent_windows(&self) -> &[u64] {
+        &self.recent
+    }
+
     /// The authenticated session coordinator supplies metadata after checking its
     /// launch record. The compositor only validates the referenced window facts.
     pub fn bind(&mut self, window: &Value, request: &Value) -> bool {
@@ -211,10 +224,6 @@ impl Applications {
             }
             if window["active"] == true {
                 group.active = true;
-                if self.recent.first() != Some(&id) {
-                    self.recent.retain(|w| *w != id);
-                    self.recent.insert(0, id);
-                }
             }
         }
         for group in groups.values_mut() {

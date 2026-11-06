@@ -72,7 +72,7 @@ impl Luma {
                         .y
                         .clamp(0, (output_geometry.size.h - size.h).max(0)),
                 );
-                self.space.map_element(window, position, false);
+                self.relocate_window(&window, position.into());
             }
         }
         let constrained: Vec<_> = self.window_layouts.keys().cloned().collect();

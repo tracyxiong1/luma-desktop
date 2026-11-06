@@ -42,6 +42,8 @@ pub struct Luma {
     pub control: Option<crate::control::Control>,
     pub window_ids: HashMap<Window, u64>,
     pub applications: crate::applications::Applications,
+    pub switcher: crate::switcher::Switcher,
+    pub system_keys: crate::switcher_input::SystemKeys,
     pub mapped_windows: HashSet<Window>,
     /// Retain roles and IDs across native unmap, outside the visible Space.
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
@@ -147,6 +149,8 @@ impl Luma {
             control: None,
             window_ids: HashMap::new(),
             applications: Default::default(),
+            switcher: Default::default(),
+            system_keys: Default::default(),
             mapped_windows: HashSet::new(),
             unmapped_windows: HashMap::new(),
             minimized_windows: HashMap::new(),

@@ -26,11 +26,30 @@ class ClearRFB extends RFB {
     this._fixScrollbars();
   }
   releaseInput() {
-    this._keyboard._allKeysUp();
+    const canSend = this.transportConnected && this._rfbConnectionState === 'connected' &&
+      !this.viewOnly && this.health?.check();
+    if (canSend) {
+      // The private X display maps F24 to the core's cancellation marker.
+      // Keep it in the same RFB stream, ahead of noVNC's synthetic keyups.
+      // Delivery is not acknowledged here: closing a failed connection can
+      // still discard these bytes before the exporter processes them.
+      RFB.messages.keyEvent(this._sock, 0xffd5, 1);
+      RFB.messages.keyEvent(this._sock, 0xffd5, 0);
+      this._keyboard._allKeysUp();
+    } else {
+      // A lost/view-only client must clear local state without queuing input.
+      const onkeyevent = this._keyboard.onkeyevent;
+      this._keyboard.onkeyevent = () => {};
+      try { this._keyboard._allKeysUp(); }
+      finally { this._keyboard.onkeyevent = onkeyevent; }
+    }
     if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
     this._mouseMoveTimer = null;
     this._mouseButtonMask = 0;
-    if (Number.isFinite(this._mousePos.x)) this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
+    // Unlike sendKey(), noVNC's _sendMouse() has no connection/viewOnly guard.
+    if (canSend && this.transportConnected && !this.viewOnly && Number.isFinite(this._mousePos.x)) {
+      this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
+    }
     releaseCapture();
   }
   _sendEncodings() {
@@ -124,6 +143,7 @@ async function connect(token = null) {
   const previous = rfb;
   const previousLease = lease;
   lease = null;
+  previous?.releaseInput();
   stopClient(previous);
   try {
     await retireLease(previousLease);
@@ -213,8 +233,6 @@ async function updateOutput(client, connectionLease) {
   state('resizing', '正在调整桌面…');
   reconnect.disabled = true;
   try {
-    await request('/release', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lease: connectionLease }) });
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
     const scale = capabilities.scales.find(value => value >= devicePixelRatio) ?? capabilities.scales.at(-1);
@@ -277,8 +295,6 @@ new ResizeObserver(() => scheduleOutput()).observe(desktop);
 function release() {
   if (connected && rfb && lease) {
     rfb.releaseInput();
-    fetch('/release', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lease }), keepalive: true }).catch(() => {});
   }
 }
 
@@ -302,8 +318,10 @@ ime.addEventListener('click', () => {
   client.sendKey(0xffe3, 'ControlLeft', false);
   if (rfb === client) client.focus();
 });
-window.addEventListener('blur', release);
-document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+// noVNC registers a bubbling blur handler that also calls _allKeysUp(). Run
+// cancellation first and empty that key list before its handler can run.
+window.addEventListener('blur', release, true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) release(); }, true);
 window.addEventListener('pagehide', () => {
   connectGeneration++;
   connectAbort?.abort();
@@ -315,7 +333,7 @@ window.addEventListener('pagehide', () => {
   state('disconnected', '已断开，桌面应用继续运行。');
   reconnect.disabled = false;
   void retireLease(lease);
-});
+}, true);
 
 async function connectFromLink() {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');

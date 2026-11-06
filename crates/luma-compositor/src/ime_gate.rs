@@ -147,7 +147,7 @@ impl Luma {
         );
     }
 
-    pub fn receive_key(&mut self, event: KeyEvent) {
+    pub(crate) fn receive_ime_key(&mut self, event: KeyEvent) {
         self.refresh_ime_gate();
         if self.ime_gate.suppressed.contains(&event.code) {
             if event.state == KeyState::Released {
@@ -265,6 +265,27 @@ impl Luma {
             self.ime_gate.counters.timeout += 1;
             self.flush_ime_gate();
         }
+    }
+
+    pub(crate) fn discard_pending_ime_keys(&mut self) {
+        if self.ime_gate.pending.is_some() {
+            self.cancel_ime_gate();
+        }
+    }
+
+    pub fn release_host_keys(&mut self) {
+        self.cancel_switcher_input();
+        self.discard_pending_ime_keys();
+        let held = self.seat.get_keyboard().unwrap().pressed_keys();
+        for code in held {
+            self.forward_key(KeyEvent {
+                code,
+                state: KeyState::Released,
+                time: self.start_time.elapsed().as_millis() as u32,
+            });
+        }
+        self.ime_gate.suppressed.clear();
+        self.system_keys.reset();
     }
 
     fn take_ime_gate(&mut self) -> Pending {

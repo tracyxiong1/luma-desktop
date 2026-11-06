@@ -144,7 +144,7 @@ impl Luma {
         {
             *location = rect.loc;
         } else if self.space.element_location(window).is_some() {
-            self.space.map_element(window.clone(), rect.loc, false);
+            self.relocate_window(window, rect.loc);
         }
         if layout.maximized == (false, false) && !layout.fullscreen {
             self.window_layouts.remove(window);

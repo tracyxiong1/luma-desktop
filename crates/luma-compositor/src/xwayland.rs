@@ -324,7 +324,7 @@ impl XwmHandler for Luma {
             {
                 *location = geometry.loc;
             } else {
-                self.space.map_element(window, geometry.loc, false);
+                self.relocate_window(&window, geometry.loc);
             }
         }
         self.needs_redraw = true;

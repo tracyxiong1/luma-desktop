@@ -1,0 +1,290 @@
+//! Fixed-order previews; only confirmation goes through the normal activation path.
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::Luma;
+
+const MAX_ENTRIES: usize = 64;
+
+#[derive(Clone, Serialize)]
+pub struct Entry {
+    pub id: u64,
+    pub application: u64,
+    pub window: u64,
+    pub name: String,
+    pub minimized: bool,
+}
+
+#[derive(Default, Serialize)]
+pub struct Switcher {
+    pub active: bool,
+    pub generation: u64,
+    pub mode: &'static str,
+    pub keyboard: bool,
+    pub selected: Option<u64>,
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+impl Switcher {
+    fn cycle(&mut self, reverse: bool) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| Some(entry.id) == self.selected)
+            .unwrap_or(0);
+        let offset = if reverse { self.entries.len() - 1 } else { 1 };
+        self.selected = Some(self.entries[(index + offset) % self.entries.len()].id);
+    }
+}
+
+impl Luma {
+    pub(crate) fn switcher_pointer_ready(&self) -> bool {
+        self.pressed_pointer_buttons.is_empty()
+            && self.seat.get_pointer().is_none_or(|pointer| {
+                !pointer.is_grabbed()
+                    || self
+                        .popup_grab
+                        .as_ref()
+                        .is_some_and(|grab| pointer.has_grab(grab.serial()))
+            })
+    }
+
+    pub fn cancel_switcher(&mut self) {
+        if self.switcher.active {
+            self.switcher.active = false;
+            self.switcher.selected = None;
+            self.switcher.entries.clear();
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn start_switcher(&mut self, mode: &str, reverse: bool, keyboard: bool) -> bool {
+        if !matches!(mode, "applications" | "windows")
+            || self.shell_pid.is_none()
+            || !self.switcher_pointer_ready()
+        {
+            return false;
+        }
+        if self.switcher.active {
+            return false;
+        }
+        if let Some(grab) = self.popup_grab.as_mut() {
+            grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+        }
+        self.release_popup_grab();
+        // Refresh identity and liveness before fixing this round's candidates.
+        let model = self.control_model();
+        let windows = model["windows"].as_array().unwrap();
+        let recent = self.applications.recent_windows();
+        let mut applications: Vec<_> = self
+            .applications
+            .model
+            .iter()
+            .filter(|app| !app.root_window_ids.is_empty())
+            .collect();
+        applications.sort_by_key(|app| {
+            (
+                recent
+                    .iter()
+                    .position(|id| app.mapped_window_ids.contains(id))
+                    .unwrap_or(usize::MAX),
+                app.id,
+            )
+        });
+        let mut entries = Vec::new();
+        if mode == "applications" {
+            for app in applications {
+                if let Some(window) = self.applications.activation_target(app.id) {
+                    entries.push(Entry {
+                        id: app.id,
+                        application: app.id,
+                        window,
+                        name: app.name.chars().take(256).collect(),
+                        minimized: app.minimized,
+                    });
+                }
+            }
+        } else if let Some(app) = applications.first() {
+            // A modal descendant contributes recency to its root group.
+            let mut roots = app.root_window_ids.clone();
+            let root_for = |mut id| {
+                for _ in 0..64 {
+                    let Some(parent) = windows
+                        .iter()
+                        .find(|window| window["id"] == id)
+                        .and_then(|window| window["parent"].as_u64())
+                        .filter(|parent| app.mapped_window_ids.contains(parent))
+                    else {
+                        break;
+                    };
+                    if parent == id {
+                        break;
+                    }
+                    id = parent;
+                }
+                id
+            };
+            roots.sort_by_key(|id| {
+                (
+                    recent
+                        .iter()
+                        .position(|w| root_for(*w) == *id)
+                        .unwrap_or(usize::MAX),
+                    *id,
+                )
+            });
+            for id in roots {
+                let Some(window) = windows.iter().find(|w| w["id"] == id) else {
+                    continue;
+                };
+                entries.push(Entry {
+                    id,
+                    application: app.id,
+                    window: id,
+                    name: window["title"]
+                        .as_str()
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or(&app.name)
+                        .chars()
+                        .take(256)
+                        .collect(),
+                    minimized: window["minimized"] == true,
+                });
+            }
+        }
+        if entries.is_empty() {
+            return false;
+        }
+        let truncated = entries.len() > MAX_ENTRIES;
+        entries.truncate(MAX_ENTRIES);
+        self.switcher = Switcher {
+            active: true,
+            generation: self.switcher.generation.wrapping_add(1),
+            mode: if mode == "applications" {
+                "applications"
+            } else {
+                "windows"
+            },
+            keyboard,
+            selected: entries.first().map(|entry| entry.id),
+            entries,
+            truncated,
+        };
+        self.switcher.cycle(reverse);
+        // Bound the complete state before reporting success to a key handler
+        // or control client. Reject a preview that cannot fit even one entry.
+        self.control_model();
+        if !self.switcher.active {
+            return false;
+        }
+        self.layout_shell();
+        self.needs_redraw = true;
+        true
+    }
+
+    pub fn refresh_switcher(&mut self, windows: &[Value]) {
+        if !self.switcher.active {
+            return;
+        }
+        let index = self
+            .switcher
+            .entries
+            .iter()
+            .position(|entry| Some(entry.id) == self.switcher.selected)
+            .unwrap_or(0);
+        self.switcher.entries.retain_mut(|entry| {
+            let Some(app) = self
+                .applications
+                .model
+                .iter()
+                .find(|app| app.id == entry.application)
+            else {
+                return false;
+            };
+            if self.switcher.mode == "applications" {
+                // A closed MRU window may fall back within this same application.
+                let Some(window) = self.applications.activation_target(app.id) else {
+                    return false;
+                };
+                entry.window = window;
+                entry.minimized = app.minimized;
+            } else if !app.root_window_ids.contains(&entry.window) {
+                return false;
+            } else {
+                entry.minimized = windows
+                    .iter()
+                    .any(|w| w["id"] == entry.window && w["minimized"] == true);
+            }
+            true
+        });
+        if self.switcher.entries.is_empty() || self.shell_pid.is_none() {
+            self.cancel_switcher();
+        } else if !self
+            .switcher
+            .entries
+            .iter()
+            .any(|entry| Some(entry.id) == self.switcher.selected)
+        {
+            self.switcher.selected =
+                Some(self.switcher.entries[index.min(self.switcher.entries.len() - 1)].id);
+        }
+    }
+
+    pub fn switcher_command(&mut self, command: &str, request: &Value) -> bool {
+        if command == "switcher_start" {
+            return self.start_switcher(
+                request["mode"].as_str().unwrap_or(""),
+                request["reverse"].as_bool().unwrap_or(false),
+                false,
+            );
+        }
+        // Re-check candidates even if multiple requests share one control turn.
+        self.control_model();
+        if !self.switcher.active || request["generation"].as_u64() != Some(self.switcher.generation)
+        {
+            return false;
+        }
+        match command {
+            "switcher_cycle" => self
+                .switcher
+                .cycle(request["reverse"].as_bool().unwrap_or(false)),
+            "switcher_select" => {
+                let Some(id) = request["entry"]
+                    .as_u64()
+                    .filter(|id| self.switcher.entries.iter().any(|entry| entry.id == *id))
+                else {
+                    return false;
+                };
+                self.switcher.selected = Some(id);
+            }
+            "switcher_confirm" => return self.confirm_switcher(),
+            "switcher_cancel" => self.cancel_switcher(),
+            _ => return false,
+        }
+        self.needs_redraw = true;
+        true
+    }
+
+    pub fn confirm_switcher(&mut self) -> bool {
+        self.control_model();
+        let target = self
+            .switcher
+            .entries
+            .iter()
+            .find(|entry| Some(entry.id) == self.switcher.selected)
+            .and_then(|entry| self.window_ids.iter().find(|(_, id)| **id == entry.window))
+            .map(|(window, _)| window.clone());
+        self.cancel_switcher_input();
+        self.discard_pending_ime_keys();
+        if let Some(window) = target {
+            self.activate(&window);
+            true
+        } else {
+            false
+        }
+    }
+}

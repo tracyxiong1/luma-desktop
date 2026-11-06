@@ -3,11 +3,65 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 ApplicationWindow {
+    id: shellWindow
     visible: desktop.ready
     width: 520
     height: 88
     title: "Luma"
     color: "transparent"
+    readonly property var switcherState: desktop.switcher
+    readonly property int selectedIndex: {
+        for (let i = 0; i < switcherState.entries.length; ++i) {
+            if (switcherState.entries[i].id === switcherState.selected) return i
+        }
+        return -1
+    }
+    readonly property var selectedEntry: selectedIndex >= 0 ? switcherState.entries[selectedIndex] : ({})
+    function buttonGeometry(button, shown) {
+        const point = button.mapToItem(shellWindow.contentItem, 0, 0)
+        return {x: point.x, y: point.y, width: button.width, height: button.height,
+                visible: shown && button.visible, enabled: button.enabled}
+    }
+    function recordSwitcherUi() {
+        const dockButtons = []
+        for (let i = 0; i < dockRepeater.count; ++i) {
+            const item = dockRepeater.itemAt(i)
+            if (item) dockButtons.push({application: item.applicationInfo.application_id,
+                window_count: item.applicationInfo.window_count,
+                geometry: buttonGeometry(item, !switcherState.active)})
+        }
+        desktop.recordSwitcherUi({active: switcherState.active, mode: switcherState.mode,
+            generation: switcherState.generation, selected: switcherState.selected,
+            name: selectedEntry.name || "", position: selectedIndex + 1,
+            count: switcherState.entries.length, truncated: switcherState.truncated,
+            scopeText: switcherScope.text, dock_buttons: dockButtons,
+            dock_area: buttonGeometry(dockApplications, !switcherState.active),
+            buttons: {launcher: buttonGeometry(launcherButton, true),
+                apps: buttonGeometry(switchApps, !switcherState.active),
+                windows: buttonGeometry(switchWindows, !switcherState.active),
+                previous: buttonGeometry(switchPrevious, switcherState.active),
+                next: buttonGeometry(switchNext, switcherState.active),
+                confirm: buttonGeometry(switchConfirm, switcherState.active),
+                cancel: buttonGeometry(switchCancel, switcherState.active)}})
+    }
+    onSwitcherStateChanged: {
+        if (switcherState.active && applicationDirectory) applicationDirectory.close()
+    }
+    // Publish hit targets only after Qt has polished and presented this layout.
+    onFrameSwapped: recordSwitcherUi()
+
+    component SwitcherButton: Button {
+        Layout.preferredHeight: 54
+        Layout.preferredWidth: 32
+        focusPolicy: Qt.NoFocus
+        padding: 0
+        property var pressedGeneration: 0
+        property var pressedSelection: null
+        onPressed: {
+            pressedGeneration = shellWindow.switcherState.generation
+            pressedSelection = shellWindow.switcherState.selected
+        }
+    }
     Rectangle {
         anchors.fill: parent
         radius: 22
@@ -22,12 +76,17 @@ ApplicationWindow {
                 Layout.preferredWidth: 54
                 Layout.preferredHeight: 54
                 text: "L"
-                Accessible.name: "Applications"
-                Accessible.description: "Find and launch applications"
+                Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
+                Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
                 font.pixelSize: 32
                 background: Rectangle { radius: 16; color: launcherButton.down ? "#364dba" : "#5067da" }
                 contentItem: Text { text: launcherButton.text; color: "white"; font: launcherButton.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                onClicked: applicationDirectory.open()
+                onClicked: {
+                    if (shellWindow.switcherState.active)
+                        desktop.cancelSwitcher(shellWindow.switcherState.generation)
+                    else
+                        applicationDirectory.open()
+                }
                 Popup {
                     id: applicationDirectory
                     parent: launcherButton
@@ -135,13 +194,41 @@ ApplicationWindow {
                     }
                 }
             }
-            Label {
-                text: desktop.connected ? "Luma" : "Connecting…"
-                color: "#1f2c42"
-                font.pixelSize: 20
-                font.bold: true
+            ColumnLayout {
+                visible: !shellWindow.switcherState.active
+                Layout.minimumWidth: 58
+                Layout.preferredWidth: 58
+                Layout.maximumWidth: 58
+                Layout.preferredHeight: 54
+                spacing: 4
+                Button {
+                    id: switchApps
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 25
+                    text: "Apps"
+                    font.pixelSize: 11
+                    padding: 0
+                    focusPolicy: Qt.NoFocus
+                    Accessible.name: "Switch applications"
+                    Accessible.description: "Preview recently used applications"
+                    onClicked: desktop.startSwitcher("applications")
+                }
+                Button {
+                    id: switchWindows
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 25
+                    text: "Windows"
+                    font.pixelSize: 11
+                    padding: 0
+                    focusPolicy: Qt.NoFocus
+                    Accessible.name: "Switch windows in current application"
+                    Accessible.description: "Preview windows belonging to the active application"
+                    onClicked: desktop.startSwitcher("windows")
+                }
             }
             Flickable {
+                id: dockApplications
+                visible: !shellWindow.switcherState.active
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentWidth: apps.width
@@ -152,6 +239,7 @@ ApplicationWindow {
                     height: parent.height
                     spacing: 8
                     Repeater {
+                        id: dockRepeater
                         model: desktop.applications
                         Item {
                             id: applicationEntry
@@ -227,6 +315,83 @@ ApplicationWindow {
                             }
                         }
                     }
+                }
+            }
+            RowLayout {
+                visible: shellWindow.switcherState.active
+                Layout.fillWidth: true
+                Layout.preferredHeight: 54
+                spacing: 6
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 1
+                    Label {
+                        id: switcherScope
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.pixelSize: 11
+                        color: "#506078"
+                        text: (shellWindow.switcherState.mode === "windows" ? "Windows" : "Applications")
+                            + " · " + (shellWindow.selectedIndex + 1) + " / " + shellWindow.switcherState.entries.length
+                            + (shellWindow.switcherState.truncated ? " · Recent subset" : "")
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: "#1f2c42"
+                        text: shellWindow.selectedEntry.name || "No window available"
+                        Accessible.name: text
+                        Accessible.description: switcherScope.text
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.pixelSize: 11
+                        color: "#506078"
+                        text: shellWindow.selectedEntry.minimized ? "Minimized · restore on switch"
+                            : shellWindow.switcherState.keyboard ? "Release Super to switch · Esc to cancel"
+                            : "Enter to switch · Esc to cancel"
+                    }
+                }
+                SwitcherButton {
+                    id: switchPrevious
+                    text: "‹"
+                    font.pixelSize: 22
+                    enabled: shellWindow.switcherState.entries.length > 1
+                    Accessible.name: "Previous switcher item"
+                    onClicked: desktop.cycleSwitcher(pressedGeneration, true)
+                }
+                SwitcherButton {
+                    id: switchNext
+                    text: "›"
+                    font.pixelSize: 22
+                    enabled: shellWindow.switcherState.entries.length > 1
+                    Accessible.name: "Next switcher item"
+                    onClicked: desktop.cycleSwitcher(pressedGeneration, false)
+                }
+                SwitcherButton {
+                    id: switchConfirm
+                    Layout.preferredWidth: 58
+                    text: "Switch"
+                    font.pixelSize: 12
+                    enabled: shellWindow.selectedIndex >= 0
+                    highlighted: true
+                    Accessible.name: "Activate selected switcher item"
+                    Accessible.description: shellWindow.selectedEntry.name || ""
+                    onClicked: {
+                        if (pressedSelection === shellWindow.switcherState.selected)
+                            desktop.confirmSwitcher(pressedGeneration)
+                    }
+                }
+                SwitcherButton {
+                    id: switchCancel
+                    text: "×"
+                    font.pixelSize: 20
+                    Accessible.name: "Cancel window switcher"
+                    onClicked: desktop.cancelSwitcher(pressedGeneration)
                 }
             }
         }

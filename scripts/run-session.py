@@ -82,6 +82,8 @@ def main():
         env.pop(name, None)
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("SESSION_MANAGER", None)
+    # Native sessions must not consume F24 as a private remote control marker.
+    env.pop("LUMA_REMOTE_CANCEL_KEY", None)
     # Never inherit the user's desktop bus. A separate bus is added by the wrapper.
     children = []
     xwayland_paths = {}
@@ -147,6 +149,10 @@ def main():
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
                       pass_fds=(display_lease.fd,))
         wait_xserver(xvfb, display)
+        if args.with_remote:
+            subprocess.run(['/usr/bin/python3', 'remote/input_state.py', '--configure-cancel-key'],
+                           env=env, check=True, capture_output=True, timeout=3)
+            env['LUMA_REMOTE_CANCEL_KEY'] = '202'
         xdisplay = None
         compositor_fds = ()
         if args.with_x11:
