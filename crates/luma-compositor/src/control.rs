@@ -276,13 +276,20 @@ impl Control {
                             reply["status"] = json!("accepted");
                             peer.queue(&snapshot);
                         }
-                        "register_shell"
-                            if state.shell_pid.is_none() || state.shell_pid == Some(peer.pid) =>
-                        {
-                            state.shell_pid = Some(peer.pid);
-                            peer.shell = true;
-                            state.layout_shell();
-                            reply["status"] = json!("accepted");
+                        "register_shell" => {
+                            let fresh = state.shell_identity.current().is_none();
+                            match state.shell_identity.register(peer.id, peer.pid) {
+                                Ok(registration) => {
+                                    state.shell_pid = Some(registration.pid);
+                                    peer.shell = true;
+                                    if fresh {
+                                        state.layout_shell();
+                                    }
+                                    reply["status"] = json!("accepted");
+                                    reply["shell_generation"] = json!(registration.generation);
+                                }
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
                         }
                         "register_input_method"
                             if [0, peer.pid].contains(
@@ -378,6 +385,17 @@ impl Control {
                         }
                         "metrics" => {
                             reply["status"] = json!("accepted");
+                            reply["shell_registration"] = state
+                                .shell_identity
+                                .current()
+                                .map(|registration| {
+                                    json!({
+                                        "peer_id": registration.peer_id,
+                                        "pid": registration.pid,
+                                        "generation": registration.generation,
+                                    })
+                                })
+                                .unwrap_or(Value::Null);
                             reply["pointer_grabbed"] =
                                 json!(state.seat.get_pointer().is_some_and(|p| p.is_grabbed()));
                             reply["pointer_buttons_pressed"] =
@@ -453,18 +471,18 @@ impl Control {
                 peer.queue(&reply);
             }
             peer.flush();
-        }
-        for peer in self.peers.iter().filter(|p| p.closed) {
-            let effect = state.remote_input.owner_closed(peer.id);
-            state.apply_remote_input_effect(effect);
-        }
-        for peer in self.peers.iter().filter(|p| p.closed && p.shell) {
-            if state.shell_pid == Some(peer.pid) {
+            // Release an EOF we have already observed before processing a
+            // later connection's one-shot Shell registration in this turn.
+            if peer.closed && peer.shell && state.shell_identity.closed(peer.id).is_some() {
                 state.shell_pid = None;
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
                 state.needs_redraw = true;
             }
+        }
+        for peer in self.peers.iter().filter(|p| p.closed) {
+            let effect = state.remote_input.owner_closed(peer.id);
+            state.apply_remote_input_effect(effect);
         }
         for peer in self.peers.iter().filter(|p| p.closed && p.input_method) {
             if state

@@ -46,6 +46,8 @@ def main():
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
+                        help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
     remote_mode.add_argument("--with-remote", action="store_true")
     remote_mode.add_argument("--remote-input-source",
@@ -59,6 +61,8 @@ def main():
         parser.error('--remote-input-source must be exactly 32 hexadecimal characters')
     if args.remote_exporter_build is not None and not args.with_remote:
         parser.error('--remote-exporter-build requires --with-remote')
+    if args.max_output_size is not None and args.with_remote:
+        parser.error('--max-output-size is for native validation; --with-remote reserves 3200x2400')
     compositor_binary = ROOT / 'target' / args.profile / 'luma-compositor'
     if not compositor_binary.is_file():
         parser.error('Build the selected compositor first with scripts/build.sh'
@@ -190,7 +194,7 @@ def main():
                         ".", secrets.token_hex(16)], check=True, capture_output=True)
         # The remote exporter selects only the compositor window. Reserve a
         # larger private backing screen so that its native pixels can grow.
-        maximum_output = '3200x2400' if args.with_remote else '1280x800'
+        maximum_output = '3200x2400' if args.with_remote else (args.max_output_size or '1280x800')
         env['LUMA_MAX_OUTPUT_SIZE'] = maximum_output
         xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", maximum_output + 'x24',
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",

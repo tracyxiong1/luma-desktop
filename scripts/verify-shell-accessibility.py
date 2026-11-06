@@ -326,7 +326,10 @@ def main():
                                   f'A11y Result {index:02}', ['/bin/true'], visible=True)
         install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry', [str(run/'missing-executable')],
                               visible=True, app_ids=['org.luma.LauncherProbe'])
-        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-remote', '--output-dir', str(session_dir)]
+        # This test supplies native XTest input. Reserve room for 2x output
+        # without creating a remote source that has no authenticated RFB lease.
+        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--max-output-size', '3200x2400',
+                   '--output-dir', str(session_dir)]
         if args.with_ime:
             command.append('--with-ime')
         result['session_command'] = command

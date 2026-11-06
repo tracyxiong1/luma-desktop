@@ -14,6 +14,7 @@ mod input;
 mod modal;
 mod remote_input;
 mod remote_seat;
+mod shell_identity;
 mod state;
 mod switcher;
 mod switcher_input;

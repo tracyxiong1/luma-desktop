@@ -274,6 +274,12 @@ class Desktop(QObject):
                     self.changed.emit()
                 elif message.get("status") == "rejected":
                     print("Control request rejected:", command, message.get("reason"), flush=True)
+                    if command == "register_shell" and message.get("reason") == "shell_in_use":
+                        # The previous socket can still have unread bytes before
+                        # its EOF. Reconnect through the existing bounded retry
+                        # interval; a new socket must never replace its owner.
+                        self.socket.abort()
+                        return
             elif message.get("event") == "snapshot" and message.get("epoch") == self.epoch:
                 if message["revision"] < self.revision:
                     continue
