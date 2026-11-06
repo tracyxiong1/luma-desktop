@@ -66,6 +66,22 @@ impl Luma {
                 let shell_target = self
                     .window_under(pointer.current_location())
                     .is_some_and(|(window, _)| self.is_shell(window));
+                if button_state == ButtonState::Pressed
+                    && !shell_target
+                    && self.has_shell_popup_grab()
+                    && self
+                        .popup_grab
+                        .as_ref()
+                        .is_some_and(|grab| pointer.has_grab(grab.serial()))
+                {
+                    // A click outside the Shell is a new focus choice. End the
+                    // borrowed grab before routing this press to that target.
+                    self.popup_grab
+                        .as_mut()
+                        .unwrap()
+                        .ungrab(smithay::desktop::PopupUngrabStrategy::All);
+                    self.release_popup_grab();
+                }
                 if button_state == ButtonState::Pressed && !shell_target {
                     self.cancel_ime_gate_for_pointer();
                     self.flush_system_prefix();

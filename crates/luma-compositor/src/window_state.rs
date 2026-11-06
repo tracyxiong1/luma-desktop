@@ -63,6 +63,7 @@ impl Luma {
                 self.restoring_windows.remove(window);
                 self.minimized_windows.insert(window.clone(), location);
                 self.space.unmap_elem(window);
+                self.invalidate_popup_return(window);
             }
         }
         if self

@@ -1,0 +1,40 @@
+--- a/src/plugins/platforms/wayland/qwaylanddisplay_p.h
++++ b/src/plugins/platforms/wayland/qwaylanddisplay_p.h
+@@ -275,6 +275,7 @@
+     void handleWindowActivated(QWaylandWindow *window);
+     void handleWindowDeactivated(QWaylandWindow *window);
+     void handleKeyboardFocusChanged(QWaylandInputDevice *inputDevice);
++    void flushPendingActivation();
+     void handleWindowDestroyed(QWaylandWindow *window);
+ 
+     wl_event_queue *frameEventQueue() { return m_frameEventQueue; };
+--- a/src/plugins/platforms/wayland/qwaylanddisplay.cpp
++++ b/src/plugins/platforms/wayland/qwaylanddisplay.cpp
+@@ -1033,6 +1033,16 @@
+     }
+ }
+ 
++void QWaylandDisplay::flushPendingActivation()
++{
++    // Publish an already received focus change before delivering a new pointer
++    // action. Otherwise a delayed leave sync can deactivate the application
++    // after that action opens a new popup and immediately close the new popup.
++    // Keep leave/enter batching until an actual input delivery boundary.
++    handleWaylandSync();
++    QWindowSystemInterface::flushWindowSystemEvents();
++}
++
+ void QWaylandDisplay::handleWindowDestroyed(QWaylandWindow *window)
+ {
+     if (mActiveWindows.contains(window))
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -813,6 +813,8 @@
+ void QWaylandInputDevice::Pointer::pointer_button(uint32_t serial, uint32_t time,
+                                                   uint32_t button, uint32_t state)
+ {
++    mParent->mQDisplay->flushPendingActivation();
++    // Flushing activation can close an old popup; resolve the focus afterwards.
+     QWaylandWindow *window = focusWindow();
+     if (!window) {
+         // We destroyed the pointer focus surface, but the server didn't get the message yet...

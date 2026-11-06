@@ -104,6 +104,23 @@ impl XdgShellHandler for Luma {
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
 
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        // Finish the focus transition in this protocol dispatch. A physical key
+        // can be dispatched before the event loop's end-of-turn cleanup.
+        self.popups.cleanup();
+        self.cleanup_popup_grab();
+        self.refresh_keyboard_grab();
+        if let Some(grab) = self.popup_grab.as_ref() {
+            let focus = grab.current_grab();
+            let serial = grab.serial();
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                if keyboard.has_grab(serial) {
+                    keyboard.set_focus(self, focus, serial);
+                }
+            }
+        }
+    }
+
     fn reposition_request(
         &mut self,
         surface: PopupSurface,
@@ -203,26 +220,37 @@ impl XdgShellHandler for Luma {
         let Some(seat) = Seat::from_resource(&seat) else {
             return;
         };
+        self.popups.cleanup();
+        self.cleanup_popup_grab();
+        let popup_surface = surface.wl_surface().clone();
         let kind = PopupKind::Xdg(surface);
-        let root = find_popup_root_surface(&kind).ok().and_then(|root| {
+        let root_window = find_popup_root_surface(&kind).ok().and_then(|root| {
             self.space
                 .elements()
                 .find(|w| w.wl_surface().is_some_and(|s| *s == root))
-                .and_then(KeyboardFocus::for_window)
+                .cloned()
         });
-        let Some(root) = root else {
+        let Some(root_window) = root_window else {
+            return;
+        };
+        let Some(root) = KeyboardFocus::for_window(&root_window) else {
             return;
         };
         let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
             return;
         };
-        if let Some(keyboard) = seat.get_keyboard() {
-            let ime = keyboard
+        let keyboard = seat.get_keyboard();
+        let pointer = seat.get_pointer();
+        let ime = keyboard.as_ref().and_then(|keyboard| {
+            keyboard
                 .with_grab(|_, grab| {
                     grab.downcast_ref::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
                         .cloned()
                 })
-                .flatten();
+                .flatten()
+        });
+        // Validate both devices before changing either device's focus or grab.
+        if let Some(keyboard) = keyboard.as_ref() {
             if keyboard.is_grabbed()
                 && ime.is_none()
                 && !(keyboard.has_grab(serial)
@@ -231,13 +259,8 @@ impl XdgShellHandler for Luma {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
-            if ime.is_some() {
-                self.ime_keyboard_grab = ime;
-            }
-            keyboard.set_focus(self, grab.current_grab(), serial);
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
-        if let Some(pointer) = seat.get_pointer() {
+        if let Some(pointer) = pointer.as_ref() {
             if pointer.is_grabbed()
                 && !(pointer.has_grab(serial)
                     || pointer.has_grab(grab.previous_serial().unwrap_or_else(|| grab.serial())))
@@ -245,6 +268,16 @@ impl XdgShellHandler for Luma {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
+        }
+        self.remember_shell_popup_focus(&root_window, &popup_surface);
+        if ime.is_some() {
+            self.ime_keyboard_grab = ime;
+        }
+        if let Some(keyboard) = keyboard {
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+        if let Some(pointer) = pointer {
             pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
         }
         self.popup_grab = Some(grab);

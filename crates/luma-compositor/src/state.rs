@@ -82,6 +82,7 @@ pub struct Luma {
     pub data_device_state: DataDeviceState,
     pub popups: PopupManager,
     pub popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
+    pub shell_popup_focus: Option<crate::focus::ShellPopupFocus>,
     pub ime_keyboard_grab: Option<smithay::wayland::input_method::InputMethodKeyboardGrab>,
     pub ime_gate: crate::ime_gate::ImeGate,
 
@@ -186,6 +187,7 @@ impl Luma {
             data_device_state,
             popups,
             popup_grab: None,
+            shell_popup_focus: None,
             ime_keyboard_grab: None,
             ime_gate: Default::default(),
             seat,

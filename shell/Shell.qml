@@ -89,6 +89,8 @@ ApplicationWindow {
                 }
                 Popup {
                     id: applicationDirectory
+                    readonly property string title: "Applications"
+                    Accessible.name: title
                     parent: launcherButton
                     popupType: Popup.Window
                     width: 480
@@ -98,14 +100,18 @@ ApplicationWindow {
                     padding: 16
                     focus: true
                     property string pendingDesktopId: ""
+                    property string announcedFailure: ""
                     background: Rectangle { color: "#f4f6fa"; radius: 16; border.color: "#c6d1e0" }
                     onOpened: {
+                        pendingDesktopId = ""
+                        announcedFailure = ""
                         desktop.directory.popup(true)
                         desktop.directory.refresh()
                         applicationSearch.forceActiveFocus()
                     }
                     onClosed: desktop.directory.popup(false)
                     function launch(entry) {
+                        if (!desktop.directory.ready) return
                         pendingDesktopId = entry.desktop_id
                         desktop.launchApplication(entry.desktop_id)
                         if (entry.state === "running" && entry.application_ids.length > 0)
@@ -121,19 +127,49 @@ ApplicationWindow {
                     ColumnLayout {
                         anchors.fill: parent
                         spacing: 10
-                        Label { text: "Applications"; font.pixelSize: 22; font.bold: true; color: "#1f2c42" }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: applicationDirectory.title
+                                Layout.fillWidth: true
+                                font.pixelSize: 22
+                                font.bold: true
+                                color: "#1f2c42"
+                                Accessible.ignored: true
+                            }
+                            ToolButton {
+                                id: directoryClose
+                                text: "×"
+                                font.pixelSize: 22
+                                Accessible.name: "Close applications"
+                                Accessible.description: "Return to the previous application"
+                                onClicked: applicationDirectory.close()
+                                Keys.onTabPressed: applicationSearch.forceActiveFocus()
+                                Keys.onBacktabPressed: applicationList.focusResult(applicationList.currentIndex)
+                            }
+                        }
                         TextField {
                             id: applicationSearch
                             Layout.fillWidth: true
                             placeholderText: "Search applications"
                             Accessible.name: "Search applications"
                             selectByMouse: true
-                            onTextChanged: { desktop.directory.search(text); applicationList.currentIndex = 0 }
+                            onTextChanged: {
+                                desktop.directory.search(text)
+                                applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
+                            }
                             onAccepted: {
                                 if (applicationList.currentItem)
-                                    applicationDirectory.launch(applicationList.currentItem.catalogInfo)
+                                    applicationList.currentItem.trigger()
                             }
-                            Keys.onDownPressed: { applicationList.forceActiveFocus(); applicationList.currentIndex = 0 }
+                            Keys.onDownPressed: applicationList.focusResult(0)
+                            Keys.onTabPressed: {
+                                if (applicationList.count > 0)
+                                    applicationList.focusResult(applicationList.currentIndex)
+                                else
+                                    directoryClose.forceActiveFocus()
+                            }
+                            Keys.onBacktabPressed: directoryClose.forceActiveFocus()
                         }
                         ListView {
                             id: applicationList
@@ -142,54 +178,143 @@ ApplicationWindow {
                             model: desktop.directory.model
                             clip: true
                             spacing: 4
-                            currentIndex: 0
-                            keyNavigationEnabled: true
+                            currentIndex: count > 0 ? 0 : -1
+                            keyNavigationEnabled: false
+                            Accessible.role: Accessible.List
+                            Accessible.name: "Application results"
+                            Accessible.description: catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
+                            function focusResult(index) {
+                                if (count === 0) {
+                                    applicationSearch.forceActiveFocus()
+                                    return
+                                }
+                                currentIndex = Math.max(0, Math.min(index, count - 1))
+                                positionViewAtIndex(currentIndex, ListView.Contain)
+                                forceActiveFocus()
+                                if (currentItem) currentItem.forceActiveFocus()
+                            }
+                            onCurrentItemChanged: {
+                                if (activeFocus && currentItem && applicationDirectory.visible)
+                                    currentItem.forceActiveFocus()
+                            }
+                            function previousResult() {
+                                if (currentIndex <= 0) applicationSearch.forceActiveFocus()
+                                else focusResult(currentIndex - 1)
+                            }
+                            Keys.onDownPressed: focusResult(currentIndex + 1)
+                            Keys.onUpPressed: previousResult()
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                                    focusResult(event.key === Qt.Key_Home ? 0 : count - 1)
+                                    event.accepted = true
+                                }
+                            }
+                            Keys.onTabPressed: directoryClose.forceActiveFocus()
+                            Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
                             Keys.onReturnPressed: {
-                                if (currentItem) applicationDirectory.launch(currentItem.catalogInfo)
+                                if (currentItem) currentItem.trigger()
                             }
                             Keys.onEnterPressed: {
-                                if (currentItem) applicationDirectory.launch(currentItem.catalogInfo)
+                                if (currentItem) currentItem.trigger()
                             }
                             delegate: ItemDelegate {
+                                id: applicationResult
                                 required property var catalogInfo
                                 required property int index
+                                readonly property string actionText: catalogInfo.state === "failed" ? "Retry"
+                                    : catalogInfo.state === "running" ? "Show"
+                                    : catalogInfo.state === "starting" ? "Starting…"
+                                    : catalogInfo.state === "running_no_window" ? "Running" : "Open"
+                                readonly property string detailText: catalogInfo.detail || catalogInfo.comment || catalogInfo.desktop_id
+                                readonly property string actionDescription: actionText + ". " + detailText
                                 width: ListView.view.width
                                 height: 62
                                 enabled: desktop.directory.ready
-                                highlighted: ListView.isCurrentItem && applicationList.activeFocus
+                                focus: ListView.isCurrentItem
+                                highlighted: activeFocus
+                                Accessible.role: Accessible.ListItem
                                 Accessible.name: catalogInfo.name
-                                Accessible.description: catalogInfo.detail || catalogInfo.comment || "Launch application"
-                                onClicked: applicationDirectory.launch(catalogInfo)
+                                Accessible.description: actionDescription
+                                Accessible.focusable: enabled
+                                Accessible.focused: activeFocus
+                                Accessible.selectable: true
+                                Accessible.selected: ListView.isCurrentItem
+                                Accessible.onPressAction: trigger()
+                                function trigger() {
+                                    if (!enabled || !applicationDirectory.opened) return
+                                    applicationList.currentIndex = index
+                                    applicationList.positionViewAtIndex(index, ListView.Contain)
+                                    forceActiveFocus()
+                                    applicationDirectory.launch(catalogInfo)
+                                }
+                                onActiveFocusChanged: {
+                                    if (activeFocus) applicationList.currentIndex = index
+                                }
+                                function announceFailure() {
+                                    if (!applicationDirectory.visible || !catalogInfo
+                                            || catalogInfo.state !== "failed"
+                                            || applicationDirectory.pendingDesktopId !== catalogInfo.desktop_id)
+                                        return
+                                    const key = catalogInfo.instance + ":" + catalogInfo.detail
+                                    if (applicationDirectory.announcedFailure !== key) {
+                                        applicationDirectory.announcedFailure = key
+                                        // catalogInfo changed before its derived bindings settle.
+                                        Accessible.announce(catalogInfo.name + ". Retry. "
+                                            + (catalogInfo.detail || catalogInfo.comment || catalogInfo.desktop_id), Accessible.Assertive)
+                                    }
+                                }
+                                onCatalogInfoChanged: announceFailure()
+                                onClicked: trigger()
+                                Keys.onDownPressed: applicationList.focusResult(index + 1)
+                                Keys.onUpPressed: applicationList.previousResult()
+                                Keys.onPressed: event => {
+                                    if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                                        applicationList.focusResult(event.key === Qt.Key_Home ? 0 : applicationList.count - 1)
+                                        event.accepted = true
+                                    }
+                                }
+                                Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
+                                Keys.onReturnPressed: trigger()
+                                Keys.onEnterPressed: trigger()
                                 contentItem: RowLayout {
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: 2
-                                        Label { text: catalogInfo.name; Layout.fillWidth: true; elide: Text.ElideRight; color: "#1f2c42"; font.pixelSize: 16 }
+                                        Label { text: catalogInfo.name; Layout.fillWidth: true; elide: Text.ElideRight; color: "#1f2c42"; font.pixelSize: 16; Accessible.ignored: true }
                                         Label {
-                                            text: catalogInfo.detail || catalogInfo.comment || catalogInfo.desktop_id
+                                            text: applicationResult.detailText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
                                             color: catalogInfo.state === "failed" ? "#ac2941" : "#506078"
                                             font.pixelSize: 12
+                                            Accessible.ignored: true
                                         }
                                     }
                                     Label {
-                                        text: catalogInfo.state === "failed" ? "Retry" : catalogInfo.state === "running" ? "Show" : catalogInfo.state === "starting" ? "Starting…" : catalogInfo.state === "running_no_window" ? "Running" : "Open"
+                                        text: applicationResult.actionText
                                         color: "#364dba"
                                         font.pixelSize: 13
+                                        Accessible.ignored: true
                                     }
                                 }
                             }
-                            Label { anchors.centerIn: parent; visible: desktop.directory.count === 0; text: "No applications found"; color: "#506078" }
+                            Label { anchors.centerIn: parent; visible: desktop.directory.count === 0; text: "No applications found"; color: "#506078"; Accessible.ignored: true }
                         }
                         Label {
+                            id: catalogStatus
                             Layout.fillWidth: true
-                            visible: text.length > 0
-                            text: desktop.directory.message
+                            text: desktop.directory.message || (desktop.directory.count === 0
+                                ? "No applications found" : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
                             wrapMode: Text.Wrap
-                            color: "#ac2941"
+                            color: desktop.directory.message ? "#ac2941" : "#506078"
                             font.pixelSize: 12
+                            Accessible.focusable: false
+                            onTextChanged: {
+                                if (applicationDirectory.visible && text)
+                                    Accessible.announce(text, Accessible.Polite)
+                            }
                         }
                     }
                 }

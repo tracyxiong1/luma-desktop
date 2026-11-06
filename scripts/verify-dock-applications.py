@@ -166,10 +166,16 @@ def main():
             wait(lambda: popup_buffer(round(geometry[2]*1.5), round(geometry[3]*1.5)), 'open popup has fractional native buffer')
             result['popup_1_5x_buffer'] = popup_buffer(round(geometry[2]*1.5), round(geometry[3]*1.5))[-1]
             select(1); input_to(1)
-            open_menu(1.5); ev('key', 'Escape'); wait(lambda: shell()['popup_count']==0, 'return keyboard focus to Dock')
+            open_menu(1.5); ev('key', 'Escape'); wait(lambda: shell()['popup_count']==0, 'close window chooser')
+            wait(lambda: window(1)['active'], 'Escape returns keyboard focus to the original application')
+            # The chooser now returns borrowed focus to its application. Give
+            # the Shell explicit focus to isolate its existing local key path;
+            # this is not evidence of a global keyboard entry into the Dock.
+            assert control.request('activate', window=shell()['id'])['status']=='accepted'
+            wait(lambda: shell()['active'], 'explicit Shell keyboard focus for local traversal')
             ev('key', 'shift+Tab', 'Down'); wait(lambda: shell()['popup_count']>0, 'keyboard Down opens window chooser')
             select(0); input_to(0)
-            record('an open menu follows a 1.5x output change; keyboard focus traversal and Down reopen it for real selection')
+            record('an open menu follows a 1.5x output change; Escape restores the application; explicit Shell focus permits local traversal and Down selection')
 
             open_menu(1.5); command('destroy 1'); command('destroy 0')
             wait(lambda: len(dock_rows())==1 and shell()['popup_count']==0, 'last member removes button and open menu')

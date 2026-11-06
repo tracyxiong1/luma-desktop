@@ -13,10 +13,29 @@ use smithay::{
 };
 use std::borrow::Cow;
 
+const MAX_POPUP_FOCUS_SURFACES: usize = 64;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyboardFocus {
     Wayland(WlSurface),
     X11(WlSurface, Box<X11Surface>),
+}
+
+/// A Shell popup borrows focus from an application. Keep the actual resources,
+/// including destroyed popup surfaces, instead of an asynchronously read ID.
+pub struct ShellPopupFocus {
+    shell: Window,
+    target: Window,
+    surfaces: Vec<WlSurface>,
+}
+
+impl ShellPopupFocus {
+    fn contains(&self, focus: &KeyboardFocus) -> bool {
+        self.shell
+            .wl_surface()
+            .is_some_and(|surface| *surface == *focus.surface())
+            || self.surfaces.contains(focus.surface())
+    }
 }
 
 impl KeyboardFocus {
@@ -117,6 +136,97 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
 }
 
 impl Luma {
+    fn window_for_keyboard_focus(&self, focus: &KeyboardFocus) -> Option<Window> {
+        use smithay::{desktop::find_popup_root_surface, wayland::compositor::get_parent};
+        let mut surface = focus.surface().clone();
+        if let Some(popup) = self.popups.find_popup(&surface) {
+            if let Ok(root) = find_popup_root_surface(&popup) {
+                surface = root;
+            }
+        }
+        while let Some(parent) = get_parent(&surface) {
+            surface = parent;
+        }
+        self.space
+            .elements()
+            .find(|window| {
+                self.mapped_windows.contains(*window)
+                    && window.wl_surface().is_some_and(|s| *s == surface)
+            })
+            .cloned()
+    }
+
+    fn popup_return_target_valid(&self, window: &Window) -> bool {
+        window.alive()
+            && self.window_ids.contains_key(window)
+            && self.mapped_windows.contains(window)
+            && self.space.element_location(window).is_some()
+            && self.window_has_buffer(window)
+            && !self.minimized_windows.contains_key(window)
+            && !self.restoring_windows.contains_key(window)
+            && !self.is_shell(window)
+            && !window
+                .x11_surface()
+                .is_some_and(|x| x.is_override_redirect())
+    }
+
+    /// Call only after both grabs have been accepted, before changing focus.
+    pub fn remember_shell_popup_focus(&mut self, shell: &Window, popup: &WlSurface) {
+        let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        if self.is_shell(shell) {
+            if let Some(saved) = self.shell_popup_focus.as_mut().filter(|saved| {
+                saved.shell == *shell && focused.as_ref().is_some_and(|f| saved.contains(f))
+            }) {
+                saved.surfaces.retain(|surface| {
+                    surface.alive() || focused.as_ref().is_some_and(|f| f.surface() == surface)
+                });
+                if !saved.surfaces.contains(popup) {
+                    if saved.surfaces.len() >= MAX_POPUP_FOCUS_SURFACES {
+                        // Discard the optional return intent rather than retain
+                        // an unbounded chain of cached popup wl_surfaces.
+                        self.shell_popup_focus = None;
+                    } else {
+                        saved.surfaces.push(popup.clone());
+                    }
+                }
+                return;
+            }
+        }
+        self.shell_popup_focus = None;
+        if !self.is_shell(shell) {
+            return;
+        }
+        let target = focused
+            .as_ref()
+            .and_then(|focus| self.window_for_keyboard_focus(focus))
+            .filter(|window| self.popup_return_target_valid(window));
+        if let Some(target) = target {
+            self.shell_popup_focus = Some(ShellPopupFocus {
+                shell: shell.clone(),
+                target,
+                surfaces: vec![popup.clone()],
+            });
+        }
+    }
+
+    pub fn invalidate_popup_return(&mut self, window: &Window) {
+        if self
+            .shell_popup_focus
+            .as_ref()
+            .is_some_and(|saved| saved.shell == *window || saved.target == *window)
+        {
+            self.shell_popup_focus = None;
+        }
+    }
+
+    pub fn has_shell_popup_grab(&self) -> bool {
+        self.popup_grab
+            .as_ref()
+            .and_then(|grab| grab.keyboard_grab_start_data().focus.as_ref())
+            .and_then(|focus| self.window_for_keyboard_focus(focus))
+            .is_some_and(|window| self.is_shell(&window))
+    }
+
     pub fn refresh_keyboard_grab(&mut self) {
         use smithay::wayland::input_method::{InputMethodKeyboardGrab, InputMethodSeat};
         let Some(keyboard) = self.seat.get_keyboard() else {
@@ -152,10 +262,28 @@ impl Luma {
         {
             return;
         }
+        // Pointer ungrab may itself move keyboard focus back to the Shell root.
+        // Decide ownership first and restore independently of has_grab(serial).
+        let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let restore = self.shell_popup_focus.take().filter(|saved| {
+            focused.as_ref().is_some_and(|f| saved.contains(f))
+                && self.is_shell(&saved.shell)
+                && self.mapped_windows.contains(&saved.shell)
+                && self.pending_activation.is_none()
+                && self.popup_return_target_valid(&saved.target)
+        });
         self.release_popup_grab();
+        if let Some(saved) = restore {
+            let target = self.modal_target(&saved.target);
+            if self.popup_return_target_valid(&target) {
+                self.activate(&target);
+            }
+        }
     }
 
     pub fn release_popup_grab(&mut self) {
+        // Explicit activation and switcher entry replace the old return intent.
+        self.shell_popup_focus = None;
         let Some(grab) = self.popup_grab.take() else {
             return;
         };
@@ -194,30 +322,15 @@ impl Luma {
     }
 
     pub fn update_activation(&mut self, focused: Option<&KeyboardFocus>) {
-        use smithay::{desktop::find_popup_root_surface, wayland::compositor::get_parent};
-        let root = focused.map(|focus| {
-            let mut surface = focus.surface().clone();
-            if let Some(popup) = self.popups.find_popup(&surface) {
-                if let Ok(root) = find_popup_root_surface(&popup) {
-                    surface = root;
-                }
-            }
-            while let Some(parent) = get_parent(&surface) {
-                surface = parent;
-            }
-            surface
-        });
+        if self
+            .shell_popup_focus
+            .as_ref()
+            .is_some_and(|saved| focused.is_some_and(|focus| !saved.contains(focus)))
+        {
+            self.shell_popup_focus = None;
+        }
         let previous = self.active_window.clone();
-        self.active_window = self
-            .space
-            .elements()
-            .find(|window| {
-                self.mapped_windows.contains(*window)
-                    && window
-                        .wl_surface()
-                        .is_some_and(|surface| Some(&*surface) == root.as_ref())
-            })
-            .cloned();
+        self.active_window = focused.and_then(|focus| self.window_for_keyboard_focus(focus));
         if previous != self.active_window {
             self.cancel_switcher_input();
         }
@@ -332,6 +445,7 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
+        self.invalidate_popup_return(window);
         let was_active = self.active_window.as_ref() == Some(window);
         let parent = self.window_parents.remove(window);
         self.space.unmap_elem(window);

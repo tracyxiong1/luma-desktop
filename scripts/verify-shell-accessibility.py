@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""Real Launcher keyboard/AT-SPI actions on a private display and D-Bus session.
+
+Each Launcher opening uses its actual mouse button: opening a native popup
+through AT-SPI without a Wayland input serial remains a separate core contract.
+Subsequent search/navigation/retry/close actions use keyboard or AT-SPI only.
+This checks the accessibility protocol, not Orca speech or full I06 acceptance.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import time
+import traceback
+
+from application_model import install_fixture_entry, process_start
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def path_identity(path):
+    try:
+        value = path.stat()
+        return value.st_dev, value.st_ino, value.st_uid
+    except FileNotFoundError:
+        return None
+
+
+def live_process(pid, start):
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+        return fields[19] == start and fields[0] != 'Z'
+    except FileNotFoundError:
+        return False
+
+
+def popup_subtree(nodes):
+    """Follow real GetChildren edges, not every historical event's object path."""
+    by_path = {node['path']: node for node in nodes if not node.get('error')}
+    queue = [node['path'] for node in nodes if node.get('role') == 'dialog'
+             and node.get('name') == 'Applications' and 'showing' in node.get('states', [])]
+    seen, result = set(), []
+    while queue:
+        path = queue.pop(0)
+        if path in seen or path not in by_path:
+            continue
+        seen.add(path)
+        node = by_path[path]
+        result.append(node)
+        queue.extend(child for service, child in node.get('children', []) if service == node['service'])
+    return result
+
+
+def source_hashes():
+    paths = ['shell/main.py', 'shell/Shell.qml', 'shell/Probe.qml',
+             'scripts/run-session.sh', 'scripts/run-session.py', 'scripts/env.sh',
+             'scripts/qt_runtime.py', 'scripts/control_client.py', 'scripts/validation.py',
+             'scripts/capture.py', 'scripts/display_lease.py', 'scripts/application_model.py',
+             'scripts/application_service.py', 'scripts/application_process.py',
+             'scripts/desktop_catalog.py', 'scripts/verify-shell-accessibility.py',
+             'tests/clients/atspi_probe.py', 'tests/clients/launcher_probe.py',
+             'scripts/launch-ime.py', 'dependencies/ime-host-packages.tsv',
+             'scripts/bootstrap-qt-wayland.sh', 'dependencies/qt-wayland-sources.sha256',
+             'dependencies/qt-build-packages.txt', 'dependencies/qt-build-packages.sha256',
+             'dependencies/build-tools.txt', 'shell/requirements.txt',
+             'dependencies/smithay/source.json', 'Cargo.toml', 'Cargo.lock']
+    paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'dependencies/smithay').glob('*.patch'))]
+    paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'dependencies/qt-wayland').iterdir()) if p.is_file()]
+    return {name: digest(ROOT/name) for name in paths}
+
+
+def qt_mapping(pid, expected):
+    paths = {line.split(maxsplit=5)[-1] for line in Path(f'/proc/{pid}/maps').read_text().splitlines()
+             if '/libQt6WaylandClient.so.' in line}
+    assert paths and not any(path.endswith(' (deleted)') for path in paths), paths
+    values = {path: digest(Path(path)) for path in paths}
+    assert all(value == expected for value in values.values()), values
+    return dict(pid=pid, library_sha256=values)
+
+
+class Accessibility:
+    def __init__(self, session, run):
+        environment = dict(os.environ,
+            PYTHONPATH=str(ROOT/'.local/compat/usr/lib/python3/dist-packages'),
+            GI_TYPELIB_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu/girepository-1.0'),
+            LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'))
+        with (run/'atspi.log').open('wb') as log:
+            self.process = subprocess.Popen(['/usr/bin/python3', str(ROOT/'tests/clients/atspi_probe.py'),
+                '--session-bus', session['dbus_address'], '--shell-pid', str(session['shell_pid']),
+                '--event-log', str(run/'atspi-events.jsonl')], env=environment,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+        self.sequence, self.last = 0, []
+
+    def request(self, command, **fields):
+        self.sequence += 1
+        self.process.stdin.write(json.dumps(dict(command=command, id=self.sequence, **fields))+'\n')
+        self.process.stdin.flush()
+        if not select.select([self.process.stdout], [], [], 10)[0]:
+            raise TimeoutError('AT-SPI client did not reply')
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError('AT-SPI client exited; see atspi.log')
+        reply = json.loads(line)
+        assert reply['id'] == self.sequence
+        if 'error' in reply:
+            raise RuntimeError(reply['error'])
+        return reply['result']
+
+    def snapshot(self):
+        self.last = self.request('snapshot')
+        return self.last
+
+    def find(self, name, role=None, focused=False, selected=False):
+        return next((node for node in self.snapshot() if not node.get('error')
+                     and node.get('name') == name and (role is None or node.get('role') == role)
+                     and 'showing' in node['states'] and 'visible' in node['states']
+                     and (not focused or 'focused' in node['states'])
+                     and (not selected or 'selected' in node['states'])), None)
+
+    def node(self, name, role=None, **states):
+        return wait(lambda: self.find(name, role, **states), f'AT-SPI {name} {states}')
+
+    def press(self, name, role=None):
+        node = self.node(name, role)
+        assert self.request('press', path=node['path']) is True
+        return node
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.stdin.close()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                self.process.wait(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--expected-compositor-sha256')
+    parser.add_argument('--with-ime', action='store_true', help='also verify fresh Fcitx preedit/commit after popup close')
+    parser.add_argument('--rapid-reopen-only', type=int, metavar='COUNT',
+                        help='only exercise 1–100 immediate Escape/reopen cycles and final editor input')
+    args = parser.parse_args()
+    if args.rapid_reopen_only is not None and not 1 <= args.rapid_reopen_only <= 100:
+        parser.error('--rapid-reopen-only must be between 1 and 100')
+    run = (args.output_dir or ROOT/'.local/verification'/
+           f'shell-accessibility-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
+    run.mkdir(parents=True, exist_ok=False, mode=0o700)
+    session_dir = run/'session'
+    result = dict(scope=__doc__, source_sha256=source_hashes(), checks=[], passed=False, with_ime=args.with_ime,
+                  mode='rapid-reopen-only' if args.rapid_reopen_only else 'full',
+                  gpu_validation=False, limitations=[
+                      'Launcher entered through its real mouse button; first AT-SPI/global keyboard entry remains separate',
+                      'Real AT-SPI queries/events/actions; no Orca speech or full Qt/GTK SDK acceptance'])
+    references = {str(pid): process_start(pid) for pid in (4011, 4870)}
+    reference_display = {str(p): (p.stat().st_dev, p.stat().st_ino) for p in
+                         (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')) if p.exists()}
+    supervisor = session = control = accessibility = None
+    owned, display_paths = {}, {}
+    stage, expected_text = 'private startup', 'accessibility-keeps-original'
+    fixture_id = 'org.luma.LauncherProbe.desktop'
+
+    def save():
+        (run/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
+        save()
+        print(name, flush=True)
+
+    def own(pid):
+        if pid not in owned and (start := process_start(pid)):
+            owned[pid] = (start, os.pidfd_open(pid))
+
+    def descendants(pid):
+        try:
+            children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+        except FileNotFoundError:
+            return
+        for child in map(int, children):
+            own(child)
+            descendants(child)
+
+    def ev(*arguments):
+        with (run/'input.jsonl').open('a') as output:
+            output.write(json.dumps(dict(time_ns=time.monotonic_ns(), arguments=arguments))+'\n')
+        subprocess.run(['xdotool', *map(str, arguments)], check=True, capture_output=True, timeout=5,
+                       env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
+
+    def diagnostic():
+        return read(session_dir/'shell-state.json')
+
+    def state():
+        return control.state()['state']
+
+    def note():
+        return next(w for w in state()['windows'] if w['pid'] == session['demo_pid'] and w['mapped'])
+
+    def note_text():
+        return read(session_dir/'qt-ime.json').get('text')
+
+    def launch():
+        return next((row for row in read(session_dir/'application-service-state.json').get('launches', [])
+                     if row['desktop_id'] == fixture_id), None)
+
+    def probe():
+        row = launch()
+        return read(session_dir/'applications'/row['instance']/'probe.json') if row else {}
+
+    def fixture_window():
+        row = launch()
+        return next((w for w in state()['windows'] if row and w['pid'] == row['pid'] and w['mapped']), None)
+
+    def click_note(suffix):
+        editor = note()
+        scale = state()['outputs'][0]['scale']
+        ev('mousemove', round((editor['x']+100)*scale), round((editor['y']+200)*scale), 'click', 1)
+        returned(suffix)
+
+    def open_directory():
+        assert not diagnostic().get('catalog_popup_visible')
+        shell = next(w for w in state()['windows'] if w['role'] == 'shell' and w['mapped'])
+        scale = state()['outputs'][0]['scale']
+        geometry = wait(lambda: diagnostic().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
+                        'presented Launcher geometry')
+        ev('mousemove', round((shell['x']+geometry['x']+geometry['width']/2)*scale),
+           round((shell['y']+geometry['y']+geometry['height']/2)*scale), 'click', 1)
+        wait(lambda: diagnostic().get('catalog_popup_visible') and
+             any(w['role'] == 'shell' and w['popup_count'] > 0 for w in state()['windows']), 'native Launcher popup')
+        accessibility.node('Applications', 'dialog')
+        return accessibility.node('Search applications', 'text', focused=True)
+
+    def search(value, atspi=False):
+        node = accessibility.node('Search applications', 'text')
+        if atspi:
+            assert accessibility.request('set_text', path=node['path'], text=value) is True
+        else:
+            assert accessibility.request('focus', path=node['path']) is True
+            ev('key', 'ctrl+a')
+            ev('type', '--clearmodifiers', '--', value)
+        wait(lambda: diagnostic().get('catalog_query') == value, 'actual search result filtering')
+        wait(lambda: accessibility.node('Search applications', 'text').get('text') == value, 'AT-SPI reads real query')
+
+    def snapshot(name):
+        nodes = accessibility.snapshot()
+        (run/(name+'.json')).write_text(json.dumps(nodes, ensure_ascii=False, indent=2)+'\n')
+        return nodes
+
+    def returned(suffix):
+        nonlocal expected_text
+        wait(lambda: not diagnostic().get('catalog_popup_visible') and note()['active'], 'original application focus')
+        assert note_text() == expected_text
+        ev('key', 'ctrl+End')
+        ev('type', '--clearmodifiers', '--', suffix)
+        expected_text += suffix
+        wait(lambda: note_text() == expected_text, 'actual original editor input after close')
+
+    def rapid_reopen(count):
+        nonlocal stage
+        stage = 'rapid real Escape and immediate Launcher reopen'
+        open_directory()
+        shell = next(w for w in state()['windows'] if w['role'] == 'shell' and w['mapped'])
+        scale = state()['outputs'][0]['scale']
+        geometry = diagnostic()['switcher_ui']['buttons']['launcher']
+        point = [round((shell['x']+geometry['x']+geometry['width']/2)*scale),
+                 round((shell['y']+geometry['y']+geometry['height']/2)*scale)]
+        rounds = []
+        for index in range(count):
+            ev('key', '--delay', 0, 'Escape')
+            # The next input follows the Shell's real close notification. Do
+            # not wait for app activation, a round trip or an arbitrary delay.
+            wait(lambda: diagnostic().get('catalog_popup_visible') is False, 'previous popup closed')
+            closed = time.monotonic_ns()
+            ev('mousemove', *point, 'mousedown', 1, 'mouseup', 1)
+            pressed = time.monotonic_ns()
+            wait(lambda: diagnostic().get('catalog_popup_visible') and
+                 any(w['pid'] == session['shell_pid'] and w['popup_count'] > 0 for w in state()['windows']),
+                 'immediately reopened native popup')
+            ev('type', '--delay', 0, '--', 'x')
+            query = 'x'*(index+1)
+            wait(lambda: diagnostic().get('catalog_query') == query, 'new popup receives actual key')
+            assert diagnostic().get('catalog_popup_visible') and note_text() == expected_text
+            rounds.append(dict(round=index+1, closed_observed_ns=closed, click_sent_ns=pressed,
+                               input_observed_ns=time.monotonic_ns(), query=query))
+        actual = accessibility.node('Search applications', 'text', focused=True)
+        assert actual['text'] == 'x'*count
+        snapshot('rapid-reopen-final')
+        record('rapid Escape/reopen cycles keep each native popup alive and route actual keys only to its search',
+               iterations=count, rounds=rounds, search=actual)
+        stage = 'actual editor after rapid reopen cycles'
+        ev('key', 'Escape')
+        returned(f'-rapid{count}')
+        record('the final rapid popup closes back to a genuinely editable original Notes window', text=expected_text)
+
+    try:
+        environment = os.environ.copy()
+        for key in ('DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'DBUS_STARTER_ADDRESS',
+                    'DBUS_STARTER_BUS_TYPE', 'AT_SPI_BUS_ADDRESS', 'SESSION_MANAGER', 'NO_AT_BRIDGE'):
+            environment.pop(key, None)
+        environment.update(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory',
+                           GSETTINGS_SCHEMA_DIR='/usr/share/glib-2.0/schemas',
+                           XDG_DATA_DIRS=str(run/'catalog'), WAYLAND_DEBUG='client')
+        for index in range(12):
+            install_fixture_entry(run/'catalog', f'org.luma.A11y{index:02}.desktop',
+                                  f'A11y Result {index:02}', ['/bin/true'], visible=True)
+        install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry', [str(run/'missing-executable')],
+                              visible=True, app_ids=['org.luma.LauncherProbe'])
+        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-remote', '--output-dir', str(session_dir)]
+        if args.with_ime:
+            command.append('--with-ime')
+        result['session_command'] = command
+        result['host_packages'] = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\n',
+            'at-spi2-core', 'libatspi2.0-0', 'gsettings-desktop-schemas', 'dbus', 'libglib2.0-0'], text=True)
+        with (run/'supervisor.log').open('wb') as log:
+            supervisor = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log,
+                                          stderr=subprocess.STDOUT, start_new_session=True)
+        own(supervisor.pid)
+        wait(lambda: (session_dir/'session.json').exists() or supervisor.poll() is not None, 'session manifest', 40)
+        if supervisor.poll() is not None:
+            raise RuntimeError('Session exited before readiness')
+        session = read(session_dir/'session.json')
+        assert session['display'] != ':1'
+        descendants(supervisor.pid)
+        result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
+        result['running_compositor_sha256'] = digest(Path(f'/proc/{session["compositor_pid"]}/exe'))
+        assert result['running_compositor_sha256'] == session['compositor_build']['sha256']
+        if args.expected_compositor_sha256:
+            assert result['running_compositor_sha256'] == args.expected_compositor_sha256
+        result['running_qt_mappings'] = [qt_mapping(session[key], session['qt_build']['library_sha256'])
+                                        for key in ('shell_pid', 'demo_pid')]
+        number = session['display'].split(':')[1]
+        display_paths = {path: path_identity(path) for path in
+                         (Path('/tmp/.X11-unix', 'X'+number), Path('/tmp', '.X'+number+'-lock'))}
+        control = ControlClient(session['runtime'])
+        ev('windowfocus', '--sync', session['host_window'])
+        wait(lambda: diagnostic().get('application_service_ready'), 'application catalog')
+        editor = note()
+        ev('mousemove', editor['x']+160, editor['y']+200, 'click', 1)
+        ev('type', '--clearmodifiers', '--', expected_text)
+        wait(lambda: note_text() == expected_text, 'original real editor baseline')
+        accessibility = Accessibility(session, run)
+        own(accessibility.process.pid)
+        result['atspi_registration'] = wait(lambda: accessibility.request('locate'), 'actual Shell registration')
+        descendants(supervisor.pid)
+
+        if args.rapid_reopen_only:
+            rapid_reopen(args.rapid_reopen_only)
+        else:
+            stage = 'named popup and actual keyboard selection'
+            open_directory()
+            search('A11y Result')
+            accessibility.node('Application results', 'list')
+            ev('key', 'Down')
+            first = accessibility.node('A11y Result 00', 'list item', focused=True, selected=True)
+            assert 'selectable' in first['states'] and any(a[0] == 'Press' for a in first['actions'])
+            ev('key', 'Down')
+            accessibility.node('A11y Result 01', 'list item', focused=True, selected=True)
+            ev('key', 'End')
+            last = accessibility.node('A11y Result 11', 'list item', focused=True, selected=True)
+            container = accessibility.node('Application results', 'list')
+            assert last['rect'][1] >= container['rect'][1] and last['rect'][1]+last['rect'][3] <= container['rect'][1]+container['rect'][3]
+            ev('key', 'Home')
+            accessibility.node('A11y Result 00', 'list item', focused=True, selected=True)
+            ev('key', 'Up')
+            accessibility.node('Search applications', 'text', focused=True)
+            ev('key', 'Tab')
+            accessibility.node('A11y Result 00', 'list item', focused=True, selected=True)
+            ev('key', 'Tab')
+            accessibility.node('Close applications', 'push button', focused=True)
+            ev('key', 'shift+Tab')
+            accessibility.node('A11y Result 00', 'list item', focused=True, selected=True)
+            nodes = snapshot('navigation')
+            tree = popup_subtree(nodes)
+            assert tree
+            assert not any(n.get('role') == 'label' and n.get('name', '').startswith('A11y Result')
+                           for n in tree)
+            assert note_text() == expected_text
+            record('real AT-SPI named dialog/list, focus/selection and Press actions follow keyboard navigation and scrolling', first=first, last=last)
+
+            stage = 'empty search and no unintended launch'
+            before = read(session_dir/'application-service-state.json')['launches']
+            search('No match in the private fixture')
+            wait(lambda: any(n.get('role') == 'label' and n.get('name') == 'No applications found'
+                             for n in popup_subtree(accessibility.snapshot())), 'readable empty status in the actual popup tree')
+            ev('key', 'Return')
+            ev('key', 'Tab')
+            accessibility.node('Close applications', 'push button', focused=True)
+            ev('key', 'shift+Tab')
+            accessibility.node('Search applications', 'text', focused=True)
+            assert read(session_dir/'application-service-state.json')['launches'] == before
+            record('empty results expose a readable status, preserve keyboard navigation and cannot launch a stale result')
+
+            stage = 'failure, keyboard retry and Escape focus return'
+            search('A11y Retry')
+            ev('key', 'Down')
+            ev('key', 'Return')
+            failed = wait(lambda: (row := launch()) and row['state'] == 'failed' and row, 'real executable failure')
+            row = accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
+            assert 'Retry' in row['description'] and 'executable' in row['description']
+            assert any(a[0] == 'Press' for a in row['actions'])
+            wait(lambda: any(e['member'] == 'Announcement' and e['args'][3] == 'A11y Retry. Retry. '+failed['detail']
+                             for e in accessibility.request('events')), 'actual failure announcement event')
+            ev('key', 'Return')
+            retried = wait(lambda: (value := launch()) and value['state'] == 'failed'
+                           and value['instance'] != failed['instance'] and value, 'keyboard retry reaches launch service')
+            snapshot('retryable-failure')
+            ev('key', 'Escape')
+            returned('-escape')
+            record('failed launch has an executable AT-SPI action and announcement; keyboard retry is real and Escape restores editable text', first_instance=failed['instance'], retry_instance=retried['instance'], text=expected_text)
+
+            stage = 'AT-SPI retry starts a real editable application'
+            open_directory()
+            search('A11y Retry', atspi=True)
+            install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
+                [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
+                visible=True, app_ids=['org.luma.LauncherProbe'])
+            action = accessibility.press('A11y Retry', 'list item')
+            started = wait(lambda: (row := launch()) and row['state'] == 'running' and row['window_ids'] and row,
+                           'AT-SPI retry actually maps a window')
+            own(started['pid'])
+            wait(lambda: not diagnostic().get('catalog_popup_visible'), 'successful retry closes directory')
+            ev('type', '--clearmodifiers', '--', 'real-accessible-retry')
+            wait(lambda: probe().get('windows') and probe()['windows'][0]['text'] == 'real-accessible-retry',
+                 'real launched client text')
+            assert note_text() == expected_text
+            record('AT-SPI EditableText and Press retry the same desktop ID into a real application with actual text input', action=action, pid=started['pid'], probe=probe())
+
+            stage = 'AT-SPI Show and Close actions'
+            open_directory()
+            search('Luma Notes', atspi=True)
+            accessibility.press('Luma Notes', 'list item')
+            returned('-show')
+            open_directory()
+            accessibility.press('Close applications', 'push button')
+            returned('-close')
+            record('AT-SPI Show and Close act on real applications and preserve subsequent editor input', text=expected_text)
+
+            stage = 'external click overrides popup return target'
+            control.request('activate', window=started['window_ids'][0])
+            wait(lambda: any(w['active'] and w['id'] == started['window_ids'][0] for w in state()['windows']), 'fixture origin')
+            open_directory()
+            editor = note()
+            # The left part of Notes is outside the popup above the centered Dock.
+            ev('mousemove', editor['x']+100, editor['y']+200, 'click', 1)
+            returned('-outside')
+            record('an actual outside click retains its new application target instead of restoring the old popup origin', text=expected_text)
+
+            stage = 'minimized original target invalidates popup return'
+            origin = fixture_window()
+            assert control.request('activate', window=origin['id'])['status'] == 'accepted'
+            wait(lambda: fixture_window()['active'], 'fixture before minimize')
+            original_probe = probe()
+            open_directory()
+            assert control.request('minimize', window=origin['id'])['status'] == 'accepted'
+            wait(lambda: fixture_window()['minimized'], 'original target really minimized')
+            ev('key', 'Escape')
+            wait(lambda: not diagnostic().get('catalog_popup_visible'), 'popup closes after origin minimized')
+            after_minimize = state()
+            target = next(w for w in after_minimize['windows'] if w['id'] == origin['id'])
+            assert target['minimized'] and not target['active'] and not target['visible']
+            assert note_text() == expected_text and probe() == original_probe
+            click_note('-minimized-origin')
+            assert fixture_window()['minimized']
+            record('closing a popup cannot revive its minimized origin; one explicit Notes click remains editable',
+                   origin=origin['id'], after_close=after_minimize, text=expected_text)
+
+            stage = 'destroyed original target invalidates popup return'
+            assert control.request('activate', window=origin['id'])['status'] == 'accepted'
+            wait(lambda: fixture_window()['active'] and not fixture_window()['minimized'], 'fixture before destroy')
+            open_directory()
+            assert process_start(origin['pid']) == owned[origin['pid']][0]
+            signal.pidfd_send_signal(owned[origin['pid']][1], signal.SIGTERM)
+            wait(lambda: not any(w['id'] == origin['id'] for w in state()['windows']), 'original target destroyed')
+            ev('key', 'Escape')
+            wait(lambda: not diagnostic().get('catalog_popup_visible'), 'popup closes after origin destroyed')
+            after_destroy = state()
+            assert not any(w['id'] == origin['id'] for w in after_destroy['windows'])
+            assert note_text() == expected_text
+            click_note('-destroyed-origin')
+            record('closing after the original client exits cannot target its removed window; real Notes input still works',
+                   origin=origin['id'], pid=origin['pid'], after_close=after_destroy, text=expected_text)
+
+            stage = 'Shell loss discards the old popup identity and return intent'
+            wait(lambda: launch()['state'] in ('exited', 'failed'), 'old fixture lifetime ended')
+            open_directory()
+            search('A11y Retry', atspi=True)
+            accessibility.press('A11y Retry', 'list item')
+            fresh = wait(lambda: (row := launch()) and row['pid'] != origin['pid']
+                         and row['state'] == 'running' and row['window_ids'] and row, 'fresh fixture before Shell loss')
+            own(fresh['pid'])
+            wait(lambda: not diagnostic().get('catalog_popup_visible'), 'fresh fixture launch closes directory')
+            ev('type', '--clearmodifiers', '--', 'restart-origin-keeps-text')
+            wait(lambda: probe().get('windows') and probe()['windows'][0]['text'] == 'restart-origin-keeps-text',
+                 'fresh fixture actual text before Shell loss')
+            fresh_window = fixture_window()
+            fresh_probe = probe()
+            open_directory()
+            old_shell = session['shell_pid']
+            own(old_shell)
+            old_shell_ids = [w['id'] for w in state()['windows'] if w['pid'] == old_shell]
+            old_epoch = control.epoch
+            assert process_start(old_shell) == owned[old_shell][0]
+            signal.pidfd_send_signal(owned[old_shell][1], signal.SIGKILL)
+
+            def recovered_shell():
+                manifest = read(session_dir/'session.json')
+                if not manifest or manifest['shell_pid'] == old_shell:
+                    return None
+                own(manifest['shell_pid'])
+                value = state()
+                shell = next((w for w in value['windows'] if w['pid'] == manifest['shell_pid']
+                              and w['role'] == 'shell' and w['mapped'] and w['buffer'] and w['visible']), None)
+                diagnostic_value = diagnostic()
+                if (not shell or shell['id'] not in control.request('metrics')['presented_windows']
+                        or not any(w['pid'] == manifest['shell_pid'] and w['mapped']
+                                   for w in diagnostic_value.get('state', {}).get('windows', []))
+                        or diagnostic_value.get('catalog_popup_visible') is not False
+                        or not diagnostic_value.get('application_service_ready')):
+                    return None
+                return dict(manifest=manifest, state=value, shell=shell)
+
+            replacement = wait(recovered_shell, 'replacement Shell mapped, presented and synchronized', 20)
+            session = replacement['manifest']
+            result['running_qt_mappings'].append(qt_mapping(session['shell_pid'], session['qt_build']['library_sha256']))
+            descendants(supervisor.pid)
+            assert control.epoch == old_epoch
+            assert not any(w['id'] in old_shell_ids for w in replacement['state']['windows'])
+            assert replacement['shell']['popup_count'] == 0
+            assert note_text() == expected_text and probe() == fresh_probe
+            registration = accessibility.request('retarget', pid=session['shell_pid'])
+            registration = registration or wait(lambda: accessibility.request('locate'), 'replacement Shell AT-SPI registration')
+            click_note('-shell-restart')
+            open_directory()
+            accessibility.press('Close applications', 'push button')
+            returned('-new-popup')
+            assert probe() == fresh_probe
+            record('Shell replacement removes the old popup identity; a new popup returns only to its new real origin',
+                   old_shell=old_shell, new_shell=session['shell_pid'], old_shell_ids=old_shell_ids,
+                   old_origin=fresh_window['id'], new_registration=registration, text=expected_text)
+
+            for scale in (1.5, 2):
+                stage = f'native scale {scale}'
+                change = control.request('configure_output', width=800, height=600, scale=scale)
+                assert change['status'] == 'accepted'
+                wait(lambda: state()['outputs'][0]['configuration_id'] == change['configuration_id'], 'scaled output')
+                open_directory()
+                search('A11y Result')
+                ev('key', 'Down')
+                ev('key', 'End')
+                selected = accessibility.node('A11y Result 11', 'list item', focused=True, selected=True)
+                frame = control.request('metrics')['rendered_frames']
+                ev('mousemove', 0, 0)
+                wait(lambda: control.request('metrics')['rendered_frames'] > frame, 'actual scaled presentation')
+                capture(session['display'], session['xauthority'], run/f'launcher-{scale}x.png', session['host_window'])
+                ev('key', 'Escape')
+                returned(f'-scale{scale}')
+                record(f'native {scale}x keeps the selected result reachable and returns actual text input', selected=selected, text=expected_text)
+
+            if args.with_ime:
+                result['ime_pid'] = session['ime_pid']
+                assert process_start(session['ime_pid'])
+                for closing in ('escape', 'accessible-close'):
+                    stage = f'fresh Fcitx composition after {closing}'
+                    open_directory()
+                    if closing == 'escape':
+                        ev('key', 'Escape')
+                    else:
+                        accessibility.press('Close applications', 'push button')
+                    returned('-ime-'+closing)
+                    wait(lambda: state()['input_method_connected'] and state()['input_method_keyboard_grabbed']
+                         and read(session_dir/'qt-ime.json').get('focused'), 'returned editor has a real Fcitx grab')
+                    ev('key', 'ctrl+space')
+                    ev('type', '--delay', 15, '--', 'nihao')
+                    wait(lambda: read(session_dir/'qt-ime.json').get('preedit', '').replace(' ', '') == 'nihao',
+                         'real Latin keys produce Fcitx preedit after popup close')
+                    preedit = read(session_dir/'qt-ime.json')
+                    assert preedit['text'] == expected_text
+                    ev('key', 'space')
+                    expected_text += '你好'
+                    wait(lambda: note_text() == expected_text and not read(session_dir/'qt-ime.json').get('preedit'),
+                         'exact Chinese commit after popup close')
+                    ev('key', 'ctrl+space')
+                    ev('type', '--clearmodifiers', '--', '-latin')
+                    expected_text += '-latin'
+                    wait(lambda: note_text() == expected_text, 'Latin input restored after actual Chinese commit')
+
+                    def drained():
+                        metrics = control.request('metrics')
+                        return metrics if (metrics['ime_gate']['pending_keys'] == metrics['ime_gate']['suppressed_keys']
+                                           == metrics['keyboard_pressed_count'] == 0 and not metrics['keyboard_ctrl']) else None
+
+                    metrics = wait(drained, 'IME and physical keys drained after fresh composition')
+                    record(f'{closing} restores fresh real Fcitx preedit, exact Chinese commit and Latin input',
+                           preedit=preedit, text=expected_text, metrics=metrics)
+        result['final_text'] = expected_text
+        result['passed'] = True
+    except BaseException:
+        result.update(passed=False, failed_stage=stage, error=traceback.format_exc())
+        if accessibility:
+            result['last_accessible_nodes'] = accessibility.last
+        if control:
+            try:
+                result['failure_state'] = state()
+            except Exception:
+                pass
+        print(result['error'], flush=True)
+    finally:
+        if accessibility:
+            try:
+                accessibility.close()
+            except (OSError, subprocess.TimeoutExpired) as error:
+                result['cleanup_atspi_error'] = str(error)
+        if control:
+            control.close()
+        if supervisor:
+            descendants(supervisor.pid)
+        if session and session['session_pid'] in owned:
+            try:
+                signal.pidfd_send_signal(owned[session['session_pid']][1], signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        elif supervisor and supervisor.poll() is None:
+            supervisor.terminate()
+        if supervisor:
+            try:
+                supervisor.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                result['cleanup_supervisor_timeout'] = True
+        for pid, (start, fd) in owned.items():
+            if process_start(pid) == start:
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        deadline = time.monotonic()+3
+        while time.monotonic() < deadline and any(process_start(pid) == start
+                                                for pid, (start, fd) in owned.items()):
+            time.sleep(.05)
+        forced = []
+        for pid, (start, fd) in owned.items():
+            if live_process(pid, start):
+                forced.append(pid)
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+        if forced:
+            time.sleep(.1)
+        survivors = []
+        for pid, (start, fd) in owned.items():
+            if live_process(pid, start):
+                survivors.append(pid)
+            os.close(fd)
+        result['cleanup'] = dict(live_owned_survivors=survivors, forced_kill=forced,
+            runtime_gone=not session or not Path(session['runtime']).exists(),
+            display_paths_gone=not any(identity is not None and path_identity(path) == identity
+                                      for path, identity in display_paths.items()),
+            reference_unchanged=references == {str(pid): process_start(pid) for pid in (4011, 4870)}
+                and reference_display == {path: (Path(path).stat().st_dev, Path(path).stat().st_ino)
+                                          for path in reference_display if Path(path).exists()})
+        result['source_end_sha256'] = source_hashes()
+        result['source_unchanged'] = result['source_end_sha256'] == result['source_sha256']
+        result['qt_library_unchanged'] = all(digest(Path(path)) == expected
+            for mapping in result.get('running_qt_mappings', []) for path, expected in mapping['library_sha256'].items())
+        result['passed'] = (result['passed'] and result['source_unchanged'] and not survivors and not forced
+                           and result['qt_library_unchanged']
+                           and not result.get('cleanup_supervisor_timeout') and not result.get('cleanup_atspi_error') and all(
+            result['cleanup'][key] for key in ('runtime_gone', 'display_paths_gone', 'reference_unchanged'))
+                           )
+        (run/'verification-script.py').write_bytes(Path(__file__).read_bytes())
+        (run/'atspi-probe-source.py').write_bytes((ROOT/'tests/clients/atspi_probe.py').read_bytes())
+        save()
+        print(run, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

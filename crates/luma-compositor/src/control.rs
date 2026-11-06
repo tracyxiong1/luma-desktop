@@ -380,6 +380,7 @@ impl Control {
         for peer in self.peers.iter().filter(|p| p.closed && p.shell) {
             if state.shell_pid == Some(peer.pid) {
                 state.shell_pid = None;
+                state.shell_popup_focus = None;
                 state.cancel_switcher_input();
                 state.needs_redraw = true;
             }
@@ -452,6 +453,7 @@ impl Luma {
         {
             return;
         }
+        self.shell_popup_focus = None;
         self.pending_activation = None;
         self.restore_minimized(window);
         if self.group_is_restoring(window) {
