@@ -173,7 +173,7 @@ def main():
         result['binary'] = dict(path='bin/x11vnc', size=binary.stat().st_size, sha256=digest(binary))
         result['built_sources'] = {str(p.relative_to(output)): digest(p) for p in [
             source / 'config.h', output / 'sysroot/usr/include/rfb/rfbconfig.h',
-            *[source / 'src' / p for p in ('connections.c', 'connections.h', 'pointer.c', 'pointer.h', 'xwrappers.c', 'inet.c', 'keyboard.c')]]}
+            *[source / 'src' / p for p in ('connections.c', 'connections.h', 'pointer.c', 'pointer.h', 'xwrappers.c', 'inet.c', 'keyboard.c', 'keyboard.h')]]}
         ldd_log = run(['ldd', binary], 'ldd')
         if 'not found' in ldd_log.read_text():
             raise RuntimeError('Built binary has unresolved runtime libraries')

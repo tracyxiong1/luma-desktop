@@ -202,6 +202,11 @@
       "file": "patches/0002-initialize-unix-peer-address-length.patch",
       "sha256": "2b15f00d454b735b89a5a75e2aa8c87f30f980e767b371fe3eed80ce19838aed",
       "size": 240
+    },
+    {
+      "file": "patches/0003-modifier-owner-reset.patch",
+      "sha256": "f75f1433c32d8b77f2d2bc7f1c571de5e959d83737fbd46aefc5fa830c56201a",
+      "size": 9938
     }
   ],
   "source_packages": [

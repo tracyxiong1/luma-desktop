@@ -1,18 +1,19 @@
 # 受控 exporter：显式启用的原型构建
 
-此目录把 `.local/remote-fence-prototype/` 的冻结实验整理为可重新下载、校验、构建和验证的入口。它**没有接入产品 launcher**，也没有完成跨租约输入隔离或 W09 断链验收。
+此目录把 `.local/remote-fence-prototype/` 与 `.local/remote-modifier-prototype/` 的冻结实验整理为可重新下载、校验、构建和验证的入口。它**没有接入产品 launcher**，也没有完成跨租约输入隔离或 W09 断链验收。
 
 ```sh
 # 已有 remote bootstrap 的三个 Debian 包和解包 ELF 是只读前置条件。
 scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter
 python3 -B scripts/verify-remote-exporter.py --build-dir .local/remote-exporter
+python3 -B dependencies/remote-exporter/verify_modifiers.py --build-dir .local/remote-exporter
 ```
 
-输出目录必须位于本仓库 `.local` 下且不存在。脚本不覆盖旧构建，失败会保留下载、日志和 `build.json`；重试须选择新目录。默认验证五项：正常断开、LibVNCServer 延迟指针、x11vnc 延迟指针、客户端伪造终止键、并发第二 client。可用 `--cases` 额外选择 `baseline`、`truncated-1` 至 `truncated-7`；这些额外场景是否已运行，以各次 `result.json` 为准。
+输出目录必须位于本仓库 `.local` 下且不存在。脚本不覆盖旧构建，失败会保留下载、日志和 `build.json`；重试须选择新目录。第一个验证入口默认验证五项：正常断开、LibVNCServer 延迟指针、x11vnc 延迟指针、客户端伪造终止键、并发第二 client。可用 `--cases` 额外选择 `baseline`、`truncated-1` 至 `truncated-7`；这些额外场景是否已运行，以各次 `result.json` 为准。第二个入口验证 23 项受限 modifier 场景；可用 `--cases auto:shift,noxkb:shift` 选择其子集。两个入口都先核对构建 manifest、锁定输入、源码和 ELF，并在结束时检查源码未变。
 
 ## 来源与构建边界
 
-`source.json` 锁定 Debian x11vnc `0.9.16-9` 与 LibVNCServer `0.9.14+dfsg-1+deb12u2` 的六个源码归档，以及十三个开发包的 HTTPS URL、字节数和 SHA256。每个归档先校验再解包；`dpkg-source` 应用发行包的补丁之后，才应用本目录两个已锁定补丁。
+`source.json` 锁定 Debian x11vnc `0.9.16-9` 与 LibVNCServer `0.9.14+dfsg-1+deb12u2` 的六个源码归档，以及十三个开发包的 HTTPS URL、字节数和 SHA256。每个归档先校验再解包；`dpkg-source` 应用发行包的补丁之后，才应用本目录三个已锁定补丁。
 
 构建前同时验证 `.local/remote-debs/` 的三个现有运行包、包内 ELF 和 `.local/remote/` 实际 ELF。LibVNCServer/Client **使用锁定的 Debian 动态库，不在此重编译**；下载其源码仅用于核对实际版本和实现。最终 `ldd` 必须解析到输出目录内的两份锁定 VNC 库，真实验证再核对 `/proc/<pid>/exe` 与 `/proc/<pid>/maps`。原发行版 x11vnc ELF 只作来源对照，新 exporter 位于新输出目录的 `bin/x11vnc`。
 
@@ -20,18 +21,19 @@ python3 -B scripts/verify-remote-exporter.py --build-dir .local/remote-exporter
 
 本入口是固定来源、保留构建证据的复现工具，**不是完整 hermetic 构建，不宣称 Debian 位复现，也未验证 `.dsc` 的 OpenPGP 签名**。当前 SHA256 锁不能替代签名验证。
 
-## 两个本地补丁
+## 三个本地补丁
 
 - `0001-private-terminal-fence-prototype.patch`：原型终止钩子、两层延迟指针清理、保留键防伪与单 owner 守卫。其 SHA256 与冻结 `prototype.patch` 相同。
 - `0002-initialize-unix-peer-address-length.patch`：初始化 Unix `accept` 的地址长度，修复冻结原型 O0 构建实际遇到的握手失败。它不等同于已发布的 x11vnc 自动测速阻塞问题。
+- `0003-modifier-owner-reset.patch`：冻结 v5 候选的原字节副本，SHA256 `f75f1433c32d8b77f2d2bc7f1c571de5e959d83737fbd46aefc5fa830c56201a`，9,938 字节；复位普通 modifier、XKB key-up 与 duplicate/skip/repeat 输入历史，并为新路径增加显式启用和状态守卫。
 
-补丁仅在 `LUMA_FENCE_PROTO=1` 时启用原型协议。运行要求 `-nomodtweak`、非线程、单 client、私有 X11 输入写者、F23 实际映射为 keycode 201；线程、multipointer、inetd、额外输入管线、SSL/stunnel、抓取输入等当前未覆盖组合被拒绝。验证另使用 `-noremote`、关闭选区/XRecord/wireframe/scroll-copyrect/XDamage，并通过 `-speeds 0,100000,1` 避免自动测速；该值只是提示参数。两项 `LUMA_FENCE_*` 延迟环境变量是显式故障注入，不是产品默认行为。
+补丁仅在 `LUMA_FENCE_PROTO=1` 时启用原型协议。共同前提是非线程、单 client、私有 X11 输入写者、F23 实际映射为 keycode 201；线程、multipointer、inetd、额外输入管线、SSL/stunnel、抓取输入等当前未覆盖组合被拒绝。验证另使用 `-noremote`、关闭选区/XRecord/wireframe/scroll-copyrect/XDamage，并通过 `-speeds 0,100000,1` 避免自动测速；该值只是提示参数。`LUMA_FENCE_LIB_DEFER` / `LUMA_FENCE_HOLD_POINTER` 延迟环境变量是显式故障注入，不是产品默认行为。
 
 当前能验证的范围是：旧 client 的结束钩子先丢弃两层延迟指针，使用同一个 `Display *` 释放输入，再发出独占 F23 终止键；原始 X11 观察者消费到相应顺序。观察者的 `seq` 是接收顺序，X event `serial` **不是 exporter 或租约身份**。350 ms 无后续事件只是该次有限观察。
 
 原型计数只在 exporter 日志中，client 指针只代表进程内 owner；还没有核心 ACK、exporter epoch 或 gateway 授予门禁。第二个顺序 client 可以在标记已发出、核心尚未消费时连接。额外 X11 写者也能伪造同一键。因此此构建不能单独证明旧输入不会进入新租约，更不能替代产品中已有的 F24 健康连接取消范围。
 
-## 2026-11-06 构建与实测
+## 2026-11-06 前两补丁的历史实测
 
 干净构建 `.local/remote-exporter-build-20261106-optin3/` 成功，ELF SHA256 为 `e8a9aaf31f3f5b32b2f138122fe0a35c917c37c59adf5445e2413103e25e0c20`。实际配置保留 XKEYBOARD，未编译 Avahi/XI2。`build.json` 的输入摘要结束时一致；已有输出目录拒绝覆盖检查也通过。
 
@@ -39,16 +41,36 @@ python3 -B scripts/verify-remote-exporter.py --build-dir .local/remote-exporter
 
 前序 `.local/remote-exporter-build-20261106-optin1/` 和 `optin2/` 失败记录仍保留：分别是新构建入口过度要求可选 libXss 动态库，以及 pkg-config 搜索路径误屏蔽主机 OpenSSL。它们都发生在实际 exporter 构建前，已修正准备逻辑，并以新的独立输出目录重建。原 `.local/remote-fence-prototype/` 的失败/通过记录保持不变，不把旧原型的额外八项归到本轮新 ELF。
 
-可提交的紧凑证据索引为本目录 `verification.json`；其中分别记录所有构建尝试、两轮原始验证、来源摘要、实际加载库与 cleanup。
+前两补丁的历史证据索引为本目录 `verification.json`；其中分别记录所有构建尝试、两轮原始验证、来源摘要、实际加载库与 cleanup。
 
-## 默认 modifier tweak 的下一切片
+## 受限 modifier 路径与拒绝边界
 
-只读结论：可以拆为一个受限的后续原型切片，但当前不能放开 `use_modifier_tweak` 守卫。源码 `options.c` 默认启用 modifier tweak；`keyboard.c::switch_to_xkb_if_better()` 还会按映射自动选择 XKB 路径，不能把默认路径假定为普通 Latin-1 分支。
+原有 `-nomodtweak` 路径保持可用。使用 modifier tweak 时必须另外设置 `LUMA_FENCE_MODIFIERS=1`，关闭动态 `add_keysyms`、remap、sloppy keys 和额外输入管线，并保持固定键盘配置。新增路径按下表区分：
 
-普通分支 `keyboard.c:2371` 的 `mod_state` 跟踪 Shift/Mode_switch；`track_mod_state()` 的十三修饰键数组与它相互独立。现有终止钩子只重置后者和 `keycode_state`。因此只释放 X server 上的键仍可能留下普通分支的旧 `mod_state`，新 client 输入字符时可能依据旧状态重新合成修饰键。XKB 分支 `xkb_tweak_keyboard()` 另有 `Kc_last_down`、`Ks_last_down`、`klast` 的 key-up 匹配历史；`keyboard()` 还有 duplicate/skip/repeat 历史。这些都需明确复位，不能假定 `clear_keys()` 已处理。
+| 路径 | 额外条件 | 验证范围 |
+| --- | --- | --- |
+| 自动 XKB | `-noadd_keysyms`，实际日志确认 `xkb=1` | 私有 Xvfb、`us(altgr-intl)`；不是任意系统映射 |
+| 普通 `-noxkb` | 另设上游已有的 `MODTWEAK_LOWEST=1` | 同一固定映射；不等同于默认 `-noxkb` |
+| `-nomodtweak` | 保留原配置约束 | 原五项回归 |
 
-一个可直接转为负例的源码推断是：普通分支先收到 Shift-down，再由终止钩子直接释放；下个 client 的小写 `a` 会进入 `tweak_mod(..., False)` 的恢复分支，若旧 `mod_state` 未清零，它会重新按下 Shift。这是只读推断，本轮没有解除守卫或把它称为已复现结果。
+owner 结束时，补丁在任何既有 disconnect 清理之前，用同一个 X Display 同步并记录持久的 modifier/group latch 或 lock。随后丢弃延迟指针、清空普通 `mod_state`、XKB `Kc_last_down`/`Ks_last_down`/`score_hint` 和 duplicate/skip/repeat 历史，再释放实际输入。映射缓存保留。
 
-两条 modifier 路径中的合成修饰键、实际键和恢复请求都同步调用同一个 `dpy` 包装器。保留当前单线程与无额外写者前提，后续可把会话状态复位放在 client 结束钩子、释放之前；先审计所有持续状态，再开放固定 Xvfb 映射下的普通与自动 XKB 两条路径。映射缓存和输入历史需要区分：前者只有映射改变才重建，后者必须随 owner 结束清空。锁定键状态、键位动态添加及映射变化仍需单独定义，不应以 `XQueryKeymap` 全零冒充 XKB latch/lock/group 已归零。
+终止标记只在入口没有不支持的 latch/lock，且释放后物理按键、按钮、全部 XKB modifier/group 字段均归零时发出。按住 Mode_switch 形成的暂态 `base_group` 可以在释放时消除；持久 latch/lock 不在本切片的恢复范围。入口出现 latch/lock、映射发生变化或释放后状态非零时，仍尝试释放输入，但不发终止标记，并拒绝后续 client，需重启隔离 exporter。该行为是拒绝继续使用，不是锁定状态恢复。
 
-最小真实验证应包含：Shift/AltGr 按住断开、新 client 输入大小写/符号且不复活旧修饰键；XKB 多候选 keycode 的 key-up 匹配；相同按键作为两个 client 的首末事件；截断输入、两层延迟指针与 F23 伪造；自动 XKB 与明确 `-noxkb` 的对照。失败保持当前守卫。此后仍需另做核心计数 ACK 和新租约门禁，本切片不越过这些前置条件。
+固定映射检查只比较 keysyms 与 modifier mapping，不覆盖完整 XKB action/type 描述。禁止额外 X11 输入写者及配置变更仍是运行前提，未实现多写者身份隔离。所有原始 X11 观察均来自本验证进程；这里未运行 Luma 核心、Qt、IME 或浏览器。
+
+## 冻结 modifier 原型的历史证据
+
+`.local/remote-modifier-prototype/result.json` 保留九轮运行和四轮失败。最终 `runs/20261106-144027-56761/result.json` 为 29/29，其中 23 项使用候选 fixed ELF；另两项 repeat/skip 使用额外 `-DMAX_KEYREPEAT` 编译变体，四项预期坏行为使用省略复位调用的 negative ELF。后六项不能归到新的独立构建。
+
+历史失败与处理依据全部保留：普通 `-noxkb` 未设置 LOWEST 时实际输出 `aa112`，因此保留 `MODTWEAK_LOWEST=1` 前置条件；x11vnc 首个指针事件直接发送，队列夹具先等待这个事件，再验证三项延迟；清理会消耗 latch，因此将不支持状态快照前移到 `client_gone` 入口；过度限制所有 `base_group` 会误拒绝 Mode_switch 暂态，v5 改为入口拒绝持久 latch/lock、出口仍严格要求全部归零。
+
+负对照实际复现旧 Shift/Mode_switch 在新 client 输入后重新按下，以及相同首末键丢失首个 `a`。这些是修复必要性的历史对照，不是本轮新 ELF 的结果。当前三补丁构建与实测另见 `modifier-verification.json`，原 `verification.json` 和全部 `.local` 原型证据不改写。
+
+## 三补丁独立构建的实测
+
+2026-11-06 的 `.local/remote-exporter-build-20261106-modifiers1/` 从新目录重新下载、校验并构建成功，ELF SHA256 为 `c512a37e3899c2fecbe0f61eb42b7d7854ed43d069fce819ee30df571d4968f7`，构建 manifest 为 `75a943efb4deb6c2dc7df630175c365c72fcb64c0f29eee6c55579822c2a4c02`。三个受 v5 修改的实际源码与冻结原型摘要逐项相同；新 ELF 单独记录，未声称与旧构建字节相同。
+
+同一新 ELF 的原 `nomodtweak` 五项全过（`.local/verification/remote-exporter-20261106-145216-93965/`）。modifier 23 项全过（`.local/verification/remote-exporter-modifiers-20261106-145236-95285/`）：16 项覆盖两条路径的 Shift/Mode_switch/ISO_Level3_Shift、相同首末键、XKB key-up history、F23 防伪及两层指针队列；7 项验证 lock/latch/group/映射变化、缺 opt-in、动态键位添加或缺 LOWEST 时拒绝继续使用。两条路径在新 client 中均实际观察到 `aA1!@`，且物理键与完整 XKB 状态中性。
+
+全部 28 项均在独立 `:350` 上运行，实际 `/proc/exe` 和 VNC 动态库符合本轮锁定摘要，源文件结束时一致，自己启动的进程、私有 Unix socket、X display socket/lock 全部清理。350 ms 无后续事件只作为有限观察；本轮没有新增故障或失败，也没有运行额外编译分支或截断 KeyEvent 场景。后者的旧原型证据继续归属旧 ELF。核心 ACK、exporter epoch 和 gateway 授予门禁仍未接入。
