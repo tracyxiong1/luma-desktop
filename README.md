@@ -50,6 +50,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 输入法提交越过已排队删除、重新聚焦时重复启用输入法，以及关闭后快速重开的菜单被迟到激活通知关闭的问题。
 `bootstrap.sh` 会从固定官方源码构建该组件，
 只供本项目的 Shell/Notes 使用。已有环境升级时先运行 `scripts/bootstrap-qt-wayland.sh`。
+[Shell popup授权](docs/verification/2026-11-14-m1-popup-authority.md)同时锁定Gui、WaylandClient和xdg-shell插件，核对实际加载三产物。窗口菜单与Launcher打开使用原始输入，远程旧副本拒绝已有实测；长会话AT查询超时仍开放。
+
 启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
 
 启动后输出独立会话目录，包含 `session.json`、`compositor.log`、`shell.log`、
@@ -216,7 +218,7 @@ Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前�
 接口见[核心协议](docs/tasks/m1-remote-input-core.md)。[Shell 跨租约迟到命令](docs/verification/2026-11-06-m1-shell-input-lease.md)已确认仍会改变新连接焦点，正在按[原始输入归属任务](docs/tasks/m1-shell-input-authority.md)修复；source 替换仍未验收。
 [唯一 Shell 控制连接与恢复](docs/verification/2026-11-06-m1-shell-registration.md)已实现并通过真实登记/原生辅助技术及恢复回归。
 [Qt 输入来源原型](docs/verification/2026-11-06-m1-qt-input-receipt-prototype.md)验证主要Quick携带路径，Shortcut仍有两项失败；两项前置工作均不代表跨租约故障已修复。
-[产品 Qt 与 Shell 输入桥](docs/verification/2026-11-06-m1-shell-input-bridge.md)已接入固定构建和实际Shell；普通应用不启用私有feed。[Dock原始手势消费](docs/verification/2026-11-06-m1-shell-actions.md)已接现有应用左键，真实跨租约迟到新API请求被拒绝，新输入保持可用。[AT-SPI按键复制](docs/verification/2026-11-06-m1-atspi-key-copy.md)已修复，保留监听的Space/长按、实际消费与跨租约旧副本拒绝已有证据；固定QtGui与Wayland双库并由自有Python入口选择，外部应用保持自身库。[显式最小化顺序](docs/verification/2026-11-06-m1-minimize-intent.md)已修复并有原生/X11对照；[首次纯键盘入口](docs/verification/2026-11-06-m1-dock-keyboard.md)已接 Super+F6；[后续松键修复](docs/verification/2026-11-06-m1-native-host-keys.md)仅覆盖自有 Xvfb/单 XTEST 配置。旧菜单/切换器/启动入口及完整隔离仍未验收，一次GTK→Chromium剪贴板超时继续待定位。
+[产品 Qt 与 Shell 输入桥](docs/verification/2026-11-06-m1-shell-input-bridge.md)已接入固定构建和实际Shell；普通应用不启用私有feed。[Dock原始手势消费](docs/verification/2026-11-06-m1-shell-actions.md)已接现有应用左键，真实跨租约迟到新API请求被拒绝，新输入保持可用。[AT-SPI按键复制](docs/verification/2026-11-06-m1-atspi-key-copy.md)已修复，保留监听的Space/长按、实际消费与跨租约旧副本拒绝已有证据；固定QtGui与Wayland双库并由自有Python入口选择，外部应用保持自身库。[显式最小化顺序](docs/verification/2026-11-06-m1-minimize-intent.md)已修复并有原生/X11对照；[首次纯键盘入口](docs/verification/2026-11-06-m1-dock-keyboard.md)已接 Super+F6；[后续松键修复](docs/verification/2026-11-06-m1-native-host-keys.md)仅覆盖自有 Xvfb/单 XTEST 配置。popup打开已接原输入与准确角色授权；菜单选项/切换器/启动入口及完整隔离仍未验收，一次GTK→Chromium剪贴板超时继续待定位。
 [XWM 元数据隔离](docs/verification/2026-11-06-m1-xwm-isolation.md)已验证私有 XWayland 暂停时的原生输入与控制响应。
 [选择数据隔离与 INCR](docs/verification/2026-11-06-m1-xwm-selection.md)修复了 TARGETS 阻塞，
 25 项协议检查与双向传输中 XWayland 退出的 8 项检查通过，含原始字节一致性、背压和原生应用继续输入。

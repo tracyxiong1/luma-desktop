@@ -1,20 +1,20 @@
 # Luma Qt 输入桥
 
-固定 Qt/PySide 6.11.3，重建本项目使用的 QtGui 与 QtWaylandClient。Core、DBus、Quick、PySide 绑定及平台插件继续使用匹配的 wheel；原 wheel 和宿主 Qt 文件保持原安装。QtGui 的 AT-SPI 按键复制需要受控携带原始凭据，因此构建范围从 WaylandClient 扩展到两库。
+固定 Qt/PySide 6.11.3，重建本项目使用的 QtGui、QtWaylandClient 与 xdg-shell integration plugin。Core、DBus、Quick、PySide 绑定及其它平台插件继续使用匹配的 wheel；原 wheel 和宿主 Qt 文件保持原安装。QtGui 的 AT-SPI 按键复制需要受控携带原始凭据，因此构建范围从 WaylandClient 扩展到 Gui；第六补丁继续扩展到第三产物 xdg-shell 插件。
 
-`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、五个补丁的顺序及 SHA256/字节数，并锁定补丁后的十个源文件。前四个补丁保持原字节；私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。运行结果和构建失败分别保留在[复制链路验证](../../docs/verification/2026-11-06-m1-atspi-key-copy.md)；早期范围见 [QtWayland 凭据验证](../../docs/verification/2026-11-06-m1-qt-wayland-receipts.md)。
+`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、六个补丁的顺序及 SHA256/字节数，并锁定补丁后的十二个源文件。前五个补丁保持原字节；私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。运行结果和构建失败分别保留在[复制链路验证](../../docs/verification/2026-11-06-m1-atspi-key-copy.md)；早期范围见 [QtWayland 凭据验证](../../docs/verification/2026-11-06-m1-qt-wayland-receipts.md)。
 
 ## 构建与运行校验
 
 执行 `scripts/bootstrap-qt-wayland.sh`，或加 `--no-activate` 先生成候选。脚本在 `.local/qt-wayland-builds/build-*` 新建干净源码、SDK、依赖、工具、构建与运行目录，依次应用固定补丁，以 `--fuzz=0` 拒绝模糊应用。构建日志、退出码、补丁清单和构建前来源记录留在该目录；失败目录保留。
 
-构建前后核对完整源码、私有 SDK/依赖树、补丁、协议、构建脚本、编译工具及 wheel Qt/Quick/PySide/Shiboken 库。封存前还检查 Gui feature、两库既有动态导出及对象符号尺寸、SONAME 和必需桥接入口。早期候选曾因 Vulkan 头过旧缺少19个原有导出；该反例已加入封存拒绝检查。符号和 feature 检查之后仍须运行实际应用回归。
+构建前后核对完整源码、私有 SDK/依赖树、补丁、协议、构建脚本、编译工具及 wheel Qt/Quick/PySide/Shiboken 库。封存前还检查 Gui feature、三产物既有动态导出及对象符号尺寸、SONAME 和必需桥接入口。早期候选曾因 Vulkan 头过旧缺少19个原有导出；该反例已加入封存拒绝检查。符号和 feature 检查之后仍须运行实际应用回归。
 
-通过构建检查后生成同时绑定两库的 `runtime/build.json` v3；默认命令再将 `.local/qt-wayland` 指向新运行目录。`--no-activate` 保留当前入口。启用前检查可读进程映射，旧项目 Gui 或 WaylandClient 仍被加载时拒绝切换；同用户受保护服务的不可读 maps 单独记录。更新前应结束自有验证会话。首次替换旧实体目录时保留 `previous-runtime`，后续旧构建目录同样保留，不原地覆盖 ELF。没有字节级可复现构建或跨版本 ABI 承诺；当前编译器生成库的系统符号要求见实际验证记录。
+通过构建检查后生成同时绑定三产物的 `runtime/build.json` v4；默认命令再将 `.local/qt-wayland` 指向新运行目录。`--no-activate` 保留当前入口。启用前检查可读进程映射，旧项目 Gui、WaylandClient 或 xdg-shell 插件 仍被加载时拒绝切换；同用户受保护服务的不可读 maps 单独记录。更新前应结束自有验证会话。首次替换旧实体目录时保留 `previous-runtime`，后续旧构建目录同样保留，不原地覆盖 ELF。没有字节级可复现构建或跨版本 ABI 承诺；当前编译器生成库的系统符号要求见实际验证记录。
 
-`qt_runtime.prepare()` 在启动前固定一次解析后的运行目录，再校验该目录的构建清单、产品源锁、协议和两库实际摘要；过期构建需要重新构建。返回的搜索路径保持固定目录，后续入口切换不会改变本会话或 Shell 重启加载的版本。metadata 记录实际两库、来源树、构建清单、各补丁和协议摘要。构建封装用于识别项目内版本混用，不替代对本地工作区或操作系统的信任。SDK/依赖已按构建隔离；下载缓存和 Python 构建工具安装仍要求协调写入。
+`qt_runtime.prepare()` 在启动前固定一次解析后的运行目录，再校验该目录的构建清单、产品源锁、协议和三产物实际摘要；过期构建需要重新构建。返回的搜索路径保持固定目录，后续入口切换不会改变本会话或 Shell 重启加载的版本。metadata 记录实际三产物、来源树、构建清单、各补丁和协议摘要。构建封装用于识别项目内版本混用，不替代对本地工作区或操作系统的信任。SDK/依赖已按构建隔离；下载缓存和 Python 构建工具安装仍要求协调写入。
 
-PySide 扩展自带的 `DT_RPATH` 会优先选择 wheel Gui，仅设置 `LD_LIBRARY_PATH` 不足以替换它。`prepare()` 为自有 Qt 环境提供精确 `LUMA_QT_GUI_LIBRARY` 和 `LUMA_QT_GUI_LIBRARY_SHA256`；Shell、Notes 与 Qt 测试入口在导入 PySide Gui 前调用 `preload_python_gui()`。它校验绝对路径、实际摘要和已映射库，再通过 `RTLD_GLOBAL | RTLD_NOW` 加载；已加载不同 Gui 时拒绝继续。此机制不使用 `LD_PRELOAD`，普通非 Qt 子进程不会因继承这两个变量而加载 Qt。应用服务使用公共应用环境，只有内置 Notes 的 desktop 命令显式携带会话固定的 Qt 选择，外部 PySide 应用使用自己的库。调用者原有的 loader 环境仍按既有行为透传。`upstream` 模式移除选择，让诊断用应用使用 wheel；产品 Shell 仍明确选择项目库。
+PySide 扩展自带的 `DT_RPATH` 会优先选择 wheel Gui，仅设置 `LD_LIBRARY_PATH` 不足以替换它。`prepare()` 为自有 Qt 环境提供精确 `LUMA_QT_GUI_LIBRARY`、`LUMA_QT_GUI_LIBRARY_SHA256`、`LUMA_QT_XDG_SHELL_PLUGIN` 和 `LUMA_QT_XDG_SHELL_PLUGIN_SHA256`；Shell、Notes 与 Qt 测试入口在导入 PySide Gui 前调用 `preload_python_gui()`。它校验绝对路径、实际摘要和已映射库，再通过 `RTLD_GLOBAL | RTLD_NOW` 加载；已加载不同 Gui 或 xdg-shell 插件时拒绝继续；插件搜索路径仅加入同一已校验 prefix。此机制不使用 `LD_PRELOAD`，普通非 Qt 子进程不会因继承这些变量而加载 Qt。应用服务使用公共应用环境，只有内置 Notes 的 desktop 命令显式携带会话固定的 Qt 选择，外部 PySide 应用使用自己的库。调用者原有的 loader 环境仍按既有行为透传。`upstream` 模式移除选择，让诊断用应用使用 wheel；产品 Shell 仍明确选择项目库。
 
 ## 输入凭据接口边界
 
@@ -31,4 +31,6 @@ C ABI 包括 `luma_input_install`、`luma_input_begin_notify`、`luma_input_end_
 - 产品 handler 与 App/进程同寿命，不做热移除。若独立探针需要移除，只能在终止阶段、停止输入并清空 frame、Tagged WSI 和活 notify 后操作。`remove()` 即使返回 false 也可能已经移除，不能用返回值推导仍在安装。
 - feed 或注册失效不会改写已排队的旧 receipt。非零 capture 只说明原始来源；动作授权仍须由核心 ledger 验证来源、时效及手势。
 
-当前只验证单 seat。定时重复键为零；Shortcut/Override、Popup.Window 的完整凭据、IME 虚拟输入及任意辅助技术来源仍待验收。AT-SPI 按键复制和显式 Native AT Press 是不同路径，运行范围分别记录。trace 上限为8192条，notify 栈与 Qt WSI 队列没有新增硬上限。普通应用回归、异步队列夹具和实际凭据动作检查各自保留范围；GPU和物理呈现需独立验证。
+第六补丁在准确popup对象的一次opening中保存原descriptor，由contentItem.windowChanged绑定准确QWindow，插件发送v2绑定后才发grab。七个popup C ABI包括capture、trigger查询、begin_input、begin_accessible（原generation及invocation）、bind_window、cancel、release_capture；capture handle与核心receipt ID不同。运行范围与未归因AT超时见[popup授权验证](../../docs/verification/2026-11-14-m1-popup-authority.md)。
+
+当前只验证单 seat。定时重复键为零；Popup.Window对应物理/显式NativeAT入口已有分项证据，Shortcut/Override完整矩阵、IME虚拟输入及任意辅助技术来源仍待验收。AT-SPI 按键复制和显式 Native AT Press 是不同路径，运行范围分别记录。输入trace上限为8192条，popup trace上限为1024条，notify 栈与 Qt WSI 队列没有新增硬上限。普通应用回归、异步队列夹具和实际凭据动作检查各自保留范围；GPU和物理呈现需独立验证。
