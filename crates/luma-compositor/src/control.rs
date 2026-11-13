@@ -287,6 +287,7 @@ impl Control {
                             match state.shell_identity.register(peer.id, peer.pid) {
                                 Ok(registration) => {
                                     state.shell_pid = Some(registration.pid);
+                                    state.mark_shell_clients();
                                     peer.shell = true;
                                     if fresh {
                                         state.cancel_dock_keyboard();

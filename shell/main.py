@@ -17,7 +17,8 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
 import shiboken6
 from input_receipts import ReceiptApplication
-from actions import ActionError, DockActions, identity_string
+from actions import ActionError, DockActions, U64_MAX, identity_string
+from popup_authority import PopupAuthority
 
 
 class WindowModel(QAbstractListModel):
@@ -230,6 +231,7 @@ class Desktop(QObject):
         self._root_identity = None
         self._root_focused = False
         self._focus_in_shell_family = False
+        self._popups = PopupAuthority(QGuiApplication.instance(), self)
         QGuiApplication.instance().focusWindowChanged.connect(self.focus_window_changed)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._directory = ApplicationDirectory(self.token, self)
@@ -297,6 +299,8 @@ class Desktop(QObject):
             current = parent if isinstance(parent, QWindow) else current.transientParent()
         entered_root = root_focused and not self._focus_in_shell_family
         self._focus_in_shell_family = in_family
+        if not in_family:
+            self._popups.cancel_all()
         if self._root_focused != root_focused:
             self._root_focused = root_focused
             self.rootFocusChanged.emit()
@@ -413,11 +417,13 @@ class Desktop(QObject):
                 catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
                 shell_root_focused=self._root_focused,
-                dock_actions=self._dock_actions.snapshot())
+                dock_actions=self._dock_actions.snapshot(),
+                popup_authority=self._popups.snapshot())
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
 
     def disconnected(self):
+        self._popups.cancel_all()
         self._dock_actions.disconnect()
         self._connected = False
         self._registered = False
@@ -440,6 +446,38 @@ class Desktop(QObject):
         # Called synchronously from the actual QML input callback. No last
         # receipt cache: timers, synthetic input and unrelated callbacks get ''.
         return QGuiApplication.instance().input_receipt() if self.ready else ''
+
+    @Slot(QObject)
+    def registerPopup(self, popup):
+        self._popups.watch(popup)
+
+    @Slot(result=str)
+    def capturePopupInput(self):
+        return self._popups.capture() if self.ready else ''
+
+    @Slot(str)
+    def releasePopupCapture(self, capture):
+        self._popups.release(capture)
+
+    @Slot(QObject, int, str, str, result=bool)
+    def beginPopupInput(self, popup, trigger, press, release):
+        if not self.ready:
+            self._popups.release(press)
+            self._popups.release(release)
+            return self._popups.reject('shell_unavailable')
+        return self._popups.begin_input(popup, trigger, press, release)
+
+    @Slot(QObject, result=bool)
+    def beginPopupAccessible(self, popup):
+        # This slot is called only by explicit Accessible.onPressAction paths.
+        # A failed/missing input capture never calls it as a fallback.
+        if not self.ready or not self._dock_actions.native_accessibility:
+            return self._popups.reject('native_accessibility_unavailable')
+        if self._dock_actions.invocation == U64_MAX:
+            return self._popups.reject('invocation_exhausted')
+        generation = self._dock_actions.generation
+        self._dock_actions.invocation += 1
+        return self._popups.begin_accessible(popup, generation, str(self._dock_actions.invocation))
 
     def reject_dock_action(self, error):
         self._dock_actions.reject(error)

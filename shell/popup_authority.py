@@ -1,0 +1,265 @@
+"""Bind one original input intent to one concrete popup opening and QWindow.
+
+The native bridge owns immutable event descriptors and checks the complete
+receipt. Python retains only opaque handles, never a recent input fallback.
+QObject properties identify lifetimes across PySide wrapper replacement.
+"""
+from dataclasses import dataclass
+import secrets
+import time
+
+from PySide6.QtCore import QObject, SIGNAL, QTimer, Qt
+from PySide6.QtGui import QWindow
+from PySide6.QtQuick import QQuickItem
+import shiboken6
+
+from actions import canonical_u64
+
+
+KEY_PRESS = 1
+PRIMARY_PAIR = 2
+SPACE_PAIR = 3
+SECONDARY_PAIR = 4
+PRIMARY_HOLD = 5
+PAIR_TRIGGERS = (PRIMARY_PAIR, SPACE_PAIR, SECONDARY_PAIR)
+LIMIT = 128
+TTL = 30.0
+POPUP_ID = '_luma_popup_authority_identity'
+ITEM_ID = '_luma_popup_content_identity'
+
+
+@dataclass
+class Opening:
+    popup: QObject
+    item: QQuickItem = None
+    item_identity: str = ''
+    generation: int = 0
+    handle: int = 0
+    started: float = 0.0
+    bound: bool = False
+
+
+class PopupAuthority(QObject):
+    def __init__(self, application, parent):
+        super().__init__(parent)
+        self.bridge = application.popup_input_bridge()
+        if self.bridge is None:
+            raise RuntimeError('Popup authority needs the installed native input bridge')
+        self.native = self.bridge.library
+        self.popups = {}
+        self.captures = {}
+        self.last = None
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.prune)
+        self.timer.start()
+        application.aboutToQuit.connect(self.cancel_all)
+
+    def reject(self, reason):
+        self.last = dict(event='local_rejection', reason=reason)
+        return False
+
+    def capture(self):
+        self.prune()
+        if self.bridge.failed or len(self.captures) >= LIMIT:
+            self.reject('capture_unavailable')
+            return ''
+        handle = self.native.luma_popup_capture_input_v1()
+        if not handle:
+            self.reject('input_unavailable')
+            return ''
+        self.captures[handle] = time.monotonic()
+        return str(handle)
+
+    def release(self, value):
+        if canonical_u64(value):
+            handle = int(value)
+            if self.captures.pop(handle, None) is not None:
+                self.native.luma_popup_release_capture_v1(handle)
+
+    def _cancel(self, entry):
+        handle, entry.handle = entry.handle, 0
+        entry.bound = False
+        if handle:
+            self.native.luma_popup_cancel_v1(handle)
+
+    def cancel_all(self):
+        for entry in self.popups.values():
+            self._cancel(entry)
+        for handle in list(self.captures):
+            self.release(str(handle))
+
+    def prune(self):
+        now = time.monotonic()
+        for handle, started in list(self.captures.items()):
+            if now >= started + TTL:
+                self.release(str(handle))
+        for entry in self.popups.values():
+            if entry.handle and now >= entry.started + TTL:
+                self._cancel(entry)
+
+    def watch(self, popup):
+        if not isinstance(popup, QObject) or not shiboken6.isValid(popup):
+            self.reject('popup_unavailable')
+            return None
+        identity = popup.property(POPUP_ID)
+        if identity in self.popups:
+            entry = self.popups[identity]
+            entry.popup = popup
+            return entry
+        if len(self.popups) >= LIMIT:
+            self.reject('popup_capacity')
+            return None
+        identity = secrets.token_hex(16)
+        popup.setProperty(POPUP_ID, identity)
+        entry = Opening(popup)
+        self.popups[identity] = entry
+        # Receiver contexts disconnect every callback when this bridge dies;
+        # closures retain identities, never dereference a destroyed QObject.
+        QObject.connect(popup, SIGNAL('destroyed(QObject*)'), self,
+                        lambda _object, key=identity: self._destroyed(key))
+        QObject.connect(popup, SIGNAL('contentItemChanged()'), self,
+                        lambda key=identity: self._content_changed(key))
+        QObject.connect(popup, SIGNAL('aboutToHide()'), self,
+                        lambda key=identity: self._closed(key))
+        QObject.connect(popup, SIGNAL('closed()'), self,
+                        lambda key=identity: self._closed(key))
+        self._watch_item(identity)
+        return entry
+
+    def _destroyed(self, identity):
+        entry = self.popups.pop(identity, None)
+        if entry is not None:
+            self._cancel(entry)
+
+    def _closed(self, identity):
+        entry = self.popups.get(identity)
+        if entry is not None:
+            self._cancel(entry)
+
+    def _content_changed(self, identity):
+        entry = self.popups.get(identity)
+        if entry is not None:
+            self._cancel(entry)
+            self._watch_item(identity)
+
+    def _watch_item(self, identity):
+        entry = self.popups[identity]
+        item = entry.popup.property('contentItem')
+        if not isinstance(item, QQuickItem) or not shiboken6.isValid(item):
+            return
+        item_identity = item.property(ITEM_ID)
+        if item_identity and entry.item_identity == item_identity:
+            entry.item = item
+            return
+        item_identity = secrets.token_hex(16)
+        item.setProperty(ITEM_ID, item_identity)
+        entry.item, entry.item_identity = item, item_identity
+        QObject.connect(item, SIGNAL('windowChanged(QQuickWindow*)'), self,
+                        lambda window, key=identity, item_key=item_identity:
+                        self._window_changed(key, item_key, window))
+        QObject.connect(item, SIGNAL('destroyed(QObject*)'), self,
+                        lambda _object, key=identity, item_key=item_identity:
+                        self._item_destroyed(key, item_key))
+
+    def _item_destroyed(self, identity, item_identity):
+        entry = self.popups.get(identity)
+        if entry is not None and entry.item_identity == item_identity:
+            self._cancel(entry)
+            entry.item, entry.item_identity = None, ''
+
+    def _window_changed(self, identity, item_identity, window):
+        entry = self.popups.get(identity)
+        if entry is None or entry.item_identity != item_identity or not entry.handle:
+            return
+        if (entry.item is None or not shiboken6.isValid(entry.item)
+                or entry.item.property(ITEM_ID) != item_identity
+                or not shiboken6.isValid(entry.popup)):
+            self._cancel(entry)
+            return
+        current_item = entry.popup.property('contentItem')
+        if (not isinstance(current_item, QQuickItem) or not shiboken6.isValid(current_item)
+                or current_item.property(ITEM_ID) != item_identity):
+            self._cancel(entry)
+            return
+        if window is None:
+            if entry.bound:
+                self._cancel(entry)
+            return
+        if (not isinstance(window, QWindow) or not shiboken6.isValid(window)
+                or window.type() != Qt.Popup):
+            # A content item can temporarily join the root scene. It never
+            # obtains this opening; only its concrete Popup QWindow may bind.
+            if entry.bound:
+                self._cancel(entry)
+            return
+        accepted = self.native.luma_popup_bind_window_v1(
+            shiboken6.getCppPointer(entry.popup)[0], entry.handle,
+            shiboken6.getCppPointer(window)[0])
+        if not accepted:
+            self._cancel(entry)
+            self.reject('window_binding_rejected')
+            return
+        entry.bound = True
+        self.last = dict(event='window_bound', opening=str(entry.handle),
+                         generation=str(entry.generation))
+
+    def _prepare(self, popup):
+        self.prune()
+        entry = self.watch(popup)
+        if entry is None or self.bridge.failed:
+            return None
+        if popup.property('visible'):
+            self.reject('popup_already_visible')
+            return None
+        self._cancel(entry)
+        self._watch_item(popup.property(POPUP_ID))
+        if entry.item is None or not shiboken6.isValid(entry.item):
+            self.reject('popup_content_unavailable')
+            return None
+        return entry
+
+    def _started(self, entry, handle, actor):
+        if not handle:
+            return self.reject('opening_rejected')
+        entry.generation += 1
+        entry.handle, entry.started, entry.bound = handle, time.monotonic(), False
+        self.last = dict(event='opening_begun', actor=actor, opening=str(handle),
+                         generation=str(entry.generation))
+        # Do not read a current/recent window here. The preconnected exact
+        # contentItem.windowChanged callback binds the next real association.
+        return True
+
+    def begin_input(self, popup, trigger, press, release):
+        entry = self._prepare(popup)
+        handles = [int(value) if canonical_u64(value) else 0 for value in (press, release)]
+        first, second = handles
+        valid = (entry is not None and first in self.captures
+                 and (release == '' or canonical_u64(release))
+                 and (not second or second in self.captures))
+        if valid and trigger == 0:
+            trigger = self.native.luma_popup_capture_trigger_v1(first)
+        valid = valid and (trigger in PAIR_TRIGGERS and second != 0
+                          or trigger in (KEY_PRESS, PRIMARY_HOLD) and second == 0)
+        if not valid:
+            self.release(press); self.release(release)
+            return self.reject('trigger_unavailable')
+        for handle in set(handles) - {0}:
+            self.captures.pop(handle, None)
+        # Native begin consumes both nonzero handles on success AND failure.
+        handle = self.native.luma_popup_begin_input_v1(
+            shiboken6.getCppPointer(popup)[0], trigger, first, second)
+        return self._started(entry, handle, 'input')
+
+    def begin_accessible(self, popup, generation, invocation):
+        entry = self._prepare(popup)
+        if entry is None or not canonical_u64(generation) or not canonical_u64(invocation):
+            return self.reject('accessible_opening_unavailable')
+        handle = self.native.luma_popup_begin_accessible_v1(
+            shiboken6.getCppPointer(popup)[0], int(generation), int(invocation))
+        return self._started(entry, handle, 'native_accessibility')
+
+    def snapshot(self):
+        return dict(watched=len(self.popups), captures=len(self.captures),
+                    openings=sum(bool(entry.handle) for entry in self.popups.values()),
+                    bound_windows=sum(entry.bound for entry in self.popups.values()), last=self.last)

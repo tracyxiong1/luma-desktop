@@ -208,6 +208,8 @@ def main():
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.pop('LUMA_QT_GUI_LIBRARY', None)
     env.pop('LUMA_QT_GUI_LIBRARY_SHA256', None)
+    env.pop('LUMA_QT_XDG_SHELL_PLUGIN', None)
+    env.pop('LUMA_QT_XDG_SHELL_PLUGIN_SHA256', None)
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
                XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
@@ -408,12 +410,14 @@ def main():
             env['GTK_IM_MODULE'] = 'wayland'
         qt_env = dict(env)
         qt_env['LD_LIBRARY_PATH'] = qt_base_environment['LD_LIBRARY_PATH']
-        for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256'):
+        for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
+                    'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             if key in qt_base_environment:
                 qt_env[key] = qt_base_environment[key]
         shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
-        for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256'):
+        for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
+                    'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             shell_env[key] = shell_qt_environment[key]
         shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
@@ -421,7 +425,8 @@ def main():
         # retain their own Qt/PySide libraries and need no project bootstrap.
         notes_command = ['/usr/bin/env', *[
             key + '=' + qt_base_environment[key]
-            for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256')
+            for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
+                        'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
             if key in qt_base_environment
         ], str(ROOT / '.local/venv/bin/python'), str(ROOT / 'shell/main.py'), '--demo']
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",

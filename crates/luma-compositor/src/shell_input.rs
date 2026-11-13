@@ -36,8 +36,10 @@ mod protocol {
         missing_docs,
         clippy::all
     )]
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup;
     use smithay::reexports::wayland_server::{self, protocol::*};
     pub mod __interfaces {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::__interfaces::*;
         use smithay::reexports::wayland_server::protocol::__interfaces::*;
         wayland_scanner::generate_interfaces!("../../protocols/luma-shell-input-v1.xml");
     }
@@ -49,6 +51,8 @@ use protocol::{
     luma_shell_keyboard_v1::{self, LumaShellKeyboardV1},
     luma_shell_pointer_v1::{self, LumaShellPointerV1},
 };
+
+mod popup;
 
 const MAX_FEEDS: usize = 64;
 const MAX_CLIENT_FEEDS: usize = 4;
@@ -189,6 +193,7 @@ pub(crate) struct GesturePermit {
 
 #[derive(Default)]
 pub struct ShellInput {
+    popup_authority: popup::PopupAuthority,
     gestures: GestureTracker<InputOrigin>,
     feeds: Vec<Feed>,
     receipts: VecDeque<Receipt>,
@@ -217,6 +222,7 @@ impl ShellInput {
     }
 
     pub fn revoke(&mut self) {
+        self.popup_authority.revoke();
         self.gestures.cancel_all();
         self.revoked = self.revoked.saturating_add(self.receipts.len() as u64);
         self.receipts.clear();
@@ -415,6 +421,7 @@ impl ShellInput {
         self.prune(current, seat);
         json!({
             "action_enforcement": false,
+            "popup_authority": self.popup_authority.snapshot(),
             "enforced_commands": ["shell_action"],
             "gesture_records": self.gestures.record_count(), "held_gestures": self.gestures.held_count(),
             "gesture_exhausted": self.gestures.exhausted(), "host_ttl_ms": HOST_TTL.as_millis(),
@@ -446,7 +453,7 @@ fn gesture_reason(error: GestureError) -> &'static str {
 }
 
 pub fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaShellInputManagerV1, _>(1, ());
+    display.create_global::<Luma, LumaShellInputManagerV1, _>(2, ());
 }
 
 impl Luma {
@@ -604,6 +611,40 @@ impl Dispatch<LumaShellInputManagerV1, ()> for Luma {
                         manager.post_error(error, "invalid or duplicate Shell input feed")
                     }
                 }
+            }
+            Request::BindPopup {
+                popup,
+                seat,
+                trigger,
+                press_hi,
+                press_lo,
+                release_hi,
+                release_lo,
+            } => {
+                state.bind_input_popup(
+                    manager,
+                    popup,
+                    seat,
+                    trigger.into(),
+                    (u64::from(press_hi) << 32) | u64::from(press_lo),
+                    (u64::from(release_hi) << 32) | u64::from(release_lo),
+                );
+            }
+            Request::BindAccessiblePopup {
+                popup,
+                seat,
+                generation_hi,
+                generation_lo,
+                invocation_hi,
+                invocation_lo,
+            } => {
+                state.bind_accessible_popup(
+                    manager,
+                    popup,
+                    seat,
+                    (u64::from(generation_hi) << 32) | u64::from(generation_lo),
+                    (u64::from(invocation_hi) << 32) | u64::from(invocation_lo),
+                );
             }
             Request::Destroy => {}
         }

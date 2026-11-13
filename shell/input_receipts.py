@@ -29,6 +29,15 @@ class InputReceipts:
             'luma_input_end_notify': ([ctypes.c_uint64], ctypes.c_bool),
             'luma_input_current_receipt': ([], ctypes.c_uint64),
             'luma_input_disabled': ([], ctypes.c_bool),
+            'luma_popup_capture_input_v1': ([], ctypes.c_uint64),
+            'luma_popup_capture_trigger_v1': ([ctypes.c_uint64], ctypes.c_uint32),
+            'luma_popup_begin_input_v1': ([ctypes.c_void_p, ctypes.c_uint32,
+                                         ctypes.c_uint64, ctypes.c_uint64], ctypes.c_uint64),
+            'luma_popup_begin_accessible_v1': ([ctypes.c_void_p, ctypes.c_uint64,
+                                              ctypes.c_uint64], ctypes.c_uint64),
+            'luma_popup_bind_window_v1': ([ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p], ctypes.c_bool),
+            'luma_popup_cancel_v1': ([ctypes.c_uint64], ctypes.c_bool),
+            'luma_popup_release_capture_v1': ([ctypes.c_uint64], None),
         }
         for name, (arguments, result) in signatures.items():
             function = getattr(self.library, name)
@@ -77,6 +86,9 @@ class ReceiptApplication(QGuiApplication):
 
     def input_receipts_failed(self):
         return self._input_receipts is None or self._input_receipts.failed
+
+    def popup_input_bridge(self):
+        return self._input_receipts
 
     def notify(self, receiver, event):
         bridge = self._input_receipts

@@ -1,0 +1,733 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -38,6 +38,7 @@
+     wl_keyboard *device = nullptr;
+     luma_shell_keyboard_v1 *feed = nullptr;
+     Pending pending;
++    std::shared_ptr<const char> identity;
+     ~Keyboard() { if (feed) luma_shell_keyboard_v1_destroy(feed); }
+ };
+ struct Pointer {
+@@ -45,6 +46,7 @@
+     wl_pointer *device = nullptr;
+     luma_shell_pointer_v1 *feed = nullptr;
+     Pending pending;
++    std::shared_ptr<const char> identity;
+     ~Pointer() { if (feed) luma_shell_pointer_v1_destroy(feed); }
+ };
+ struct Manager {
+@@ -70,8 +72,12 @@
+         pending.receipt = {}; ++collisions;
+     } else {
+         pending.present = true;
+-        pending.receipt = {(quint64(hi) << 32) | lo, QWaylandSurface::fromWlSurface(surface)};
++        pending.receipt = {};
++        pending.receipt.value = (quint64(hi) << 32) | lo;
++        pending.receipt.surface = QWaylandSurface::fromWlSurface(surface);
+         pending.serial = serial; pending.code = code; pending.state = state;
++        pending.receipt.serial = serial; pending.receipt.code = code;
++        pending.receipt.state = state; pending.receipt.keyboard = qstrcmp(kind, "key") == 0;
+     }
+     record({{"stage", "metadata"}, {"kind", kind}, {"receipt", QString::number(pending.receipt.value)},
+             {"serial", int(serial)}, {"code", int(code)}, {"state", int(state)}});
+@@ -91,6 +97,7 @@
+ static void bind(Keyboard &k, Manager &m) {
+     if (k.feed) return;
+     k.feed = luma_shell_input_manager_v1_get_keyboard(m.object, k.device);
++    k.identity = std::make_shared<const char>(0);
+     // The original devices and manager use the default event queue. Keep feeds there.
+     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(k.feed), nullptr);
+     luma_shell_keyboard_v1_add_listener(k.feed, &keyboardListener, &k);
+@@ -98,6 +105,7 @@
+ static void bind(Pointer &p, Manager &m) {
+     if (p.feed) return;
+     p.feed = luma_shell_input_manager_v1_get_pointer(m.object, p.device);
++    p.identity = std::make_shared<const char>(0);
+     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(p.feed), nullptr);
+     luma_shell_pointer_v1_add_listener(p.feed, &pointerListener, &p);
+ }
+@@ -105,7 +113,7 @@
+     if (!enabled() || managers.count(d)) return;
+     auto manager = std::make_unique<Manager>(); manager->id = id;
+     manager->object = static_cast<luma_shell_input_manager_v1 *>(wl_registry_bind(
+-        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(1))));
++        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(2))));
+     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(manager->object), nullptr);
+     for (auto &[device, k] : keyboards) if (k->display == d) bind(*k, *manager);
+     for (auto &[device, p] : pointers) if (p->display == d) bind(*p, *manager);
+@@ -145,11 +153,11 @@
+     if (it == managers.end() || it->second->id != id) return;
+     for (auto &[device, k] : keyboards) if (k->display == d) {
+         if (k->feed) luma_shell_keyboard_v1_destroy(k->feed);
+-        k->feed = nullptr; k->pending = {};
++        k->feed = nullptr; k->pending = {}; k->identity.reset();
+     }
+     for (auto &[device, p] : pointers) if (p->display == d) {
+         if (p->feed) luma_shell_pointer_v1_destroy(p->feed);
+-        p->feed = nullptr; p->pending = {};
++        p->feed = nullptr; p->pending = {}; p->identity.reset();
+         for (auto f = frames.begin(); f != frames.end();) {
+             if (f->second.device == device) f = frames.erase(f); else ++f;
+         }
+@@ -171,11 +179,34 @@
+             {"serial", int(serial)}, {"code", int(code)}, {"state", int(state)}, {"matched", ok}});
+     return ok ? p.receipt : LumaInputReceipt{};
+ }
+-LumaInputReceipt takeKeyboard(wl_keyboard *d, QWaylandSurface *s, uint32_t serial, uint32_t code, uint32_t state) {
+-    auto it = keyboards.find(d); return it == keyboards.end() ? LumaInputReceipt{} : take(it->second->pending, s, serial, code, state, "key");
+-}
+-LumaInputReceipt takePointer(wl_pointer *d, QWaylandSurface *s, uint32_t serial, uint32_t code, uint32_t state) {
+-    auto it = pointers.find(d); return it == pointers.end() ? LumaInputReceipt{} : take(it->second->pending, s, serial, code, state, "button");
++LumaInputReceipt takeKeyboard(wl_keyboard *d, QWaylandSurface *s, QWaylandInputDevice *seat, uint32_t serial, uint32_t code, uint32_t state) {
++    auto it = keyboards.find(d);
++    if (it == keyboards.end() || !seat || it->second->display != seat->display()) return {};
++    auto result = take(it->second->pending, s, serial, code, state, "key");
++    result.seat = seat; result.feed = it->second->identity;
++    return result;
++}
++LumaInputReceipt takePointer(wl_pointer *d, QWaylandSurface *s, QWaylandInputDevice *seat, uint32_t serial, uint32_t code, uint32_t state) {
++    auto it = pointers.find(d);
++    if (it == pointers.end() || !seat || it->second->display != seat->display()) return {};
++    auto result = take(it->second->pending, s, serial, code, state, "button");
++    result.seat = seat; result.feed = it->second->identity;
++    return result;
++}
++bool popupProtocolAvailable(QWaylandDisplay *display) {
++    auto it = managers.find(display);
++    return it != managers.end() && wl_proxy_get_version(reinterpret_cast<wl_proxy *>(it->second->object)) >= 2;
++}
++bool sendPopupBinding(QWaylandInputDevice *seat, ::xdg_popup *popup, uint32_t trigger,
++                      quint64 press, quint64 release, quint64 generation, quint64 invocation) {
++    if (!seat || !popup || !popupProtocolAvailable(seat->display())) return false;
++    auto *manager = managers.find(seat->display())->second->object;
++    if (invocation)
++        luma_shell_input_manager_v1_bind_accessible_popup(manager, popup, seat->wl_seat(), uint32_t(generation >> 32), uint32_t(generation), uint32_t(invocation >> 32), uint32_t(invocation));
++    else
++        luma_shell_input_manager_v1_bind_popup(manager, popup, seat->wl_seat(), trigger,
++            uint32_t(press >> 32), uint32_t(press), uint32_t(release >> 32), uint32_t(release));
++    return true;
+ }
+ void bindFrame(const QWaylandPointerEvent *event, const LumaInputReceipt &r, wl_pointer *device) {
+     if (r.value && r.surface && event->surface && event->surface->waylandSurface() == r.surface)
+@@ -184,17 +215,17 @@
+ void forgetFrame(const QWaylandPointerEvent *event) { frames.erase(event); }
+ void FrameDeleter::operator()(QWaylandPointerEvent *event) const { forgetFrame(event); delete event; }
+ 
+-struct Carrier { const quint64 receipt; explicit Carrier(quint64 r): receipt(r) { ++created; } virtual ~Carrier() { ++destroyed; } };
++struct Carrier { const quint64 receipt; const LumaInputReceipt input; explicit Carrier(const LumaInputReceipt &r): receipt(r.value), input(r) { ++created; } virtual ~Carrier() { ++destroyed; } };
+ struct TaggedKey final : Wsi::KeyEvent, Carrier {
+     TaggedKey(QWindow *w, ulong time, QEvent::Type type, int key, Qt::KeyboardModifiers mods,
+               quint32 scan, quint32 nativeKey, quint32 nativeMods, const QString &text,
+-              bool repeat, ushort count, quint64 receipt)
++              bool repeat, ushort count, const LumaInputReceipt &receipt)
+         : Wsi::KeyEvent(w, time, type, key, mods, scan, nativeKey, nativeMods, text, repeat, count), Carrier(receipt) {}
+ };
+ struct TaggedMouse final : Wsi::MouseEvent, Carrier {
+     TaggedMouse(QWindow *w, ulong time, const QPointF &local, const QPointF &global,
+                 Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, Qt::MouseButton button,
+-                QEvent::Type type, const QPointingDevice *device, quint64 receipt)
++                QEvent::Type type, const QPointingDevice *device, const LumaInputReceipt &receipt)
+         : Wsi::MouseEvent(w, time, local, global, buttons, mods, button, type,
+                          Qt::MouseEventNotSynthesized, false, device), Carrier(receipt) {}
+ };
+@@ -216,23 +247,25 @@
+         QWindowSystemInterface::handleExtendedKeyEvent(window, time, type, key, mods, scan, nativeKey, nativeMods, text, repeat, count);
+         return;
+     }
+-    submit<TaggedKey>(window, time, type, key, mods, scan, nativeKey, nativeMods, text, repeat, count, r.value);
++    auto input = r; input.window = window;
++    submit<TaggedKey>(window, time, type, key, mods, scan, nativeKey, nativeMods, text, repeat, count, input);
+ }
+ void mouse(QWaylandWindow *target, const QWaylandPointerEvent &e, const QPointingDevice *device,
+            const QPointF &local, const QPointF &global) {
+-    quint64 receipt = 0;
++    LumaInputReceipt receipt;
+     if (auto it = frames.find(&e); it != frames.end()) {
+         auto r = it->second.receipt;
+         // Never transfer a physical target's receipt to a popup/grab/recreated surface.
+-        if (r.surface && r.surface == target->waylandSurface() && e.surface == target) receipt = r.value;
++        if (r.surface && r.surface == target->waylandSurface() && e.surface == target) receipt = r;
+         // One frame may emit at most one tagged WSI object.
+         frames.erase(it);
+     }
+     auto *w = target->window();
+-    if (!receipt) {
++    if (!receipt.value) {
+         QWindowSystemInterface::handleMouseEvent(w, e.timestamp, device, local, global, e.buttons, e.button, e.type, e.modifiers);
+         return;
+     }
++    receipt.window = w;
+     submit<TaggedMouse>(w, e.timestamp, QHighDpi::fromNativeLocalPosition(local, w),
+         QHighDpi::fromNativeGlobalPosition(global, w), e.buttons, e.modifiers, e.button, e.type, device, receipt);
+ }
+@@ -244,12 +277,14 @@
+ static bool onGuiThread() { return guiThread.load(std::memory_order_acquire) == QThread::currentThread(); }
+ struct Frame {
+     quint64 receipt = 0;
++    LumaInputReceipt input;
+     QWindow *window = nullptr; QEvent::Type type = QEvent::None; ulong timestamp = 0;
+     size_t baseDepth = 0; bool claimed = false;
+ };
+ static Frame *nativeFrame = nullptr;
+ static quint64 current = 0, nextToken = 0;
+-struct Notice { quint64 token, previous; QEvent *event; quint64 receipt; };
++static LumaInputReceipt currentDescriptor;
++struct Notice { quint64 token, previous; QEvent *event; quint64 receipt; LumaInputReceipt previousInput, input; };
+ static std::vector<Notice> notifications;
+ // Receipt lifetime is owned by this exact async event, never by an address map.
+ // Destruction covers AT consumption, receiver death, postEvent cancellation and
+@@ -258,14 +293,15 @@
+ static unsigned asyncRejected = 0, asyncClaimed = 0, asyncExpired = 0;
+ struct TaggedAsyncKey final : QKeyEvent {
+     const quint64 receipt;
++    const LumaInputReceipt input;
+     const QPointer<QObject> receiver;
+     const std::chrono::steady_clock::time_point createdAt = std::chrono::steady_clock::now();
+     bool claimed = false;
+-    TaggedAsyncKey(QObject *target, const QKeyEvent *source, quint64 value)
++    TaggedAsyncKey(QObject *target, const QKeyEvent *source, const LumaInputReceipt &value)
+         : QKeyEvent(source->type(), source->key(), source->modifiers(),
+                     source->nativeScanCode(), source->nativeVirtualKey(), source->nativeModifiers(),
+                     source->text(), source->isAutoRepeat(), source->count()),
+-          receipt(value), receiver(target) { ++asyncCreated; ++asyncLive; }
++          receipt(value.value), input(value), receiver(target) { ++asyncCreated; ++asyncLive; }
+     ~TaggedAsyncKey() override { ++asyncDestroyed; --asyncLive; }
+     quint64 claim(QObject *target) {
+         if (claimed) return 0;
+@@ -287,7 +323,7 @@
+     for (auto it = notifications.rbegin(); it != notifications.rend(); ++it)
+         if (it->event == source) {
+             if (!it->receipt) return nullptr;
+-            auto *copy = new TaggedAsyncKey(receiver, source, it->receipt);
++            auto *copy = new TaggedAsyncKey(receiver, source, it->input);
+             record({{"stage", "async-copy"}, {"source_event", QString::number(quintptr(source), 16)},
+                 {"copied_event", QString::number(quintptr(copy), 16)},
+                 {"receiver", QString::number(quintptr(receiver), 16)},
+@@ -296,13 +332,13 @@
+         }
+     return nullptr;
+ }
+-static void disableBridge() { bridgeFault.store(true, std::memory_order_release); current = 0; notifications.clear(); }
++static void disableBridge() { bridgeFault.store(true, std::memory_order_release); current = 0; currentDescriptor = {}; notifications.clear(); clearPopupContexts(); }
+ struct FrameScope { Frame *previous; explicit FrameScope(Frame &f): previous(nativeFrame) { nativeFrame = &f; } ~FrameScope() { nativeFrame = previous; } };
+ class Handler final : public QWindowSystemEventHandler {
+     bool sendEvent(Wsi::WindowSystemEvent *e) override {
+         if (!onGuiThread()) { bridgeFault.store(true, std::memory_order_release); return false; }
+         Frame f; f.baseDepth = notifications.size();
+-        if (auto c = dynamic_cast<Carrier *>(e)) f.receipt = c->receipt;
++        if (auto c = dynamic_cast<Carrier *>(e)) { f.receipt = c->receipt; f.input = c->input; }
+         if (auto k = dynamic_cast<Wsi::KeyEvent *>(e)) { f.window = k->window; f.type = k->keyType; f.timestamp = k->timestamp; }
+         else if (auto m = dynamic_cast<Wsi::MouseEvent *>(e)) { f.window = m->window; f.type = m->buttonType; f.timestamp = m->timestamp; }
+         FrameScope scope(f);
+@@ -310,6 +346,10 @@
+     }
+ };
+ static std::unique_ptr<Handler> handler;
++bool inputBridgeReady() { return onGuiThread() && handler && !bridgeFault.load(); }
++LumaInputReceipt currentInput() {
++    return inputBridgeReady() && current && currentDescriptor.value == current ? currentDescriptor : LumaInputReceipt{};
++}
+ }
+ QT_END_NAMESPACE
+ 
+@@ -320,26 +360,26 @@
+     if (!luma_atspi_install_key_copy_factory_v1(copyAtspiKey)) return false;
+     guiThread.store(QThread::currentThread(), std::memory_order_release);
+     handler = std::make_unique<Handler>(); Wsi::installWindowSystemEventHandler(handler.get());
+-    return Wsi::eventHandler == handler.get();
++    return Wsi::eventHandler == handler.get() && installPopupBridge();
+ }
+ Q_DECL_EXPORT quint64 luma_input_begin_notify(void *r, void *e) {
+     if (!onGuiThread()) return 0;
+     if (bridgeFault.load() || nextToken == std::numeric_limits<quint64>::max()) { disableBridge(); return 0; }
+     auto receiver = static_cast<QObject *>(r); auto event = static_cast<QEvent *>(e);
+-    const auto previous = current; current = 0;
++    const auto previous = current; const auto previousInput = currentDescriptor; current = 0; currentDescriptor = {};
+     for (auto it = notifications.rbegin(); it != notifications.rend(); ++it)
+-        if (it->event == event && it->receipt) { current = it->receipt; break; }
++        if (it->event == event && it->receipt) { current = it->receipt; currentDescriptor = it->input; break; }
+     if (!current)
+-        if (auto *copy = dynamic_cast<TaggedAsyncKey *>(event)) current = copy->claim(receiver);
+-    const auto token = ++nextToken; notifications.push_back({token, previous, event, current});
++        if (auto *copy = dynamic_cast<TaggedAsyncKey *>(event)) { current = copy->claim(receiver); if (current) currentDescriptor = copy->input; }
++    const auto token = ++nextToken; notifications.push_back({token, previous, event, current, previousInput, currentDescriptor});
+     if (nativeFrame && nativeFrame->receipt && !nativeFrame->claimed &&
+         notifications.size() - 1 == nativeFrame->baseDepth && receiver == nativeFrame->window &&
+         event->type() == nativeFrame->type && event->spontaneous()) {
+         if (auto input = dynamic_cast<QInputEvent *>(event); input && input->timestamp() == nativeFrame->timestamp) {
+-            current = nativeFrame->receipt; nativeFrame->claimed = true;
++            current = nativeFrame->receipt; currentDescriptor = nativeFrame->input; nativeFrame->claimed = true;
+         }
+     }
+-    notifications.back().receipt = current;
++    notifications.back().receipt = current; notifications.back().input = currentDescriptor;
+     if (current) record({{"stage", "notify"}, {"type", int(event->type())}, {"receipt", QString::number(current)},
+                          {"receiver", receiver->metaObject()->className()}});
+     return token;
+@@ -348,7 +388,7 @@
+     if (!onGuiThread()) return token == 0;
+     if (!token) { if (bridgeFault.load()) return true; disableBridge(); return false; }
+     if (bridgeFault.load() || notifications.empty() || notifications.back().token != token) { disableBridge(); return false; }
+-    current = notifications.back().previous; notifications.pop_back(); return true;
++    current = notifications.back().previous; currentDescriptor = notifications.back().previousInput; notifications.pop_back(); return true;
+ }
+ Q_DECL_EXPORT quint64 luma_input_current_receipt() { return onGuiThread() && !bridgeFault.load() ? current : 0; }
+ Q_DECL_EXPORT bool luma_input_disabled() { return bridgeFault.load(); }
+@@ -358,7 +398,7 @@
+     result = QJsonDocument(QJsonObject{{"matched", int(matched)}, {"unmatched", int(unmatched)},
+         {"collisions", int(collisions)}, {"created", int(created)}, {"destroyed", int(destroyed)},
+         {"frames", int(frames.size())}, {"keyboards", int(keyboards.size())}, {"pointers", int(pointers.size())},
+-        {"scope_depth", int(notifications.size())},
++        {"scope_depth", int(notifications.size())}, {"popup", popupDiagnostics()},
+         {"async_created", int(asyncCreated.load())}, {"async_destroyed", int(asyncDestroyed.load())},
+         {"async_live", int(asyncLive.load())}, {"async_claimed", int(asyncClaimed)},
+         {"async_rejected", int(asyncRejected)}, {"async_expired", int(asyncExpired)}, {"disabled", bridgeFault.load()}, {"trace", trace}}).toJson();
+@@ -367,7 +407,7 @@
+ Q_DECL_EXPORT bool luma_input_remove() {
+     if (!onGuiThread() || !handler || !notifications.empty() || nativeFrame || asyncLive.load()) return false;
+     if (!luma_atspi_remove_key_copy_factory_v1(copyAtspiKey)) return false;
+-    Wsi::removeWindowSystemEventhandler(handler.get()); handler.reset();
++    removePopupBridge(); Wsi::removeWindowSystemEventhandler(handler.get()); handler.reset();
+     guiThread.store(nullptr, std::memory_order_release); return !Wsi::eventHandler && !current && created == destroyed;
+ }
+ }
+--- a/src/plugins/platforms/wayland/qwaylandlumainput_p.h
++++ b/src/plugins/platforms/wayland/qwaylandlumainput_p.h
+@@ -4,16 +4,37 @@
+ #include <QtCore/QPointer>
+ #include <QtGui/QWindow>
+ #include <memory>
+-struct wl_registry; struct wl_keyboard; struct wl_pointer;
++#include <chrono>
++#include <QtCore/QJsonObject>
++#include "qtwaylandclientglobal_p.h"
++struct wl_registry; struct wl_keyboard; struct wl_pointer; struct xdg_popup;
+ QT_BEGIN_NAMESPACE
+ namespace QtWaylandClient {
+-class QWaylandDisplay; class QWaylandSurface; class QWaylandWindow; class QWaylandPointerEvent;
++class QWaylandDisplay; class QWaylandSurface; class QWaylandWindow; class QWaylandPointerEvent; class QWaylandInputDevice;
+ struct LumaInputReceipt {
+     quint64 value = 0;
+     QPointer<QWaylandSurface> surface;
++    QPointer<QWaylandInputDevice> seat;
++    QPointer<QWindow> window;
++    std::weak_ptr<const char> feed;
++    uint32_t serial = 0, code = 0, state = 0;
++    bool keyboard = false;
++    std::chrono::steady_clock::time_point receivedAt = std::chrono::steady_clock::now();
+ };
+ namespace LumaInput {
+-bool enabled();
++Q_WAYLANDCLIENT_EXPORT bool enabled();
++// The descriptor is copied with the actual native/async event; never a latest map.
++LumaInputReceipt currentInput();
++bool inputBridgeReady();
++bool popupProtocolAvailable(QWaylandDisplay *);
++bool sendPopupBinding(QWaylandInputDevice *, ::xdg_popup *, uint32_t trigger,
++                      quint64 press, quint64 release, quint64 generation, quint64 invocation);
++bool installPopupBridge();
++void clearPopupContexts();
++void removePopupBridge();
++QJsonObject popupDiagnostics();
++Q_WAYLANDCLIENT_EXPORT bool preparePopupGrab(QWaylandWindow *, ::xdg_popup *,
++                                             QWaylandInputDevice **, uint32_t *);
+ void bindManager(QWaylandDisplay *, wl_registry *, uint32_t id, uint32_t version);
+ void removeGlobal(QWaylandDisplay *, uint32_t id);
+ void removeDisplay(QWaylandDisplay *);
+@@ -23,8 +44,8 @@
+ void removePointer(wl_pointer *);
+ void clearKeyboard(wl_keyboard *);
+ void clearPointer(wl_pointer *);
+-LumaInputReceipt takeKeyboard(wl_keyboard *, QWaylandSurface *, uint32_t serial, uint32_t code, uint32_t state);
+-LumaInputReceipt takePointer(wl_pointer *, QWaylandSurface *, uint32_t serial, uint32_t code, uint32_t state);
++LumaInputReceipt takeKeyboard(wl_keyboard *, QWaylandSurface *, QWaylandInputDevice *, uint32_t serial, uint32_t code, uint32_t state);
++LumaInputReceipt takePointer(wl_pointer *, QWaylandSurface *, QWaylandInputDevice *, uint32_t serial, uint32_t code, uint32_t state);
+ void bindFrame(const QWaylandPointerEvent *, const LumaInputReceipt &, wl_pointer *);
+ void forgetFrame(const QWaylandPointerEvent *);
+ struct FrameDeleter { void operator()(QWaylandPointerEvent *) const; };
+--- /dev/null
++++ b/src/plugins/platforms/wayland/qwaylandlumapopup.cpp
+@@ -0,0 +1,234 @@
++// Shell-only popup provenance. Handles describe one exact input/opening; they
++// never identify a current lease or the next popup created on this thread.
++#include "qwaylandlumainput_p.h"
++#include "qwaylanddisplay_p.h"
++#include "qwaylandinputdevice_p.h"
++#include "qwaylandsurface_p.h"
++#include "qwaylandwindow_p.h"
++#include <QtCore/QCoreApplication>
++#include <QtCore/QJsonArray>
++#include <QtCore/QThread>
++#include <QtCore/QTimer>
++#include <limits>
++#include <map>
++#include <utility>
++#include <wayland-client-core.h>
++
++QT_BEGIN_NAMESPACE
++namespace QtWaylandClient::LumaInput {
++namespace {
++using Clock = std::chrono::steady_clock;
++constexpr auto lifetime = std::chrono::seconds(30);
++constexpr size_t captureLimit = 256, openingLimit = 64;
++QPointer<QObject> owner;
++QPointer<QTimer> expiryTimer;
++quint64 nextCapture = 0, nextOpening = 0;
++unsigned rejected = 0, consumed = 0, canceled = 0, expired = 0;
++QJsonArray trace;
++std::map<quint64, LumaInputReceipt> captures;
++struct Opening {
++    QPointer<QObject> popup;
++    QPointer<QWindow> window;
++    const quint64 id;
++    const uint32_t trigger;
++    const LumaInputReceipt press, release;
++    const quint64 generation, invocation;
++    const Clock::time_point started;
++    QMetaObject::Connection popupDestroyed, windowDestroyed;
++    Opening(QObject *p, quint64 n, uint32_t t, const LumaInputReceipt &a,
++            const LumaInputReceipt &b, quint64 gen, quint64 at)
++        : popup(p), id(n), trigger(t), press(a), release(b), generation(gen), invocation(at),
++          started(at ? Clock::now() : a.receivedAt) {}
++    ~Opening() {
++        QObject::disconnect(popupDestroyed);
++        QObject::disconnect(windowDestroyed);
++    }
++};
++std::map<quint64, std::unique_ptr<Opening>> openings;
++void log(QJsonObject item) { if (trace.size() < 1024) trace.append(item); }
++bool ready() { return inputBridgeReady() && owner && owner->thread() == QThread::currentThread() && enabled(); }
++bool live(const LumaInputReceipt &r) {
++    if (!r.value || !r.surface || !r.seat || !r.window || r.feed.expired()
++            || Clock::now() - r.receivedAt >= lifetime) return false;
++    auto *native = dynamic_cast<QWaylandWindow *>(r.window->handle());
++    return native && native->waylandSurface() == r.surface
++        && r.surface->waylandWindow() == native && native->display() == r.seat->display()
++        && popupProtocolAvailable(native->display());
++}
++void cancel(quint64 id, const char *reason) {
++    auto it = openings.find(id);
++    if (it == openings.end()) return;
++    log({{"stage", "cancel"}, {"opening", QString::number(id)}, {"reason", reason}});
++    ++canceled; openings.erase(it);
++}
++void prune() {
++    for (auto it = captures.begin(); it != captures.end();) {
++        if (!live(it->second)) { ++expired; it = captures.erase(it); } else ++it;
++    }
++    for (auto it = openings.begin(); it != openings.end();) {
++        const auto &o = *it->second;
++        if (!o.popup || Clock::now() - o.started >= lifetime
++                || (!o.invocation && (!live(o.press) || (o.release.value && !live(o.release))))) {
++            auto id = it->first; ++it; ++expired; cancel(id, "lifetime");
++        } else ++it;
++    }
++}
++LumaInputReceipt takeCapture(quint64 id) {
++    auto it = captures.find(id);
++    if (!id || it == captures.end()) return {};
++    auto result = it->second; captures.erase(it); return result;
++}
++uint32_t pairTrigger(const LumaInputReceipt &r) {
++    if (!live(r)) return 0;
++    if (r.keyboard) return r.code == 57 ? 3 : 0;
++    return r.code == 0x110 ? 2 : r.code == 0x111 ? 4 : 0;
++}
++bool validTrigger(uint32_t trigger, const LumaInputReceipt &press, const LumaInputReceipt &release) {
++    if (!live(press) || press.state != 1) return false;
++    if (trigger == 1) return press.keyboard && !release.value;
++    if (trigger == 5) return !press.keyboard && press.code == 0x110 && !release.value;
++    if (trigger < 2 || trigger > 4 || !live(release) || release.state != 0) return false;
++    // Same exact feed owner, not a pointer that may have been reused.
++    const bool sameFeed = !press.feed.owner_before(release.feed) && !release.feed.owner_before(press.feed);
++    return pairTrigger(press) == trigger && press.value != release.value
++        && press.keyboard == release.keyboard && press.code == release.code
++        && press.seat == release.seat && press.surface == release.surface
++        && press.window == release.window && sameFeed;
++}
++quint64 begin(QObject *popup, uint32_t trigger, const LumaInputReceipt &press,
++              const LumaInputReceipt &release, quint64 generation, quint64 invocation) {
++    if (!popup || popup->thread() != QThread::currentThread() || !popup->inherits("QQuickPopup")
++            || openings.size() >= openingLimit || nextOpening == std::numeric_limits<quint64>::max()) {
++        ++rejected; return 0;
++    }
++    for (const auto &[id, o] : openings) if (o->popup == popup) { ++rejected; return 0; }
++    const auto id = ++nextOpening;
++    auto o = std::make_unique<Opening>(popup, id, trigger, press, release, generation, invocation);
++    o->popupDestroyed = QObject::connect(popup, &QObject::destroyed, owner.data(),
++                                         [id] { cancel(id, "popup_destroyed"); });
++    openings.emplace(id, std::move(o));
++    log({{"stage", "begin"}, {"opening", QString::number(id)},
++         {"popup", QString::number(quintptr(popup), 16)}, {"trigger", int(trigger)},
++         {"press", QString::number(press.value)}, {"release", QString::number(release.value)},
++         {"press_serial", int(press.serial)}, {"generation", QString::number(generation)}, {"invocation", QString::number(invocation)}});
++    return id;
++}
++}
++
++bool installPopupBridge() {
++    if (owner || !inputBridgeReady()) return false;
++    owner = new QObject(QCoreApplication::instance());
++    owner->setObjectName(QStringLiteral("LumaPopupContexts"));
++    auto *timer = new QTimer(owner); expiryTimer = timer;
++    timer->setInterval(250);
++    QObject::connect(timer, &QTimer::timeout, owner.data(), [] { prune(); });
++    timer->start();
++    return true;
++}
++void clearPopupContexts() { openings.clear(); captures.clear(); }
++void removePopupBridge() {
++    clearPopupContexts();
++    delete owner.data(); owner = nullptr; expiryTimer = nullptr;
++}
++QJsonObject popupDiagnostics() {
++    return {{"captures", int(captures.size())}, {"openings", int(openings.size())},
++            {"capture_limit", int(captureLimit)}, {"opening_limit", int(openingLimit)},
++            {"ttl_ms", 30000}, {"rejected", int(rejected)}, {"consumed", int(consumed)},
++            {"canceled", int(canceled)}, {"expired", int(expired)}, {"trace", trace}};
++}
++
++bool preparePopupGrab(QWaylandWindow *native, ::xdg_popup *role,
++                      QWaylandInputDevice **seatOut, uint32_t *serialOut) {
++    if (!ready() || !native || !role || !seatOut || !serialOut) return false;
++    prune();
++    auto *window = native->window();
++    auto found = openings.end();
++    for (auto it = openings.begin(); it != openings.end(); ++it)
++        if (it->second->window == window) { found = it; break; }
++    if (found == openings.end()) { ++rejected; log({{"stage", "grab_rejected"}, {"reason", "no_exact_window_opening"}}); return false; }
++    // Taking the exact window consumes its opening even if a later check fails.
++    auto o = std::move(found->second); openings.erase(found);
++    QWaylandInputDevice *seat = nullptr;
++    uint32_t serial = 0;
++    if (o->invocation) {
++        const auto devices = native->display()->inputDevices();
++        if (devices.size() == 1) seat = devices.first();
++    } else if (live(o->press) && (!o->release.value || live(o->release))
++               && window->transientParent() == o->press.window) {
++        seat = o->press.seat; serial = o->press.serial;
++    }
++    if (!o->popup || !seat || seat->display() != native->display()
++            || !sendPopupBinding(seat, role, o->trigger, o->press.value, o->release.value, o->generation, o->invocation)) {
++        ++rejected; log({{"stage", "grab_rejected"}, {"opening", QString::number(o->id)}, {"reason", "context_invalid"}}); return false;
++    }
++    log({{"stage", "grab_bound"}, {"opening", QString::number(o->id)},
++         {"popup", QString::number(quintptr(o->popup.data()), 16)}, {"window", QString::number(quintptr(window), 16)},
++         {"role", int(wl_proxy_get_id(reinterpret_cast<wl_proxy *>(role)))},
++         {"seat", int(wl_proxy_get_id(reinterpret_cast<wl_proxy *>(seat->wl_seat())))},
++         {"press", QString::number(o->press.value)}, {"release", QString::number(o->release.value)},
++         {"serial", int(serial)}, {"cache_serial_observed", int(native->display()->lastInputSerial())},
++         {"trigger", int(o->trigger)}, {"generation", QString::number(o->generation)}, {"invocation", QString::number(o->invocation)}});
++    *seatOut = seat; *serialOut = serial; ++consumed; return true;
++}
++}
++QT_END_NAMESPACE
++
++using namespace QtWaylandClient::LumaInput;
++extern "C" {
++Q_DECL_EXPORT quint64 luma_popup_capture_input_v1() {
++    if (!ready()) return 0;
++    prune(); const auto input = currentInput();
++    if (!live(input) || captures.size() >= captureLimit || nextCapture == std::numeric_limits<quint64>::max()) { ++rejected; return 0; }
++    const auto handle = ++nextCapture; captures.emplace(handle, input);
++    log({{"stage", "capture"}, {"capture", QString::number(handle)}, {"receipt", QString::number(input.value)},
++         {"serial", int(input.serial)}, {"kind", input.keyboard ? "key" : "button"},
++         {"code", int(input.code)}, {"state", int(input.state)}});
++    return handle;
++}
++Q_DECL_EXPORT uint32_t luma_popup_capture_trigger_v1(quint64 handle) {
++    if (!ready()) return 0;
++    prune(); auto it = captures.find(handle);
++    return it == captures.end() ? 0 : pairTrigger(it->second);
++}
++Q_DECL_EXPORT void luma_popup_release_capture_v1(quint64 handle) {
++    if (ready()) captures.erase(handle);
++}
++Q_DECL_EXPORT quint64 luma_popup_begin_input_v1(void *p, uint32_t trigger, quint64 press, quint64 release) {
++    if (!ready()) return 0;
++    prune(); const auto a = takeCapture(press); const auto b = takeCapture(release);
++    if ((release && (release == press || trigger == 1 || trigger == 5))
++            || !validTrigger(trigger, a, b)) { ++rejected; return 0; }
++    return begin(static_cast<QObject *>(p), trigger, a, b, 0, 0);
++}
++Q_DECL_EXPORT quint64 luma_popup_begin_accessible_v1(void *p, quint64 generation, quint64 invocation) {
++    if (!ready()) return 0;
++    prune(); if (!generation || !invocation) { ++rejected; return 0; }
++    return begin(static_cast<QObject *>(p), 0, {}, {}, generation, invocation);
++}
++Q_DECL_EXPORT bool luma_popup_bind_window_v1(void *p, quint64 opening, void *w) {
++    if (!ready()) return false;
++    prune(); auto it = openings.find(opening);
++    auto *popup = static_cast<QObject *>(p);
++    auto *window = qobject_cast<QWindow *>(static_cast<QObject *>(w));
++    if (it == openings.end() || !window || window->thread() != QThread::currentThread()
++            || window->type() != Qt::Popup || it->second->popup != popup) { ++rejected; return false; }
++    auto &o = *it->second;
++    if (o.window) return o.window == window;
++    // A new opening must bind before visibility or a shell role exists. A
++    // hidden QWindow may be reused only after its previous role was destroyed.
++    auto *native = dynamic_cast<QtWaylandClient::QWaylandWindow *>(window->handle());
++    if (window->isVisible() || (native && native->shellSurface())) { ++rejected; return false; }
++    for (const auto &[id, existing] : openings)
++        if (existing->window == window) { ++rejected; return false; }
++    o.window = window;
++    o.windowDestroyed = QObject::connect(window, &QObject::destroyed, owner.data(),
++                                         [opening] { cancel(opening, "window_destroyed"); });
++    log({{"stage", "bind_window"}, {"opening", QString::number(opening)},
++         {"popup", QString::number(quintptr(popup), 16)}, {"window", QString::number(quintptr(window), 16)}});
++    return true;
++}
++Q_DECL_EXPORT bool luma_popup_cancel_v1(quint64 opening) {
++    if (!ready()) return false;
++    const bool existed = openings.count(opening); cancel(opening, "caller"); return existed;
++}
++}
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -822,7 +822,7 @@
+ void QWaylandInputDevice::Pointer::pointer_button(uint32_t serial, uint32_t time,
+                                                   uint32_t button, uint32_t state)
+ {
+-    const auto receipt = LumaInput::takePointer(object(), mFocus, serial, button, state);
++    const auto receipt = LumaInput::takePointer(object(), mFocus, mParent, serial, button, state);
+     mParent->mQDisplay->flushPendingActivation();
+     // Flushing activation can close an old popup; resolve the focus afterwards.
+     QWaylandWindow *window = focusWindow();
+@@ -1420,7 +1420,7 @@
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_key(uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
+ {
+-    const auto receipt = LumaInput::takeKeyboard(object(), mFocus, serial, key, state);
++    const auto receipt = LumaInput::takeKeyboard(object(), mFocus, mParent, serial, key, state);
+     if (mKeymapFormat != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && mKeymapFormat != WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
+         qCWarning(lcQpaWayland) << Q_FUNC_INFO << "unknown keymap format:" << mKeymapFormat;
+         return;
+--- a/src/plugins/platforms/wayland/CMakeLists.txt
++++ b/src/plugins/platforms/wayland/CMakeLists.txt
+@@ -63,7 +63,8 @@
+         qwaylandtextinputv3.cpp qwaylandtextinputv3_p.h
+         qwaylandtextinputinterface.cpp qwaylandtextinputinterface_p.h
+         qwaylandinputdevice.cpp qwaylandinputdevice_p.h
+-        qwaylandlumainput.cpp qwaylandlumainput_p.h
++        qwaylandlumainput.cpp
++        qwaylandlumapopup.cpp qwaylandlumainput_p.h
+         qwaylandinputmethodcontext.cpp qwaylandinputmethodcontext_p.h
+         qwaylandintegration.cpp qwaylandintegration_p.h
+         qwaylandnativeinterface.cpp qwaylandnativeinterface_p.h
+--- a/src/plugins/platforms/wayland/luma-shell-input-v1.xml
++++ b/src/plugins/platforms/wayland/luma-shell-input-v1.xml
+@@ -4,7 +4,7 @@
+     Copyright 2026 Luma Desktop contributors
+     SPDX-License-Identifier: MIT
+   </copyright>
+-  <interface name="luma_shell_input_manager_v1" version="1">
++  <interface name="luma_shell_input_manager_v1" version="2">
+     <description summary="private input receipts for the registered Luma Shell">
+       This private protocol associates an immutable receipt with one actual
+       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
+@@ -19,8 +19,10 @@
+       Put a feed on the same dispatch queue as its corresponding input device.
+       One live feed per device is permitted. Releasing a device or destroying a
+       feed invalidates its outstanding receipts. Destroying the manager leaves
+-      its feeds alive. This version only describes physical key/button events;
+-      it does not assign origins to IME, accessibility, shortcuts or gestures.
++      its feeds alive. Version 1 describes physical key/button receipts without
++      assigning origins to IME or accessibility. Version 2 additionally binds
++      exact popup roles, with physical input and explicit Native accessibility
++      as separate actors; missing receipts never select the latter actor.
+     </description>
+     <enum name="error">
+       <entry name="invalid_device" value="0" summary="device is not on the supported seat or owned by this client"/>
+@@ -35,6 +37,46 @@
+     <request name="get_pointer">
+       <arg name="id" type="new_id" interface="luma_shell_pointer_v1"/>
+       <arg name="pointer" type="object" interface="wl_pointer"/>
++    </request>
++    <enum name="popup_trigger" since="2">
++      <entry name="key_press" value="1"/>
++      <entry name="primary_button_pair" value="2"/>
++      <entry name="space_pair" value="3"/>
++      <entry name="secondary_button_pair" value="4"/>
++      <entry name="primary_button_hold" value="5"/>
++    </enum>
++    <request name="bind_popup" since="2">
++      <description summary="bind original input to this exact popup role">
++        Sent on the same connection before xdg_popup.grab. This reserves no
++        authority: the compositor revalidates and consumes at the actual grab.
++        The grab serial must match the original press. Press/hold require a zero
++        release; pair triggers require both receipts from one actual gesture.
++        Objects, original input and Shell registration must remain valid. A
++        destroyed/recreated role never inherits a binding, even on one surface.
++      </description>
++      <arg name="popup" type="object" interface="xdg_popup"/>
++      <arg name="seat" type="object" interface="wl_seat"/>
++      <arg name="trigger" type="uint" enum="popup_trigger"/>
++      <arg name="press_hi" type="uint"/>
++      <arg name="press_lo" type="uint"/>
++      <arg name="release_hi" type="uint"/>
++      <arg name="release_lo" type="uint"/>
++    </request>
++    <request name="bind_accessible_popup" since="2">
++      <description summary="explicit native accessibility popup intention">
++        Only the unique registered Shell in Native mode may use this actor.
++        Generation is the Shell registration at the original invocation, retained
++        through delayed creation; it is never filled at binding time. Invocation
++        is a nonzero monotonic 64-bit counter, not a physical receipt.
++        Standard grab uses zero solely as this actor's sentinel; the compositor
++        allocates its own seat serial. Missing input never selects this actor.
++      </description>
++      <arg name="popup" type="object" interface="xdg_popup"/>
++      <arg name="seat" type="object" interface="wl_seat"/>
++      <arg name="generation_hi" type="uint"/>
++      <arg name="generation_lo" type="uint"/>
++      <arg name="invocation_hi" type="uint"/>
++      <arg name="invocation_lo" type="uint"/>
+     </request>
+   </interface>
+   <interface name="luma_shell_keyboard_v1" version="1">
+--- a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
++++ b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
+@@ -5,6 +5,9 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwaylandxdgshell_p.h"
++#include <QtWaylandClient/private/qwaylandlumainput_p.h>
++#include <QtCore/QCoreApplication>
++#include <QtGui/QCloseEvent>
+ 
+ #include "qwaylandxdgexporterv2_p.h"
+ #include "qwaylandxdgdialogv1_p.h"
+@@ -352,7 +355,8 @@
+     if (type == Qt::ToolTip)
+         setPopup(transientParent);
+     else if (type == Qt::Popup)
+-        setGrabPopup(transientParent, display->lastInputDevice(), display->lastInputSerial());
++        setGrabPopup(transientParent, LumaInput::enabled() ? nullptr : display->lastInputDevice(),
++                     LumaInput::enabled() ? 0 : display->lastInputSerial());
+     else
+         setToplevel();
+ 
+@@ -545,6 +549,17 @@
+ void QWaylandXdgSurface::setGrabPopup(QWaylandWindow *parent, QWaylandInputDevice *device, int serial)
+ {
+     setPopup(parent);
++    if (LumaInput::enabled()) {
++        uint32_t originalSerial = 0;
++        device = nullptr;
++        if (!LumaInput::preparePopupGrab(m_window, m_popup->object(), &device, &originalSerial)) {
++            // No original opening: close this concrete window, never borrow the
++            // display's latest device/serial or turn missing input into AT.
++            QCoreApplication::postEvent(m_window->window(), new QCloseEvent);
++            return;
++        }
++        serial = originalSerial;
++    }
+     m_popup->grab(device, serial);
+ 
+     // Synthesize Qt enter/leave events for popup
+@@ -916,3 +931,5 @@
+ QT_END_NAMESPACE
+ 
+ #include "moc_qwaylandxdgshell_p.cpp"
++
++extern "C" Q_DECL_EXPORT unsigned luma_popup_plugin_abi_v1() { return 1; }

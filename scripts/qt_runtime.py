@@ -1,4 +1,4 @@
-"""Validate and select the project Qt Gui/Wayland build for owned Qt processes only."""
+"""Validate and select project Gui/Wayland/xdg-shell for owned Qt processes only."""
 import argparse
 import hashlib
 import json
@@ -16,9 +16,10 @@ FOCUS_PATCH = 'dependencies/qt-wayland/0002-order-text-input-focus-activation.pa
 POINTER_FOCUS_PATCH = 'dependencies/qt-wayland/0003-order-pointer-after-focus-activation.patch'
 RECEIPT_PATCH = 'dependencies/qt-wayland/0004-shell-input-receipts.patch'
 ATSPI_PATCH = 'dependencies/qt-wayland/0005-preserve-atspi-key-copy-receipts.patch'
+POPUP_PATCH = 'dependencies/qt-wayland/0006-shell-popup-authority.patch'
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
-BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, SOURCE_LOCK, PROTOCOL,
+BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, SOURCE_LOCK, PROTOCOL,
                 'dependencies/qt-wayland/CMakeLists.txt', 'dependencies/qt-wayland/.cmake.conf',
                 'dependencies/qt-wayland-sources.sha256', 'dependencies/qt-build-packages.txt',
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
@@ -27,6 +28,9 @@ BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PA
                 'shell/requirements.txt', 'scripts/bootstrap-qt-wayland.sh', 'scripts/qt_runtime.py')
 GUI_LIBRARY_ENV = 'LUMA_QT_GUI_LIBRARY'
 GUI_SHA256_ENV = 'LUMA_QT_GUI_LIBRARY_SHA256'
+PLUGIN_ENV = 'LUMA_QT_XDG_SHELL_PLUGIN'
+PLUGIN_SHA256_ENV = 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'
+PLUGIN_PATH = 'plugins/wayland-shell-integration/libxdg-shell.so'
 _preloaded_gui = None
 
 
@@ -43,7 +47,7 @@ def source_lock():
     lock = json.loads((ROOT / SOURCE_LOCK).read_text())
     if lock['schema'] != 'luma.qt-wayland-source.v1' or lock['version'] != VERSION:
         raise ValueError('unsupported Qt source lock')
-    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH]:
+    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH]:
         raise ValueError('Qt patch order changed')
     for item in [*lock['patches'], lock['protocol']]:
         if file_info(ROOT / item['path']) != {key: item[key] for key in ('sha256', 'bytes')}:
@@ -173,6 +177,12 @@ def elf_abi(path):
     return {'symbols': defined, 'soname': re.findall(r'\(SONAME\).*\[(.*?)\]', dynamic)}
 
 
+def runtime_output_paths(prefix):
+    return {'Gui': prefix / 'lib/libQt6Gui.so.6',
+            'WaylandClient': prefix / 'lib/libQt6WaylandClient.so.6',
+            'XdgShell': prefix / PLUGIN_PATH}
+
+
 def verify_abi(prefix, libraries):
     report = {}
     required = {
@@ -180,11 +190,15 @@ def verify_abi(prefix, libraries):
                 'luma_atspi_key_diagnostics_v1'],
         'WaylandClient': ['luma_input_install', 'luma_input_begin_notify', 'luma_input_end_notify',
                           'luma_input_current_receipt', 'luma_input_disabled', 'luma_input_diagnostics',
-                          'luma_input_remove'],
+                          'luma_input_remove', 'luma_popup_capture_input_v1', 'luma_popup_capture_trigger_v1',
+                          'luma_popup_release_capture_v1', 'luma_popup_begin_input_v1',
+                          'luma_popup_begin_accessible_v1', 'luma_popup_bind_window_v1', 'luma_popup_cancel_v1'],
+        'XdgShell': ['qt_plugin_instance', 'qt_plugin_query_metadata_v2', 'luma_popup_plugin_abi_v1'],
     }
-    for module in ('Gui', 'WaylandClient'):
-        name = 'libQt6' + module + '.so.6'
-        baseline, candidate = elf_abi(libraries / name), elf_abi(prefix / 'lib' / name)
+    baseline_paths = runtime_output_paths(libraries.parent)
+    for module, path in runtime_output_paths(prefix).items():
+        old_path = baseline_paths[module]
+        baseline, candidate = elf_abi(old_path), elf_abi(path)
         missing = sorted(set(baseline['symbols']) - set(candidate['symbols']))
         changed = []
         for symbol in sorted(set(baseline['symbols']) & set(candidate['symbols'])):
@@ -194,12 +208,11 @@ def verify_abi(prefix, libraries):
         for symbol in required[module]:
             if candidate['symbols'].get(symbol + '@@Qt_6', {}).get('type') != 'FUNC':
                 missing.append(symbol + '@@Qt_6')
-        report[module] = {'baseline_sha256': digest(libraries / name),
-                          'candidate_sha256': digest(prefix / 'lib' / name),
+        report[module] = {'baseline_sha256': digest(old_path), 'candidate_sha256': digest(path),
                           'baseline_exports': len(baseline['symbols']),
                           'candidate_exports': len(candidate['symbols']),
                           'missing': missing, 'changed': changed,
-                          'soname_matches': baseline['soname'] == candidate['soname'] == [name]}
+                          'soname_matches': baseline['soname'] == candidate['soname']}
     report['passed'] = all(not item['missing'] and not item['changed'] and item['soname_matches']
                            for item in report.values())
     (prefix.parent / 'abi-check.json').write_text(json.dumps(report, indent=2) + '\n')
@@ -229,9 +242,9 @@ def build_outputs(directory, prefix):
 def validate_build(prefix, libraries):
     manifest = json.loads((prefix / 'build.json').read_text())
     library = prefix / 'lib/libQt6WaylandClient.so.6'
-    actual_libraries = {name: file_info(prefix / ('lib/libQt6' + name + '.so.6')) for name in ('Gui', 'WaylandClient')}
+    actual_libraries = {name: file_info(path) for name, path in runtime_output_paths(prefix).items()}
     lock = source_lock()
-    if (manifest['schema'] != 'luma.qt-wayland-build.v3' or manifest['version'] != VERSION
+    if (manifest['schema'] != 'luma.qt-wayland-build.v4' or manifest['version'] != VERSION
             or manifest['inputs'] != inputs(libraries)
             or manifest['source']['patched_files'] != lock['patched_files']
             or manifest['archives'] != lock['archives']
@@ -243,7 +256,7 @@ def validate_build(prefix, libraries):
     return manifest
 
 
-def mapped_gui_libraries():
+def mapped_qt_libraries(basename):
     """Read actual mapped objects before allowing PySide's DT_RPATH to choose Gui."""
     mapped = set()
     for line in Path('/proc/self/maps').read_text().splitlines():
@@ -251,44 +264,63 @@ def mapped_gui_libraries():
         if len(fields) != 6:
             continue
         path = re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), fields[5])
-        if not Path(path).name.startswith('libQt6Gui.so'):
+        if not Path(path).name.startswith(basename):
             continue
         if path.endswith(' (deleted)'):
-            raise RuntimeError('A deleted Qt Gui library is already mapped')
+            raise RuntimeError('A deleted Qt object is already mapped: ' + basename)
         device = tuple(int(part, 16) for part in fields[3].split(':'))
         mapped.add((str(Path(path).resolve()), device, int(fields[4])))
     return mapped
 
 
-def preload_python_gui():
-    """Load the selected Gui globally before the first PySide QtGui import.
+def mapped_gui_libraries():
+    return mapped_qt_libraries('libQt6Gui.so')
 
-    The selection is consumed only by explicit project Python entry points.
-    It is deliberately not LD_PRELOAD: non-Qt subprocesses load no extra Qt.
+
+def preload_python_gui():
+    """Explicitly preload Gui and select its sealed xdg-shell plugin before Qt.
+
+    No LD_PRELOAD is used: processes that do not invoke this project entry
+    helper acquire neither a Gui library nor a project plugin search path.
     """
     global _preloaded_gui
     selected = os.environ.get(GUI_LIBRARY_ENV)
     expected = os.environ.get(GUI_SHA256_ENV)
-    if selected is None and expected is None:
+    plugin_selected = os.environ.get(PLUGIN_ENV)
+    plugin_expected = os.environ.get(PLUGIN_SHA256_ENV)
+    values = (selected, expected, plugin_selected, plugin_expected)
+    if all(value is None for value in values):
         return None
-    if not selected or not expected or not re.fullmatch(r'[0-9a-f]{64}', expected):
-        raise RuntimeError('Incomplete or invalid project Qt Gui selection')
-    library = Path(selected)
-    if not library.is_absolute():
-        raise RuntimeError('Project Qt Gui selection must be an absolute path')
-    library = library.resolve(strict=True)
-    if digest(library) != expected:
-        raise RuntimeError('Selected project Qt Gui library changed')
-    stat = library.stat()
-    exact = (str(library), (os.major(stat.st_dev), os.minor(stat.st_dev)), stat.st_ino)
+    if (not all(values) or not re.fullmatch(r'[0-9a-f]{64}', expected or '')
+            or not re.fullmatch(r'[0-9a-f]{64}', plugin_expected or '')):
+        raise RuntimeError('Incomplete or invalid project Qt Gui/plugin selection')
+    library, plugin = Path(selected), Path(plugin_selected)
+    if not library.is_absolute() or not plugin.is_absolute():
+        raise RuntimeError('Project Qt Gui/plugin selection must use absolute paths')
+    library, plugin = library.resolve(strict=True), plugin.resolve(strict=True)
+    if plugin != library.parent.parent / PLUGIN_PATH:
+        raise RuntimeError('Project Qt Gui and xdg-shell plugin do not share one prefix')
+    if digest(library) != expected or digest(plugin) != plugin_expected:
+        raise RuntimeError('Selected project Qt Gui/plugin changed')
+    def identity(path):
+        stat = path.stat()
+        return (str(path), (os.major(stat.st_dev), os.minor(stat.st_dev)), stat.st_ino)
+    exact, plugin_exact = identity(library), identity(plugin)
     if mapped_gui_libraries() - {exact}:
         raise RuntimeError('A different Qt Gui library is already mapped; preload before PySide QtGui')
+    if mapped_qt_libraries('libxdg-shell.so') - {plugin_exact}:
+        raise RuntimeError('A different xdg-shell plugin is already mapped')
     if _preloaded_gui is None or _preloaded_gui._name != str(library):
         import ctypes
         _preloaded_gui = ctypes.CDLL(str(library), mode=os.RTLD_GLOBAL | os.RTLD_NOW)
     if mapped_gui_libraries() != {exact}:
         raise RuntimeError('Actual Qt Gui mappings differ from the selected project library')
-    return {'library': str(library), 'sha256': expected}
+    plugin_root = str(plugin.parent.parent)
+    inherited = [path for path in os.environ.get('QT_PLUGIN_PATH', '').split(os.pathsep)
+                 if path and path != plugin_root]
+    os.environ['QT_PLUGIN_PATH'] = os.pathsep.join([plugin_root, *inherited])
+    return {'library': str(library), 'sha256': expected,
+            'xdg_shell_plugin': str(plugin), 'xdg_shell_plugin_sha256': plugin_expected}
 
 
 def prepare(environment, mode):
@@ -311,6 +343,7 @@ def prepare(environment, mode):
         metadata['pointer_focus_patch_sha256'] = digest(ROOT / POINTER_FOCUS_PATCH)
         metadata['receipt_patch_sha256'] = digest(ROOT / RECEIPT_PATCH)
         metadata['atspi_patch_sha256'] = digest(ROOT / ATSPI_PATCH)
+        metadata['popup_patch_sha256'] = digest(ROOT / POPUP_PATCH)
         metadata['source_lock_sha256'] = digest(ROOT / SOURCE_LOCK)
         metadata['protocol_sha256'] = digest(ROOT / PROTOCOL)
         metadata['source_tree_sha256'] = manifest['source']['tree_sha256']
@@ -318,6 +351,8 @@ def prepare(environment, mode):
         metadata['receipt_library'] = str(library.resolve())
         metadata['gui_library'] = str((prefix / 'lib/libQt6Gui.so.6').resolve())
         metadata['gui_library_sha256'] = manifest['libraries']['Gui']['sha256']
+        metadata['xdg_shell_plugin'] = str((prefix / PLUGIN_PATH).resolve())
+        metadata['xdg_shell_plugin_sha256'] = manifest['libraries']['XdgShell']['sha256']
     elif mode != 'upstream':
         raise ValueError('unknown Qt Wayland mode')
     metadata['library_sha256'] = digest(library)
@@ -327,9 +362,23 @@ def prepare(environment, mode):
     selected.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     selected.pop(GUI_LIBRARY_ENV, None)
     selected.pop(GUI_SHA256_ENV, None)
+    selected.pop(PLUGIN_ENV, None)
+    selected.pop(PLUGIN_SHA256_ENV, None)
+    # A prior explicit project selection must not survive upstream preparation.
+    previous_plugin = environment.get(PLUGIN_ENV)
+    if previous_plugin and Path(previous_plugin).is_absolute():
+        previous_root = str(Path(previous_plugin).parent.parent)
+        retained = [value for value in selected.get('QT_PLUGIN_PATH', '').split(os.pathsep)
+                    if value and value != previous_root]
+        if retained:
+            selected['QT_PLUGIN_PATH'] = os.pathsep.join(retained)
+        else:
+            selected.pop('QT_PLUGIN_PATH', None)
     if mode == 'luma':
         selected[GUI_LIBRARY_ENV] = metadata['gui_library']
         selected[GUI_SHA256_ENV] = metadata['gui_library_sha256']
+        selected[PLUGIN_ENV] = metadata['xdg_shell_plugin']
+        selected[PLUGIN_SHA256_ENV] = metadata['xdg_shell_plugin_sha256']
     search.extend(filter(None, environment.get('LD_LIBRARY_PATH', '').split(':')))
     selected['LD_LIBRARY_PATH'] = ':'.join(search)
     return selected, metadata
@@ -359,7 +408,8 @@ def activate(prefix):
             unreadable_maps.append(int(process.name))
             continue
         if any(str(base / ('lib/libQt6' + module + '.so.')) in maps
-               for base in (old, PREFIX) for module in ('Gui', 'WaylandClient')):
+               for base in (old, PREFIX) for module in ('Gui', 'WaylandClient')) or any(
+                   str(base / PLUGIN_PATH) in maps for base in (old, PREFIX)):
             raise RuntimeError('project Qt is still mapped by PID ' + process.name)
     temporary = PREFIX.with_name(f'.qt-wayland-next-{os.getpid()}')
     temporary.symlink_to(prefix)
@@ -408,10 +458,9 @@ if __name__ == '__main__':
         if manifest != build_state(args.source_dir):
             raise RuntimeError('Qt build inputs changed during compilation; refusing to seal')
         library = args.prefix / 'lib/libQt6WaylandClient.so.6'
-        manifest.update(schema='luma.qt-wayland-build.v3', version=VERSION, inputs_unchanged=True,
+        manifest.update(schema='luma.qt-wayland-build.v4', version=VERSION, inputs_unchanged=True,
                         library_sha256=digest(library), library_bytes=library.stat().st_size,
-                        libraries={name: file_info(args.prefix / ('lib/libQt6' + name + '.so.6'))
-                                   for name in ('Gui', 'WaylandClient')},
+                        libraries={name: file_info(path) for name, path in runtime_output_paths(args.prefix).items()},
                         generated=build_outputs(args.source_dir, args.prefix))
         temporary = args.prefix / 'build.json.tmp'
         temporary.write_text(json.dumps(manifest, indent=2) + '\n')

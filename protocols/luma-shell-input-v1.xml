@@ -4,7 +4,7 @@
     Copyright 2026 Luma Desktop contributors
     SPDX-License-Identifier: MIT
   </copyright>
-  <interface name="luma_shell_input_manager_v1" version="1">
+  <interface name="luma_shell_input_manager_v1" version="2">
     <description summary="private input receipts for the registered Luma Shell">
       This private protocol associates an immutable receipt with one actual
       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
@@ -19,8 +19,10 @@
       Put a feed on the same dispatch queue as its corresponding input device.
       One live feed per device is permitted. Releasing a device or destroying a
       feed invalidates its outstanding receipts. Destroying the manager leaves
-      its feeds alive. This version only describes physical key/button events;
-      it does not assign origins to IME, accessibility, shortcuts or gestures.
+      its feeds alive. Version 1 describes physical key/button receipts without
+      assigning origins to IME or accessibility. Version 2 additionally binds
+      exact popup roles, with physical input and explicit Native accessibility
+      as separate actors; missing receipts never select the latter actor.
     </description>
     <enum name="error">
       <entry name="invalid_device" value="0" summary="device is not on the supported seat or owned by this client"/>
@@ -35,6 +37,46 @@
     <request name="get_pointer">
       <arg name="id" type="new_id" interface="luma_shell_pointer_v1"/>
       <arg name="pointer" type="object" interface="wl_pointer"/>
+    </request>
+    <enum name="popup_trigger" since="2">
+      <entry name="key_press" value="1"/>
+      <entry name="primary_button_pair" value="2"/>
+      <entry name="space_pair" value="3"/>
+      <entry name="secondary_button_pair" value="4"/>
+      <entry name="primary_button_hold" value="5"/>
+    </enum>
+    <request name="bind_popup" since="2">
+      <description summary="bind original input to this exact popup role">
+        Sent on the same connection before xdg_popup.grab. This reserves no
+        authority: the compositor revalidates and consumes at the actual grab.
+        The grab serial must match the original press. Press/hold require a zero
+        release; pair triggers require both receipts from one actual gesture.
+        Objects, original input and Shell registration must remain valid. A
+        destroyed/recreated role never inherits a binding, even on one surface.
+      </description>
+      <arg name="popup" type="object" interface="xdg_popup"/>
+      <arg name="seat" type="object" interface="wl_seat"/>
+      <arg name="trigger" type="uint" enum="popup_trigger"/>
+      <arg name="press_hi" type="uint"/>
+      <arg name="press_lo" type="uint"/>
+      <arg name="release_hi" type="uint"/>
+      <arg name="release_lo" type="uint"/>
+    </request>
+    <request name="bind_accessible_popup" since="2">
+      <description summary="explicit native accessibility popup intention">
+        Only the unique registered Shell in Native mode may use this actor.
+        Generation is the Shell registration at the original invocation, retained
+        through delayed creation; it is never filled at binding time. Invocation
+        is a nonzero monotonic 64-bit counter, not a physical receipt.
+        Standard grab uses zero solely as this actor's sentinel; the compositor
+        allocates its own seat serial. Missing input never selects this actor.
+      </description>
+      <arg name="popup" type="object" interface="xdg_popup"/>
+      <arg name="seat" type="object" interface="wl_seat"/>
+      <arg name="generation_hi" type="uint"/>
+      <arg name="generation_lo" type="uint"/>
+      <arg name="invocation_hi" type="uint"/>
+      <arg name="invocation_lo" type="uint"/>
     </request>
   </interface>
   <interface name="luma_shell_keyboard_v1" version="1">

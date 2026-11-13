@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild project Qt Gui + WaylandClient; leave the wheel and host Qt untouched.
+# Rebuild project Gui, WaylandClient and xdg-shell plugin; keep wheel/host Qt intact.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$LUMA_ROOT"
@@ -89,7 +89,7 @@ cmp protocols/luma-shell-input-v1.xml "$qt_source_dir/src/plugins/platforms/wayl
     -DOPENGL_glx_LIBRARY="$qt_work_dir/tools/usr/lib/x86_64-linux-gnu/libGLX.so.0" \
     -DLUMA_QT_RUNTIME_LIBS="$qt_runtime_libs" -DLUMA_QT_SDK="$qt_work_dir/sdk" \
     -DLUMA_QT_SOURCE_DIR="$qt_source_dir"
-ninja -C "$qt_work_dir/build" -j 6 Gui WaylandClient
+ninja -C "$qt_work_dir/build" -j 6 Gui WaylandClient QWaylandXdgShellIntegrationPlugin
 "$qt_work_dir/tools/usr/bin/cmake" --install "$qt_work_dir/build" --component LumaRuntime
 mkdir -p "$qt_work_dir/runtime/licenses"
 cp -a "$qt_source_dir/LICENSES/." "$qt_work_dir/runtime/licenses/"

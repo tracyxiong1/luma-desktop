@@ -26,9 +26,13 @@ ApplicationWindow {
         return controls.filter(control => control.visible && control.enabled)
     }
     function cancelDockPresses() {
+        launcherButton.cancelPopupPress()
         for (let i = 0; i < dockRepeater.count; ++i) {
             const item = dockRepeater.itemAt(i)
-            if (item) item.activationButton.cancelActivation()
+            if (item) {
+                item.activationButton.cancelActivation()
+                item.chooserButton.cancelPopupPress()
+            }
         }
     }
     function moveDockFocus(current, direction) {
@@ -139,6 +143,23 @@ ApplicationWindow {
             border.color: "white"
         }
     }
+    component PopupPress: QtObject {
+        property string value: ""
+        function begin() {
+            cancel()
+            value = desktop.capturePopupInput()
+        }
+        function take() {
+            const original = value
+            value = ""
+            return original
+        }
+        function cancel() {
+            if (value.length) desktop.releasePopupCapture(value)
+            value = ""
+        }
+        Component.onDestruction: cancel()
+    }
     component DockButton: Button {
         id: dockButton
         property string dockKey: ""
@@ -196,12 +217,46 @@ ApplicationWindow {
                 font.pixelSize: 32
                 background: Rectangle { radius: 16; color: launcherButton.down ? "#364dba" : "#5067da" }
                 contentItem: Text { text: launcherButton.text; color: "white"; font: launcherButton.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                PopupPress { id: launcherPopupPress }
+                property bool pressedSwitcher: false
+                property var pressedSwitcherGeneration: 0
+                function cancelPopupPress() {
+                    if (launcherPopupPress) launcherPopupPress.cancel()
+                    pressedSwitcher = false
+                    pressedSwitcherGeneration = 0
+                }
+                onPressed: {
+                    cancelPopupPress()
+                    pressedSwitcher = shellWindow.switcherState.active
+                    pressedSwitcherGeneration = shellWindow.switcherState.generation
+                    if (!pressedSwitcher) launcherPopupPress.begin()
+                }
                 onClicked: {
+                    const cancelSwitcher = pressedSwitcher
+                    const generation = pressedSwitcherGeneration
+                    const press = launcherPopupPress.take()
+                    pressedSwitcher = false
+                    pressedSwitcherGeneration = 0
+                    if (cancelSwitcher) {
+                        desktop.releasePopupCapture(press)
+                        desktop.cancelSwitcher(generation)
+                    } else if (!shellWindow.switcherState.active) {
+                        applicationDirectory.openPair(press, desktop.capturePopupInput())
+                    } else {
+                        desktop.releasePopupCapture(press)
+                    }
+                }
+                Accessible.onPressAction: {
+                    cancelPopupPress()
                     if (shellWindow.switcherState.active)
                         desktop.cancelSwitcher(shellWindow.switcherState.generation)
-                    else
-                        applicationDirectory.open()
+                    else applicationDirectory.openAccessible()
                 }
+                onCanceled: cancelPopupPress()
+                onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
+                onVisibleChanged: if (!visible) cancelPopupPress()
+                onEnabledChanged: if (!enabled) cancelPopupPress()
+                Component.onDestruction: cancelPopupPress()
                 Popup {
                     id: applicationDirectory
                     readonly property string title: "Applications"
@@ -216,6 +271,17 @@ ApplicationWindow {
                     focus: true
                     property string pendingDesktopId: ""
                     property string announcedFailure: ""
+                    Component.onCompleted: desktop.registerPopup(applicationDirectory)
+                    function openPair(press, release, query) {
+                        if (!desktop.beginPopupInput(applicationDirectory, 0, press, release)) return
+                        if (query !== undefined) applicationSearch.text = query
+                        open()
+                    }
+                    function openAccessible(query) {
+                        if (!desktop.beginPopupAccessible(applicationDirectory)) return
+                        if (query !== undefined) applicationSearch.text = query
+                        open()
+                    }
                     background: Rectangle { color: "#f4f6fa"; radius: 16; border.color: "#c6d1e0" }
                     onOpened: {
                         pendingDesktopId = ""
@@ -502,12 +568,16 @@ ApplicationWindow {
                                 property string activationHandle: ""
                                 property bool directoryPress: false
                                 property string pressedDirectoryName: ""
+                                PopupPress { id: applicationPopupPress }
+                                PopupPress { id: rightPopupPress }
                                 function cancelActivation() {
                                     if (activationHandle.length)
                                         desktop.cancelDockActivation(activationHandle)
                                     activationHandle = ""
                                     directoryPress = false
                                     pressedDirectoryName = ""
+                                    if (applicationPopupPress) applicationPopupPress.cancel()
+                                    if (rightPopupPress) rightPopupPress.cancel()
                                 }
                                 // This explicit adapter overrides Qt's default
                                 // accessiblePressAction. Missing clicked origin
@@ -516,10 +586,7 @@ ApplicationWindow {
                                     cancelActivation()
                                     if (applicationTarget.length)
                                         desktop.activateDockAccessible(applicationTarget)
-                                    else {
-                                        applicationSearch.text = applicationInfo.name
-                                        applicationDirectory.open()
-                                    }
+                                    else applicationDirectory.openAccessible(applicationInfo.name)
                                 }
                                 contentItem: Label {
                                     text: applicationButton.text
@@ -529,6 +596,7 @@ ApplicationWindow {
                                 }
                                 onPressed: {
                                     cancelActivation()
+                                    applicationPopupPress.begin()
                                     if (applicationTarget.length)
                                         activationHandle = desktop.beginDockActivation(applicationTarget, desktop.captureInput())
                                     else {
@@ -540,15 +608,15 @@ ApplicationWindow {
                                     const handle = activationHandle
                                     const openDirectory = directoryPress
                                     const directoryName = pressedDirectoryName
+                                    const popupPress = applicationPopupPress.take()
                                     activationHandle = ""
                                     directoryPress = false
                                     pressedDirectoryName = ""
                                     if (openDirectory) {
-                                        // The directory path is not migrated in
-                                        // this slice; its branch was fixed at press.
-                                        applicationSearch.text = directoryName
-                                        applicationDirectory.open()
+                                        applicationDirectory.openPair(popupPress,
+                                            desktop.capturePopupInput(), directoryName)
                                     } else {
+                                        desktop.releasePopupCapture(popupPress)
                                         desktop.completeDockActivation(handle, desktop.captureInput())
                                     }
                                 }
@@ -558,22 +626,41 @@ ApplicationWindow {
                                 onEnabledChanged: if (!enabled) cancelActivation()
                                 Component.onDestruction: cancelActivation()
                                 onPressAndHold: {
+                                    const press = applicationPopupPress.take()
                                     cancelActivation()
-                                    if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                    if (applicationInfo.window_count > 0) windowsMenu.openHeld(press)
+                                    else desktop.releasePopupCapture(press)
                                 }
-                                Keys.onDownPressed: {
+                                Keys.onDownPressed: event => {
+                                    if (event.isAutoRepeat) return
                                     cancelActivation()
-                                    if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                    if (applicationInfo.window_count > 0) windowsMenu.openKey()
                                 }
-                                Keys.onMenuPressed: {
+                                Keys.onMenuPressed: event => {
+                                    if (event.isAutoRepeat) return
                                     cancelActivation()
-                                    if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                    if (applicationInfo.window_count > 0) windowsMenu.openKey()
                                 }
                                 TapHandler {
                                     acceptedButtons: Qt.RightButton
+                                    onPressedChanged: {
+                                        if (pressed) {
+                                            applicationButton.cancelActivation()
+                                            rightPopupPress.begin()
+                                        } else {
+                                            // tapped is delivered in this release
+                                            // dispatch; otherwise retire its capture.
+                                            const original = rightPopupPress.value
+                                            Qt.callLater(function() { desktop.releasePopupCapture(original) })
+                                        }
+                                    }
+                                    onCanceled: rightPopupPress.cancel()
                                     onTapped: {
+                                        const press = rightPopupPress.take()
                                         applicationButton.cancelActivation()
-                                        if (applicationInfo.window_count > 0) windowsMenu.popup()
+                                        if (applicationInfo.window_count > 0)
+                                            windowsMenu.openPair(press, desktop.capturePopupInput())
+                                        else desktop.releasePopupCapture(press)
                                     }
                                 }
                             }
@@ -594,7 +681,19 @@ ApplicationWindow {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 Accessible.name: "Choose window for " + applicationInfo.name
-                                onClicked: windowsMenu.popup()
+                                PopupPress { id: chooserPopupPress }
+                                function cancelPopupPress() { if (chooserPopupPress) chooserPopupPress.cancel() }
+                                onPressed: chooserPopupPress.begin()
+                                onClicked: windowsMenu.openPair(chooserPopupPress.take(), desktop.capturePopupInput())
+                                Accessible.onPressAction: {
+                                    cancelPopupPress()
+                                    windowsMenu.openAccessible()
+                                }
+                                onCanceled: cancelPopupPress()
+                                onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
+                                onVisibleChanged: if (!visible) cancelPopupPress()
+                                onEnabledChanged: if (!enabled) cancelPopupPress()
+                                Component.onDestruction: cancelPopupPress()
                             }
                             Menu {
                                 id: windowsMenu
@@ -603,6 +702,19 @@ ApplicationWindow {
                                 width: 260
                                 x: 0
                                 y: -height - 8
+                                Component.onCompleted: desktop.registerPopup(windowsMenu)
+                                function openKey() {
+                                    if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), "")) popup()
+                                }
+                                function openPair(press, release) {
+                                    if (desktop.beginPopupInput(windowsMenu, 0, press, release)) popup()
+                                }
+                                function openHeld(press) {
+                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) popup()
+                                }
+                                function openAccessible() {
+                                    if (desktop.beginPopupAccessible(windowsMenu)) popup()
+                                }
                                 onOpened: currentIndex = -1
                                 Instantiator {
                                     model: applicationInfo.windowsModel

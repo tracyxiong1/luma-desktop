@@ -488,6 +488,10 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
+        if self.is_shell(window) {
+            // A later remap of this same role cannot revive pre-withdraw input.
+            self.shell_input.revoke();
+        }
         self.invalidate_popup_return(window);
         let was_active = self.active_window.as_ref() == Some(window);
         let parent = self.window_parents.remove(window);

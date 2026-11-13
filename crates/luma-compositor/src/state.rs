@@ -244,6 +244,9 @@ impl Luma {
                     .insert_client(
                         client_stream,
                         Arc::new(ClientState {
+                            was_shell: std::sync::atomic::AtomicBool::new(
+                                pid.is_some() && pid == state.shell_pid,
+                            ),
                             pid,
                             connection: Some(connection),
                             ..Default::default()
@@ -286,6 +289,8 @@ impl Luma {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub was_shell: std::sync::atomic::AtomicBool,
+    pub popup_fenced: std::sync::atomic::AtomicBool,
     pub pid: Option<i32>,
     // Retain a handle for immediate shutdown when a privileged grant is revoked.
     pub connection: Option<std::os::unix::net::UnixStream>,
