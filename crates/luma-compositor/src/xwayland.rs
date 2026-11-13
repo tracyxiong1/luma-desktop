@@ -47,6 +47,10 @@ pub fn start(
                 display_number,
             } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
                 Ok(wm) => {
+                    state.xwayland_generation = state
+                        .xwayland_generation
+                        .checked_add(1)
+                        .expect("Xwayland identity exhausted");
                     state.xwm = Some(wm);
                     state.xdisplay = Some(display_number);
                     println!("LUMA_XWAYLAND_READY :{display_number}");

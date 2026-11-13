@@ -269,8 +269,45 @@ ApplicationWindow {
                     y: -height - 8
                     padding: 16
                     focus: true
-                    property string pendingDesktopId: ""
-                    property string announcedFailure: ""
+                    property string openingKey: ""
+                    property string pendingAction: ""
+                    property string actionError: ""
+                    property string keyboardHandle: ""
+                    property int keyboardKey: 0
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    function cancelKeyboard() {
+                        if (keyboardHandle.length) desktop.cancelLaunchAction(keyboardHandle)
+                        keyboardHandle = ""
+                        keyboardKey = 0
+                    }
+                    function cancelAttempt() {
+                        cancelKeyboard()
+                        if (pendingAction.length) desktop.cancelLaunchAction(pendingAction)
+                        pendingAction = ""
+                        for (let i = 0; i < applicationList.count; ++i) {
+                            const item = applicationList.itemAtIndex(i)
+                            if (item) item.cancelActivation()
+                        }
+                    }
+                    function beginCurrent(key) {
+                        if (pendingAction.length) return
+                        cancelKeyboard()
+                        const item = applicationList.currentItem
+                        if (!item || !opened || desktop.launchMenuOpening(applicationDirectory) !== openingKey) return
+                        keyboardKey = key
+                        keyboardHandle = desktop.beginLaunchActivation(applicationDirectory,
+                            item, item.launchTarget, desktop.captureInput())
+                        actionError = keyboardHandle.length ? "" : "Could not open this application."
+                    }
+                    function finishCurrent(key) {
+                        if (keyboardKey !== key) return
+                        const original = keyboardHandle
+                        keyboardHandle = ""
+                        keyboardKey = 0
+                        if (!original.length) return
+                        pendingAction = desktop.completeLaunchActivation(original, desktop.captureInput())
+                        actionError = pendingAction.length ? "" : "Could not open this application."
+                    }
                     Component.onCompleted: desktop.registerPopup(applicationDirectory)
                     function openPair(press, release, query) {
                         if (!desktop.beginPopupInput(applicationDirectory, 0, press, release)) return
@@ -284,25 +321,27 @@ ApplicationWindow {
                     }
                     background: Rectangle { color: "#f4f6fa"; radius: 16; border.color: "#c6d1e0" }
                     onOpened: {
-                        pendingDesktopId = ""
-                        announcedFailure = ""
+                        pendingAction = ""
+                        actionError = ""
+                        openingKey = desktop.launchMenuOpening(applicationDirectory)
                         desktop.directory.popup(true)
                         desktop.directory.refresh()
                         applicationSearch.forceActiveFocus()
                     }
-                    onClosed: desktop.directory.popup(false)
-                    function launch(entry) {
-                        if (!desktop.directory.ready) return
-                        pendingDesktopId = entry.desktop_id
-                        desktop.launchApplication(entry.desktop_id)
-                        if (entry.state === "running" && entry.application_ids.length > 0)
-                            close()
+                    onAboutToHide: {
+                        cancelAttempt()
+                        desktop.cancelLaunchMenu(applicationDirectory)
+                        openingKey = ""
                     }
+                    onClosed: desktop.directory.popup(false)
                     Connections {
-                        target: desktop.directory
-                        function onLaunchMapped(desktopId) {
-                            if (applicationDirectory.visible && applicationDirectory.pendingDesktopId === desktopId)
-                                applicationDirectory.close()
+                        target: desktop
+                        function onLaunchActionFinished(actionId, accepted, reason) {
+                            if (applicationDirectory.pendingAction !== actionId) return
+                            applicationDirectory.pendingAction = ""
+                            applicationDirectory.actionError = accepted ? "" : "Could not open this application."
+                            // Desktop closes only the original item/opening after
+                            // an exact core action/plan acceptance and commit.
                         }
                     }
                     ColumnLayout {
@@ -336,12 +375,24 @@ ApplicationWindow {
                             Accessible.name: "Search applications"
                             selectByMouse: true
                             onTextChanged: {
+                                applicationDirectory.cancelAttempt()
                                 desktop.directory.search(text)
                                 applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
                             }
-                            onAccepted: {
-                                if (applicationList.currentItem)
-                                    applicationList.currentItem.trigger()
+                            onActiveFocusChanged: if (!activeFocus) applicationDirectory.cancelKeyboard()
+                            Keys.priority: Keys.BeforeItem
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    event.accepted = true
+                                    if (!event.isAutoRepeat && !applicationDirectory.keyboardHandle.length)
+                                        applicationDirectory.beginCurrent(event.key)
+                                } else event.accepted = false
+                            }
+                            Keys.onReleased: event => {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    event.accepted = true
+                                    if (!event.isAutoRepeat) applicationDirectory.finishCurrent(event.key)
+                                } else event.accepted = false
                             }
                             Keys.onDownPressed: applicationList.focusResult(0)
                             Keys.onTabPressed: {
@@ -366,6 +417,7 @@ ApplicationWindow {
                             Accessible.description: catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
                             function focusResult(index) {
+                                applicationDirectory.cancelAttempt()
                                 if (count === 0) {
                                     applicationSearch.forceActiveFocus()
                                     return
@@ -385,20 +437,25 @@ ApplicationWindow {
                             }
                             Keys.onDownPressed: focusResult(currentIndex + 1)
                             Keys.onUpPressed: previousResult()
+                            Keys.priority: Keys.BeforeItem
                             Keys.onPressed: event => {
                                 if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                                     focusResult(event.key === Qt.Key_Home ? 0 : count - 1)
                                     event.accepted = true
-                                }
+                                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                    event.accepted = true
+                                    if (!event.isAutoRepeat && !applicationDirectory.keyboardHandle.length)
+                                        applicationDirectory.beginCurrent(event.key)
+                                } else event.accepted = false
+                            }
+                            Keys.onReleased: event => {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                    event.accepted = true
+                                    if (!event.isAutoRepeat) applicationDirectory.finishCurrent(event.key)
+                                } else event.accepted = false
                             }
                             Keys.onTabPressed: directoryClose.forceActiveFocus()
                             Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
-                            Keys.onReturnPressed: {
-                                if (currentItem) currentItem.trigger()
-                            }
-                            Keys.onEnterPressed: {
-                                if (currentItem) currentItem.trigger()
-                            }
                             delegate: ItemDelegate {
                                 id: applicationResult
                                 required property var catalogInfo
@@ -421,44 +478,82 @@ ApplicationWindow {
                                 Accessible.focused: activeFocus
                                 Accessible.selectable: true
                                 Accessible.selected: ListView.isCurrentItem
-                                Accessible.onPressAction: trigger()
-                                function trigger() {
-                                    if (!enabled || !applicationDirectory.opened) return
-                                    applicationList.currentIndex = index
-                                    applicationList.positionViewAtIndex(index, ListView.Contain)
-                                    forceActiveFocus()
-                                    applicationDirectory.launch(catalogInfo)
+                                readonly property string launchTarget: catalogInfo.desktop_id
+                                readonly property string launchFingerprint: catalogInfo.entry_fingerprint || ""
+                                readonly property string launchOwnerKey: "catalog:" + catalogInfo.id + ":" + launchTarget
+                                property string activationHandle: ""
+                                property int activationKey: 0
+                                function cancelActivation() {
+                                    if (activationHandle.length) desktop.cancelLaunchAction(activationHandle)
+                                    activationHandle = ""
+                                    activationKey = 0
                                 }
+                                function invalidate() {
+                                    cancelActivation()
+                                    desktop.invalidateLaunchItem(applicationResult)
+                                }
+                                function beginActivation(key) {
+                                    if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
+                                    cancelActivation()
+                                    activationKey = key
+                                    activationHandle = desktop.beginLaunchActivation(applicationDirectory,
+                                        applicationResult, launchTarget, desktop.captureInput())
+                                    applicationDirectory.actionError = activationHandle.length ? "" : "Could not open this application."
+                                }
+                                function finishActivation() {
+                                    const original = activationHandle
+                                    activationHandle = ""
+                                    activationKey = 0
+                                    if (!original.length) return
+                                    applicationDirectory.pendingAction = desktop.completeLaunchActivation(original, desktop.captureInput())
+                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : "Could not open this application."
+                                }
+                                Accessible.onPressAction: {
+                                    cancelActivation()
+                                    if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
+                                    applicationList.currentIndex = index
+                                    forceActiveFocus(Qt.OtherFocusReason)
+                                    applicationDirectory.pendingAction = desktop.launchAccessible(applicationDirectory,
+                                        applicationResult, launchTarget)
+                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : "Could not open this application."
+                                }
+                                onPressed: {
+                                    applicationList.currentIndex = index
+                                    forceActiveFocus(Qt.MouseFocusReason)
+                                    beginActivation(0)
+                                }
+                                onClicked: finishActivation()
+                                onCanceled: cancelActivation()
                                 onActiveFocusChanged: {
                                     if (activeFocus) applicationList.currentIndex = index
+                                    else invalidate()
                                 }
-                                function announceFailure() {
-                                    if (!applicationDirectory.visible || !catalogInfo
-                                            || catalogInfo.state !== "failed"
-                                            || applicationDirectory.pendingDesktopId !== catalogInfo.desktop_id)
-                                        return
-                                    const key = catalogInfo.instance + ":" + catalogInfo.detail
-                                    if (applicationDirectory.announcedFailure !== key) {
-                                        applicationDirectory.announcedFailure = key
-                                        // catalogInfo changed before its derived bindings settle.
-                                        Accessible.announce(catalogInfo.name + ". Retry. "
-                                            + (catalogInfo.detail || catalogInfo.comment || catalogInfo.desktop_id), Accessible.Assertive)
-                                    }
-                                }
-                                onCatalogInfoChanged: announceFailure()
-                                onClicked: trigger()
+                                onLaunchTargetChanged: invalidate()
+                                onLaunchFingerprintChanged: invalidate()
+                                onLaunchOwnerKeyChanged: invalidate()
+                                onVisibleChanged: if (!visible) invalidate()
+                                onEnabledChanged: if (!enabled) invalidate()
+                                Component.onDestruction: invalidate()
+                                Keys.priority: Keys.BeforeItem
                                 Keys.onDownPressed: applicationList.focusResult(index + 1)
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onPressed: event => {
                                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                                         applicationList.focusResult(event.key === Qt.Key_Home ? 0 : applicationList.count - 1)
                                         event.accepted = true
-                                    }
+                                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat && !activationHandle.length) beginActivation(event.key)
+                                    } else event.accepted = false
+                                }
+                                Keys.onReleased: event => {
+                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat && activationKey === event.key) finishActivation()
+                                    } else event.accepted = false
                                 }
                                 Keys.onTabPressed: directoryClose.forceActiveFocus()
                                 Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
-                                Keys.onReturnPressed: trigger()
-                                Keys.onEnterPressed: trigger()
                                 contentItem: RowLayout {
                                     ColumnLayout {
                                         Layout.fillWidth: true
@@ -488,6 +583,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             text: desktop.directory.message || (desktop.directory.count === 0
                                 ? "No applications found" : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
+                                + (applicationDirectory.actionError.length ? ". " + applicationDirectory.actionError : "")
                             wrapMode: Text.Wrap
                             color: desktop.directory.message ? "#ac2941" : "#506078"
                             font.pixelSize: 12
@@ -566,16 +662,22 @@ ApplicationWindow {
                                 Accessible.description: applicationInfo.window_count > 0 ? applicationInfo.window_count + " windows. Press Down to choose a window." : applicationInfo.detail
                                 highlighted: applicationInfo.active
                                 property string activationHandle: ""
-                                property bool directoryPress: false
-                                property string pressedDirectoryName: ""
+                                property string launchHandle: ""
+                                property string pendingLaunch: ""
+                                readonly property string launchTarget: applicationInfo.desktop_id || ""
+                                readonly property string launchFingerprint: applicationInfo.entry_fingerprint || ""
+                                readonly property string launchOwnerKey: "dock:" + applicationInfo.id + ":" + (applicationInfo.instance || "")
                                 PopupPress { id: applicationPopupPress }
                                 PopupPress { id: rightPopupPress }
                                 function cancelActivation() {
                                     if (activationHandle.length)
                                         desktop.cancelDockActivation(activationHandle)
                                     activationHandle = ""
-                                    directoryPress = false
-                                    pressedDirectoryName = ""
+                                    if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
+                                    if (pendingLaunch.length) desktop.cancelLaunchAction(pendingLaunch)
+                                    launchHandle = ""
+                                    pendingLaunch = ""
+                                    desktop.invalidateLaunchItem(applicationButton)
                                     if (applicationPopupPress) applicationPopupPress.cancel()
                                     if (rightPopupPress) rightPopupPress.cancel()
                                 }
@@ -586,7 +688,7 @@ ApplicationWindow {
                                     cancelActivation()
                                     if (applicationTarget.length)
                                         desktop.activateDockAccessible(applicationTarget)
-                                    else applicationDirectory.openAccessible(applicationInfo.name)
+                                    else pendingLaunch = desktop.launchAccessible(null, applicationButton, launchTarget)
                                 }
                                 contentItem: Label {
                                     text: applicationButton.text
@@ -599,32 +701,36 @@ ApplicationWindow {
                                     applicationPopupPress.begin()
                                     if (applicationTarget.length)
                                         activationHandle = desktop.beginDockActivation(applicationTarget, desktop.captureInput())
-                                    else {
-                                        directoryPress = true
-                                        pressedDirectoryName = applicationInfo.name
-                                    }
+                                    else launchHandle = desktop.beginLaunchActivation(null, applicationButton,
+                                        launchTarget, desktop.captureInput())
                                 }
                                 onClicked: {
                                     const handle = activationHandle
-                                    const openDirectory = directoryPress
-                                    const directoryName = pressedDirectoryName
+                                    const launch = launchHandle
                                     const popupPress = applicationPopupPress.take()
                                     activationHandle = ""
-                                    directoryPress = false
-                                    pressedDirectoryName = ""
-                                    if (openDirectory) {
-                                        applicationDirectory.openPair(popupPress,
-                                            desktop.capturePopupInput(), directoryName)
-                                    } else {
-                                        desktop.releasePopupCapture(popupPress)
+                                    launchHandle = ""
+                                    desktop.releasePopupCapture(popupPress)
+                                    if (launch.length)
+                                        pendingLaunch = desktop.completeLaunchActivation(launch, desktop.captureInput())
+                                    else if (handle.length)
                                         desktop.completeDockActivation(handle, desktop.captureInput())
-                                    }
                                 }
                                 onCanceled: cancelActivation()
                                 onActiveFocusChanged: if (!activeFocus) cancelActivation()
                                 onVisibleChanged: if (!visible) cancelActivation()
                                 onEnabledChanged: if (!enabled) cancelActivation()
                                 Component.onDestruction: cancelActivation()
+                                onLaunchTargetChanged: cancelActivation()
+                                onLaunchFingerprintChanged: cancelActivation()
+                                onLaunchOwnerKeyChanged: cancelActivation()
+                                Connections {
+                                    target: desktop
+                                    function onLaunchActionFinished(actionId, accepted, reason) {
+                                        if (applicationButton.pendingLaunch === actionId)
+                                            applicationButton.pendingLaunch = ""
+                                    }
+                                }
                                 onPressAndHold: {
                                     const press = applicationPopupPress.take()
                                     cancelActivation()

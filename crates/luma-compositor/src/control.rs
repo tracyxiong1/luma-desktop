@@ -306,6 +306,40 @@ impl Control {
                         "shell_action" => {
                             state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
+                        "worker_register"
+                        | "worker_prepare_plan"
+                        | "worker_claim_launch"
+                        | "worker_register_instance"
+                        | "worker_adopt_instance"
+                        | "worker_register_process"
+                        | "worker_retire_process"
+                        | "worker_bind_window"
+                        | "worker_window_challenge"
+                        | "worker_instance_status"
+                        | "retire_instance" => {
+                            if command == "worker_register"
+                                && request["core_epoch"].as_str() != Some(&self.epoch)
+                            {
+                                reply["reason"] = json!("stale_epoch");
+                            } else {
+                                match state.worker_command(peer.id, peer.pid, &request) {
+                                    Ok(extra) => {
+                                        reply["status"] = json!("accepted");
+                                        reply
+                                            .as_object_mut()
+                                            .unwrap()
+                                            .extend(extra.as_object().unwrap().clone());
+                                    }
+                                    Err(reason) => reply["reason"] = json!(reason),
+                                }
+                            }
+                        }
+                        "cancel_launch_foreground" => {
+                            match state.cancel_launch_foreground(peer.id, peer.pid, &request) {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "register_input_method"
                             if [0, peer.pid].contains(
                                 &state
@@ -500,6 +534,7 @@ impl Control {
             // Release an EOF we have already observed before processing a
             // later connection's one-shot Shell registration in this turn.
             if peer.closed && peer.shell && state.shell_identity.closed(peer.id).is_some() {
+                state.launch_intents.revoke_foreground();
                 state.shell_input.revoke();
                 state.shell_input_delivery = None;
                 state.cancel_dock_keyboard();
@@ -508,6 +543,9 @@ impl Control {
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
                 state.needs_redraw = true;
+            }
+            if peer.closed {
+                state.launch_intents.peer_closed(peer.id);
             }
         }
         for peer in self.peers.iter().filter(|p| p.closed) {
@@ -729,6 +767,10 @@ impl Luma {
                 "geometry_offset":{"x":geometry.loc.x,"y":geometry.loc.y},
                 "popup_count":surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface)).count(),
                 "x11_id":window.x11_surface().map(|x| x.window_id()),
+                "client_generation":self.launch_window_client_generation(window).map(|g|g.to_string()),
+                "window_generation":id.to_string(),
+                "launch_instance_generation":self.launch_window_instance(window).map(|g|g.to_string()),
+                "xwayland_generation":window.x11_surface().map(|_|self.xwayland_generation.to_string()),
                 "input_popups":input_popups,
                 "buffer":buffer,
                 "mapped":self.mapped_windows.contains(window),
@@ -769,6 +811,7 @@ impl Luma {
             })
             .collect();
         let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+            "launch_intents":self.launch_intents.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,

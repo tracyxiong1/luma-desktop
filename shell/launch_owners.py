@@ -1,0 +1,97 @@
+"""Resolve only the original live QObject/opening of a launch intention."""
+import secrets
+
+from PySide6.QtCore import QObject, SIGNAL, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+import shiboken6
+
+from launch_actions import LaunchOwner, hexadecimal
+
+
+ITEM_ID = '_luma_launch_item_identity'
+
+
+class LaunchOwners(QObject):
+    invalidated = Signal(str)
+
+    def __init__(self, desktop):
+        super().__init__(desktop)
+        self.desktop = desktop
+
+    def capture(self, popup, item, desktop_id):
+        desktop = self.desktop
+        if (not isinstance(item, QQuickItem) or not shiboken6.isValid(item)
+                or not item.isVisible() or not item.isEnabled()
+                or item.property('launchTarget') != desktop_id):
+            return None
+        entry = next((value for value in desktop._directory.entries
+                      if value['desktop_id'] == desktop_id), None)
+        if entry is None or not hexadecimal(entry.get('entry_fingerprint'), 64):
+            return None
+        fingerprint = entry['entry_fingerprint']
+        if item.property('launchFingerprint') != fingerprint:
+            return None
+        target_key = item.property('launchOwnerKey')
+        if not isinstance(target_key, str) or not target_key:
+            return None
+        opening = desktop._popups.menu_opening(popup) if popup is not None else None
+        if popup is not None:
+            if opening is None:
+                return None
+            content = popup.property('contentItem')
+            if (not isinstance(content, QQuickItem) or not shiboken6.isValid(content)
+                    or item.window() != content.window()):
+                return None
+            ancestor = item
+            while ancestor is not None and ancestor != content:
+                ancestor = ancestor.parentItem()
+            if ancestor is None:
+                return None
+        elif not desktop.is_root_window(item.window()):
+            return None
+        identity = item.property(ITEM_ID)
+        if not identity:
+            identity = secrets.token_hex(16)
+            item.setProperty(ITEM_ID, identity)
+            QObject.connect(item, SIGNAL('destroyed(QObject*)'), self,
+                lambda _object, key=identity: self.invalidated.emit(key))
+        return LaunchOwner(desktop._root_identity,
+            opening.identity if opening else '', opening.generation if opening else 0,
+            opening.handle if opening else 0, identity, target_key, desktop_id, fingerprint)
+
+    def resolve(self, owner):
+        if not isinstance(owner, LaunchOwner) or owner.root != self.desktop._root_identity:
+            return None
+        popup = None
+        if owner.popup:
+            entry = self.desktop._popups.popups.get(owner.popup)
+            if (entry is None or self.desktop._popups.menu_opening(entry.popup) is not entry
+                    or (entry.generation, entry.handle) != (owner.generation, owner.opening)):
+                return None
+            popup = entry.popup
+            content = popup.property('contentItem')
+        else:
+            root = next((window for window in QGuiApplication.allWindows()
+                         if self.desktop.is_root_window(window)), None)
+            content = root.contentItem() if root is not None else None
+        if not isinstance(content, QQuickItem) or not shiboken6.isValid(content):
+            return None
+        todo = [content]
+        while todo:
+            item = todo.pop()
+            if (item.property(ITEM_ID) == owner.item
+                    and self.capture(popup, item, owner.desktop_id) == owner):
+                return popup, item
+            todo.extend(item.childItems())
+        return None
+
+    def context(self, owner):
+        if self.resolve(owner) is None:
+            return None
+        if not owner.popup:
+            return ''
+        popup = self.desktop._popups.popups[owner.popup].popup
+        token = self.desktop._popups.native.luma_popup_context_v1(
+            shiboken6.getCppPointer(popup)[0], owner.opening)
+        return str(token) if token else None

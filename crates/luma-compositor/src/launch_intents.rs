@@ -1,0 +1,1252 @@
+//! Trusted launch execution and one-use foreground grants. Metadata is not authority.
+//! All process inspection and XRes I/O is performed by the pinned session worker.
+use std::{collections::HashMap, time::Instant};
+
+use serde_json::{json, Value};
+use smithay::{
+    desktop::Window, reexports::wayland_server::Resource, utils::IsAlive,
+    wayland::seat::WaylandFocus,
+};
+
+use crate::{shell_gestures::HOST_TTL, shell_input::InputOrigin, Luma};
+
+const MAX_PLANS: usize = 256;
+const MAX_INSTANCES: usize = 128;
+const MAX_LAUNCHES: usize = 256;
+
+pub(crate) fn decimal(v: &Value) -> Result<u64, &'static str> {
+    let s = v.as_str().ok_or("invalid_launch_identity")?;
+    if s.is_empty() || s.len() > 20 || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("invalid_launch_identity");
+    }
+    s.parse().map_err(|_| "invalid_launch_identity")
+}
+fn text(v: &Value, max: usize) -> Result<String, &'static str> {
+    v.as_str()
+        .filter(|s| !s.is_empty() && s.len() <= max && !s.contains('\0'))
+        .map(str::to_owned)
+        .ok_or("invalid_launch_identity")
+}
+fn hex(v: &Value, n: usize) -> Result<String, &'static str> {
+    let s = text(v, n)?;
+    if s.len() != n
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("invalid_launch_identity");
+    }
+    Ok(s)
+}
+fn fields(v: &Value, names: &[&str]) -> Result<(), &'static str> {
+    if v.as_object()
+        .ok_or("invalid_launch_request")?
+        .keys()
+        .any(|k| !["command", "id", "epoch"].contains(&k.as_str()) && !names.contains(&k.as_str()))
+    {
+        return Err("invalid_launch_request");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LaunchTarget {
+    pub plan: String,
+    pub worker: u64,
+    pub instance: String,
+    pub desktop: String,
+}
+impl LaunchTarget {
+    pub(crate) fn parse(v: &Value) -> Result<Self, &'static str> {
+        if v.as_object()
+            .ok_or("invalid_launch_request")?
+            .keys()
+            .any(|k| {
+                ![
+                    "type",
+                    "plan_id",
+                    "worker_generation",
+                    "instance",
+                    "desktop_id",
+                ]
+                .contains(&k.as_str())
+            })
+        {
+            return Err("invalid_launch_request");
+        }
+        Ok(Self {
+            plan: hex(&v["plan_id"], 32)?,
+            worker: decimal(&v["worker_generation"])?,
+            instance: text(&v["instance"], 128)?,
+            desktop: text(&v["desktop_id"], 512)?,
+        })
+    }
+}
+struct Worker {
+    peer: u64,
+    pid: i32,
+    generation: u64,
+    incarnation: String,
+}
+struct Plan {
+    target: LaunchTarget,
+    fingerprint: String,
+    mode: String,
+    instance_generation: u64,
+    prepared: Instant,
+    accepted: Option<u64>,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Process {
+    pid: i32,
+    start: u64,
+    handle: u64,
+}
+struct Instance {
+    name: String,
+    desktop: String,
+    fingerprint: String,
+    worker: u64,
+    process: Option<Process>,
+    children: Vec<Process>,
+    birth_floor: u64,
+    claim: Option<u64>,
+    retired: bool,
+    status: String,
+}
+struct Launch {
+    target: LaunchTarget,
+    instance: u64,
+    action: String,
+    origin: InputOrigin,
+    choice: u64,
+    order: u64,
+    started: Instant,
+    foreground: &'static str,
+    claim: Option<u64>,
+}
+struct WindowChallenge {
+    id: u64,
+    worker: u64,
+    xwayland: u64,
+    issued: Instant,
+}
+
+pub struct LaunchIntents {
+    expected_pid: Option<i32>,
+    capability: Option<String>,
+    worker: Option<Worker>,
+    next_worker: u64,
+    next_instance: u64,
+    next_launch: u64,
+    pub(crate) choice: u64,
+    plans: HashMap<String, Plan>,
+    instances: HashMap<u64, Instance>,
+    launches: HashMap<u64, Launch>,
+    windows: HashMap<Window, u64>,
+    challenges: HashMap<Window, WindowChallenge>,
+    next_challenge: u64,
+}
+impl Default for LaunchIntents {
+    fn default() -> Self {
+        Self {
+            expected_pid: std::env::var("LUMA_APPLICATION_WORKER_PID")
+                .ok()
+                .and_then(|s| s.parse().ok()),
+            capability: std::env::var("LUMA_APPLICATION_WORKER_CAPABILITY")
+                .ok()
+                .filter(|s| s.len() >= 32),
+            worker: None,
+            next_worker: 1,
+            next_instance: 1,
+            next_launch: 1,
+            choice: 0,
+            plans: HashMap::new(),
+            instances: HashMap::new(),
+            launches: HashMap::new(),
+            windows: HashMap::new(),
+            challenges: HashMap::new(),
+            next_challenge: 1,
+        }
+    }
+}
+impl LaunchIntents {
+    pub(crate) fn revoke_foreground(&mut self) {
+        for launch in self.launches.values_mut() {
+            if matches!(launch.foreground, "pending" | "claimed") {
+                launch.foreground = "revoked";
+            }
+        }
+    }
+    pub(crate) fn note_choice(&mut self) {
+        self.revoke_foreground();
+        self.choice = self.choice.saturating_add(1);
+    }
+    pub(crate) fn peer_closed(&mut self, peer: u64) {
+        if self.worker.as_ref().is_some_and(|w| w.peer == peer) {
+            self.worker = None;
+            self.revoke_foreground();
+            self.plans.retain(|_, p| p.accepted.is_some());
+        }
+    }
+    fn worker(&self, peer: u64, pid: i32, v: &Value) -> Result<u64, &'static str> {
+        let w = self
+            .worker
+            .as_ref()
+            .filter(|w| w.peer == peer && w.pid == pid)
+            .ok_or("worker_peer_mismatch")?;
+        if decimal(&v["worker_generation"])? != w.generation {
+            return Err("worker_generation_mismatch");
+        }
+        Ok(w.generation)
+    }
+    pub(crate) fn check_target(&self, target: &LaunchTarget) -> Result<(), &'static str> {
+        let w = self.worker.as_ref().ok_or("worker_unavailable")?;
+        let p = self
+            .plans
+            .get(&target.plan)
+            .filter(|p| p.target == *target)
+            .ok_or("launch_plan_mismatch")?;
+        if w.generation != target.worker || p.prepared.elapsed() >= HOST_TTL && p.accepted.is_none()
+        {
+            return Err("launch_plan_expired");
+        }
+        if p.accepted.is_some() {
+            return Err("launch_plan_accepted");
+        }
+        if self
+            .instances
+            .get(&p.instance_generation)
+            .is_none_or(|i| i.retired)
+        {
+            return Err("instance_retired");
+        }
+        if self.launches.len() >= MAX_LAUNCHES
+            || self.choice == u64::MAX
+            || self.next_launch == u64::MAX
+        {
+            return Err("launch_capacity");
+        }
+        Ok(())
+    }
+    pub(crate) fn check_action_identity(
+        &self,
+        action: &str,
+        origin: InputOrigin,
+    ) -> Result<(), &'static str> {
+        if self
+            .launches
+            .values()
+            .any(|l| l.origin.shell == origin.shell && l.action == action)
+        {
+            Err("action_id_conflict")
+        } else {
+            Ok(())
+        }
+    }
+    // Called after all validation and input consumption. This cannot fail.
+    pub(crate) fn accept(
+        &mut self,
+        target: LaunchTarget,
+        action: String,
+        origin: InputOrigin,
+        started: Instant,
+        order: u64,
+    ) {
+        self.note_choice();
+        let id = self.next_launch;
+        self.next_launch += 1;
+        let plan = self.plans.get_mut(&target.plan).expect("validated plan");
+        plan.accepted = Some(id);
+        self.launches.insert(
+            id,
+            Launch {
+                target,
+                instance: plan.instance_generation,
+                action,
+                origin,
+                choice: self.choice,
+                order,
+                started,
+                foreground: "pending",
+                claim: None,
+            },
+        );
+    }
+    pub(crate) fn action_reply(&self, action: &str, origin: InputOrigin, reply: &mut Value) {
+        if let Some((id, l)) = self
+            .launches
+            .iter()
+            .find(|(_, l)| l.action == action && l.origin == origin)
+        {
+            reply["launch_id"] = json!(id.to_string());
+            reply["plan_id"] = json!(l.target.plan);
+            reply["worker_generation"] = json!(l.target.worker.to_string());
+            reply["instance"] = json!(l.target.instance);
+            reply["desktop_id"] = json!(l.target.desktop);
+            reply["foreground_state"] = json!(l.foreground);
+        }
+    }
+    pub(crate) fn instance_for_pid(&self, pid: i32, birth: u64) -> Option<u64> {
+        self.instances
+            .iter()
+            .find(|(_, i)| {
+                !i.retired
+                    && birth >= i.birth_floor
+                    && i.process.as_ref().is_some_and(|p| p.pid == pid)
+            })
+            .map(|(id, _)| *id)
+    }
+    fn valid_foreground(l: &Launch, origin: Option<InputOrigin>, choice: u64) -> bool {
+        l.foreground == "pending"
+            && origin == Some(l.origin)
+            && l.choice == choice
+            && l.started.elapsed() < HOST_TTL
+    }
+    fn consume_foreground(&mut self, instance: u64, origin: Option<InputOrigin>) -> bool {
+        let choice = self.choice;
+        let mut granted = false;
+        for l in self
+            .launches
+            .values_mut()
+            .filter(|l| l.instance == instance && l.foreground == "pending")
+        {
+            if Self::valid_foreground(l, origin, choice) {
+                l.foreground = "claimed";
+                granted = true;
+            } else {
+                l.foreground = "revoked";
+            }
+        }
+        granted
+    }
+    pub(crate) fn activation_valid(
+        &self,
+        authority: &crate::shell_actions::ActivationAuthority,
+    ) -> bool {
+        self.launches
+            .values()
+            .find(|l| l.origin == authority.origin && l.action == authority.action_id)
+            .is_none_or(|l| matches!(l.foreground, "pending" | "claimed"))
+    }
+    pub(crate) fn finish_foreground(
+        &mut self,
+        authority: &crate::shell_actions::ActivationAuthority,
+        state: crate::shell_actions::ActionState,
+    ) {
+        use crate::shell_actions::ActionState;
+        if let Some(l) = self
+            .launches
+            .values_mut()
+            .find(|l| l.origin == authority.origin && l.action == authority.action_id)
+        {
+            l.foreground = match state {
+                ActionState::Applied => "consumed",
+                ActionState::Deferred => l.foreground,
+                ActionState::Failed => "failed",
+                ActionState::Cancelled => "revoked",
+            };
+        }
+    }
+    pub(crate) fn revoked_actions(&self) -> Vec<(InputOrigin, String)> {
+        self.launches
+            .values()
+            .filter(|l| l.foreground == "revoked")
+            .map(|l| (l.origin, l.action.clone()))
+            .collect()
+    }
+    pub(crate) fn prune_windows(&mut self) {
+        self.windows.retain(|w, _| w.alive());
+        self.challenges
+            .retain(|w, c| w.alive() && c.issued.elapsed() < std::time::Duration::from_secs(2));
+    }
+    pub(crate) fn snapshot(&self) -> Value {
+        let mut ids: Vec<_> = self.launches.keys().copied().collect();
+        ids.sort_unstable();
+        let recent:Vec<_>=ids.into_iter().rev().take(8).map(|id| {
+            let l=&self.launches[&id];
+            json!({"launch_id":id.to_string(),"plan_id":l.target.plan,"action_id":l.action,
+                "instance_generation":l.instance.to_string(),"worker_generation":l.target.worker.to_string(),
+                "foreground_state":l.foreground,"focus_choice_generation":l.choice.to_string(),
+                "source":l.origin.source,"shell_generation":l.origin.shell.generation.to_string(),
+                "execution_state":self.instances.get(&l.instance).map(|i|i.status.as_str())})
+        }).collect();
+        json!({"worker_generation":self.worker.as_ref().map(|w| w.generation.to_string()),
+            "focus_choice_generation":self.choice.to_string(), "prepared":self.plans.len(),
+            "instances":self.instances.len(), "accepted":self.launches.len(),
+            "pending_foreground":self.launches.values().filter(|l| matches!(l.foreground,"pending"|"claimed")).count(),
+            "trusted_windows":self.windows.len(), "recent":recent, "limits":{"plans":MAX_PLANS,"instances":MAX_INSTANCES,"launches":MAX_LAUNCHES}})
+    }
+}
+
+impl Luma {
+    pub(crate) fn refresh_launch_foreground(&mut self) {
+        let origin = self.capture_shell_input_origin();
+        let choice = self.launch_intents.choice;
+        for l in self.launch_intents.launches.values_mut() {
+            if matches!(l.foreground, "pending" | "claimed")
+                && (origin != Some(l.origin)
+                    || l.choice != choice
+                    || l.started.elapsed() >= HOST_TTL)
+            {
+                l.foreground = "revoked";
+            }
+        }
+    }
+    pub(crate) fn launch_window_client_generation(&self, w: &Window) -> Option<u64> {
+        if w.x11_surface().is_some() {
+            return None;
+        }
+        w.wl_surface()?
+            .client()?
+            .get_data::<crate::state::ClientState>()
+            .map(|s| s.generation)
+    }
+    pub(crate) fn launch_window_instance(&self, w: &Window) -> Option<u64> {
+        if let Some(i) = self.launch_intents.windows.get(w) {
+            return Some(*i);
+        }
+        if w.x11_surface().is_some() {
+            return None;
+        }
+        let client = w.wl_surface()?.client()?;
+        let data = client.get_data::<crate::state::ClientState>()?;
+        let i = data
+            .launch_instance
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (i != 0).then_some(i)
+    }
+    /// Called before any root/transient automatic first-map activation. Unknown
+    /// post-startup windows map in the background until the worker proves identity.
+    pub(crate) fn launch_first_map(
+        &mut self,
+        w: &Window,
+    ) -> (bool, Option<crate::shell_actions::ActivationAuthority>) {
+        if let Some(i) = self.launch_window_instance(w) {
+            self.launch_intents.windows.insert(w.clone(), i);
+            let origin = self.capture_shell_input_origin();
+            let authority = self.launch_foreground_authority(i, origin);
+            return (self.launch_intents.consume_foreground(i, origin), authority);
+        }
+        (
+            self.launch_intents.choice == 0 && self.shell_input.last_order() == 0,
+            None,
+        )
+    }
+    pub(crate) fn launch_same_client(&self, a: &Window, b: &Window) -> bool {
+        if let (Some(i), Some(j)) = (
+            self.launch_window_instance(a),
+            self.launch_window_instance(b),
+        ) {
+            return i == j;
+        }
+        a.x11_surface().is_none()
+            && b.x11_surface().is_none()
+            && a.wl_surface()
+                .and_then(|s| s.client())
+                .zip(b.wl_surface().and_then(|s| s.client()))
+                .is_some_and(|(a, b)| a.id() == b.id())
+    }
+    fn launch_foreground_authority(
+        &self,
+        instance: u64,
+        origin: Option<InputOrigin>,
+    ) -> Option<crate::shell_actions::ActivationAuthority> {
+        self.launch_intents
+            .launches
+            .values()
+            .find(|l| {
+                l.instance == instance
+                    && LaunchIntents::valid_foreground(l, origin, self.launch_intents.choice)
+            })
+            .map(|l| crate::shell_actions::ActivationAuthority {
+                origin: l.origin,
+                action_id: l.action.clone(),
+                order: l.order,
+                started: l.started,
+                choice: l.choice,
+            })
+    }
+    fn promote_launch_instance(&mut self, instance: u64) {
+        let target = self
+            .launch_intents
+            .windows
+            .iter()
+            .filter(|(w, i)| {
+                **i == instance
+                    && self.mapped_windows.contains(*w)
+                    && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
+            })
+            .max_by_key(|(w, _)| self.window_ids.get(*w).copied().unwrap_or(0))
+            .map(|(w, _)| w.clone());
+        let origin = self.capture_shell_input_origin();
+        if let Some(w) = target {
+            let authority = self.launch_foreground_authority(instance, origin);
+            if self.launch_intents.consume_foreground(instance, origin) {
+                let state = self.activate_with_authority(&w, authority.clone());
+                if let Some(authority) = authority {
+                    self.finish_shell_action(&authority, state);
+                }
+            }
+        }
+    }
+    pub(crate) fn promote_launch_plan(&mut self, target: &LaunchTarget) {
+        if let Some(i) = self
+            .launch_intents
+            .plans
+            .get(&target.plan)
+            .map(|p| p.instance_generation)
+        {
+            self.promote_launch_instance(i);
+        }
+    }
+    pub(crate) fn worker_command(
+        &mut self,
+        peer: u64,
+        pid: i32,
+        v: &Value,
+    ) -> Result<Value, &'static str> {
+        let command = v["command"].as_str().unwrap_or("");
+        if command == "worker_register" {
+            fields(
+                v,
+                &["core_epoch", "bootstrap_capability", "service_incarnation"],
+            )?;
+            if self.launch_intents.expected_pid != Some(pid)
+                || self.launch_intents.capability.as_deref() != v["bootstrap_capability"].as_str()
+                || self.launch_intents.capability.is_none()
+            {
+                return Err("worker_bootstrap_mismatch");
+            }
+            let incarnation = text(&v["service_incarnation"], 128)?;
+            if let Some(w) = &self.launch_intents.worker {
+                if w.peer != peer || w.pid != pid || w.incarnation != incarnation {
+                    return Err("worker_already_registered");
+                }
+                return Ok(json!({"worker_generation":w.generation.to_string()}));
+            }
+            let generation = self.launch_intents.next_worker;
+            self.launch_intents.next_worker = generation
+                .checked_add(1)
+                .ok_or("worker_generation_exhausted")?;
+            self.launch_intents.worker = Some(Worker {
+                peer,
+                pid,
+                generation,
+                incarnation,
+            });
+            return Ok(json!({"worker_generation":generation.to_string()}));
+        }
+        let worker = self.launch_intents.worker(peer, pid, v)?;
+        match command {
+            "worker_prepare_plan" => {
+                fields(
+                    v,
+                    &[
+                        "worker_generation",
+                        "plan_id",
+                        "instance",
+                        "desktop_id",
+                        "entry_fingerprint",
+                        "mode",
+                        "trusted_existing_instance_generation",
+                    ],
+                )?;
+                let target = LaunchTarget::parse(
+                    &json!({"plan_id":v["plan_id"],"worker_generation":v["worker_generation"],"instance":v["instance"],"desktop_id":v["desktop_id"]}),
+                )?;
+                let fingerprint = hex(&v["entry_fingerprint"], 64)?;
+                let mode = text(&v["mode"], 16)?;
+                if !["new", "starting", "existing"].contains(&mode.as_str()) {
+                    return Err("invalid_launch_mode");
+                }
+                if let Some(p) = self.launch_intents.plans.get(&target.plan) {
+                    if p.target != target || p.fingerprint != fingerprint || p.mode != mode {
+                        return Err("launch_plan_conflict");
+                    }
+                    return Ok(
+                        json!({"prepared":true,"instance_generation":p.instance_generation.to_string()}),
+                    );
+                }
+                self.launch_intents
+                    .plans
+                    .retain(|_, p| p.accepted.is_some() || p.prepared.elapsed() < HOST_TTL);
+                if self.launch_intents.plans.len() >= MAX_PLANS {
+                    return Err("launch_capacity");
+                }
+                let existing = self
+                    .launch_intents
+                    .instances
+                    .iter()
+                    .find(|(_, i)| i.worker == worker && i.name == target.instance)
+                    .map(|(id, _)| *id);
+                let instance_generation = if let Some(id) = existing {
+                    let i = &self.launch_intents.instances[&id];
+                    if i.retired
+                        || i.desktop != target.desktop
+                        || !i.fingerprint.is_empty() && i.fingerprint != fingerprint
+                    {
+                        return Err("launch_instance_conflict");
+                    }
+                    if mode == "existing"
+                        && decimal(&v["trusted_existing_instance_generation"])? != id
+                    {
+                        return Err("launch_instance_conflict");
+                    }
+                    id
+                } else {
+                    if mode != "new" || self.launch_intents.instances.len() >= MAX_INSTANCES {
+                        return Err("launch_instance_unavailable");
+                    }
+                    let id = self.launch_intents.next_instance;
+                    self.launch_intents.next_instance =
+                        id.checked_add(1).ok_or("launch_capacity")?;
+                    self.launch_intents.instances.insert(
+                        id,
+                        Instance {
+                            name: target.instance.clone(),
+                            desktop: target.desktop.clone(),
+                            fingerprint: fingerprint.clone(),
+                            worker,
+                            process: None,
+                            children: Vec::new(),
+                            birth_floor: self.next_client_generation,
+                            claim: None,
+                            retired: false,
+                            status: "prepared".into(),
+                        },
+                    );
+                    id
+                };
+                self.launch_intents.plans.insert(
+                    target.plan.clone(),
+                    Plan {
+                        target,
+                        fingerprint,
+                        mode,
+                        instance_generation,
+                        prepared: Instant::now(),
+                        accepted: None,
+                    },
+                );
+                Ok(json!({"prepared":true,"instance_generation":instance_generation.to_string()}))
+            }
+            "worker_claim_launch" => {
+                fields(v, &["worker_generation", "plan_id"])?;
+                let p = self
+                    .launch_intents
+                    .plans
+                    .get(&hex(&v["plan_id"], 32)?)
+                    .ok_or("launch_plan_unavailable")?;
+                if p.target.worker != worker {
+                    return Err("worker_generation_mismatch");
+                }
+                let id = p.accepted.ok_or("launch_not_accepted")?;
+                let l = self
+                    .launch_intents
+                    .launches
+                    .get_mut(&id)
+                    .ok_or("launch_unavailable")?;
+                let already = l.claim.is_some();
+                l.claim = Some(id);
+                let i = self
+                    .launch_intents
+                    .instances
+                    .get_mut(&l.instance)
+                    .ok_or("instance_unavailable")?;
+                if i.retired {
+                    return Err("instance_retired");
+                }
+                let execution = if i.process.is_some() {
+                    "existing"
+                } else if i.claim.is_none() || i.claim == Some(id) {
+                    i.claim = Some(id);
+                    "spawn_once"
+                } else {
+                    "reuse"
+                };
+                Ok(
+                    json!({"launch_id":id.to_string(),"claim_id":id.to_string(),"instance":i.name,"instance_generation":l.instance.to_string(),
+                    "execution_mode":execution,"already_claimed":already,"foreground_state":l.foreground}),
+                )
+            }
+            "worker_register_instance" | "worker_adopt_instance" => {
+                let adopt = command == "worker_adopt_instance";
+                fields(
+                    v,
+                    &[
+                        "worker_generation",
+                        "launch_id",
+                        "claim_id",
+                        "instance",
+                        "desktop_id",
+                        "pid",
+                        "start_ticks",
+                        "process_handle_generation",
+                    ],
+                )?;
+                let process = Process {
+                    pid: v["pid"]
+                        .as_i64()
+                        .and_then(|p| i32::try_from(p).ok())
+                        .filter(|p| *p > 0)
+                        .ok_or("invalid_process")?,
+                    start: decimal(&v["start_ticks"])?,
+                    handle: decimal(&v["process_handle_generation"])?,
+                };
+                let name = text(&v["instance"], 128)?;
+                let id = if adopt {
+                    if let Some((id, _)) = self
+                        .launch_intents
+                        .instances
+                        .iter()
+                        .find(|(_, i)| i.name == name && i.worker == worker)
+                    {
+                        *id
+                    } else {
+                        if self.launch_intents.instances.len() >= MAX_INSTANCES {
+                            return Err("launch_capacity");
+                        }
+                        let id = self.launch_intents.next_instance;
+                        let desktop = text(&v["desktop_id"], 512)?;
+                        self.launch_intents.next_instance =
+                            id.checked_add(1).ok_or("launch_capacity")?;
+                        self.launch_intents.instances.insert(
+                            id,
+                            Instance {
+                                name: name.clone(),
+                                desktop,
+                                fingerprint: String::new(),
+                                worker,
+                                process: None,
+                                children: Vec::new(),
+                                birth_floor: 0,
+                                claim: None,
+                                retired: false,
+                                status: "adopted".into(),
+                            },
+                        );
+                        id
+                    }
+                } else {
+                    let launch = decimal(&v["launch_id"])?;
+                    let claim = decimal(&v["claim_id"])?;
+                    let l = self
+                        .launch_intents
+                        .launches
+                        .get(&launch)
+                        .filter(|l| {
+                            l.target.worker == worker
+                                && l.target.instance == name
+                                && l.claim == Some(claim)
+                        })
+                        .ok_or("launch_claim_mismatch")?;
+                    if self.launch_intents.instances[&l.instance].claim != Some(claim) {
+                        return Err("launch_claim_mismatch");
+                    }
+                    l.instance
+                };
+                let i = self
+                    .launch_intents
+                    .instances
+                    .get_mut(&id)
+                    .ok_or("instance_unavailable")?;
+                if i.retired || i.process.as_ref().is_some_and(|p| p != &process) {
+                    return Err("launch_instance_conflict");
+                }
+                if i.process.is_none() {
+                    i.process = Some(process);
+                    if !adopt {
+                        i.birth_floor = self.next_client_generation;
+                    }
+                }
+                Ok(
+                    json!({"registered":true,"instance_generation":id.to_string(),"client_birth_floor":i.birth_floor.to_string()}),
+                )
+            }
+            "worker_register_process" | "worker_retire_process" => {
+                fields(
+                    v,
+                    &[
+                        "worker_generation",
+                        "instance_generation",
+                        "pid",
+                        "start_ticks",
+                        "process_handle_generation",
+                    ],
+                )?;
+                let id = decimal(&v["instance_generation"])?;
+                let i = self
+                    .launch_intents
+                    .instances
+                    .get_mut(&id)
+                    .filter(|i| i.worker == worker && !i.retired)
+                    .ok_or("instance_unavailable")?;
+                let p = Process {
+                    pid: v["pid"]
+                        .as_i64()
+                        .and_then(|p| i32::try_from(p).ok())
+                        .filter(|p| *p > 0)
+                        .ok_or("invalid_process")?,
+                    start: decimal(&v["start_ticks"])?,
+                    handle: decimal(&v["process_handle_generation"])?,
+                };
+                if command == "worker_retire_process" {
+                    i.children.retain(|old| old != &p);
+                    return Ok(json!({"retired":true}));
+                }
+                if let Some(old) = i
+                    .process
+                    .iter()
+                    .chain(i.children.iter())
+                    .find(|old| old.pid == p.pid)
+                {
+                    if old != &p {
+                        return Err("launch_process_conflict");
+                    }
+                } else {
+                    if i.children.len() >= 128 {
+                        return Err("launch_capacity");
+                    }
+                    i.children.push(p);
+                }
+                Ok(json!({"registered":true}))
+            }
+            "worker_window_challenge" => {
+                fields(
+                    v,
+                    &[
+                        "worker_generation",
+                        "window",
+                        "window_generation",
+                        "x11_id",
+                        "xwayland_generation",
+                    ],
+                )?;
+                let id = decimal(&v["window"])?;
+                let w = self
+                    .window_ids
+                    .iter()
+                    .find(|(_, n)| **n == id)
+                    .map(|(w, _)| w.clone())
+                    .ok_or("window_unavailable")?;
+                let x = w.x11_surface().ok_or("launch_window_mismatch")?;
+                if decimal(&v["window_generation"])? != id
+                    || decimal(&v["xwayland_generation"])? != self.xwayland_generation
+                    || v["x11_id"].as_u64() != Some(x.window_id() as u64)
+                {
+                    return Err("launch_window_mismatch");
+                }
+                self.launch_intents.prune_windows();
+                if self.launch_intents.challenges.len() >= 128 {
+                    return Err("launch_capacity");
+                }
+                let challenge = self.launch_intents.next_challenge;
+                self.launch_intents.next_challenge =
+                    challenge.checked_add(1).ok_or("launch_capacity")?;
+                self.launch_intents.challenges.insert(
+                    w,
+                    WindowChallenge {
+                        id: challenge,
+                        worker,
+                        xwayland: self.xwayland_generation,
+                        issued: Instant::now(),
+                    },
+                );
+                Ok(json!({"challenge":challenge.to_string()}))
+            }
+            "worker_bind_window" => {
+                fields(
+                    v,
+                    &[
+                        "worker_generation",
+                        "instance_generation",
+                        "window",
+                        "pid",
+                        "start_ticks",
+                        "client_generation",
+                        "x11_id",
+                        "xwayland_generation",
+                        "challenge",
+                        "window_generation",
+                    ],
+                )?;
+                let id = decimal(&v["instance_generation"])?;
+                let i = self
+                    .launch_intents
+                    .instances
+                    .get(&id)
+                    .filter(|i| i.worker == worker && !i.retired)
+                    .ok_or("instance_unavailable")?;
+                let pid = v["pid"]
+                    .as_i64()
+                    .and_then(|p| i32::try_from(p).ok())
+                    .ok_or("invalid_process")?;
+                let start = decimal(&v["start_ticks"])?;
+                if !i
+                    .process
+                    .iter()
+                    .chain(i.children.iter())
+                    .any(|p| p.pid == pid && p.start == start)
+                {
+                    return Err("launch_process_mismatch");
+                }
+                let window = decimal(&v["window"])?;
+                let w = self
+                    .window_ids
+                    .iter()
+                    .find(|(_, n)| **n == window)
+                    .map(|(w, _)| w.clone())
+                    .ok_or("window_unavailable")?;
+                if self.is_shell(&w) {
+                    return Err("launch_window_mismatch");
+                }
+                if let Some(x) = w.x11_surface() {
+                    let c = self
+                        .launch_intents
+                        .challenges
+                        .remove(&w)
+                        .ok_or("window_challenge_unavailable")?;
+                    if decimal(&v["challenge"])? != c.id
+                        || c.worker != worker
+                        || c.xwayland != self.xwayland_generation
+                        || c.issued.elapsed() >= std::time::Duration::from_secs(2)
+                        || decimal(&v["window_generation"])? != window
+                    {
+                        return Err("window_challenge_mismatch");
+                    }
+                    if v["x11_id"].as_u64() != Some(x.window_id() as u64)
+                        || v["xwayland_generation"].as_str()
+                            != Some(&self.xwayland_generation.to_string())
+                    {
+                        return Err("launch_window_mismatch");
+                    }
+                } else {
+                    let generation = self
+                        .launch_window_client_generation(&w)
+                        .ok_or("launch_window_mismatch")?;
+                    if self.window_pid(&w) != Some(pid)
+                        || decimal(&v["client_generation"])? != generation
+                        || generation < i.birth_floor
+                    {
+                        return Err("launch_window_mismatch");
+                    }
+                    let client = w
+                        .wl_surface()
+                        .and_then(|s| s.client())
+                        .ok_or("launch_window_mismatch")?;
+                    let data = client
+                        .get_data::<crate::state::ClientState>()
+                        .ok_or("launch_window_mismatch")?;
+                    let old = data
+                        .launch_instance
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if old != 0 && old != id {
+                        return Err("launch_window_conflict");
+                    }
+                    data.launch_instance
+                        .store(id, std::sync::atomic::Ordering::Relaxed);
+                }
+                if self
+                    .launch_intents
+                    .windows
+                    .get(&w)
+                    .is_some_and(|old| *old != id)
+                {
+                    return Err("launch_window_conflict");
+                }
+                self.launch_intents.windows.insert(w, id);
+                self.promote_launch_instance(id);
+                Ok(json!({"bound":true,"window":window.to_string()}))
+            }
+            "worker_instance_status" | "retire_instance" => {
+                fields(
+                    v,
+                    &[
+                        "worker_generation",
+                        "instance_generation",
+                        "status",
+                        "bounded_detail",
+                        "pid",
+                        "start_ticks",
+                    ],
+                )?;
+                let id = decimal(&v["instance_generation"])?;
+                let i = self
+                    .launch_intents
+                    .instances
+                    .get_mut(&id)
+                    .filter(|i| i.worker == worker)
+                    .ok_or("instance_unavailable")?;
+                if command == "retire_instance" {
+                    if i.process.as_ref().is_none_or(|p| {
+                        Some(p.pid as i64) != v["pid"].as_i64()
+                            || decimal(&v["start_ticks"]).ok() != Some(p.start)
+                    }) {
+                        return Err("launch_process_mismatch");
+                    }
+                    i.retired = true;
+                    i.status = "exited".into();
+                    for l in self.launch_intents.launches.values_mut().filter(|l| {
+                        l.instance == id && matches!(l.foreground, "pending" | "claimed")
+                    }) {
+                        l.foreground = "revoked";
+                    }
+                } else {
+                    let status = text(&v["status"], 32)?;
+                    if !["exec_failed", "executed", "running", "exited"].contains(&status.as_str())
+                    {
+                        return Err("invalid_launch_status");
+                    }
+                    i.status = status;
+                }
+                Ok(json!({"retired_generation":id.to_string()}))
+            }
+            _ => Err("unsupported_worker_command"),
+        }
+    }
+    pub(crate) fn cancel_launch_foreground(
+        &mut self,
+        peer: u64,
+        pid: i32,
+        v: &Value,
+    ) -> Result<(), &'static str> {
+        fields(
+            v,
+            &[
+                "shell_generation",
+                "launch_id",
+                "action_id",
+                "popup_context",
+            ],
+        )?;
+        let registration = self
+            .shell_identity
+            .current()
+            .filter(|r| r.peer_id == peer && r.pid == pid)
+            .ok_or("shell_peer_mismatch")?;
+        if decimal(&v["shell_generation"])? != registration.generation {
+            return Err("shell_generation_mismatch");
+        }
+        let l = self
+            .launch_intents
+            .launches
+            .get_mut(&decimal(&v["launch_id"])?)
+            .ok_or("launch_unavailable")?;
+        if l.origin.shell != registration || v["action_id"].as_str() != Some(&l.action) {
+            return Err("launch_owner_mismatch");
+        }
+        if matches!(l.foreground, "pending" | "claimed") {
+            l.foreground = "revoked";
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{remote_input::InputSource, shell_identity::ShellRegistration};
+
+    fn origin(generation: u64) -> InputOrigin {
+        InputOrigin {
+            source: InputSource::Native,
+            shell: ShellRegistration {
+                peer_id: 9,
+                pid: 42,
+                generation,
+            },
+        }
+    }
+    fn ledger() -> (LaunchIntents, LaunchTarget) {
+        let mut l = LaunchIntents::default();
+        l.worker = Some(Worker {
+            peer: 7,
+            pid: 42,
+            generation: 1,
+            incarnation: "test".into(),
+        });
+        let target = LaunchTarget {
+            plan: "a".repeat(32),
+            worker: 1,
+            instance: "fixture".into(),
+            desktop: "org.luma.Fixture.desktop".into(),
+        };
+        l.instances.insert(
+            1,
+            Instance {
+                name: target.instance.clone(),
+                desktop: target.desktop.clone(),
+                fingerprint: "b".repeat(64),
+                worker: 1,
+                process: Some(Process {
+                    pid: 123,
+                    start: 456,
+                    handle: 1,
+                }),
+                children: Vec::new(),
+                birth_floor: 10,
+                claim: None,
+                retired: false,
+                status: "running".into(),
+            },
+        );
+        l.plans.insert(
+            target.plan.clone(),
+            Plan {
+                target: target.clone(),
+                fingerprint: "b".repeat(64),
+                mode: "new".into(),
+                instance_generation: 1,
+                prepared: Instant::now(),
+                accepted: None,
+            },
+        );
+        (l, target)
+    }
+    #[test]
+    fn accepted_execution_survives_foreground_retirement() {
+        let (mut l, target) = ledger();
+        l.check_target(&target).unwrap();
+        l.accept(target.clone(), "c".repeat(32), origin(1), Instant::now(), 0);
+        l.revoke_foreground();
+        assert_eq!(l.plans[&target.plan].accepted, Some(1));
+        assert_eq!(l.launches[&1].foreground, "revoked");
+        assert!(!l.consume_foreground(1, Some(origin(1))));
+        assert!(!l.consume_foreground(1, Some(origin(2))));
+        assert_eq!(l.instances[&1].process.as_ref().unwrap().pid, 123);
+    }
+    #[test]
+    fn foreground_is_consumed_once_even_for_two_windows() {
+        let (mut l, target) = ledger();
+        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0);
+        assert!(l.consume_foreground(1, Some(origin(1))));
+        assert!(!l.consume_foreground(1, Some(origin(1))));
+    }
+    #[test]
+    fn claimed_restore_remains_revocable_until_activation_applies() {
+        let (mut l, target) = ledger();
+        let action = "c".repeat(32);
+        l.accept(target, action.clone(), origin(1), Instant::now(), 0);
+        let a = crate::shell_actions::ActivationAuthority {
+            origin: origin(1),
+            action_id: action,
+            order: 0,
+            started: Instant::now(),
+            choice: l.choice,
+        };
+        assert!(l.consume_foreground(1, Some(origin(1))));
+        assert!(l.activation_valid(&a));
+        l.peer_closed(7);
+        assert!(!l.activation_valid(&a));
+        assert_eq!(l.revoked_actions(), vec![(origin(1), a.action_id.clone())]);
+    }
+    #[test]
+    fn execution_ledger_keeps_action_identity_after_result_cache_expiry() {
+        let (mut l, target) = ledger();
+        let action = "c".repeat(32);
+        l.accept(
+            target,
+            action.clone(),
+            origin(1),
+            Instant::now() - HOST_TTL,
+            0,
+        );
+        l.revoke_foreground();
+        assert_eq!(
+            l.check_action_identity(&action, origin(1)),
+            Err("action_id_conflict")
+        );
+        assert_eq!(l.check_action_identity(&action, origin(2)), Ok(()));
+    }
+    #[test]
+    fn later_choice_fences_launch_without_a_new_host_event() {
+        let (mut l, target) = ledger();
+        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0);
+        let before = l.choice;
+        l.note_choice();
+        assert_eq!(l.choice, before + 1);
+        assert!(!l.consume_foreground(1, Some(origin(1))));
+    }
+    #[test]
+    fn old_origin_or_timeout_cannot_be_rebased() {
+        let (mut l, target) = ledger();
+        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0);
+        assert!(!l.consume_foreground(1, Some(origin(2))));
+        assert!(!l.consume_foreground(1, Some(origin(1))));
+        let (mut l, target) = ledger();
+        l.accept(
+            target,
+            "c".repeat(32),
+            origin(1),
+            Instant::now() - HOST_TTL,
+            0,
+        );
+        assert!(!l.consume_foreground(1, Some(origin(1))));
+    }
+    #[test]
+    fn worker_eof_preserves_execution_and_sticky_process_classification() {
+        let (mut l, target) = ledger();
+        l.accept(target.clone(), "c".repeat(32), origin(1), Instant::now(), 0);
+        l.peer_closed(8);
+        assert!(l.worker.is_some());
+        l.peer_closed(7);
+        assert!(l.worker.is_none());
+        assert_eq!(l.plans[&target.plan].accepted, Some(1));
+        assert_eq!(l.instance_for_pid(123, 11), Some(1));
+        assert!(!l.consume_foreground(1, Some(origin(1))));
+        assert_eq!(l.check_target(&target), Err("worker_unavailable"));
+    }
+    #[test]
+    fn birth_floor_and_retirement_prevent_new_connection_pid_matching() {
+        let (mut l, _) = ledger();
+        assert_eq!(l.instance_for_pid(123, 9), None);
+        assert_eq!(l.instance_for_pid(123, 10), Some(1));
+        l.instances.get_mut(&1).unwrap().children.push(Process {
+            pid: 124,
+            start: 457,
+            handle: 2,
+        });
+        // Descendants require an exact connection proof, never numeric PID matching.
+        assert_eq!(l.instance_for_pid(124, 11), None);
+        l.instances.get_mut(&1).unwrap().retired = true;
+        assert_eq!(l.instance_for_pid(123, 11), None);
+    }
+    #[test]
+    fn worker_connection_and_generation_are_both_required() {
+        let (l, _) = ledger();
+        let v = json!({"worker_generation":"1"});
+        assert_eq!(l.worker(7, 42, &v), Ok(1));
+        assert_eq!(l.worker(8, 42, &v), Err("worker_peer_mismatch"));
+        assert_eq!(l.worker(7, 43, &v), Err("worker_peer_mismatch"));
+        assert_eq!(
+            l.worker(7, 42, &json!({"worker_generation":"2"})),
+            Err("worker_generation_mismatch")
+        );
+    }
+    #[test]
+    fn plan_target_capacity_and_acceptance_are_checked_before_input_spend() {
+        let (mut l, target) = ledger();
+        let mut other = target.clone();
+        other.desktop = "other.desktop".into();
+        assert_eq!(l.check_target(&other), Err("launch_plan_mismatch"));
+        l.choice = u64::MAX;
+        assert_eq!(l.check_target(&target), Err("launch_capacity"));
+        l.choice = 0;
+        l.accept(target.clone(), "c".repeat(32), origin(1), Instant::now(), 0);
+        assert_eq!(l.check_target(&target), Err("launch_plan_accepted"));
+    }
+    #[test]
+    fn wire_identities_reject_lossy_numbers_and_hidden_payloads() {
+        let mut v = json!({"type":"open_application","plan_id":"a".repeat(32),"worker_generation":"18446744073709551615","instance":"fixture","desktop_id":"fixture.desktop"});
+        assert!(LaunchTarget::parse(&v).is_ok());
+        v["worker_generation"] = json!(9007199254740993_u64);
+        assert!(LaunchTarget::parse(&v).is_err());
+        v["worker_generation"] = json!("01");
+        assert!(LaunchTarget::parse(&v).is_err());
+        v["worker_generation"] = json!("1");
+        v["id"] = json!(1);
+        assert!(LaunchTarget::parse(&v).is_err());
+    }
+}

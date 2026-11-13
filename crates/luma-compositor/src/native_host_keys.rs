@@ -221,6 +221,7 @@ impl crate::Luma {
             }
         }
         if was_valid && !self.native_host_keys.valid() {
+            self.launch_intents.revoke_foreground();
             // A stopped observer may not silently fall back to accepting keys.
             // Drain with no focus so a pending Space/IME release cannot trigger
             // a control while we permanently fence this private host keyboard.

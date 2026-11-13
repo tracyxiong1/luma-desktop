@@ -20,6 +20,8 @@ from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string
 from popup_authority import PopupAuthority
 from window_actions import WindowActions
+from launch_actions import LaunchActions
+from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 
 
 class WindowModel(QAbstractListModel):
@@ -78,7 +80,8 @@ class CatalogModel(WindowModel):
 
 class ApplicationDirectory(QObject):
     changed = Signal()
-    launchMapped = Signal(str)
+    requestFinished = Signal(str, str, object, object)
+    connectionLost = Signal()
 
     def __init__(self, token, parent=None):
         super().__init__(parent)
@@ -92,8 +95,9 @@ class ApplicationDirectory(QObject):
         self._ready = False
         self._model = CatalogModel(self)
         self.identities = {}
+        self.pending = {}
         self.socket = QLocalSocket(self)
-        self.socket.connected.connect(lambda: self.command('hello', version=1, token=self.token))
+        self.socket.connected.connect(self.hello)
         self.socket.readyRead.connect(self.receive)
         self.socket.disconnected.connect(self.disconnected)
         self.timer = QTimer(self)
@@ -105,6 +109,12 @@ class ApplicationDirectory(QObject):
     def connect(self):
         if self.socket.state() == QLocalSocket.UnconnectedState:
             self.socket.connectToServer(str(Path(os.environ['XDG_RUNTIME_DIR'])/'applications.sock'))
+
+    def hello(self):
+        try:
+            self.command('hello', version=1, token=self.token)
+        except ActionError:
+            self.socket.abort()
 
     @Property(QObject, constant=True)
     def model(self):
@@ -128,15 +138,26 @@ class ApplicationDirectory(QObject):
     def count(self):
         return len(self._model.rows)
 
-    def command(self, command, **values):
+    def command(self, command, action_id='', **values):
+        if len(self.pending) >= 64:
+            raise ActionError('application_request_capacity')
         self.sequence += 1
-        self.socket.write((json.dumps(dict(command=command, id=self.sequence, epoch=self.epoch, **values))+'\n').encode())
+        request_id = self.sequence
+        self.pending[request_id] = (command, action_id, self.epoch)
+        encoded = (json.dumps(dict(command=command, id=request_id, epoch=self.epoch, **values))+'\n').encode()
+        if self.socket.write(encoded) != len(encoded):
+            self.socket.abort()
+            raise ActionError('application_transport_failed')
+        return request_id
 
     @Slot()
     def refresh(self):
         if self._ready:
             self.error = ''
-            self.command('refresh')
+            try:
+                self.command('refresh')
+            except ActionError:
+                self.socket.abort()
 
     @Slot(str)
     def search(self, query):
@@ -170,25 +191,29 @@ class ApplicationDirectory(QObject):
             try:
                 message = json.loads(line)
                 if message.get('event') == 'reply':
-                    if message.get('status') == 'accepted' and 'version' in message:
+                    pending = self.pending.pop(message.get('id'), None)
+                    if pending is None:
+                        continue
+                    command, action_id, epoch = pending
+                    if command == 'hello' and message.get('status') == 'accepted' and message.get('version') == 1:
                         self.epoch = message['epoch']
-                    elif message.get('status') == 'rejected':
+                    elif message.get('epoch') != epoch:
+                        self.socket.abort(); return
+                    if message.get('status') == 'rejected':
                         self.error = message.get('reason', 'Application request failed')
                         self.changed.emit()
+                    if action_id:
+                        self.requestFinished.emit(command, action_id, message['id'], message)
                 elif message.get('event') == 'snapshot' and message.get('epoch') == self.epoch:
                     if message['revision'] < self.revision:
                         continue
                     self.revision = message['revision']
                     state = message['state']
-                    previous = {entry['desktop_id']: entry['state'] for entry in self.entries}
                     self.entries, self.launches = state['catalog'], state['launches']
                     self.catalog_errors = state['catalog_errors']
                     self._ready = True
                     self.filter()
                     self.changed.emit()
-                    for entry in self.entries:
-                        if entry['state'] == 'running' and entry['application_ids'] and previous.get(entry['desktop_id']) != 'running':
-                            self.launchMapped.emit(entry['desktop_id'])
             except (ValueError, UnicodeError, KeyError, TypeError):
                 self.socket.abort(); return
 
@@ -196,12 +221,24 @@ class ApplicationDirectory(QObject):
         self._ready = False
         self.epoch, self.revision = None, -1
         self.buffer.clear()
+        self.pending.clear()
+        self.connectionLost.emit()
         self.changed.emit()
 
-    def launch(self, identity):
-        if self._ready:
-            self.error = ''
-            self.command('launch', desktop_id=identity)
+    def prepare_launch(self, intent):
+        if not self._ready:
+            raise ActionError('application_service_unavailable')
+        self.error = ''
+        return self.command('prepare_launch', action_id=intent.action_id,
+            request_id=intent.action_id, desktop_id=intent.owner.desktop_id,
+            expected_entry_fingerprint=intent.owner.fingerprint)
+
+    def commit_launch(self, action, launch_id):
+        if not self._ready or self.epoch != action.plan.service_epoch:
+            raise ActionError('application_service_unavailable')
+        return self.command('commit_launch', action_id=action.action_id,
+            plan_id=action.plan.plan_id, worker_generation=action.plan.worker_generation,
+            instance=action.plan.instance, launch_id=launch_id)
 
 
 class Desktop(QObject):
@@ -209,6 +246,7 @@ class Desktop(QObject):
     rootFocusChanged = Signal()
     dockRootEntered = Signal()
     windowActionFinished = Signal(str, bool, str)
+    launchActionFinished = Signal(str, bool, str)
 
     def __init__(self):
         super().__init__()
@@ -225,6 +263,7 @@ class Desktop(QObject):
         self._retiring = False
         self._dock_actions = DockActions()
         self._window_actions = WindowActions(self._dock_actions)
+        self._launch_actions = LaunchActions(self._dock_actions)
         self.revision = -1
         self.sequence = 0
         self.pending = {}
@@ -242,11 +281,20 @@ class Desktop(QObject):
         self._dock_entry_last = None
         self._popups = PopupAuthority(QGuiApplication.instance(), self)
         self._popups.invalidated.connect(self._window_actions.cancel_opening)
+        self._popups.invalidated.connect(self.launch_opening_invalidated)
+        self._launch_owners = LaunchOwners(self)
+        self._launch_owners.invalidated.connect(self.launch_item_invalidated)
         QGuiApplication.instance().focusWindowChanged.connect(self.focus_window_changed)
         QGuiApplication.instance().aboutToQuit.connect(self.stop_dock_entry_observation)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._directory = ApplicationDirectory(self.token, self)
         self._directory.changed.connect(self.directory_changed)
+        self._directory.requestFinished.connect(self.launch_service_reply)
+        self._directory.connectionLost.connect(self.launch_service_lost)
+        self._launch_timer = QTimer(self)
+        self._launch_timer.setInterval(500)
+        self._launch_timer.timeout.connect(self.expire_launches)
+        self._launch_timer.start()
         self.socket = QLocalSocket(self)
         self.socket.connected.connect(self.hello)
         self.socket.readyRead.connect(self.receive)
@@ -381,7 +429,10 @@ class Desktop(QObject):
             current = parent if isinstance(parent, QWindow) else current.transientParent()
         self._focus_in_shell_family = in_family
         if not in_family:
+            self.cancel_launches(lambda owner: True, 'shell_focus_lost')
             self._popups.cancel_all()
+        elif not root_focused:
+            self.cancel_launches(lambda owner: not owner.popup, 'root_focus_lost')
         if self._root_focused != root_focused:
             self._root_focused = root_focused
             self.rootFocusChanged.emit()
@@ -481,6 +532,8 @@ class Desktop(QObject):
                         if accepted and popup is not None:
                             QMetaObject.invokeMethod(popup, 'close', Qt.DirectConnection)
                     self.record_state()
+                elif command == 'launch_action':
+                    self.launch_core_reply(message)
                 elif command == 'shell_action':
                     try:
                         self._dock_actions.reply(message.get('id'), message)
@@ -510,6 +563,8 @@ class Desktop(QObject):
     def directory_changed(self):
         if self.last_snapshot:
             self.update_applications(self.last_snapshot['state'])
+            self.cancel_launches(lambda owner: self._launch_owners.resolve(owner) is None,
+                                 'launch_model_changed')
             self.record_state()
 
     def record_state(self):
@@ -529,6 +584,7 @@ class Desktop(QObject):
                     last=self._dock_entry_last),
                 dock_actions=self._dock_actions.snapshot(),
                 window_actions=self._window_actions.snapshot(),
+                launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot())
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
@@ -538,6 +594,7 @@ class Desktop(QObject):
         self._popups.cancel_all()
         self._dock_actions.disconnect()
         self._window_actions.disconnect()
+        self._launch_actions.disconnect()
         self._connected = False
         self._registered = False
         self.last_snapshot = None
@@ -719,6 +776,184 @@ class Desktop(QObject):
             self.reject_window_action(error)
             return ''
 
+    def reject_launch(self, error, action_id=''):
+        self._launch_actions.reject(error, action_id)
+        if action_id:
+            self.launchActionFinished.emit(action_id, False, str(error))
+        self.record_state()
+
+    def cancel_launches(self, predicate, reason):
+        for action_id in self._launch_actions.cancel_where(predicate, reason):
+            self.launchActionFinished.emit(action_id, False, reason)
+
+    def launch_opening_invalidated(self, popup, generation):
+        self.cancel_launches(lambda owner: (owner.popup, str(owner.generation)) ==
+                             (popup, generation), 'launch_opening_closed')
+
+    def launch_item_invalidated(self, identity):
+        self.cancel_launches(lambda owner: owner.item == identity, 'launch_item_removed')
+
+    def launch_service_lost(self):
+        self.cancel_launches(lambda owner: True, 'application_service_unavailable')
+        committed, self._launch_actions.committing = self._launch_actions.committing, {}
+        for action, _launch_id in committed.values():
+            self.launchActionFinished.emit(action.action_id, False, 'launch_execution_status_unknown')
+
+    def expire_launches(self):
+        expired = self._launch_actions.expire()
+        for action_id in expired:
+            self.launchActionFinished.emit(action_id, False, 'launch_intent_expired')
+        if expired:
+            self.record_state()
+
+    @Slot(QObject)
+    def invalidateLaunchItem(self, item):
+        if isinstance(item, QObject) and shiboken6.isValid(item):
+            identity = item.property(LAUNCH_ITEM_ID)
+            if identity:
+                self.launch_item_invalidated(identity)
+
+    @Slot(str)
+    def cancelLaunchAction(self, action_id):
+        self._launch_actions.cancel(action_id)
+        self.record_state()
+
+    @Slot(QObject, result=str)
+    def launchMenuOpening(self, popup):
+        return self._popups.menu_key(popup)
+
+    @Slot(QObject)
+    def cancelLaunchMenu(self, popup):
+        self._popups.cancel_menu(popup)
+        self.record_state()
+
+    @Slot(QObject, QObject, str, str, result=str)
+    def beginLaunchActivation(self, popup, item, desktop_id, receipt):
+        try:
+            if not self.ready or not self._directory.ready:
+                raise ActionError('shell_unavailable')
+            owner = self._launch_owners.capture(popup, item, desktop_id)
+            context = self._launch_owners.context(owner)
+            handle = self._launch_actions.begin(owner, receipt, context)
+            self.record_state()
+            return handle
+        except ActionError as error:
+            self.reject_launch(error)
+            return ''
+
+    def prepare_launch(self, intent):
+        if (not self.ready or not self._directory.ready
+                or self._launch_owners.context(intent.owner) != intent.popup_context):
+            raise ActionError('launch_owner_unavailable')
+        self._launch_actions.prepare(intent)
+        try:
+            self._directory.prepare_launch(intent)
+        except ActionError:
+            self._launch_actions.cancel(intent.action_id)
+            raise
+        self.record_state()
+        return intent.action_id
+
+    @Slot(str, str, result=str)
+    def completeLaunchActivation(self, handle, receipt):
+        try:
+            press = self._launch_actions.presses.get(handle)
+            if press is None:
+                raise ActionError('press_unavailable')
+            owner = press.owner if self._launch_owners.resolve(press.owner) is not None else None
+            context = self._launch_owners.context(press.owner)
+            return self.prepare_launch(self._launch_actions.finish(handle, owner, receipt, context))
+        except ActionError as error:
+            self.reject_launch(error, handle)
+            return ''
+
+    @Slot(QObject, QObject, str, result=str)
+    def launchAccessible(self, popup, item, desktop_id):
+        # Explicit AT adapter only; never the fallback for a missing pair.
+        try:
+            if not self.ready or not self._directory.ready:
+                raise ActionError('shell_unavailable')
+            owner = self._launch_owners.capture(popup, item, desktop_id)
+            context = self._launch_owners.context(owner)
+            return self.prepare_launch(self._launch_actions.accessible(owner, context))
+        except ActionError as error:
+            self.reject_launch(error)
+            return ''
+
+    def launch_service_reply(self, command, action_id, request_id, message):
+        try:
+            if command == 'prepare_launch':
+                intent = self._launch_actions.preparing.get(action_id)
+                if intent is None:
+                    return
+                if (not self.ready or self._launch_owners.context(intent.owner) != intent.popup_context):
+                    self._launch_actions.cancel(action_id)
+                    raise ActionError('launch_owner_unavailable')
+                action = self._launch_actions.prepared(action_id, message)
+                if action is None:
+                    return
+                if self.socket.state() != QLocalSocket.ConnectedState:
+                    raise ActionError('shell_unavailable')
+                self.sequence += 1
+                request = dict(action.message(), id=self.sequence)
+                self._launch_actions.submitted(self.sequence, action)
+                self.pending[self.sequence] = 'launch_action'
+                encoded = (json.dumps(request) + '\n').encode()
+                if self.socket.write(encoded) != len(encoded):
+                    self.socket.abort()
+                    raise ActionError('action_transport_failed')
+            elif command == 'commit_launch':
+                action = self._launch_actions.committed(request_id, message)
+                if action is not None and message.get('status') != 'accepted':
+                    self.reject_launch(message.get('reason') or 'launch_commit_rejected', action.action_id)
+            self.record_state()
+        except ActionError as error:
+            self.reject_launch(error, action_id)
+
+    def cancel_launch_foreground(self, action, launch_id):
+        values = dict(shell_generation=action.intent.generation, action_id=action.action_id,
+                      launch_id=launch_id)
+        if action.intent.popup_context:
+            values['popup_context'] = action.intent.popup_context
+        self.command('cancel_launch_foreground', **values)
+
+    def launch_core_reply(self, message):
+        try:
+            result = self._launch_actions.reply(message.get('id'), message)
+        except ActionError as error:
+            self.reject_launch(error)
+            self.socket.abort()
+            return
+        if result is None:
+            return
+        action, accepted, cancelled = result
+        if not accepted:
+            self.launchActionFinished.emit(action.action_id, False, message.get('reason') or '')
+            self.record_state()
+            return
+        launch_id = message['launch_id']
+        current = self._launch_owners.resolve(action.owner)
+        if cancelled or current is None:
+            self.cancel_launch_foreground(action, launch_id)
+        # Even a locally cancelled owner cannot turn an accepted execution
+        # into a different plan or skip to a newer lease. Commit its exact plan;
+        # worker_claim_launch independently verifies the core acceptance.
+        try:
+            request_id = self._directory.commit_launch(action, launch_id)
+            self._launch_actions.committing_plan(request_id, action, launch_id)
+        except ActionError as error:
+            self.cancel_launch_foreground(action, launch_id)
+            self.reject_launch(error, action.action_id)
+            return
+        self.launchActionFinished.emit(action.action_id, True, '')
+        # A signal may remove/reopen the menu. Close only its original owner;
+        # the inflight record is already removed, so our accepted close does
+        # not masquerade as cancellation of its newly accepted foreground.
+        current = self._launch_owners.resolve(action.owner)
+        if not cancelled and current is not None and current[0] is not None:
+            QMetaObject.invokeMethod(current[0], 'close', Qt.DirectConnection)
+        self.record_state()
+
     def update_applications(self, state):
         windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}
         rows, used = [], set()
@@ -759,18 +994,13 @@ class Desktop(QObject):
             rows.append(dict(application, id=dock_id, application_id=application['id'], name=name,
                              window_count=len(members), windowsModel=self._window_models[dock_id],
                              launch_state=application.get('launch_state', 'running'), detail=application.get('detail', 'Running')))
+            catalog = next((entry for entry in self._directory.entries
+                            if entry['desktop_id'] == application['desktop_id']), None)
+            rows[-1]['entry_fingerprint'] = catalog.get('entry_fingerprint', '') if catalog else ''
         self._applications.update(rows)
         for identity in list(self._window_models):
             if identity not in used:
                 self._window_models.pop(identity).deleteLater()
-
-    @Slot(str)
-    def launchApplication(self, desktop_id):
-        entry = next((entry for entry in self._directory.entries if entry['desktop_id'] == desktop_id), None)
-        if entry and entry['application_ids'] and self._connected:
-            self.command('activate_application', application=entry['application_ids'][0])
-        else:
-            self._directory.launch(desktop_id)
 
     @Slot(int)
     def activateApplication(self, application_id):

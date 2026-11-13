@@ -10,12 +10,20 @@ import time
 
 
 class OwnedApplicationProcess:
-    def __init__(self, process):
+    def __init__(self, process, *, reap_authorized=True):
         self.process = process
         self.pid = process.pid
         self.returncode = None
         self.stop_deadline = None
         self.closed = False
+        # A registered launch identity must be retired in the compositor before
+        # its numeric PID can be reused. The owner authorizes reaping after ACK,
+        # or after it has actually waited for that compositor to exit.
+        self.reap_authorized = reap_authorized
+
+    @property
+    def args(self):
+        return self.process.args
 
     def poll(self):
         if self.returncode is None and not self.closed:
@@ -50,5 +58,15 @@ class OwnedApplicationProcess:
             os.killpg(self.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        if not self.reap_authorized:
+            return False
         self.returncode = self.process.wait(timeout=2)
         self.closed = True
+        return True
+
+    def wait(self, timeout=None):
+        if not self.reap_authorized:
+            raise RuntimeError('Application instance has not been retired before reap')
+        self.returncode = self.process.wait(timeout=timeout)
+        self.closed = True
+        return self.returncode

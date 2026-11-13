@@ -48,6 +48,14 @@ impl Luma {
                     event.key_code().raw().saturating_sub(8),
                     event.state() == smithay::backend::input::KeyState::Pressed,
                 );
+                if origin.is_some()
+                    && event.key_code().raw().saturating_sub(8) == 1
+                    && event.state() == smithay::backend::input::KeyState::Pressed
+                {
+                    // Cancel delayed launches even after their accepted popup
+                    // has closed. This is the original host Escape, before IME.
+                    self.note_window_menu_escape(self.shell_input.last_order());
+                }
                 self.receive_key(crate::ime_gate::KeyEvent {
                     code: event.key_code(),
                     state: event.state(),

@@ -422,6 +422,7 @@ impl Luma {
             self.refresh_window_parent(window);
             return;
         }
+        let (launch_foreground, launch_authority) = self.launch_first_map(window);
         let parent = self.refresh_window_parent(window);
         if let Some(parent) = parent {
             self.window_parents.insert(window.clone(), parent.clone());
@@ -441,15 +442,27 @@ impl Luma {
                 return;
             }
             // A transient of an inactive app must not steal another app's focus.
-            if self.active_window.as_ref() == Some(&parent) {
-                self.activate(window);
+            if launch_foreground
+                || self.active_window.as_ref() == Some(&parent)
+                    && self.launch_same_client(window, &parent)
+            {
+                let result = self.activate_with_authority(window, launch_authority.clone());
+                if let Some(authority) = &launch_authority {
+                    self.finish_shell_action(authority, result);
+                }
             } else if let Some(active) = self.active_window.clone() {
                 // Mapping a background transient must not cover the foreground app.
                 self.raise_window_ancestors(&active);
                 self.layout_shell();
             }
-        } else {
-            self.activate(window);
+        } else if launch_foreground {
+            let result = self.activate_with_authority(window, launch_authority.clone());
+            if let Some(authority) = &launch_authority {
+                self.finish_shell_action(authority, result);
+            }
+        } else if let Some(active) = self.active_window.clone() {
+            self.raise_window_ancestors(&active);
+            self.layout_shell();
         }
         self.enforce_modal_focus();
     }
@@ -493,6 +506,7 @@ impl Luma {
     fn withdraw_window(&mut self, window: &Window) {
         if self.is_shell(window) {
             // A later remap of this same role cannot revive pre-withdraw input.
+            self.launch_intents.revoke_foreground();
             self.shell_input.revoke();
         }
         self.invalidate_popup_return(window);

@@ -158,7 +158,7 @@ impl Luma {
                 let result =
                     self.activate_with_authority(&pending.window, pending.authority.clone());
                 if let Some(authority) = pending.authority {
-                    self.shell_actions.finish(&authority, result);
+                    self.finish_shell_action(&authority, result);
                 }
             }
         }

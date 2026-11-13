@@ -38,6 +38,7 @@ enum Actor {
     Input {
         press: u64,
         release: u64,
+        popup_context: Option<u64>,
     },
     NativeAccessibility {
         invocation: u64,
@@ -48,6 +49,7 @@ enum Actor {
 enum Action {
     ActivateApplication(u64),
     ActivateWindow(u64),
+    OpenApplication(crate::launch_intents::LaunchTarget),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
@@ -103,13 +105,12 @@ impl Request {
             .to_owned();
         let generation = decimal(&value["shell_generation"])?;
         let actor = match value["actor"].as_str() {
-            Some("input")
-                if value.get("invocation").is_none() && value.get("popup_context").is_none() =>
-            {
+            Some("input") if value.get("invocation").is_none() => {
                 fields(&value["trigger"], &["press", "release"])?;
                 Actor::Input {
                     press: decimal(&value["trigger"]["press"])?,
                     release: decimal(&value["trigger"]["release"])?,
+                    popup_context: value.get("popup_context").map(decimal).transpose()?,
                 }
             }
             Some("native_accessibility") if value.get("trigger").is_none() => {
@@ -129,12 +130,27 @@ impl Request {
                 fields(&value["action"], &["type", "window"])?;
                 Action::ActivateWindow(decimal(&value["action"]["window"])?)
             }
+            Some("open_application") => Action::OpenApplication(
+                crate::launch_intents::LaunchTarget::parse(&value["action"])?,
+            ),
             _ => return Err("unsupported_action"),
         };
         if let Actor::NativeAccessibility { popup_context, .. } = actor {
-            if matches!(action, Action::ActivateWindow(_)) != popup_context.is_some() {
+            if !matches!(action, Action::OpenApplication(_))
+                && matches!(action, Action::ActivateWindow(_)) != popup_context.is_some()
+            {
                 return Err("popup_context_required");
             }
+        }
+        if matches!(
+            actor,
+            Actor::Input {
+                popup_context: Some(_),
+                ..
+            }
+        ) && !matches!(action, Action::OpenApplication(_))
+        {
+            return Err("invalid_action_request");
         }
         Ok(Self {
             id,
@@ -219,10 +235,11 @@ impl ShellActions {
 
 #[derive(Clone)]
 pub(crate) struct ActivationAuthority {
-    origin: InputOrigin,
-    action_id: String,
-    order: u64,
-    started: Instant,
+    pub(crate) origin: InputOrigin,
+    pub(crate) action_id: String,
+    pub(crate) order: u64,
+    pub(crate) started: Instant,
+    pub(crate) choice: u64,
 }
 #[derive(Clone)]
 pub struct PendingActivation {
@@ -237,6 +254,7 @@ impl Luma {
         self.shell_actions.window_cancel_order
     }
     pub(crate) fn note_window_menu_escape(&mut self, order: u64) {
+        self.launch_intents.note_choice();
         self.shell_actions.note_window_cancel(order);
         let cancel = self
             .pending_activation
@@ -256,8 +274,7 @@ impl Luma {
     pub(crate) fn cancel_pending_activation(&mut self) {
         if let Some(pending) = self.pending_activation.take() {
             if let Some(authority) = pending.authority {
-                self.shell_actions
-                    .finish(&authority, ActionState::Cancelled);
+                self.finish_shell_action(&authority, ActionState::Cancelled);
             }
         }
     }
@@ -265,6 +282,7 @@ impl Luma {
     // Explicit physical choices retain their original entry order. Passive
     // popup restoration calls activate() without inventing a new input order.
     pub(crate) fn note_input_focus_choice(&mut self, edge: Option<GestureEdge<InputOrigin>>) {
+        self.launch_intents.note_choice();
         self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         if let Some(edge) = edge {
@@ -275,12 +293,14 @@ impl Luma {
     /// an unsupported button advances that counter. It may cancel older work
     /// without gaining a receipt or fabricating an authority-bearing edge.
     pub(crate) fn note_host_pointer_focus_choice(&mut self) {
+        self.launch_intents.note_choice();
         self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         self.shell_actions
             .note_focus_choice(self.shell_input.last_order());
     }
     pub(crate) fn note_control_focus_choice(&mut self) {
+        self.launch_intents.note_choice();
         self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         self.shell_actions.focus_order = self
@@ -293,6 +313,8 @@ impl Luma {
         self.capture_shell_input_origin() == Some(authority.origin)
             && authority.started.elapsed() < HOST_TTL
             && self.shell_actions.focus_order == authority.order
+            && self.launch_intents.choice == authority.choice
+            && self.launch_intents.activation_valid(authority)
     }
 
     pub(crate) fn focus_choice_order(&self) -> u64 {
@@ -300,6 +322,15 @@ impl Luma {
     }
 
     pub(crate) fn refresh_shell_actions(&mut self) {
+        self.launch_intents.prune_windows();
+        self.refresh_launch_foreground();
+        for (origin, id) in self.launch_intents.revoked_actions() {
+            if let Some(e) = self.shell_actions.results.iter_mut().find(|e| {
+                e.origin == origin && e.request.id == id && e.state == ActionState::Deferred
+            }) {
+                e.state = ActionState::Cancelled;
+            }
+        }
         if self
             .pending_activation
             .as_ref()
@@ -309,6 +340,15 @@ impl Luma {
             self.cancel_pending_activation();
         }
         self.shell_actions.prune(Instant::now());
+    }
+
+    pub(crate) fn finish_shell_action(
+        &mut self,
+        authority: &ActivationAuthority,
+        state: ActionState,
+    ) {
+        self.shell_actions.finish(authority, state);
+        self.launch_intents.finish_foreground(authority, state);
     }
 
     pub(crate) fn shell_action(
@@ -328,6 +368,9 @@ impl Luma {
                 reply["action_state"] = json!(state.name());
                 reply["consumed"] = json!(true);
                 reply["replayed"] = json!(replayed);
+                if let Some(origin) = self.capture_shell_input_origin() {
+                    self.launch_intents.action_reply(&id, origin, reply);
+                }
             }
             Err(reason) => reply["reason"] = json!(reason),
         }
@@ -355,34 +398,62 @@ impl Luma {
         if let Some(state) = self.shell_actions.replay(&request, origin)? {
             return Ok((request.id, state, true));
         }
-        let target = match request.action {
-            Action::ActivateApplication(id) => self.applications.activation_target(id),
-            Action::ActivateWindow(id) => Some(id),
-        }
-        .and_then(|id| {
-            self.window_ids
-                .iter()
-                .find(|(_, value)| **value == id)
-                .map(|(w, _)| w.clone())
-        })
-        .ok_or("target_unavailable")?;
-        if !self.mapped_windows.contains(&target)
-            || self.is_shell(&target)
-            || target
-                .x11_surface()
-                .is_some_and(|x| x.is_override_redirect())
-        {
-            return Err("target_unavailable");
-        }
+        let target = match &request.action {
+            Action::OpenApplication(target) => {
+                self.launch_intents
+                    .check_action_identity(&request.id, origin)?;
+                self.launch_intents.check_target(target)?;
+                None
+            }
+            action => {
+                let id = match action {
+                    Action::ActivateApplication(id) => self.applications.activation_target(*id),
+                    Action::ActivateWindow(id) => Some(*id),
+                    _ => unreachable!(),
+                }
+                .ok_or("target_unavailable")?;
+                let w = self
+                    .window_ids
+                    .iter()
+                    .find(|(_, n)| **n == id)
+                    .map(|(w, _)| w.clone())
+                    .ok_or("target_unavailable")?;
+                if !self.mapped_windows.contains(&w)
+                    || self.is_shell(&w)
+                    || w.x11_surface().is_some_and(|x| x.is_override_redirect())
+                {
+                    return Err("target_unavailable");
+                }
+                Some(w)
+            }
+        };
         let permit = match request.actor {
-            Actor::Input { press, release } => {
-                Some(if matches!(request.action, Action::ActivateWindow(_)) {
+            Actor::Input {
+                press,
+                release,
+                popup_context,
+            } => {
+                let p = if matches!(
+                    request.action,
+                    Action::ActivateWindow(_) | Action::OpenApplication(_)
+                ) {
                     self.shell_input
                         .inspect_window_pair(press, release, origin, &self.seat)?
                 } else {
                     self.shell_input
                         .inspect_pair(press, release, origin, &self.seat)?
-                })
+                };
+                if matches!(request.action, Action::OpenApplication(_)) {
+                    if let Some(context) = popup_context {
+                        self.validate_launch_popup_surface(context, origin, &p.surface)?;
+                    } else if !self.space.elements().any(|w| {
+                        self.is_shell(w)
+                            && w.toplevel().is_some_and(|t| t.wl_surface() == &p.surface)
+                    }) {
+                        return Err("popup_context_required");
+                    }
+                }
+                Some(p)
             }
             Actor::NativeAccessibility {
                 invocation,
@@ -405,7 +476,10 @@ impl Luma {
             }
         };
         let (order, started) = if let Some(permit) = &permit {
-            let follows = if matches!(request.action, Action::ActivateWindow(_)) {
+            let follows = if matches!(
+                request.action,
+                Action::ActivateWindow(_) | Action::OpenApplication(_)
+            ) {
                 self.shell_actions.window_input_follows(permit.press_order)
             } else {
                 permit.order > self.shell_actions.focus_order
@@ -417,6 +491,9 @@ impl Luma {
         } else {
             (self.shell_input.last_order(), Instant::now())
         };
+        if self.launch_intents.choice == u64::MAX {
+            return Err("focus_choice_exhausted");
+        }
         self.shell_actions.reserve_room()?;
         // No target/focus/other seat mutation precedes this acceptance point.
         if let Some(permit) = permit {
@@ -428,11 +505,23 @@ impl Luma {
         self.cancel_dock_keyboard();
         self.cancel_pending_activation();
         self.shell_actions.focus_order = order;
+        let launch_target = if let Action::OpenApplication(target) = &request.action {
+            Some(target.clone())
+        } else {
+            None
+        };
+        if let Some(target) = &launch_target {
+            self.launch_intents
+                .accept(target.clone(), request.id.clone(), origin, started, order);
+        } else {
+            self.launch_intents.note_choice();
+        }
         let authority = ActivationAuthority {
             origin,
             action_id: request.id.clone(),
             order,
             started,
+            choice: self.launch_intents.choice,
         };
         let id = request.id.clone();
         self.shell_actions.results.push_back(ResultEntry {
@@ -441,8 +530,21 @@ impl Luma {
             accepted: Instant::now(),
             state: ActionState::Deferred,
         });
-        let state = self.activate_with_authority(&target, Some(authority.clone()));
-        self.shell_actions.finish(&authority, state);
+        let state = if let Some(target) = &launch_target {
+            self.promote_launch_plan(target);
+            self.shell_actions
+                .results
+                .iter()
+                .find(|e| e.origin == authority.origin && e.request.id == authority.action_id)
+                .map(|e| e.state)
+                .unwrap_or(ActionState::Deferred)
+        } else {
+            self.activate_with_authority(
+                target.as_ref().expect("activation target"),
+                Some(authority.clone()),
+            )
+        };
+        self.finish_shell_action(&authority, state);
         Ok((id, state, false))
     }
 }

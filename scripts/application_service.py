@@ -4,14 +4,17 @@ The compositor remains authoritative for windows. This service owns only launch
 records and directly started processes. It does no desktop/session D-Bus calls.
 """
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import select
 import selectors
 import socket
 import struct
 import subprocess
+import sys
 import time
 
 from application_model import process_start
@@ -23,11 +26,93 @@ MAX_MESSAGE = 16384
 MAX_OUTPUT = 1048576
 MAX_CLIENTS = 8
 MAX_LAUNCHES = 64
+MAX_PLANS = 128
+WORKER_PID = 'LUMA_APPLICATION_WORKER_PID'
+WORKER_CAPABILITY = 'LUMA_APPLICATION_WORKER_CAPABILITY'
+
+
+def decimal(value):
+    return (isinstance(value, str) and value.isascii() and value.isdecimal()
+            and value == str(int(value)) and 0 < int(value) < 2**64)
+
+
+def hex_id(value):
+    return isinstance(value, str) and len(value) == 32 and all(c in '0123456789abcdef' for c in value)
+
+
+@dataclass
+class ProcessIdentity:
+    pid: int
+    start_ticks: str
+    generation: str
+    fd: int
+
+    def live(self):
+        return (self.fd >= 0 and not select.select([self.fd], [], [], 0)[0]
+                and process_start(self.pid) == self.start_ticks)
+
+    def close(self):
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+
+@dataclass
+class LaunchSlot:
+    desktop_id: str
+    instance: str
+    name: str
+    fingerprint: str = ''
+    argv: tuple = ()
+    cwd: str = ''
+    app_ids: tuple = ()
+    process: object = None
+    identity: ProcessIdentity | None = None
+    children: dict = field(default_factory=dict)
+    instance_generation: str | None = None
+    spawned: bool = False
+    adopted: bool = False
+    retired: bool = False
+    state: str = 'prepared'
+    detail: str = 'Ready to start'
+    execution_state: str = 'prepared'
+    started: float = field(default_factory=time.monotonic)
+    status_fd: int | None = None
+    status_bytes: bytearray = field(default_factory=bytearray)
+    last_status: str = ''
+    application_ids: list = field(default_factory=list)
+    window_ids: list = field(default_factory=list)
+    bound_windows: set = field(default_factory=set)
+
+    def public(self):
+        return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
+                    state=self.state, detail=self.detail, execution_state=self.execution_state,
+                    pid=self.identity.pid if self.identity else None,
+                    start_ticks=self.identity.start_ticks if self.identity else None,
+                    exit_code=self.process.poll() if self.process else None,
+                    application_ids=self.application_ids, window_ids=self.window_ids)
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    request_id: str
+    plan_id: str
+    worker_generation: str
+    instance: str
+    desktop_id: str
+    entry_fingerprint: str
+    mode: str
+    created: float = field(default_factory=time.monotonic)
+
+    def public(self):
+        return {key: getattr(self, key) for key in ('request_id', 'plan_id', 'worker_generation',
+            'instance', 'desktop_id', 'entry_fingerprint', 'mode')}
 
 
 @dataclass
 class Peer:
     socket: socket.socket
+    pid: int = 0
     incoming: bytearray = field(default_factory=bytearray)
     outgoing: bytearray = field(default_factory=bytearray)
     authenticated: bool = False
@@ -36,11 +121,14 @@ class Peer:
 
 
 class ApplicationService:
-    def __init__(self, model, runtime, run, environment):
+    def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
+                 owned_processes=()):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
         self.environment.pop('LUMA_CONTROL_TOKEN', None)
+        self.environment.pop(WORKER_PID, None)
+        self.environment.pop(WORKER_CAPABILITY, None)
         self.environment.pop('DISPLAY', None)
         self.environment.pop('XAUTHORITY', None)
         # Generic X11 applications may use only this session's private server.
@@ -51,8 +139,17 @@ class ApplicationService:
         self.token = (self.runtime/'control.token').read_text()
         self.revision = 0
         self.catalog, self.catalog_errors = {}, []
-        self.launches, self.peers = [], {}
+        self.slots, self.plans, self.preparations, self.commits, self.peers = {}, {}, {}, {}, {}
         self.children = []
+        self.bootstrap_capability = bootstrap_capability
+        self.worker_control = None
+        self.worker_generation = None
+        self.worker_failed = False
+        self.worker_status = 'connecting' if bootstrap_capability else 'unavailable'
+        self.process_generation = 0
+        self.audit_count = 0
+        self.owned_processes = {process.pid: process for process in owned_processes}
+        self.binding_failures = {}
         self.selector = selectors.DefaultSelector()
         self.server = None
         self.core_state = {'applications': [], 'windows': []}
@@ -61,6 +158,83 @@ class ApplicationService:
 
     def refresh(self):
         self.catalog, self.catalog_errors = scan_catalog(self.environment)
+
+    def audit(self, command, **values):
+        # This is bounded diagnostic data, never an authorization source.
+        if self.audit_count < 4096:
+            with (self.run/'application-authority.jsonl').open('a') as stream:
+                stream.write(json.dumps(dict(monotonic_ns=time.monotonic_ns(), command=command, **values))+'\n')
+            self.audit_count += 1
+
+    def fail_worker(self, reason):
+        self.worker_failed = True
+        self.worker_status = 'unavailable'
+        if self.worker_control is not None:
+            self.worker_control.close()
+            self.worker_control = None
+        self.audit('worker_unavailable', reason=str(reason)[:256])
+
+    def register_worker(self):
+        if self.worker_generation or self.worker_failed or not self.bootstrap_capability:
+            return
+        # Never reconnect an authority connection. A lost registration ACK has
+        # an unknown outcome, and a new peer must not reclaim its execution.
+        try:
+            self.worker_control = ControlClient(self.runtime)
+            reply = self.worker_control.request('worker_register', core_epoch=self.worker_control.epoch,
+                bootstrap_capability=self.bootstrap_capability, service_incarnation=self.epoch)
+            if reply.get('status') != 'accepted' or not decimal(reply.get('worker_generation')):
+                raise RuntimeError(reply.get('reason', 'Worker registration rejected'))
+            self.worker_generation = reply['worker_generation']
+            self.worker_status = 'registered'
+            self.audit('worker_register', worker_generation=self.worker_generation)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.fail_worker(error)
+        finally:
+            self.bootstrap_capability = None
+
+    def worker_request(self, command, **values):
+        if self.worker_control is None or self.worker_failed:
+            raise EntryError('The application execution worker is unavailable')
+        try:
+            reply = self.worker_control.request(command, worker_generation=self.worker_generation, **values)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.fail_worker(error)
+            raise EntryError('The application execution worker connection was lost') from error
+        self.audit(command, request=values, reply=reply)
+        if reply.get('status') != 'accepted':
+            raise EntryError(str(reply.get('reason', 'Application execution request rejected'))[:256])
+        return reply
+
+    def identity(self, pid):
+        self.process_generation += 1
+        if self.process_generation >= 2**64:
+            raise EntryError('Application process identity counter exhausted')
+        ticks = process_start(pid)
+        if ticks is None:
+            raise EntryError('Application process identity is unavailable')
+        fd = os.pidfd_open(pid)
+        identity = ProcessIdentity(pid, ticks, str(self.process_generation), fd)
+        if not identity.live():
+            identity.close()
+            raise EntryError('Application process ended during identity capture')
+        return identity
+
+    def entry_plan(self, entry):
+        argv = tuple(entry.argv(self.environment))
+        cwd = entry.directory or str(Path.home())
+        # The parsed values are the actual command to execute, fixed at prepare.
+        # Re-reading the file alone could race with the catalogue parser.
+        encoded = json.dumps(dict(desktop_id=entry.desktop_id, path=str(entry.path), name=entry.name,
+            command=entry.command, icon=entry.icon, app_ids=entry.app_ids,
+            argv=argv, cwd=cwd), sort_keys=True, ensure_ascii=False).encode()
+        return hashlib.sha256(encoded).hexdigest(), argv, cwd
+
+    def entry_fingerprint(self, entry):
+        try:
+            return self.entry_plan(entry)[0]
+        except EntryError:
+            return ''
 
     def close_peer(self, peer):
         self.peers.pop(peer.socket.fileno(), None)
@@ -97,14 +271,17 @@ class ApplicationService:
             self.refresh()
             self.reply(peer, request)
         elif command == 'launch':
-            desktop_id = request.get('desktop_id')
-            if not isinstance(desktop_id, str) or len(desktop_id) > 256:
-                self.reply(peer, request, False, 'Invalid desktop file ID'); return
+            self.reply(peer, request, False, 'Launch requires a prepared plan and compositor acceptance')
+        elif command in ('prepare_launch', 'commit_launch'):
             try:
-                instance = self.launch(desktop_id)
-                self.reply(peer, request, instance=instance)
-            except EntryError as error:
-                self.reply(peer, request, False, str(error))
+                values = self.prepare_launch(request) if command == 'prepare_launch' else self.commit_launch(request)
+                self.reply(peer, request, **values)
+            except (EntryError, OSError, RuntimeError) as error:
+                values = {key: request[key] for key in ('request_id', 'plan_id', 'instance', 'launch_id')
+                          if isinstance(request.get(key), str) and len(request[key]) <= 128}
+                if isinstance(request.get('desktop_id'), str) and len(request['desktop_id']) <= 256:
+                    values['desktop_id'] = request['desktop_id']
+                self.reply(peer, request, False, str(error)[:256], **values)
         else:
             self.reply(peer, request, False, 'Unknown application service command')
 
@@ -112,11 +289,11 @@ class ApplicationService:
         for key, events in self.selector.select(timeout):
             if key.data is None:
                 connection, _ = self.server.accept()
-                _, uid, _ = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                pid, uid, _ = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                 if uid != os.getuid() or len(self.peers) >= MAX_CLIENTS:
                     connection.close(); continue
                 connection.setblocking(False)
-                peer = Peer(connection)
+                peer = Peer(connection, pid=pid)
                 self.peers[connection.fileno()] = peer
                 self.selector.register(connection, selectors.EVENT_READ, peer)
                 continue
@@ -157,86 +334,418 @@ class ApplicationService:
             if peer.socket.fileno() >= 0 and not peer.authenticated and time.monotonic() > peer.deadline:
                 self.close_peer(peer)
 
-    def launch(self, desktop_id):
-        # Re-read before every launch: deletion, Hidden overrides and changed Exec
-        # must not execute a stale command retained in the Shell's result list.
+    def adopt_owned(self):
+        """Adopt only supervisor-held direct processes, never model claims alone."""
+        for record in list(self.model.records):
+            process = self.owned_processes.get(record.pid)
+            if (process is None or record.instance in self.slots or process.poll() is not None
+                    or process_start(record.pid) != record.start_ticks):
+                continue
+            if len(self.slots) >= MAX_LAUNCHES:
+                break
+            identity = None
+            try:
+                identity = self.identity(record.pid)
+                if identity.start_ticks != record.start_ticks:
+                    raise EntryError('Owned application identity changed')
+                reply = self.worker_request('worker_adopt_instance', instance=record.instance,
+                    desktop_id=record.desktop_id, pid=identity.pid, start_ticks=identity.start_ticks,
+                    process_handle_generation=identity.generation)
+                generation = reply.get('instance_generation')
+                if not decimal(generation):
+                    raise EntryError('Invalid adopted application generation')
+                self.slots[record.instance] = LaunchSlot(record.desktop_id, record.instance, record.name,
+                    app_ids=record.app_ids, process=process, identity=identity,
+                    instance_generation=generation, spawned=True, adopted=True,
+                    state='running_no_window', detail='Running with no associated windows',
+                    execution_state='executed')
+                identity = None
+            except (EntryError, OSError, RuntimeError) as error:
+                self.audit('adoption_failed', pid=record.pid, instance=record.instance, reason=str(error)[:256])
+            finally:
+                if identity is not None:
+                    identity.close()
+
+    def prepare_launch(self, request):
+        desktop_id, request_id = request.get('desktop_id'), request.get('request_id')
+        if not isinstance(desktop_id, str) or len(desktop_id) > 256 or not hex_id(request_id):
+            raise EntryError('Invalid application prepare identity')
+        previous = self.preparations.get(request_id)
+        if previous is not None:
+            plan = self.plans[previous]
+            if (plan.desktop_id != desktop_id or request.get('expected_entry_fingerprint', plan.entry_fingerprint)
+                    != plan.entry_fingerprint):
+                raise EntryError('Application prepare identity conflicts with its original target')
+            return plan.public()
         self.refresh()
         entry = self.catalog.get(desktop_id)
         if entry is None:
             raise EntryError('This application is no longer in the application directory')
-        existing = next((item for item in reversed(self.launches)
-                         if item['desktop_id'] == desktop_id and item['process'] is not None
-                         and item['process'].poll() is None), None)
-        if existing:
-            return existing['instance']
-        if sum(item['process'] is not None and item['process'].poll() is None for item in self.launches) >= MAX_LAUNCHES:
-            raise EntryError('The session has reached its 64 launched-application limit')
-        self.launches = [item for item in self.launches if item['desktop_id'] != desktop_id
-                         or (item['process'] is not None and item['process'].poll() is None)]
-        while len(self.launches) >= MAX_LAUNCHES:
-            finished = next((item for item in self.launches if item['process'] is None or item['process'].poll() is not None), None)
-            if finished is None:
-                raise EntryError('The session has reached its launch-history limit')
-            self.launches.remove(finished)
-        instance = secrets.token_hex(12)
-        item = dict(desktop_id=desktop_id, instance=instance, name=entry.name,
-                    state='starting', detail='Starting…', pid=None, start_ticks=None,
-                    started=time.monotonic(), exit_code=None, process=None,
-                    application_ids=[], window_ids=[])
-        self.launches.append(item)
+        fingerprint, argv, cwd = self.entry_plan(entry)
+        if request.get('expected_entry_fingerprint', fingerprint) != fingerprint:
+            raise EntryError('This application entry changed; choose it again')
+        if self.worker_control is None or self.worker_failed:
+            raise EntryError('The application execution worker is unavailable')
+        if len(self.plans) >= MAX_PLANS:
+            raise EntryError('The session has reached its application-plan limit')
+        self.adopt_owned()
+        available = [slot for slot in self.slots.values() if slot.desktop_id == desktop_id
+                     and not slot.retired and slot.execution_state != 'exec_failed'
+                     and (slot.process is None or slot.process.poll() is None)]
+        # Selection is among held process instances. Display membership cannot
+        # introduce a new process or grant a window authority.
+        available.sort(key=lambda slot: (bool(slot.bound_windows), slot.started), reverse=True)
+        slot = available[0] if available else None
+        if slot is None:
+            if len(self.slots) >= MAX_LAUNCHES:
+                raise EntryError('The session has reached its 64 application-instance limit')
+            instance = secrets.token_hex(12)
+            slot = LaunchSlot(desktop_id, instance, entry.name, fingerprint, argv, cwd, entry.app_ids)
+            self.slots[instance] = slot
+        elif slot.fingerprint and slot.fingerprint != fingerprint and not slot.spawned:
+            raise EntryError('The reserved application entry changed; choose it after the pending plan retires')
+        mode = 'existing' if slot.instance_generation and slot.process else ('starting' if slot.spawned else 'new')
+        plan = LaunchPlan(request_id, secrets.token_hex(16), self.worker_generation,
+                          slot.instance, desktop_id, fingerprint, mode)
+        fields = dict(plan_id=plan.plan_id, instance=slot.instance, desktop_id=desktop_id,
+                      entry_fingerprint=fingerprint, mode=mode)
+        if mode == 'existing':
+            fields['trusted_existing_instance_generation'] = slot.instance_generation
+        reply = self.worker_request('worker_prepare_plan', **fields)
+        if not decimal(reply.get('instance_generation')):
+            raise EntryError('Invalid prepared application generation')
+        if slot.instance_generation and slot.instance_generation != reply['instance_generation']:
+            raise EntryError('Prepared application instance generation changed')
+        slot.instance_generation = reply['instance_generation']
+        self.plans[plan.plan_id] = plan
+        self.preparations[request_id] = plan.plan_id
+        return plan.public()
+
+    def commit_launch(self, request):
+        plan_id = request.get('plan_id')
+        plan = self.plans.get(plan_id) if isinstance(plan_id, str) else None
+        if (plan is None or request.get('worker_generation') != plan.worker_generation
+                or request.get('instance') != plan.instance or not decimal(request.get('launch_id'))):
+            raise EntryError('Application commit does not match its original prepared plan')
+        previous = self.commits.get(plan_id)
+        if previous is not None:
+            if previous['launch_id'] != request['launch_id']:
+                raise EntryError('Application commit launch identity conflicts with its original result')
+            return dict(previous, execution_state=self.slots[plan.instance].execution_state)
+        # Shell's accepted ACK is only a notification. The persistent owning
+        # worker connection independently asks the compositor for this plan.
+        claim = self.worker_request('worker_claim_launch', plan_id=plan_id)
+        slot = self.slots[plan.instance]
+        if (claim.get('launch_id') != request['launch_id'] or claim.get('instance') != plan.instance
+                or claim.get('instance_generation') != slot.instance_generation
+                or not decimal(claim.get('claim_id'))):
+            raise EntryError('Compositor claim does not match the prepared application')
+        result = dict(plan_id=plan_id, instance=plan.instance, launch_id=claim['launch_id'])
+        self.commits[plan_id] = result
+        execution = claim.get('execution_mode')
+        if execution == 'spawn_once':
+            if slot.spawned:
+                # Losing a reply must not manufacture another process. An exact
+                # duplicate observes the already-owned slot's execution state.
+                if slot.process is None:
+                    raise EntryError('The original application spawn attempt cannot be retried')
+            else:
+                slot.spawned = True
+                self.spawn(slot, plan, claim)
+        elif execution not in ('reuse', 'existing'):
+            raise EntryError('Unknown compositor application execution mode')
+        return dict(result, execution_state=slot.execution_state)
+
+    def spawn(self, slot, plan, claim):
+        go_read = go_write = status_read = status_write = None
+        registered = False
         try:
-            argv = entry.argv(self.environment)
-            directory = self.run/'applications'/instance
+            self.refresh()
+            entry = self.catalog.get(plan.desktop_id)
+            if entry is None or self.entry_plan(entry)[0] != plan.entry_fingerprint:
+                raise EntryError('The prepared application command changed before execution')
+            if slot.fingerprint != plan.entry_fingerprint:
+                raise EntryError('The reserved application command no longer matches its plan')
+            directory = self.run/'applications'/slot.instance
             directory.mkdir(parents=True, mode=0o700)
-            environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=instance,
-                               LUMA_APPLICATION_STATE_DIR=str(directory),
-                               LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
-                               LUMA_IME_STATE_LOG=str(directory/'ime.json'))
+            environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=slot.instance,
+                LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
+                LUMA_IME_STATE_LOG=str(directory/'ime.json'))
+            go_read, go_write = os.pipe2(os.O_CLOEXEC)
+            status_read, status_write = os.pipe2(os.O_CLOEXEC)
+            command = [sys.executable, str(Path(__file__).with_name('application_exec_gate.py')),
+                       '--go-fd', str(go_read), '--status-fd', str(status_write), '--', *slot.argv]
+            slot.execution_state = 'spawning'
+            slot.state, slot.detail = 'starting', 'Starting…'
             with (directory/'output.log').open('wb') as log:
-                process = OwnedApplicationProcess(subprocess.Popen(argv, cwd=entry.directory or str(Path.home()),
-                    env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True))
-            self.children.append(process)
-            item.update(process=process, pid=process.pid, start_ticks=process_start(process.pid))
-            if item['start_ticks'] is not None and process.poll() is None:
-                self.model.track(process, desktop_id, instance, entry.name, entry.app_ids)
+                slot.process = OwnedApplicationProcess(subprocess.Popen(command, cwd=slot.cwd,
+                    env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                    pass_fds=(go_read, status_write)), reap_authorized=False)
+            self.children.append(slot.process)
+            os.close(go_read); go_read = None
+            os.close(status_write); status_write = None
+            slot.identity = self.identity(slot.process.pid)
+            reply = self.worker_request('worker_register_instance', launch_id=claim['launch_id'],
+                claim_id=claim['claim_id'], instance=slot.instance, pid=slot.identity.pid,
+                start_ticks=slot.identity.start_ticks, process_handle_generation=slot.identity.generation)
+            if (reply.get('registered') is not True
+                    or reply.get('instance_generation') != slot.instance_generation):
+                raise EntryError('Application instance registration was not acknowledged')
+            registered = True
+            # No authority token or display connection is created by the gate.
+            # Remote foreground retirement does not revoke accepted execution.
+            os.write(go_write, b'GO\n')
+            os.close(go_write); go_write = None
+            os.set_blocking(status_read, False)
+            slot.status_fd, status_read = status_read, None
+            slot.execution_state = 'exec_pending'
+            self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, slot.app_ids)
             self.model.save(self.run/'application-launches.json')
         except (OSError, ValueError, RuntimeError) as error:
-            item.update(state='failed', detail=str(error)[:256])
-        return instance
+            slot.state, slot.detail, slot.execution_state = 'failed', str(error)[:256], 'exec_failed'
+            self.audit('spawn_failed', plan_id=plan.plan_id, instance=slot.instance,
+                       registered=registered, reason=slot.detail)
+            if slot.process is not None:
+                slot.process.stop()
+                # A lost register reply is unknown, not permission to release PID.
+                if self.worker_control is not None:
+                    self.retire(slot)
+        finally:
+            for fd in (go_read, go_write, status_read, status_write):
+                if fd is not None:
+                    os.close(fd)
+
+    def report_status(self, slot, status):
+        if slot.instance_generation is None or slot.last_status == status or self.worker_control is None:
+            return
+        try:
+            self.worker_request('worker_instance_status', instance_generation=slot.instance_generation,
+                                status=status, bounded_detail=slot.detail[:256])
+            slot.last_status = status
+        except EntryError:
+            pass
+
+    def retire(self, slot):
+        if slot.retired:
+            return True
+        if slot.instance_generation is None or slot.identity is None or self.worker_control is None:
+            return False
+        try:
+            reply = self.worker_request('retire_instance', instance_generation=slot.instance_generation,
+                pid=slot.identity.pid, start_ticks=slot.identity.start_ticks)
+            if reply.get('retired_generation') != slot.instance_generation:
+                return False
+        except EntryError:
+            return False
+        slot.retired = True
+        slot.process.reap_authorized = True
+        for identity in slot.children.values():
+            identity.close()
+        slot.children.clear()
+        slot.identity.close()
+        return True
+
+    def read_exec_status(self, slot):
+        if slot.status_fd is None:
+            return
+        try:
+            data = os.read(slot.status_fd, 1025)
+        except BlockingIOError:
+            return
+        slot.status_bytes.extend(data)
+        if data and len(slot.status_bytes) <= 1024 and b'\n' not in slot.status_bytes:
+            return
+        os.close(slot.status_fd)
+        slot.status_fd = None
+        if slot.status_bytes:
+            try:
+                error = json.loads(slot.status_bytes)
+                slot.detail = str(error.get('detail', 'Application exec failed'))[:256]
+            except (ValueError, AttributeError):
+                slot.detail = 'Invalid application exec status'
+            slot.state, slot.execution_state = 'failed', 'exec_failed'
+            self.report_status(slot, 'exec_failed')
+        elif slot.process.poll() is None:
+            slot.execution_state = 'executed'
+            self.report_status(slot, 'executed')
+        else:
+            # CLOEXEC EOF and an already-dead process cannot prove user code ran.
+            slot.execution_state = 'exited'
+
+    def retire_children(self, slot):
+        for pid, identity in list(slot.children.items()):
+            if identity.live():
+                continue
+            try:
+                self.worker_request('worker_retire_process', instance_generation=slot.instance_generation,
+                    pid=pid, start_ticks=identity.start_ticks, process_handle_generation=identity.generation)
+            except EntryError:
+                continue
+            identity.close()
+            del slot.children[pid]
+
+    def descendant_identity(self, slot, pid):
+        existing = slot.children.get(pid)
+        if existing is not None:
+            return existing if existing.live() else None
+        if slot.identity is None or not slot.identity.live() or len(slot.children) >= 128:
+            return None
+        chain = []
+        identity = None
+        try:
+            identity = self.identity(pid)
+            current = pid
+            for _ in range(32):
+                data = Path('/proc', str(current), 'stat').read_text().rsplit(') ', 1)[1].split()
+                parent, ticks = int(data[1]), data[19]
+                if current == slot.identity.pid:
+                    if ticks != slot.identity.start_ticks or not slot.identity.live():
+                        return None
+                    break
+                if parent <= 1 or current in [value[0] for value in chain]:
+                    return None
+                fd = os.pidfd_open(current)
+                chain.append((current, parent, ticks, fd))
+                current = parent
+            else:
+                return None
+            # Recheck the complete observed chain while all pidfds are held.
+            # Reparented/vanished ancestry is not replaced with app_id or pgrp.
+            for child, parent, ticks, fd in chain:
+                data = Path('/proc', str(child), 'stat').read_text().rsplit(') ', 1)[1].split()
+                if select.select([fd], [], [], 0)[0] or data[19] != ticks or int(data[1]) != parent:
+                    return None
+            if not identity.live():
+                return None
+            self.worker_request('worker_register_process', instance_generation=slot.instance_generation,
+                pid=pid, start_ticks=identity.start_ticks, process_handle_generation=identity.generation)
+            slot.children[pid] = identity
+            result, identity = identity, None
+            return result
+        except (OSError, ValueError, IndexError, EntryError):
+            return None
+        finally:
+            if identity is not None:
+                identity.close()
+            for _, _, _, fd in chain:
+                os.close(fd)
+
+    def match_process(self, pid, ticks=None):
+        if type(pid) is not int or pid <= 0:
+            return None
+        candidates = [slot for slot in self.slots.values()
+            if not slot.retired and slot.instance_generation and slot.identity and slot.identity.live()]
+        for slot in candidates:
+            identity = slot.identity if slot.identity.pid == pid else slot.children.get(pid)
+            if identity and identity.live() and (ticks is None or identity.start_ticks == ticks):
+                return slot, identity
+        for slot in candidates:
+            identity = self.descendant_identity(slot, pid)
+            if identity and (ticks is None or identity.start_ticks == ticks):
+                return slot, identity
+        return None
+
+    def bind_windows(self):
+        if self.worker_control is None:
+            return
+        attempted = 0
+        live_ids = {str(w['id']) for w in self.core_state['windows']}
+        for slot in self.slots.values():
+            slot.bound_windows.intersection_update(live_ids)
+        self.binding_failures = {key: value for key, value in self.binding_failures.items() if key in live_ids}
+        for window in self.core_state['windows']:
+            wid = str(window['id'])
+            if (window.get('role') != 'application' or not decimal(wid)
+                    or any(wid in slot.bound_windows for slot in self.slots.values())):
+                continue
+            failures, retry = self.binding_failures.get(wid, (0, 0))
+            if failures >= 8 or retry > time.monotonic() or attempted >= 2:
+                continue
+            attempted += 1
+            try:
+                fields = dict(window=wid)
+                if window.get('backend') == 'x11':
+                    from x11_client_identity import query_x11_client_identity
+                    generation = window.get('window_generation')
+                    xwayland = window.get('xwayland_generation')
+                    xid = window.get('x11_id')
+                    if not decimal(generation) or not decimal(xwayland) or type(xid) is not int:
+                        raise EntryError('X11 window identity is unavailable')
+                    challenge = self.worker_request('worker_window_challenge', window=wid,
+                        window_generation=generation, x11_id=xid, xwayland_generation=xwayland).get('challenge')
+                    if not decimal(challenge):
+                        raise EntryError('X11 window challenge is unavailable')
+                    proof = query_x11_client_identity(self.environment.get('DISPLAY'),
+                        self.environment.get('XAUTHORITY'), window_id=xid, window_generation=generation,
+                        xwayland_generation=xwayland, challenge=challenge)
+                    if (proof.get('window_id'), proof.get('window_generation'),
+                            proof.get('xwayland_generation'), proof.get('challenge')) != (xid, generation, xwayland, challenge):
+                        raise EntryError('X11 identity proof does not match its query')
+                    self.audit('xres_window_identity', proof=proof)
+                    matched = self.match_process(proof.get('pid'), proof.get('start_ticks'))
+                    fields.update(window_generation=generation, x11_id=xid,
+                                  xwayland_generation=xwayland, challenge=challenge)
+                else:
+                    generation = window.get('client_generation')
+                    if not decimal(generation):
+                        raise EntryError('Wayland connection identity is unavailable')
+                    matched = self.match_process(window.get('pid'))
+                    fields['client_generation'] = generation
+                if matched is None:
+                    raise EntryError('Window process is not a held application instance')
+                slot, identity = matched
+                if not identity.live() or slot.retired:
+                    raise EntryError('Window process identity ended before binding')
+                self.worker_request('worker_bind_window', instance_generation=slot.instance_generation,
+                    pid=identity.pid, start_ticks=identity.start_ticks, **fields)
+                slot.bound_windows.add(wid)
+                self.binding_failures.pop(wid, None)
+            except (OSError, ValueError, RuntimeError) as error:
+                self.binding_failures[wid] = (failures+1, time.monotonic()+.25*2**min(failures, 4))
+                self.audit('window_binding_unavailable', window=wid, reason=str(error)[:256])
 
     def lifecycle(self):
+        for slot in self.slots.values():
+            process = slot.process
+            if process is None:
+                continue
+            self.read_exec_status(slot)
+            code = process.poll()
+            slot.application_ids = [app['id'] for app in self.core_state['applications']
+                if app['desktop_id'] == slot.desktop_id and app['instance'] == slot.instance]
+            slot.window_ids = [window['id'] for window in self.core_state['windows']
+                if window['role'] == 'application' and window['mapped']
+                and window['application'] in slot.application_ids]
+            if code is not None:
+                slot.state, slot.detail = ('exited', 'Exited') if code == 0 else ('failed', f'Application exited with code {code}')
+                if slot.execution_state != 'exec_failed':
+                    slot.execution_state = 'exited'
+                self.report_status(slot, 'exited')
+                self.retire(slot)
+            elif slot.window_ids:
+                slot.state, slot.detail = 'running', 'Running'
+                self.report_status(slot, 'running')
+            elif time.monotonic()-slot.started >= 2:
+                slot.state, slot.detail = 'running_no_window', 'Running with no associated windows'
+            self.retire_children(slot)
+        # This order matters: maintain may reap, so retirement ACK is above it.
         for child in self.children:
             child.maintain()
         self.children = [child for child in self.children if not child.closed]
-        for item in self.launches:
-            process = item['process']
-            if process is None:
-                continue
-            code = process.poll()
-            item['application_ids'] = [app['id'] for app in self.core_state['applications']
-                if app['desktop_id'] == item['desktop_id'] and app['instance'] == item['instance']]
-            item['window_ids'] = [window['id'] for window in self.core_state['windows']
-                if window['role'] == 'application' and window['mapped']
-                and window['application'] in item['application_ids']]
-            if code is not None:
-                item.update(state='exited' if code == 0 else 'failed', exit_code=code,
-                            detail='Exited' if code == 0 else f'Application exited with code {code}')
-            elif item['window_ids']:
-                item.update(state='running', detail='Running')
-            elif time.monotonic()-item['started'] >= 2:
-                item.update(state='running_no_window', detail='Running with no associated windows')
-        exited = {(item['pid'], item['start_ticks']) for item in self.launches if item['process'] is not None and item['process'].poll() is not None}
-        self.model.records = [record for record in self.model.records if (record.pid, record.start_ticks) not in exited and process_start(record.pid) == record.start_ticks]
+        exited = {(slot.identity.pid, slot.identity.start_ticks) for slot in self.slots.values()
+                  if slot.identity and slot.process and slot.process.poll() is not None}
+        self.model.records = [record for record in self.model.records
+            if (record.pid, record.start_ticks) not in exited and process_start(record.pid) == record.start_ticks]
 
     def snapshot(self):
-        launches = [{key: value for key, value in item.items() if key not in ('process', 'started')}
-                    for item in self.launches]
+        launches = [slot.public() for slot in self.slots.values() if slot.spawned]
         entries = []
         for entry in sorted(self.catalog.values(), key=lambda value: (value.name.casefold(), value.desktop_id)):
             item = next((launch for launch in reversed(launches) if launch['desktop_id'] == entry.desktop_id), None)
             applications = [app for app in self.core_state['applications']
                             if app['desktop_id'] == entry.desktop_id and app['mapped_window_ids']]
-            entries.append(dict(entry.public(), state=item['state'] if item else ('running' if applications else 'available'),
+            entries.append(dict(entry.public(), entry_fingerprint=self.entry_fingerprint(entry),
+                state=item['state'] if item else ('running' if applications else 'available'),
                 detail=item['detail'] if item else ('Running' if applications else entry.unsupported),
                 instance=item['instance'] if item else '',
                 application_ids=item['application_ids'] if item else [app['id'] for app in applications]))
@@ -245,7 +754,7 @@ class ApplicationService:
         errors = list(self.catalog_errors)
         overflow = {'desktop_id': '', 'error': 'Application directory exceeds its message-size limit'}
         state = dict(catalog=[], launches=launches, catalog_errors=errors+[overflow],
-                     control_status=self.control_status)
+                     control_status=self.control_status, worker_status=self.worker_status)
         envelope = dict(event='snapshot', epoch=self.epoch, revision=self.revision+1, state=state)
         budget = MAX_OUTPUT-8192-len((json.dumps(envelope, ensure_ascii=False)+'\n').encode())
         for entry in entries:
@@ -277,6 +786,9 @@ class ApplicationService:
         control = None
         try:
             self.refresh()
+            self.register_worker()
+            if self.worker_control is not None:
+                self.adopt_owned()
             self.server = socket.socket(socket.AF_UNIX)
             self.server.bind(str(self.runtime/'applications.sock'))
             os.chmod(self.runtime/'applications.sock', 0o600)
@@ -291,6 +803,9 @@ class ApplicationService:
                         if control is None:
                             control = ControlClient(self.runtime)
                         self.core_state = self.model.update(control)
+                        if self.worker_control is not None:
+                            self.adopt_owned()
+                            self.bind_windows()
                         self.control_status = 'running'
                     except (OSError, RuntimeError, ValueError):
                         if control is not None:
@@ -312,6 +827,12 @@ class ApplicationService:
             self.server = None
         self.selector.close()
         (self.runtime/'applications.sock').unlink(missing_ok=True)
+        # Retire registered PID matching while the owning connection is still
+        # alive. On a lost ACK, leaders remain reserved for supervisor cleanup
+        # after that compositor has actually exited.
+        for slot in self.slots.values():
+            if slot.process is not None:
+                self.retire(slot)
         # Each leader remains unreaped until its full original group has been
         # signalled. This also covers leaders that exit before their children.
         for child in self.children:
@@ -325,5 +846,27 @@ class ApplicationService:
                 time.sleep(.02)
         for child in self.children:
             child.finish()
-        self.children.clear()
+        self.children = [child for child in self.children if not child.closed]
+        if self.worker_control is not None:
+            self.worker_control.close()
+            self.worker_control = None
+        self.worker_status = 'stopped'
+        for slot in self.slots.values():
+            if slot.status_fd is not None:
+                os.close(slot.status_fd)
+                slot.status_fd = None
         self.publish()
+
+    def compositor_exited(self):
+        """Supervisor calls this only after wait() for this session's core."""
+        for slot in self.slots.values():
+            if slot.process is not None:
+                slot.process.reap_authorized = True
+            if slot.identity is not None:
+                slot.identity.close()
+            for identity in slot.children.values():
+                identity.close()
+            slot.children.clear()
+        for child in self.children:
+            child.finish()
+        self.children.clear()

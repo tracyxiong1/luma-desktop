@@ -12,6 +12,7 @@ mod grabs;
 mod gtk_shell;
 mod ime_gate;
 mod input;
+mod launch_intents;
 mod modal;
 mod native_host_keys;
 mod pointer_focus;

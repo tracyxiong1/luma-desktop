@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Wait for the session worker's instance registration before same-PID exec.
+
+Only two inherited anonymous pipes cross this boundary. The status pipe closes
+on successful exec; an error is reported before exit. No display is opened here.
+"""
+import argparse
+import fcntl
+import json
+import os
+import select
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--go-fd', type=int, required=True)
+    parser.add_argument('--status-fd', type=int, required=True)
+    parser.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    status = args.status_fd
+    try:
+        if not command or args.go_fd < 3 or status < 3 or args.go_fd == status:
+            raise ValueError('Invalid application exec gate arguments')
+        # pass_fds clears CLOEXEC in the new interpreter. Reinstate it before
+        # the target application can inherit the execution status descriptor.
+        fcntl.fcntl(status, fcntl.F_SETFD, fcntl.fcntl(status, fcntl.F_GETFD) | fcntl.FD_CLOEXEC)
+        if not select.select([args.go_fd], [], [], 10)[0]:
+            raise TimeoutError('Application instance registration timed out')
+        if os.read(args.go_fd, 4) != b'GO\n':
+            raise RuntimeError('Application instance registration was not acknowledged')
+        os.close(args.go_fd)
+        os.execve(command[0], command, os.environ)
+    except (OSError, ValueError, RuntimeError, TimeoutError) as error:
+        message = {'status': 'exec_failed', 'error': type(error).__name__,
+                   'detail': str(error)[:256], 'errno': getattr(error, 'errno', None)}
+        try:
+            os.write(status, (json.dumps(message) + '\n').encode()[:1024])
+        except OSError:
+            pass
+        return 125
+
+
+if __name__ == '__main__':
+    sys.exit(main())

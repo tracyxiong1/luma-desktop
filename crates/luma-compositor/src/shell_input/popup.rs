@@ -563,4 +563,24 @@ impl Luma {
         }
         Ok(())
     }
+
+    pub(crate) fn validate_launch_popup_surface(
+        &mut self,
+        id: u64,
+        origin: InputOrigin,
+        surface: &WlSurface,
+    ) -> Result<(), &'static str> {
+        self.validate_popup_context(id, origin)?;
+        if self
+            .shell_input
+            .popup_authority
+            .contexts
+            .iter()
+            .any(|c| c.id == id && c.binding.popup.wl_surface() == surface)
+        {
+            Ok(())
+        } else {
+            Err("popup_surface_mismatch")
+        }
+    }
 }

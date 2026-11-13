@@ -41,6 +41,9 @@ pub struct Luma {
     pub control: Option<crate::control::Control>,
     pub window_ids: HashMap<Window, u64>,
     pub applications: crate::applications::Applications,
+    pub launch_intents: crate::launch_intents::LaunchIntents,
+    pub next_client_generation: u64,
+    pub xwayland_generation: u64,
     pub switcher: crate::switcher::Switcher,
     pub system_keys: crate::switcher_input::SystemKeys,
     pub native_host_keys: crate::native_host_keys::NativeHostKeys<crate::shell_input::InputOrigin>,
@@ -158,6 +161,9 @@ impl Luma {
             control: None,
             window_ids: HashMap::new(),
             applications: Default::default(),
+            launch_intents: Default::default(),
+            next_client_generation: 1,
+            xwayland_generation: 1,
             switcher: Default::default(),
             system_keys: Default::default(),
             dock_keyboard: Default::default(),
@@ -236,6 +242,14 @@ impl Luma {
                     tracing::warn!("Cannot retain Wayland connection for revocation");
                     return;
                 };
+                let generation = state.next_client_generation;
+                let Some(next) = generation.checked_add(1) else {
+                    return;
+                };
+                state.next_client_generation = next;
+                let instance = pid
+                    .and_then(|p| state.launch_intents.instance_for_pid(p, generation))
+                    .unwrap_or(0);
                 // Inside the callback, you should insert the client into the display.
                 //
                 // You may also associate some data with the client when inserting the client.
@@ -244,6 +258,8 @@ impl Luma {
                     .insert_client(
                         client_stream,
                         Arc::new(ClientState {
+                            generation,
+                            launch_instance: std::sync::atomic::AtomicU64::new(instance),
                             was_shell: std::sync::atomic::AtomicBool::new(
                                 pid.is_some() && pid == state.shell_pid,
                             ),
@@ -289,6 +305,8 @@ impl Luma {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub generation: u64,
+    pub launch_instance: std::sync::atomic::AtomicU64,
     pub was_shell: std::sync::atomic::AtomicBool,
     pub popup_fenced: std::sync::atomic::AtomicBool,
     pub pid: Option<i32>,

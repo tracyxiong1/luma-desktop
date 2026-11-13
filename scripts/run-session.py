@@ -19,7 +19,8 @@ import threading
 import time
 from control_client import ControlClient
 from application_model import SessionApplications, install_fixture_entry
-from application_service import ApplicationService
+from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
+from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver
 from qt_runtime import prepare as prepare_qt
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure
@@ -211,6 +212,8 @@ def main():
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN', None)
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN_SHA256', None)
     env.pop(HOST_KEYBOARD_SOURCE, None)
+    env.pop(WORKER_PID, None)
+    env.pop(WORKER_CAPABILITY, None)
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
                XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
@@ -243,8 +246,12 @@ def main():
     display_leases = []
     application_model_stop = threading.Event()
     application_model_worker = None
+    application_service = None
+    compositor = None
+    xvfb = None
+    worker_capability = secrets.token_hex(32)
 
-    def launch(argv, name, process_env=None, pass_fds=()):
+    def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
         log = (run / f"{name}.log").open("wb")
         try:
             process = subprocess.Popen(argv, env=process_env or env, cwd=ROOT,
@@ -252,6 +259,8 @@ def main():
                                        pass_fds=pass_fds)
         finally:
             log.close()
+        if hold_application:
+            process = OwnedApplicationProcess(process, reap_authorized=False)
         children.append(process)
         return process
 
@@ -353,6 +362,8 @@ def main():
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        compositor_env[WORKER_PID] = str(os.getpid())
+        compositor_env[WORKER_CAPABILITY] = worker_capability
         if source_epoch is None:
             compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
         compositor = launch([str(compositor_binary)], "compositor", process_env=compositor_env,
@@ -437,7 +448,8 @@ def main():
             demo_env = dict(qt_env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
                             LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
-            demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env)
+            demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env,
+                          hold_application=True)
             application_model.track(demo, 'org.luma.Notes.desktop', 'default', 'Luma Notes', ['org.luma.Probe'])
         app_env = dict(env)
         app_env.pop("LUMA_CONTROL_TOKEN", None)
@@ -455,7 +467,8 @@ def main():
             install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.GtkProbe.desktop', 'GTK Probe',
                                   ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_probe.py')])
             if args.with_gtk:
-                gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env)
+                gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env,
+                             hold_application=True)
                 application_model.track(gtk, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['gtk_probe.py'])
             if args.with_x11:
                 x11_env = dict(gtk_env, DISPLAY=f":{xdisplay}", XAUTHORITY=env["LUMA_XWAYLAND_AUTH"],
@@ -465,8 +478,9 @@ def main():
                 x11_env.pop("WAYLAND_DISPLAY", None)
                 # Native text-input-v3 does not provide XIM to X11 clients.
                 x11_env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
-                x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env)
-                application_model.track(x11, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['Gtk_probe.py'])
+                x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env,
+                             hold_application=True)
+                application_model.track(x11, 'org.luma.GtkProbe.desktop', 'validation-x11', 'GTK Probe', ['Gtk_probe.py'])
         if args.with_chromium:
             ime_flags = ['--enable-wayland-ime', '--wayland-text-input-version=3'] if args.with_ime else []
             chromium = launch(["chromium", "--ozone-platform=wayland", "--disable-gpu",
@@ -477,7 +491,10 @@ def main():
                                "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
                               "chromium", app_env)
         application_model.save(run / 'application-launches.json')
-        application_service = ApplicationService(application_model, runtime, run, app_env)
+        application_service = ApplicationService(application_model, runtime, run, app_env,
+            bootstrap_capability=worker_capability,
+            owned_processes=[process for process in (demo, gtk, x11) if process is not None])
+        worker_capability = None
         application_model_worker = threading.Thread(target=application_service.serve,
             args=(application_model_stop,), daemon=True, name='luma-applications')
         application_model_worker.start()
@@ -779,14 +796,34 @@ def main():
         if application_model_worker is not None:
             application_model_worker.join(timeout=7)
         for process in reversed(children):
-            if process.poll() is None:
+            if process is not xvfb and process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
+        # No registered numeric PID may be released after an unacknowledged
+        # retirement while its compositor can still classify new connections.
+        if compositor is not None:
+            try:
+                compositor.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(compositor.pid, signal.SIGKILL)
+                compositor.wait()
+        if application_model_worker is not None and application_model_worker.is_alive():
+            application_model_worker.join(timeout=7)
+        if application_service is not None and not (application_model_worker and application_model_worker.is_alive()):
+            application_service.compositor_exited()
+        for process in children:
+            if isinstance(process, OwnedApplicationProcess):
+                process.reap_authorized = True
         # The server can outlive a crashed compositor; pidfd prevents PID reuse.
         if xwayland_pidfd is not None:
             try:
                 signal.pidfd_send_signal(xwayland_pidfd, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+        # winit owns a live connection to this backend until the compositor has
+        # exited. Closing it during the compositor's destruction can panic in
+        # the X11 window destructor, even when all session processes are gone.
+        if xvfb is not None and xvfb.poll() is None:
+            os.killpg(xvfb.pid, signal.SIGTERM)
         for process in reversed(children):
             try:
                 process.wait(timeout=3)

@@ -186,6 +186,7 @@ struct Receipt {
 
 /// Constructed only after checking the actual feed, surface and host pair.
 pub(crate) struct GesturePermit {
+    pub surface: WlSurface,
     press: GestureEdge<InputOrigin>,
     release: GestureEdge<InputOrigin>,
     pub order: u64,
@@ -429,6 +430,7 @@ impl ShellInput {
             )
             .map_err(gesture_reason)?;
         Ok(GesturePermit {
+            surface: press.surface.clone(),
             press: press.gesture,
             release: release.gesture,
             order: release.gesture.entry_order(),
