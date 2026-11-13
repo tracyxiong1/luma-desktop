@@ -1,0 +1,163 @@
+"""Immutable window-menu intentions, separate from Dock wire compatibility.
+
+The core consumes original receipts or an explicit native accessibility context.
+An owner's QObject/opening identities only govern local cancellation and replies;
+they never mint or replace input authority.
+"""
+from dataclasses import dataclass
+import time
+import uuid
+
+from actions import ActionError, PENDING_LIMIT, PENDING_TTL, U64_MAX, canonical_u64
+
+
+@dataclass(frozen=True)
+class MenuOwner:
+    popup: str
+    generation: int
+    opening: int
+    item: str
+    window: str
+
+
+@dataclass(frozen=True)
+class WindowPress:
+    action_id: str
+    epoch: str
+    generation: str
+    owner: MenuOwner
+    receipt: str
+    started: float
+
+
+@dataclass(frozen=True)
+class WindowAction:
+    action_id: str
+    epoch: str
+    generation: str
+    owner: MenuOwner
+    actor: str
+    started: float
+    press: str = ''
+    release: str = ''
+    invocation: str = ''
+    popup_context: str = ''
+
+    def message(self):
+        value = dict(command='shell_action', epoch=self.epoch, action_id=self.action_id,
+                     shell_generation=self.generation, actor=self.actor,
+                     action=dict(type='activate_window', window=self.owner.window))
+        if self.actor == 'input':
+            value['trigger'] = dict(press=self.press, release=self.release)
+        else:
+            value.update(invocation=self.invocation, popup_context=self.popup_context)
+        return value
+
+
+class WindowActions:
+    def __init__(self, registration, clock=time.monotonic):
+        # Sharing this registration also keeps Native AT invocations monotonic
+        # across Dock actions, popup openings and window-menu actions.
+        self.registration = registration
+        self.clock = clock
+        self.presses = {}
+        self.inflight = {}
+        self.last = None
+
+    def prune(self):
+        now = self.clock()
+        self.presses = {k: v for k, v in self.presses.items() if now < v.started + PENDING_TTL}
+        # Keep bounded reply correlation until reply/EOF, as the Dock does.
+        # Expiring it while a live menu awaits a rejection would strand its UI.
+
+    def disconnect(self):
+        self.presses.clear()
+        self.inflight.clear()
+
+    def reject(self, error):
+        self.last = dict(event='local_rejection', reason=str(error), sent=False)
+
+    def _ready(self, owner):
+        self.prune()
+        if not self.registration.epoch or not self.registration.generation:
+            raise ActionError('shell_unavailable')
+        if (not isinstance(owner, MenuOwner) or not owner.popup or not owner.item
+                or owner.generation <= 0 or owner.opening <= 0
+                or not canonical_u64(owner.window)):
+            raise ActionError('menu_owner_unavailable')
+        if len(self.inflight) >= PENDING_LIMIT:
+            raise ActionError('action_capacity')
+
+    def begin(self, owner, receipt):
+        self._ready(owner)
+        if not canonical_u64(receipt):
+            raise ActionError('receipt_unavailable')
+        if len(self.presses) >= PENDING_LIMIT:
+            raise ActionError('action_capacity')
+        handle = uuid.uuid4().hex
+        self.presses[handle] = WindowPress(handle, self.registration.epoch,
+            self.registration.generation, owner, receipt, self.clock())
+        return handle
+
+    def cancel(self, handle):
+        self.presses.pop(handle, None)
+
+    def cancel_opening(self, popup, generation):
+        self.presses = {key: press for key, press in self.presses.items()
+                        if (press.owner.popup, str(press.owner.generation)) != (popup, generation)}
+
+    def finish(self, handle, owner, release):
+        self.prune()
+        press = self.presses.pop(handle, None)
+        if press is None:
+            raise ActionError('press_unavailable')
+        self._ready(owner)
+        if press.owner != owner:
+            raise ActionError('menu_owner_changed')
+        if (press.epoch, press.generation) != (self.registration.epoch, self.registration.generation):
+            raise ActionError('shell_generation_mismatch')
+        if not canonical_u64(release):
+            raise ActionError('receipt_unavailable')
+        return WindowAction(press.action_id, press.epoch, press.generation, press.owner,
+                            'input', press.started, press.receipt, release)
+
+    def accessible(self, owner, context):
+        self._ready(owner)
+        if not self.registration.native_accessibility:
+            raise ActionError('native_accessibility_unavailable')
+        if not canonical_u64(context):
+            raise ActionError('popup_context_unavailable')
+        if self.registration.invocation == U64_MAX:
+            raise ActionError('invocation_exhausted')
+        self.registration.invocation += 1
+        return WindowAction(uuid.uuid4().hex, self.registration.epoch,
+            self.registration.generation, owner, 'native_accessibility', self.clock(),
+            invocation=str(self.registration.invocation), popup_context=context)
+
+    def submitted(self, request_id, action):
+        self._ready(action.owner)
+        if (action.epoch, action.generation) != (self.registration.epoch, self.registration.generation):
+            raise ActionError('shell_generation_mismatch')
+        self.inflight[request_id] = action
+        self.last = dict(event='submitted', action_id=action.action_id, actor=action.actor,
+                         window=action.owner.window, popup=action.owner.popup,
+                         opening=str(action.owner.opening), popup_context=action.popup_context)
+
+    def reply(self, request_id, message):
+        self.prune()
+        action = self.inflight.pop(request_id, None)
+        if action is None:
+            return None
+        if message.get('epoch') != action.epoch or message.get('action_id') != action.action_id:
+            raise ActionError('action_reply_mismatch')
+        self.last = dict(event='reply', action_id=action.action_id, actor=action.actor,
+                         window=action.owner.window, popup=action.owner.popup,
+                         opening=str(action.owner.opening), status=message.get('status'),
+                         action_state=message.get('action_state'), reason=message.get('reason'),
+                         consumed=message.get('consumed'), replayed=message.get('replayed'))
+        return action
+
+    def snapshot(self):
+        self.prune()
+        return dict(pending=len(self.presses), inflight=len(self.inflight),
+                    limit=PENDING_LIMIT, ttl_ms=int(PENDING_TTL * 1000), last=self.last)

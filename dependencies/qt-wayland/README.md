@@ -2,7 +2,7 @@
 
 固定 Qt/PySide 6.11.3，重建本项目使用的 QtGui、QtWaylandClient 与 xdg-shell integration plugin。Core、DBus、Quick、PySide 绑定及其它平台插件继续使用匹配的 wheel；原 wheel 和宿主 Qt 文件保持原安装。QtGui 的 AT-SPI 按键复制需要受控携带原始凭据，因此构建范围从 WaylandClient 扩展到 Gui；第六补丁继续扩展到第三产物 xdg-shell 插件。
 
-`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、六个补丁的顺序及 SHA256/字节数，并锁定补丁后的十二个源文件。前五个补丁保持原字节；私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。运行结果和构建失败分别保留在[复制链路验证](../../docs/verification/2026-11-06-m1-atspi-key-copy.md)；早期范围见 [QtWayland 凭据验证](../../docs/verification/2026-11-06-m1-qt-wayland-receipts.md)。
+`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、七个补丁的顺序及 SHA256/字节数，并锁定补丁后的十二个源文件。前六个补丁保持原字节；私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。运行结果和构建失败分别保留在[复制链路验证](../../docs/verification/2026-11-06-m1-atspi-key-copy.md)；早期范围见 [QtWayland 凭据验证](../../docs/verification/2026-11-06-m1-qt-wayland-receipts.md)。
 
 ## 构建与运行校验
 
@@ -32,5 +32,7 @@ C ABI 包括 `luma_input_install`、`luma_input_begin_notify`、`luma_input_end_
 - feed 或注册失效不会改写已排队的旧 receipt。非零 capture 只说明原始来源；动作授权仍须由核心 ledger 验证来源、时效及手势。
 
 第六补丁在准确popup对象的一次opening中保存原descriptor，由contentItem.windowChanged绑定准确QWindow，插件发送v2绑定后才发grab。七个popup C ABI包括capture、trigger查询、begin_input、begin_accessible（原generation及invocation）、bind_window、cancel、release_capture；capture handle与核心receipt ID不同。运行范围与未归因AT超时见[popup授权验证](../../docs/verification/2026-11-14-m1-popup-authority.md)。
+
+第七补丁接收 manager v3 的 `popup_context` 事件。`luma_popup_context_v1(popup, opening)` 只查询原 popup QObject 和原 native opening 对应的准确角色，事件到达前返回0；关闭、隐藏、角色/对象销毁或 manager 退役后不再返回旧 context。pending opening 与 live bound role 共用64个槽；只有 capture/pending 沿原输入30秒到期，已经成功打开的活菜单不受该 press TTL 限制。bound 侧车不保留 receipt/press serial，context只表示原UI身份，NativeAT动作仍须核心检查新invocation、原generation、角色/来源及focus顺序；查询结果不是新的物理权限。该接口与菜单动作的运行验收单独记录，不能用前轮popup打开证据替代。
 
 当前只验证单 seat。定时重复键为零；Popup.Window对应物理/显式NativeAT入口已有分项证据，Shortcut/Override完整矩阵、IME虚拟输入及任意辅助技术来源仍待验收。AT-SPI 按键复制和显式 Native AT Press 是不同路径，运行范围分别记录。输入trace上限为8192条，popup trace上限为1024条，notify 栈与 Qt WSI 队列没有新增硬上限。普通应用回归、异步队列夹具和实际凭据动作检查各自保留范围；GPU和物理呈现需独立验证。

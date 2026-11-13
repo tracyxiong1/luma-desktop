@@ -4,7 +4,7 @@
     Copyright 2026 Luma Desktop contributors
     SPDX-License-Identifier: MIT
   </copyright>
-  <interface name="luma_shell_input_manager_v1" version="2">
+  <interface name="luma_shell_input_manager_v1" version="3">
     <description summary="private input receipts for the registered Luma Shell">
       This private protocol associates an immutable receipt with one actual
       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
@@ -78,6 +78,19 @@
       <arg name="invocation_hi" type="uint"/>
       <arg name="invocation_lo" type="uint"/>
     </request>
+    <event name="popup_context" since="3">
+      <description summary="identity of an accepted exact popup opening">
+        Sent only after the grab has succeeded. The nonzero context identifies
+        this exact role and original Shell/source; it is not a physical receipt.
+        Native accessibility window actions must retain it at invocation. It
+        expires when the role/manager/root or origin is revoked, or that popup
+        receives an actual fresh Escape. A live accepted menu has no press TTL.
+        NULL refers to an already destroyed proxy and must be discarded.
+      </description>
+      <arg name="popup" type="object" interface="xdg_popup" allow-null="true"/>
+      <arg name="context_hi" type="uint"/>
+      <arg name="context_lo" type="uint"/>
+    </event>
   </interface>
   <interface name="luma_shell_keyboard_v1" version="1">
     <request name="destroy" type="destructor"/>

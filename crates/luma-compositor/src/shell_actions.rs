@@ -35,8 +35,14 @@ impl ActionState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Actor {
-    Input { press: u64, release: u64 },
-    NativeAccessibility { invocation: u64 },
+    Input {
+        press: u64,
+        release: u64,
+    },
+    NativeAccessibility {
+        invocation: u64,
+        popup_context: Option<u64>,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
@@ -82,6 +88,7 @@ impl Request {
                 "actor",
                 "trigger",
                 "invocation",
+                "popup_context",
                 "action",
             ],
         )?;
@@ -96,7 +103,9 @@ impl Request {
             .to_owned();
         let generation = decimal(&value["shell_generation"])?;
         let actor = match value["actor"].as_str() {
-            Some("input") if value.get("invocation").is_none() => {
+            Some("input")
+                if value.get("invocation").is_none() && value.get("popup_context").is_none() =>
+            {
                 fields(&value["trigger"], &["press", "release"])?;
                 Actor::Input {
                     press: decimal(&value["trigger"]["press"])?,
@@ -106,6 +115,7 @@ impl Request {
             Some("native_accessibility") if value.get("trigger").is_none() => {
                 Actor::NativeAccessibility {
                     invocation: decimal(&value["invocation"])?,
+                    popup_context: value.get("popup_context").map(decimal).transpose()?,
                 }
             }
             _ => return Err("unsupported_actor"),
@@ -121,6 +131,11 @@ impl Request {
             }
             _ => return Err("unsupported_action"),
         };
+        if let Actor::NativeAccessibility { popup_context, .. } = actor {
+            if matches!(action, Action::ActivateWindow(_)) != popup_context.is_some() {
+                return Err("popup_context_required");
+            }
+        }
         Ok(Self {
             id,
             generation,
@@ -141,8 +156,15 @@ pub struct ShellActions {
     results: VecDeque<ResultEntry>,
     native_high_water: Option<(InputOrigin, u64)>,
     focus_order: u64,
+    window_cancel_order: u64,
 }
 impl ShellActions {
+    fn note_window_cancel(&mut self, order: u64) {
+        self.window_cancel_order = self.window_cancel_order.max(order);
+    }
+    fn window_input_follows(&self, press_order: u64) -> bool {
+        press_order > self.focus_order && press_order > self.window_cancel_order
+    }
     fn note_focus_choice(&mut self, order: u64) {
         self.focus_order = self.focus_order.max(order);
     }
@@ -209,6 +231,28 @@ pub struct PendingActivation {
 }
 
 impl Luma {
+    /// Actual fresh Escape delivered to a Shell popup, not a client command.
+    /// Never touch the Dock return context or re-enter the seat lock here.
+    pub(crate) fn window_menu_cancel_order(&self) -> u64 {
+        self.shell_actions.window_cancel_order
+    }
+    pub(crate) fn note_window_menu_escape(&mut self, order: u64) {
+        self.shell_actions.note_window_cancel(order);
+        let cancel = self
+            .pending_activation
+            .as_ref()
+            .and_then(|p| p.authority.as_ref())
+            .is_some_and(|a| {
+                self.shell_actions.results.iter().any(|r| {
+                    r.origin == a.origin
+                        && r.request.id == a.action_id
+                        && matches!(r.request.action, Action::ActivateWindow(_))
+                })
+            });
+        if cancel {
+            self.cancel_pending_activation();
+        }
+    }
     pub(crate) fn cancel_pending_activation(&mut self) {
         if let Some(pending) = self.pending_activation.take() {
             if let Some(authority) = pending.authority {
@@ -331,11 +375,22 @@ impl Luma {
             return Err("target_unavailable");
         }
         let permit = match request.actor {
-            Actor::Input { press, release } => Some(
-                self.shell_input
-                    .inspect_pair(press, release, origin, &self.seat)?,
-            ),
-            Actor::NativeAccessibility { invocation } => {
+            Actor::Input { press, release } => {
+                Some(if matches!(request.action, Action::ActivateWindow(_)) {
+                    self.shell_input
+                        .inspect_window_pair(press, release, origin, &self.seat)?
+                } else {
+                    self.shell_input
+                        .inspect_pair(press, release, origin, &self.seat)?
+                })
+            }
+            Actor::NativeAccessibility {
+                invocation,
+                popup_context,
+            } => {
+                if let Some(context) = popup_context {
+                    self.validate_popup_context(context, origin)?;
+                }
                 if origin.source != InputSource::Native {
                     return Err("unsupported_actor");
                 }
@@ -350,7 +405,12 @@ impl Luma {
             }
         };
         let (order, started) = if let Some(permit) = &permit {
-            if permit.order <= self.shell_actions.focus_order {
+            let follows = if matches!(request.action, Action::ActivateWindow(_)) {
+                self.shell_actions.window_input_follows(permit.press_order)
+            } else {
+                permit.order > self.shell_actions.focus_order
+            };
+            if !follows {
                 return Err("stale_focus_choice");
             }
             (permit.order, permit.started)
@@ -362,7 +422,7 @@ impl Luma {
         if let Some(permit) = permit {
             self.shell_input.consume(permit, origin)?;
         }
-        if let Actor::NativeAccessibility { invocation } = request.actor {
+        if let Actor::NativeAccessibility { invocation, .. } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
         }
         self.cancel_dock_keyboard();
@@ -425,7 +485,62 @@ mod tests {
         value["invocation"] = json!("1");
         assert!(Request::parse(&value).is_err());
         value.as_object_mut().unwrap().remove("trigger");
+        assert!(Request::parse(&value).is_err());
+        value["popup_context"] = json!("1");
         assert!(Request::parse(&value).is_ok());
+    }
+
+    #[test]
+    fn popup_context_is_exact_and_only_valid_for_native_window_actor() {
+        let mut value = request();
+        value["popup_context"] = json!("1");
+        assert!(Request::parse(&value).is_err()); // input cannot borrow AT context
+        value["actor"] = json!("native_accessibility");
+        value["invocation"] = json!("1");
+        value.as_object_mut().unwrap().remove("trigger");
+        for invalid in [
+            json!(1),
+            json!("0"),
+            json!("01"),
+            json!("18446744073709551616"),
+        ] {
+            value["popup_context"] = invalid;
+            assert!(Request::parse(&value).is_err());
+        }
+        value["popup_context"] = json!("18446744073709551615");
+        assert!(Request::parse(&value).is_ok());
+        value["action"] = json!({"type":"activate_application","application":"1"});
+        assert!(Request::parse(&value).is_err());
+        value.as_object_mut().unwrap().remove("popup_context");
+        assert!(Request::parse(&value).is_ok()); // original Dock AT wire unchanged
+    }
+
+    #[test]
+    fn window_press_before_escape_cannot_gain_permission_from_a_later_release() {
+        use crate::shell_gestures::{GestureKind, GestureTracker};
+        let now = Instant::now();
+        let origin = Some(1u64);
+        let mut input = GestureTracker::new();
+        let press = input
+            .observe(origin, GestureKind::Key, 57, true, now)
+            .unwrap();
+        let escape = input
+            .observe(origin, GestureKind::Key, 1, true, now)
+            .unwrap();
+        let release = input
+            .observe(origin, GestureKind::Key, 57, false, now)
+            .unwrap();
+        let mut actions = ShellActions::default();
+        actions.note_window_cancel(escape.entry_order());
+        assert!(input.inspect_pair(press, release, origin, now).is_ok());
+        assert!(release.entry_order() > actions.window_cancel_order);
+        assert!(!actions.window_input_follows(press.entry_order()));
+        actions.note_window_cancel(press.entry_order()); // cannot rewind cancellation
+        let fresh = input
+            .observe(origin, GestureKind::Key, 57, true, now)
+            .unwrap();
+        assert!(actions.window_input_follows(fresh.entry_order()));
+        assert_eq!(actions.focus_order, 0); // Dock return order was not cancelled
     }
 
     #[test]

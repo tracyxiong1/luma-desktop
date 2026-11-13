@@ -695,37 +695,213 @@ ApplicationWindow {
                                 onEnabledChanged: if (!enabled) cancelPopupPress()
                                 Component.onDestruction: cancelPopupPress()
                             }
-                            Menu {
+                            Popup {
                                 id: windowsMenu
                                 parent: applicationEntry
                                 popupType: Popup.Window
-                                width: 260
+                                width: 280
+                                padding: 8
                                 x: 0
                                 y: -height - 8
+                                focus: true
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                property string openingKey: ""
+                                property string pendingAction: ""
+                                property string actionError: ""
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
                                 function openKey() {
-                                    if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), "")) popup()
+                                    if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), "")) open()
                                 }
                                 function openPair(press, release) {
-                                    if (desktop.beginPopupInput(windowsMenu, 0, press, release)) popup()
+                                    if (desktop.beginPopupInput(windowsMenu, 0, press, release)) open()
                                 }
                                 function openHeld(press) {
-                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) popup()
+                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) open()
                                 }
                                 function openAccessible() {
-                                    if (desktop.beginPopupAccessible(windowsMenu)) popup()
+                                    if (desktop.beginPopupAccessible(windowsMenu)) open()
                                 }
-                                onOpened: currentIndex = -1
-                                Instantiator {
-                                    model: applicationInfo.windowsModel
-                                    delegate: MenuItem {
-                                        required property var windowInfo
-                                        text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || "Untitled window")
-                                        Accessible.name: text
-                                        onTriggered: desktop.activate(windowInfo.id)
+                                function cancelPresses() {
+                                    for (let i = 0; i < windowItems.count; ++i) {
+                                        const item = windowItems.itemAt(i)
+                                        if (item) item.cancelActivation()
                                     }
-                                    onObjectAdded: (index, object) => windowsMenu.insertItem(index, object)
-                                    onObjectRemoved: (index, object) => windowsMenu.removeItem(object)
+                                }
+                                function choose(index) {
+                                    if (!visible || !openingKey.length || !windowItems.count
+                                            || desktop.windowMenuOpening(windowsMenu) !== openingKey) return
+                                    cancelPresses()
+                                    const next = (index + windowItems.count) % windowItems.count
+                                    windowList.currentIndex = next
+                                    const item = windowItems.itemAt(next)
+                                    if (item) {
+                                        item.forceActiveFocus(Qt.TabFocusReason)
+                                        const top = item.y
+                                        const bottom = top + item.height
+                                        if (top < windowFlick.contentY) windowFlick.contentY = top
+                                        else if (bottom > windowFlick.contentY + windowFlick.height)
+                                            windowFlick.contentY = bottom - windowFlick.height
+                                    }
+                                }
+                                function handleKey(event) {
+                                    if (event.key === Qt.Key_Escape) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) {
+                                            cancelPresses()
+                                            desktop.cancelWindowMenu(windowsMenu)
+                                            close()
+                                        }
+                                        return true
+                                    }
+                                    if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+                                    let direction = 0
+                                    if (event.key === Qt.Key_Up || event.key === Qt.Key_Left
+                                            || event.key === Qt.Key_Backtab) direction = -1
+                                    else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) direction = 1
+                                    else if (event.key === Qt.Key_Tab) direction = event.modifiers & Qt.ShiftModifier ? -1 : 1
+                                    if (!direction) return false
+                                    event.accepted = true
+                                    choose(windowList.currentIndex + direction)
+                                    return true
+                                }
+                                onOpened: {
+                                    pendingAction = ""
+                                    actionError = ""
+                                    openingKey = desktop.windowMenuOpening(windowsMenu)
+                                    const original = openingKey
+                                    Qt.callLater(function() {
+                                        if (visible && openingKey === original
+                                                && desktop.windowMenuOpening(windowsMenu) === original) choose(0)
+                                    })
+                                }
+                                onAboutToHide: {
+                                    cancelPresses()
+                                    desktop.cancelWindowMenu(windowsMenu)
+                                    openingKey = ""
+                                    pendingAction = ""
+                                }
+                                Connections {
+                                    target: desktop
+                                    function onWindowActionFinished(actionId, accepted, reason) {
+                                        if (windowsMenu.pendingAction !== actionId) return
+                                        windowsMenu.pendingAction = ""
+                                        windowsMenu.actionError = accepted ? "" : "Could not activate this window."
+                                        // Desktop closes only after accepted and a second
+                                        // exact popup/item/opening lifetime validation.
+                                    }
+                                }
+                                background: Rectangle {
+                                    color: "#f4f6fa"
+                                    radius: 10
+                                    border.color: "#c6d1e0"
+                                }
+                                contentItem: ColumnLayout {
+                                    spacing: 4
+                                    Accessible.role: Accessible.PopupMenu
+                                    Accessible.name: "Windows for " + applicationInfo.name
+                                    Keys.priority: Keys.BeforeItem
+                                    Keys.onPressed: event => { event.accepted = windowsMenu.handleKey(event) }
+                                    Flickable {
+                                        id: windowFlick
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: Math.min(windowList.implicitHeight, 320)
+                                        contentWidth: width
+                                        contentHeight: windowList.implicitHeight
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: ScrollBar { }
+                                        Column {
+                                            id: windowList
+                                            width: windowFlick.width
+                                            property int currentIndex: -1
+                                            Repeater {
+                                                id: windowItems
+                                                model: applicationInfo.windowsModel
+                                                delegate: ItemDelegate {
+                                                    id: windowItem
+                                                    required property int index
+                                                    required property var windowInfo
+                                                    required property string windowTarget
+                                                    width: windowList.width
+                                                    text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || "Untitled window")
+                                                    focusPolicy: Qt.StrongFocus
+                                                    highlighted: activeFocus || hovered
+                                                    Accessible.role: Accessible.MenuItem
+                                                    Accessible.name: text
+                                                    property string activationHandle: ""
+                                                    property int activationKey: 0
+                                                    function cancelActivation() {
+                                                        if (activationHandle.length) desktop.cancelWindowActivation(activationHandle)
+                                                        activationHandle = ""
+                                                        activationKey = 0
+                                                    }
+                                                    function beginActivation(key) {
+                                                        if (windowsMenu.pendingAction.length) return
+                                                        cancelActivation()
+                                                        activationKey = key
+                                                        activationHandle = desktop.beginWindowActivation(windowsMenu,
+                                                            windowItem, windowTarget, desktop.captureInput())
+                                                        windowsMenu.actionError = activationHandle.length ? "" : "Could not activate this window."
+                                                    }
+                                                    function finishActivation() {
+                                                        const handle = activationHandle
+                                                        activationHandle = ""
+                                                        activationKey = 0
+                                                        if (!handle.length) return
+                                                        windowsMenu.pendingAction = desktop.completeWindowActivation(windowsMenu,
+                                                            windowItem, windowTarget, handle, desktop.captureInput())
+                                                        windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not activate this window."
+                                                    }
+                                                    onPressed: {
+                                                        forceActiveFocus(Qt.MouseFocusReason)
+                                                        windowList.currentIndex = index
+                                                        beginActivation(0)
+                                                    }
+                                                    onClicked: finishActivation()
+                                                    onCanceled: cancelActivation()
+                                                    onActiveFocusChanged: {
+                                                        if (activeFocus) windowList.currentIndex = index
+                                                        else cancelActivation()
+                                                    }
+                                                    onVisibleChanged: if (!visible) cancelActivation()
+                                                    onEnabledChanged: if (!enabled) cancelActivation()
+                                                    onWindowTargetChanged: cancelActivation()
+                                                    Component.onDestruction: cancelActivation()
+                                                    Accessible.onPressAction: {
+                                                        cancelActivation()
+                                                        if (!windowsMenu.pendingAction.length) {
+                                                            windowsMenu.pendingAction = desktop.activateWindowAccessible(
+                                                                windowsMenu, windowItem, windowTarget)
+                                                            windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not activate this window."
+                                                        }
+                                                    }
+                                                    Keys.priority: Keys.BeforeItem
+                                                    Keys.onPressed: event => {
+                                                        if (windowsMenu.handleKey(event)) return
+                                                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                            event.accepted = true
+                                                            if (!event.isAutoRepeat && !activationHandle.length) beginActivation(event.key)
+                                                        }
+                                                    }
+                                                    Keys.onReleased: event => {
+                                                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                            event.accepted = true
+                                                            if (!event.isAutoRepeat && activationKey === event.key) finishActivation()
+                                                        }
+                                                    }
+                                                }
+                                                onItemRemoved: (index, item) => { item.cancelActivation() }
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: windowsMenu.actionError.length > 0
+                                        text: windowsMenu.actionError
+                                        wrapMode: Text.Wrap
+                                        color: "#8c2633"
+                                        Accessible.name: text
+                                    }
                                 }
                             }
                         }

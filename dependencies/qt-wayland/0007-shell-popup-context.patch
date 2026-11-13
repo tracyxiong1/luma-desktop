@@ -1,0 +1,339 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -50,6 +50,8 @@
+     ~Pointer() { if (feed) luma_shell_pointer_v1_destroy(feed); }
+ };
+ struct Manager {
++    QWaylandDisplay *display = nullptr;
++    std::shared_ptr<const char> identity = std::make_shared<const char>(0);
+     uint32_t id = 0;
+     luma_shell_input_manager_v1 *object = nullptr;
+     ~Manager() { if (object) luma_shell_input_manager_v1_destroy(object); }
+@@ -82,6 +84,14 @@
+     record({{"stage", "metadata"}, {"kind", kind}, {"receipt", QString::number(pending.receipt.value)},
+             {"serial", int(serial)}, {"code", int(code)}, {"state", int(state)}});
+ }
++static const luma_shell_input_manager_v1_listener managerListener = {
++    [](void *data, luma_shell_input_manager_v1 *object, ::xdg_popup *popup,
++       uint32_t hi, uint32_t lo) {
++        auto *manager = static_cast<Manager *>(data);
++        if (manager->object == object)
++            receivePopupContext(manager->display, manager->identity, popup, (quint64(hi) << 32) | lo);
++    }
++};
+ static const luma_shell_keyboard_v1_listener keyboardListener = {
+     [](void *data, luma_shell_keyboard_v1 *, wl_surface *s, uint32_t serial, uint32_t code,
+        uint32_t state, uint32_t hi, uint32_t lo) {
+@@ -111,10 +121,11 @@
+ }
+ void bindManager(QWaylandDisplay *d, wl_registry *registry, uint32_t id, uint32_t version) {
+     if (!enabled() || managers.count(d)) return;
+-    auto manager = std::make_unique<Manager>(); manager->id = id;
++    auto manager = std::make_unique<Manager>(); manager->id = id; manager->display = d;
+     manager->object = static_cast<luma_shell_input_manager_v1 *>(wl_registry_bind(
+-        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(2))));
++        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(3))));
+     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(manager->object), nullptr);
++    luma_shell_input_manager_v1_add_listener(manager->object, &managerListener, manager.get());
+     for (auto &[device, k] : keyboards) if (k->display == d) bind(*k, *manager);
+     for (auto &[device, p] : pointers) if (p->display == d) bind(*p, *manager);
+     managers[d] = std::move(manager);
+@@ -139,6 +150,7 @@
+     pointers.erase(device);
+ }
+ void removeDisplay(QWaylandDisplay *d) {
++    clearPopupRoles(d);
+     for (auto it = keyboards.begin(); it != keyboards.end();) {
+         if (it->second->display == d) it = keyboards.erase(it); else ++it;
+     }
+@@ -151,6 +163,7 @@
+ void removeGlobal(QWaylandDisplay *d, uint32_t id) {
+     auto it = managers.find(d);
+     if (it == managers.end() || it->second->id != id) return;
++    clearPopupRoles(d);
+     for (auto &[device, k] : keyboards) if (k->display == d) {
+         if (k->feed) luma_shell_keyboard_v1_destroy(k->feed);
+         k->feed = nullptr; k->pending = {}; k->identity.reset();
+@@ -192,6 +205,10 @@
+     auto result = take(it->second->pending, s, serial, code, state, "button");
+     result.seat = seat; result.feed = it->second->identity;
+     return result;
++}
++std::weak_ptr<const char> popupManagerLifetime(QWaylandDisplay *display) {
++    auto it = managers.find(display);
++    return it != managers.end() ? it->second->identity : std::weak_ptr<const char>{};
+ }
+ bool popupProtocolAvailable(QWaylandDisplay *display) {
+     auto it = managers.find(display);
+--- a/src/plugins/platforms/wayland/qwaylandlumainput_p.h
++++ b/src/plugins/platforms/wayland/qwaylandlumainput_p.h
+@@ -27,6 +27,10 @@
+ LumaInputReceipt currentInput();
+ bool inputBridgeReady();
+ bool popupProtocolAvailable(QWaylandDisplay *);
++std::weak_ptr<const char> popupManagerLifetime(QWaylandDisplay *);
++void receivePopupContext(QWaylandDisplay *, std::weak_ptr<const char>, ::xdg_popup *, quint64);
++void clearPopupRoles(QWaylandDisplay *);
++Q_WAYLANDCLIENT_EXPORT void retirePopupRole(::xdg_popup *, const char *reason);
+ bool sendPopupBinding(QWaylandInputDevice *, ::xdg_popup *, uint32_t trigger,
+                       quint64 press, quint64 release, quint64 generation, quint64 invocation);
+ bool installPopupBridge();
+--- a/src/plugins/platforms/wayland/qwaylandlumapopup.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumapopup.cpp
+@@ -24,6 +24,7 @@
+ QPointer<QTimer> expiryTimer;
+ quint64 nextCapture = 0, nextOpening = 0;
+ unsigned rejected = 0, consumed = 0, canceled = 0, expired = 0;
++unsigned contextReceived = 0, contextRejected = 0, contextRetired = 0;
+ QJsonArray trace;
+ std::map<quint64, LumaInputReceipt> captures;
+ struct Opening {
+@@ -45,6 +46,32 @@
+     }
+ };
+ std::map<quint64, std::unique_ptr<Opening>> openings;
++// After grab binding, retain UI identity only. No receipt, press serial or
++// physical authority survives here, and a live menu has no arbitrary TTL.
++struct BoundRole {
++    QPointer<QObject> popup;
++    QPointer<QWindow> window;
++    QPointer<QWaylandSurface> surface;
++    QWaylandDisplay *const display;
++    const std::weak_ptr<const char> manager;
++    const quint64 id;
++    ::xdg_popup *const role;
++    quint64 context = 0;
++    QMetaObject::Connection popupDestroyed, windowDestroyed, surfaceDestroyed, hidden;
++    BoundRole(Opening &o, QWaylandWindow *native, ::xdg_popup *r,
++              std::weak_ptr<const char> lifetime)
++        : popup(o.popup), window(o.window), surface(native->waylandSurface()),
++          display(native->display()), manager(std::move(lifetime)), id(o.id), role(r),
++          popupDestroyed(std::exchange(o.popupDestroyed, {})),
++          windowDestroyed(std::exchange(o.windowDestroyed, {})) {}
++    ~BoundRole() {
++        QObject::disconnect(popupDestroyed);
++        QObject::disconnect(windowDestroyed);
++        QObject::disconnect(surfaceDestroyed);
++        QObject::disconnect(hidden);
++    }
++};
++std::map<quint64, std::unique_ptr<BoundRole>> boundRoles;
+ void log(QJsonObject item) { if (trace.size() < 1024) trace.append(item); }
+ bool ready() { return inputBridgeReady() && owner && owner->thread() == QThread::currentThread() && enabled(); }
+ bool live(const LumaInputReceipt &r) {
+@@ -55,11 +82,24 @@
+         && r.surface->waylandWindow() == native && native->display() == r.seat->display()
+         && popupProtocolAvailable(native->display());
+ }
++bool liveRole(const BoundRole &r) {
++    if (!r.popup || !r.window || !r.surface || r.manager.expired()) return false;
++    auto *native = dynamic_cast<QWaylandWindow *>(r.window->handle());
++    return native && native->display() == r.display
++        && native->waylandSurface() == r.surface && r.surface->waylandWindow() == native;
++}
+ void cancel(quint64 id, const char *reason) {
+-    auto it = openings.find(id);
+-    if (it == openings.end()) return;
++    const auto pending = openings.find(id);
++    const auto bound = boundRoles.find(id);
++    if (pending == openings.end() && bound == boundRoles.end()) return;
+     log({{"stage", "cancel"}, {"opening", QString::number(id)}, {"reason", reason}});
+-    ++canceled; openings.erase(it);
++    ++canceled;
++    if (pending != openings.end()) openings.erase(pending);
++    if (bound != boundRoles.end()) {
++        log({{"stage", "context_retired"}, {"opening", QString::number(id)},
++             {"context", QString::number(bound->second->context)}, {"reason", reason}});
++        ++contextRetired; boundRoles.erase(bound);
++    }
+ }
+ void prune() {
+     for (auto it = captures.begin(); it != captures.end();) {
+@@ -70,6 +110,11 @@
+         if (!o.popup || Clock::now() - o.started >= lifetime
+                 || (!o.invocation && (!live(o.press) || (o.release.value && !live(o.release))))) {
+             auto id = it->first; ++it; ++expired; cancel(id, "lifetime");
++        } else ++it;
++    }
++    for (auto it = boundRoles.begin(); it != boundRoles.end();) {
++        if (!liveRole(*it->second)) {
++            const auto id = it->first; ++it; cancel(id, "role_lifetime");
+         } else ++it;
+     }
+ }
+@@ -98,10 +143,11 @@
+ quint64 begin(QObject *popup, uint32_t trigger, const LumaInputReceipt &press,
+               const LumaInputReceipt &release, quint64 generation, quint64 invocation) {
+     if (!popup || popup->thread() != QThread::currentThread() || !popup->inherits("QQuickPopup")
+-            || openings.size() >= openingLimit || nextOpening == std::numeric_limits<quint64>::max()) {
++            || openings.size() + boundRoles.size() >= openingLimit || nextOpening == std::numeric_limits<quint64>::max()) {
+         ++rejected; return 0;
+     }
+     for (const auto &[id, o] : openings) if (o->popup == popup) { ++rejected; return 0; }
++    for (const auto &[id, o] : boundRoles) if (o->popup == popup) { ++rejected; return 0; }
+     const auto id = ++nextOpening;
+     auto o = std::make_unique<Opening>(popup, id, trigger, press, release, generation, invocation);
+     o->popupDestroyed = QObject::connect(popup, &QObject::destroyed, owner.data(),
+@@ -125,13 +171,55 @@
+     timer->start();
+     return true;
+ }
+-void clearPopupContexts() { openings.clear(); captures.clear(); }
++void clearPopupContexts() {
++    while (!boundRoles.empty()) cancel(boundRoles.begin()->first, "bridge_cleared");
++    openings.clear(); captures.clear();
++}
++void clearPopupRoles(QWaylandDisplay *display) {
++    if (!ready()) return;
++    for (auto it = boundRoles.begin(); it != boundRoles.end();) {
++        if (it->second->display == display) {
++            const auto id = it->first; ++it; cancel(id, "manager_retired");
++        } else ++it;
++    }
++}
++void retirePopupRole(::xdg_popup *role, const char *reason) {
++    if (!ready() || !role) return;
++    for (auto it = boundRoles.begin(); it != boundRoles.end(); ++it) {
++        if (it->second->role == role) { cancel(it->first, reason); return; }
++    }
++}
++void receivePopupContext(QWaylandDisplay *display, std::weak_ptr<const char> manager,
++                         ::xdg_popup *role, quint64 context) {
++    if (!ready()) return;
++    prune();
++    // NULL is legal when this event was queued before the client destroyed its
++    // popup proxy. Never resolve it by a current window or most recent opening.
++    if (!role || !context || manager.expired()) { ++contextRejected; return; }
++    for (auto &[id, r] : boundRoles) {
++        if (r->role != role) continue;
++        const bool exactManager = !r->manager.owner_before(manager) && !manager.owner_before(r->manager);
++        if (r->display != display || !exactManager || !liveRole(*r) || r->context) {
++            ++contextRejected; return;
++        }
++        r->context = context; ++contextReceived;
++        log({{"stage", "context_received"}, {"opening", QString::number(id)},
++             {"popup", QString::number(quintptr(r->popup.data()), 16)},
++             {"window", QString::number(quintptr(r->window.data()), 16)},
++             {"role", int(wl_proxy_get_id(reinterpret_cast<wl_proxy *>(role)))},
++             {"context", QString::number(context)}});
++        return;
++    }
++    ++contextRejected;
++}
+ void removePopupBridge() {
+     clearPopupContexts();
+     delete owner.data(); owner = nullptr; expiryTimer = nullptr;
+ }
+ QJsonObject popupDiagnostics() {
+     return {{"captures", int(captures.size())}, {"openings", int(openings.size())},
++            {"bound_roles", int(boundRoles.size())}, {"context_received", int(contextReceived)},
++            {"context_rejected", int(contextRejected)}, {"context_retired", int(contextRetired)},
+             {"capture_limit", int(captureLimit)}, {"opening_limit", int(openingLimit)},
+             {"ttl_ms", 30000}, {"rejected", int(rejected)}, {"consumed", int(consumed)},
+             {"canceled", int(canceled)}, {"expired", int(expired)}, {"trace", trace}};
+@@ -157,9 +245,21 @@
+                && window->transientParent() == o->press.window) {
+         seat = o->press.seat; serial = o->press.serial;
+     }
++    auto manager = popupManagerLifetime(native->display());
+     if (!o->popup || !seat || seat->display() != native->display()
+-            || !sendPopupBinding(seat, role, o->trigger, o->press.value, o->release.value, o->generation, o->invocation)) {
++            || !native->waylandSurface() || manager.expired()
++            || openings.size() + boundRoles.size() >= openingLimit) {
+         ++rejected; log({{"stage", "grab_rejected"}, {"opening", QString::number(o->id)}, {"reason", "context_invalid"}}); return false;
++    }
++    auto bound = std::make_unique<BoundRole>(*o, native, role, std::move(manager));
++    const auto id = o->id;
++    bound->surfaceDestroyed = QObject::connect(bound->surface.data(), &QObject::destroyed,
++                                               owner.data(), [id] { cancel(id, "surface_destroyed"); });
++    bound->hidden = QObject::connect(window, &QWindow::visibleChanged, owner.data(),
++                                     [id](bool visible) { if (!visible) cancel(id, "window_hidden"); });
++    boundRoles.emplace(id, std::move(bound));
++    if (!sendPopupBinding(seat, role, o->trigger, o->press.value, o->release.value, o->generation, o->invocation)) {
++        cancel(id, "binding_failed"); ++rejected; return false;
+     }
+     log({{"stage", "grab_bound"}, {"opening", QString::number(o->id)},
+          {"popup", QString::number(quintptr(o->popup.data()), 16)}, {"window", QString::number(quintptr(window), 16)},
+@@ -220,6 +320,8 @@
+     if (window->isVisible() || (native && native->shellSurface())) { ++rejected; return false; }
+     for (const auto &[id, existing] : openings)
+         if (existing->window == window) { ++rejected; return false; }
++    for (const auto &[id, existing] : boundRoles)
++        if (existing->window == window) { ++rejected; return false; }
+     o.window = window;
+     o.windowDestroyed = QObject::connect(window, &QObject::destroyed, owner.data(),
+                                          [opening] { cancel(opening, "window_destroyed"); });
+@@ -227,8 +329,17 @@
+          {"popup", QString::number(quintptr(popup), 16)}, {"window", QString::number(quintptr(window), 16)}});
+     return true;
+ }
++Q_DECL_EXPORT quint64 luma_popup_context_v1(void *p, quint64 opening) {
++    if (!ready() || !p || !opening) return 0;
++    prune(); auto it = boundRoles.find(opening);
++    if (it == boundRoles.end()) return 0;
++    const auto &r = *it->second;
++    return r.popup == static_cast<QObject *>(p) && liveRole(r) && r.window->isVisible()
++        ? r.context : 0;
++}
+ Q_DECL_EXPORT bool luma_popup_cancel_v1(quint64 opening) {
+     if (!ready()) return false;
+-    const bool existed = openings.count(opening); cancel(opening, "caller"); return existed;
+-}
+-}
++    const bool existed = openings.count(opening) || boundRoles.count(opening);
++    cancel(opening, "caller"); return existed;
++}
++}
+--- a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
++++ b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
+@@ -271,8 +271,10 @@
+ 
+ QWaylandXdgSurface::Popup::~Popup()
+ {
+-    if (isInitialized())
++    if (isInitialized()) {
++        LumaInput::retirePopupRole(object(), "role_destroyed");
+         destroy();
++    }
+ 
+     if (m_grabbing) {
+         m_grabbing = false;
+@@ -333,6 +335,7 @@
+ 
+ void QWaylandXdgSurface::Popup::xdg_popup_popup_done()
+ {
++    LumaInput::retirePopupRole(object(), "popup_done");
+     QWindowSystemInterface::handleCloseEvent(m_xdgSurface->m_window->window());
+ }
+ 
+--- a/src/plugins/platforms/wayland/luma-shell-input-v1.xml
++++ b/src/plugins/platforms/wayland/luma-shell-input-v1.xml
+@@ -4,7 +4,7 @@
+     Copyright 2026 Luma Desktop contributors
+     SPDX-License-Identifier: MIT
+   </copyright>
+-  <interface name="luma_shell_input_manager_v1" version="2">
++  <interface name="luma_shell_input_manager_v1" version="3">
+     <description summary="private input receipts for the registered Luma Shell">
+       This private protocol associates an immutable receipt with one actual
+       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
+@@ -78,6 +78,19 @@
+       <arg name="invocation_hi" type="uint"/>
+       <arg name="invocation_lo" type="uint"/>
+     </request>
++    <event name="popup_context" since="3">
++      <description summary="identity of an accepted exact popup opening">
++        Sent only after the grab has succeeded. The nonzero context identifies
++        this exact role and original Shell/source; it is not a physical receipt.
++        Native accessibility window actions must retain it at invocation. It
++        expires when the role/manager/root or origin is revoked, or that popup
++        receives an actual fresh Escape. A live accepted menu has no press TTL.
++        NULL refers to an already destroyed proxy and must be discarded.
++      </description>
++      <arg name="popup" type="object" interface="xdg_popup" allow-null="true"/>
++      <arg name="context_hi" type="uint"/>
++      <arg name="context_lo" type="uint"/>
++    </event>
+   </interface>
+   <interface name="luma_shell_keyboard_v1" version="1">
+     <request name="destroy" type="destructor"/>

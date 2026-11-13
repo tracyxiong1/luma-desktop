@@ -188,6 +188,7 @@ pub(crate) struct GesturePermit {
     press: GestureEdge<InputOrigin>,
     release: GestureEdge<InputOrigin>,
     pub order: u64,
+    pub press_order: u64,
     pub started: Instant,
 }
 
@@ -362,6 +363,27 @@ impl ShellInput {
         current: InputOrigin,
         seat: &Seat<Luma>,
     ) -> Result<GesturePermit, &'static str> {
+        self.inspect_action_pair(press, release, current, seat, false)
+    }
+
+    pub(crate) fn inspect_window_pair(
+        &mut self,
+        press: u64,
+        release: u64,
+        current: InputOrigin,
+        seat: &Seat<Luma>,
+    ) -> Result<GesturePermit, &'static str> {
+        self.inspect_action_pair(press, release, current, seat, true)
+    }
+
+    fn inspect_action_pair(
+        &mut self,
+        press: u64,
+        release: u64,
+        current: InputOrigin,
+        seat: &Seat<Luma>,
+        window: bool,
+    ) -> Result<GesturePermit, &'static str> {
         self.prune(Some(current), seat);
         let press = self
             .receipts
@@ -386,7 +408,10 @@ impl ShellInput {
         if !matches!(
             (press.event.kind, press.event.code),
             (InputKind::Button, 0x110) | (InputKind::Key, 57)
-        ) {
+        ) && !(window
+            && press.event.kind == InputKind::Key
+            && matches!(press.event.code, 28 | 96))
+        {
             return Err("unsupported_trigger");
         }
         let record = self
@@ -402,6 +427,7 @@ impl ShellInput {
             press: press.gesture,
             release: release.gesture,
             order: release.gesture.entry_order(),
+            press_order: press.gesture.entry_order(),
             started: record.started(),
         })
     }
@@ -453,7 +479,7 @@ fn gesture_reason(error: GestureError) -> &'static str {
 }
 
 pub fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaShellInputManagerV1, _>(2, ());
+    display.create_global::<Luma, LumaShellInputManagerV1, _>(3, ());
 }
 
 impl Luma {
@@ -499,6 +525,26 @@ impl Luma {
             .map(|credentials| credentials.pid);
         if pid != Some(origin.shell.pid) {
             return;
+        }
+        if expected.kind == InputKind::Key
+            && expected.code == 1
+            && expected.state == 1
+            && event.gesture.is_some_and(|edge| {
+                edge.phase() == EdgePhase::Press
+                    && self
+                        .shell_input
+                        .gestures
+                        .inspect(edge, current, Instant::now())
+                        .is_ok()
+            })
+            && matches!(
+                self.popups.find_popup(surface),
+                Some(smithay::desktop::PopupKind::Xdg(_))
+            )
+        {
+            let order = event.gesture.unwrap().entry_order();
+            self.note_window_menu_escape(order);
+            self.cancel_popup_context(surface);
         }
         self.shell_input.issue(surface, event, current, seat);
     }

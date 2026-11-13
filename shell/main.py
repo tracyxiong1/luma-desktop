@@ -11,7 +11,7 @@ from qt_runtime import preload_python_gui
 
 preload_python_gui()
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, SIGNAL, QUrl, Property, Signal, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
@@ -19,6 +19,7 @@ import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string
 from popup_authority import PopupAuthority
+from window_actions import WindowActions
 
 
 class WindowModel(QAbstractListModel):
@@ -207,6 +208,7 @@ class Desktop(QObject):
     changed = Signal()
     rootFocusChanged = Signal()
     dockRootEntered = Signal()
+    windowActionFinished = Signal(str, bool, str)
 
     def __init__(self):
         super().__init__()
@@ -222,6 +224,7 @@ class Desktop(QObject):
         self._pinned_epoch = None
         self._retiring = False
         self._dock_actions = DockActions()
+        self._window_actions = WindowActions(self._dock_actions)
         self.revision = -1
         self.sequence = 0
         self.pending = {}
@@ -232,6 +235,7 @@ class Desktop(QObject):
         self._root_focused = False
         self._focus_in_shell_family = False
         self._popups = PopupAuthority(QGuiApplication.instance(), self)
+        self._popups.invalidated.connect(self._window_actions.cancel_opening)
         QGuiApplication.instance().focusWindowChanged.connect(self.focus_window_changed)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._directory = ApplicationDirectory(self.token, self)
@@ -375,6 +379,26 @@ class Desktop(QObject):
                         return
                     self._registered = True
                     self.changed.emit()
+                elif command == 'window_action':
+                    try:
+                        action = self._window_actions.reply(message.get('id'), message)
+                    except ActionError as error:
+                        self.reject_window_action(error)
+                        self.socket.abort()
+                        return
+                    if action is not None:
+                        accepted = (message.get('status') == 'accepted'
+                                    and message.get('consumed') is True
+                                    and message.get('action_state') in ('applied', 'deferred'))
+                        self._window_actions.last['owner_current'] = self._popups.owner_popup(action.owner) is not None
+                        self.windowActionFinished.emit(action.action_id, accepted,
+                                                       message.get('reason') or '')
+                        # Signal handlers can destroy/reopen the popup. Resolve
+                        # its exact original owner again after that dispatch.
+                        popup = self._popups.owner_popup(action.owner)
+                        if accepted and popup is not None:
+                            QMetaObject.invokeMethod(popup, 'close', Qt.DirectConnection)
+                    self.record_state()
                 elif command == 'shell_action':
                     try:
                         self._dock_actions.reply(message.get('id'), message)
@@ -418,6 +442,7 @@ class Desktop(QObject):
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
                 shell_root_focused=self._root_focused,
                 dock_actions=self._dock_actions.snapshot(),
+                window_actions=self._window_actions.snapshot(),
                 popup_authority=self._popups.snapshot())
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
@@ -425,6 +450,7 @@ class Desktop(QObject):
     def disconnected(self):
         self._popups.cancel_all()
         self._dock_actions.disconnect()
+        self._window_actions.disconnect()
         self._connected = False
         self._registered = False
         self.last_snapshot = None
@@ -532,6 +558,79 @@ class Desktop(QObject):
         except ActionError as error:
             self.reject_dock_action(error)
             return False
+
+    def reject_window_action(self, error):
+        self._window_actions.reject(error)
+        print('Window action rejected:', error, file=sys.stderr, flush=True)
+        self.record_state()
+
+    @Slot(QObject, result=str)
+    def windowMenuOpening(self, popup):
+        return self._popups.menu_key(popup) if self.ready else ''
+
+    @Slot(QObject)
+    def cancelWindowMenu(self, popup):
+        self._popups.cancel_menu(popup)
+        self.record_state()
+
+    @Slot(QObject, QObject, str, str, result=str)
+    def beginWindowActivation(self, popup, item, window, receipt):
+        try:
+            if not self.ready:
+                raise ActionError('shell_unavailable')
+            owner = self._popups.menu_owner(popup, item, window)
+            handle = self._window_actions.begin(owner, receipt)
+            self.record_state()
+            return handle
+        except ActionError as error:
+            self.reject_window_action(error)
+            return ''
+
+    @Slot(str)
+    def cancelWindowActivation(self, handle):
+        self._window_actions.cancel(handle)
+        self.record_state()
+
+    def send_window_action(self, action):
+        if (not self.ready or self.socket.state() != QLocalSocket.ConnectedState
+                or self._popups.owner_popup(action.owner) is None):
+            raise ActionError('menu_owner_unavailable')
+        self.sequence += 1
+        request = dict(action.message(), id=self.sequence)
+        self._window_actions.submitted(self.sequence, action)
+        self.pending[self.sequence] = 'window_action'
+        encoded = (json.dumps(request) + '\n').encode()
+        if self.socket.write(encoded) != len(encoded):
+            self.socket.abort()
+            raise ActionError('action_transport_failed')
+        self.record_state()
+        return action.action_id
+
+    @Slot(QObject, QObject, str, str, str, result=str)
+    def completeWindowActivation(self, popup, item, window, handle, receipt):
+        try:
+            owner = self._popups.menu_owner(popup, item, window)
+            return self.send_window_action(self._window_actions.finish(handle, owner, receipt))
+        except ActionError as error:
+            self.reject_window_action(error)
+            return ''
+
+    @Slot(QObject, QObject, str, result=str)
+    def activateWindowAccessible(self, popup, item, window):
+        # Only an explicit accessibility adapter selects this actor. Context is
+        # read for the original live popup opening before this intention leaves
+        # the callback; no receipt/lease/current-role fallback is permitted.
+        try:
+            if not self.ready:
+                raise ActionError('shell_unavailable')
+            owner = self._popups.menu_owner(popup, item, window)
+            if owner is None:
+                raise ActionError('menu_owner_unavailable')
+            context = self._popups.menu_context(owner)
+            return self.send_window_action(self._window_actions.accessible(owner, context))
+        except ActionError as error:
+            self.reject_window_action(error)
+            return ''
 
     def update_applications(self, state):
         windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}

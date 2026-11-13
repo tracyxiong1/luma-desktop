@@ -36,6 +36,7 @@ class InputReceipts:
             'luma_popup_begin_accessible_v1': ([ctypes.c_void_p, ctypes.c_uint64,
                                               ctypes.c_uint64], ctypes.c_uint64),
             'luma_popup_bind_window_v1': ([ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p], ctypes.c_bool),
+            'luma_popup_context_v1': ([ctypes.c_void_p, ctypes.c_uint64], ctypes.c_uint64),
             'luma_popup_cancel_v1': ([ctypes.c_uint64], ctypes.c_bool),
             'luma_popup_release_capture_v1': ([ctypes.c_uint64], None),
         }

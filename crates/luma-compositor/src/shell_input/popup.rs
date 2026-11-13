@@ -12,15 +12,17 @@ use smithay::{
 use std::sync::atomic::Ordering;
 
 const MAX_BINDINGS: usize = 32;
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Trigger {
     Input { kind: u32, press: u64, release: u64 },
     Accessibility { generation: u64, invocation: u64 },
 }
 struct Binding {
+    manager: Weak<LumaShellInputManagerV1>,
     popup: PopupSurface,
     parent: WlSurface,
     parent_popup: Option<XdgPopup>,
+    ancestors: Vec<XdgPopup>,
     root: ToplevelSurface,
     seat: WlSeat,
     origin: InputOrigin,
@@ -30,17 +32,37 @@ struct Binding {
 }
 impl Binding {
     fn alive(&self) -> bool {
-        self.popup.alive()
+        self.role_alive() && self.created.elapsed() < HOST_TTL
+    }
+    fn role_alive(&self) -> bool {
+        self.manager.upgrade().is_ok_and(|m| m.is_alive())
+            && self.popup.alive()
             && self.parent.is_alive()
             && self.root.alive()
             && self.parent_popup.as_ref().is_none_or(Resource::is_alive)
+            && self.ancestors.iter().all(Resource::is_alive)
             && self.seat.is_alive()
-            && self.created.elapsed() < HOST_TTL
+    }
+    fn descends_from(&self, role: &XdgPopup) -> bool {
+        self.popup.xdg_popup() == role || self.ancestors.contains(role)
     }
 }
+pub(crate) struct PopupGrant {
+    pub serial: Serial,
+    context_id: u64,
+    binding: Option<Binding>,
+}
+struct Context {
+    id: u64,
+    binding: Binding,
+    focus_order: u64,
+}
+const MAX_CONTEXTS: usize = 64;
 #[derive(Default)]
 pub(super) struct PopupAuthority {
     pending: VecDeque<Binding>,
+    contexts: Vec<Context>,
+    last_context: u64,
     sealed: Vec<Weak<XdgPopup>>,
     native_high_water: Option<(InputOrigin, u64)>,
     accepted: u64,
@@ -50,9 +72,11 @@ pub(super) struct PopupAuthority {
 impl PopupAuthority {
     pub(super) fn revoke(&mut self) {
         self.pending.clear();
+        self.contexts.clear();
     }
     pub(super) fn snapshot(&self) -> Value {
         json!({"pending":self.pending.len(),"limit":MAX_BINDINGS,
+            "contexts":self.contexts.len(),"context_limit":MAX_CONTEXTS,"context_counter":self.last_context.to_string(),
             "accepted":self.accepted,"rejected":self.rejected,"last_reason":self.last_reason})
     }
 }
@@ -132,7 +156,12 @@ impl Luma {
         authority.last_reason = Some(reason);
         authority
             .pending
-            .retain(|b| b.popup.xdg_popup() != popup.xdg_popup());
+            .retain(|b| !b.descends_from(popup.xdg_popup()));
+        // popup_done does not destroy a client's role. Retire the server-side
+        // contexts before sending it, including already-bound descendants.
+        authority
+            .contexts
+            .retain(|c| !c.binding.descends_from(popup.xdg_popup()));
         popup.send_popup_done();
     }
     pub(super) fn bind_input_popup(
@@ -228,6 +257,21 @@ impl Luma {
                     _ => return Err("popup_parent_unavailable"),
                 }
             };
+            let mut ancestors = Vec::new();
+            let mut ancestor_surface = parent.clone();
+            while ancestor_surface != root_surface {
+                let Some(PopupKind::Xdg(ancestor)) = self.popups.find_popup(&ancestor_surface)
+                else {
+                    return Err("popup_parent_unavailable");
+                };
+                if ancestors.len() >= 128 || ancestors.contains(ancestor.xdg_popup()) {
+                    return Err("popup_parent_unavailable");
+                }
+                ancestors.push(ancestor.xdg_popup().clone());
+                ancestor_surface = ancestor
+                    .get_parent_surface()
+                    .ok_or("popup_parent_unavailable")?;
+            }
             let order_at_bind = self.shell_input.last_order();
             let bindings = &mut self.shell_input.popup_authority.pending;
             bindings.retain(|b| b.alive() && b.origin == origin);
@@ -238,9 +282,11 @@ impl Luma {
                 return Err("popup_capacity");
             }
             bindings.push_back(Binding {
+                manager: manager.downgrade(),
                 popup: popup.clone(),
                 parent,
                 parent_popup,
+                ancestors,
                 root,
                 seat,
                 origin,
@@ -261,18 +307,35 @@ impl Luma {
         popup: &PopupSurface,
         seat: &WlSeat,
         serial: Serial,
-    ) -> Result<Serial, &'static str> {
+    ) -> Result<PopupGrant, &'static str> {
         if !self.popup_is_shell(popup) {
-            return Ok(serial);
+            return Ok(PopupGrant {
+                serial,
+                context_id: 0,
+                binding: None,
+            });
         }
         let result = self.consume_popup_binding(popup, seat, serial);
         match result {
-            Ok(serial) => {
+            Ok((serial, binding)) => {
                 self.seal_popup(popup);
                 let authority = &mut self.shell_input.popup_authority;
                 authority.accepted = authority.accepted.saturating_add(1);
                 authority.last_reason = None;
-                Ok(serial)
+                let context_id = if binding.manager.upgrade().is_ok_and(|m| m.version() >= 3) {
+                    authority.last_context = authority
+                        .last_context
+                        .checked_add(1)
+                        .ok_or("popup_context_exhausted")?;
+                    authority.last_context
+                } else {
+                    0
+                };
+                Ok(PopupGrant {
+                    serial,
+                    context_id,
+                    binding: Some(binding),
+                })
             }
             Err(reason) => {
                 self.reject_popup(popup, reason);
@@ -285,13 +348,14 @@ impl Luma {
         popup: &PopupSurface,
         seat: &WlSeat,
         serial: Serial,
-    ) -> Result<Serial, &'static str> {
+    ) -> Result<(Serial, Binding), &'static str> {
         if self.popup_role_sealed(popup) {
             return Err("popup_role_retired");
         }
         let origin = self
             .capture_shell_input_origin()
             .ok_or("input_unavailable")?;
+        let focus_order = self.focus_choice_order();
         let authority = &mut self.shell_input.popup_authority;
         authority
             .pending
@@ -302,6 +366,17 @@ impl Luma {
             .position(|b| b.popup.xdg_popup() == popup.xdg_popup())
             .ok_or("popup_binding_missing")?;
         let binding = authority.pending.remove(index).unwrap();
+        if binding.manager.upgrade().is_ok_and(|m| m.version() >= 3) {
+            authority.contexts.retain(|c| {
+                c.binding.role_alive() && c.binding.origin == origin && c.focus_order == focus_order
+            });
+            if authority.contexts.len() >= MAX_CONTEXTS {
+                return Err("popup_context_capacity");
+            }
+            if authority.last_context == u64::MAX {
+                return Err("popup_context_exhausted");
+            }
+        }
         // A live resource is insufficient after its toplevel was withdrawn.
         if !self.space.elements().any(|window| {
             self.is_shell(window)
@@ -345,7 +420,7 @@ impl Luma {
                     return Err("invocation_consumed");
                 }
                 self.shell_input.popup_authority.native_high_water = Some((origin, invocation));
-                Ok(SERIAL_COUNTER.next_serial())
+                Ok((SERIAL_COUNTER.next_serial(), binding))
             }
             Trigger::Input {
                 kind,
@@ -353,6 +428,7 @@ impl Luma {
                 release,
             } => {
                 let focus_order = self.focus_choice_order();
+                let cancel_order = self.window_menu_cancel_order();
                 let input = &mut self.shell_input;
                 input.prune(Some(origin), &self.seat);
                 let p = input
@@ -366,6 +442,7 @@ impl Luma {
                     || p.event.state != 1
                     || p.event.serial != u32::from(serial)
                     || p.gesture.entry_order() <= focus_order
+                    || p.gesture.entry_order() <= cancel_order
                 {
                     return Err("popup_trigger_mismatch");
                 }
@@ -408,8 +485,82 @@ impl Luma {
                     }
                     _ => return Err("unsupported_trigger"),
                 }
-                Ok(serial)
+                Ok((serial, binding))
             }
         }
+    }
+    /// Publish only after both actual seat grabs were installed successfully.
+    pub(crate) fn publish_popup_context(&mut self, grant: PopupGrant) {
+        let Some(binding) = grant.binding else {
+            return;
+        };
+        if grant.context_id == 0
+            || !binding.role_alive()
+            || self.capture_shell_input_origin() != Some(binding.origin)
+        {
+            return;
+        }
+        let Ok(manager) = binding.manager.upgrade() else {
+            return;
+        };
+        let order = self.focus_choice_order();
+        manager.popup_context(
+            Some(binding.popup.xdg_popup()),
+            (grant.context_id >> 32) as u32,
+            grant.context_id as u32,
+        );
+        self.shell_input.popup_authority.contexts.push(Context {
+            id: grant.context_id,
+            binding,
+            focus_order: order,
+        });
+    }
+    pub(crate) fn cancel_popup_context(&mut self, surface: &WlSurface) {
+        let authority = &mut self.shell_input.popup_authority;
+        authority
+            .contexts
+            .retain(|c| c.binding.popup.wl_surface() != surface);
+        // Any already-bound but not yet accepted popup intent is older than Esc.
+        authority.pending.clear();
+    }
+    pub(crate) fn validate_popup_context(
+        &mut self,
+        id: u64,
+        origin: InputOrigin,
+    ) -> Result<(), &'static str> {
+        let order = self.focus_choice_order();
+        let authority = &mut self.shell_input.popup_authority;
+        authority.contexts.retain(|c| {
+            c.binding.role_alive() && c.binding.origin == origin && c.focus_order == order
+        });
+        let context = authority
+            .contexts
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("popup_context_unavailable")?;
+        let root = context.binding.root.clone();
+        let popup = context.binding.popup.clone();
+        // A resource may outlive server dismissal/ungrab. Check the actual
+        // managed role and current grab root, without consulting a seat lock.
+        let managed = matches!(self.popups.find_popup(popup.wl_surface()),
+            Some(PopupKind::Xdg(ref current)) if current.xdg_popup() == popup.xdg_popup());
+        let grabbed_root = self
+            .popup_grab
+            .as_ref()
+            .filter(|grab| !grab.has_ended())
+            .and_then(|grab| grab.current_grab())
+            .and_then(|focus| self.popups.find_popup(focus.surface()))
+            .and_then(|popup| find_popup_root_surface(&popup).ok());
+        if !managed || grabbed_root.as_ref() != Some(root.wl_surface()) {
+            return Err("popup_context_unavailable");
+        }
+        if !self.space.elements().any(|w| {
+            self.is_shell(w)
+                && w.toplevel()
+                    .is_some_and(|t| t.xdg_toplevel() == root.xdg_toplevel())
+        }) {
+            return Err("popup_root_unavailable");
+        }
+        Ok(())
     }
 }

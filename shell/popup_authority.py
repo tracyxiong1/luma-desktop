@@ -8,12 +8,13 @@ from dataclasses import dataclass
 import secrets
 import time
 
-from PySide6.QtCore import QObject, SIGNAL, QTimer, Qt
+from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt
 from PySide6.QtGui import QWindow
 from PySide6.QtQuick import QQuickItem
 import shiboken6
 
 from actions import canonical_u64
+from window_actions import MenuOwner
 
 
 KEY_PRESS = 1
@@ -26,11 +27,13 @@ LIMIT = 128
 TTL = 30.0
 POPUP_ID = '_luma_popup_authority_identity'
 ITEM_ID = '_luma_popup_content_identity'
+ACTION_ITEM_ID = '_luma_window_action_identity'
 
 
 @dataclass
 class Opening:
     popup: QObject
+    identity: str = ''
     item: QQuickItem = None
     item_identity: str = ''
     generation: int = 0
@@ -40,6 +43,8 @@ class Opening:
 
 
 class PopupAuthority(QObject):
+    invalidated = Signal(str, str)
+
     def __init__(self, application, parent):
         super().__init__(parent)
         self.bridge = application.popup_input_bridge()
@@ -81,6 +86,8 @@ class PopupAuthority(QObject):
         handle, entry.handle = entry.handle, 0
         entry.bound = False
         if handle:
+            self.invalidated.emit(entry.identity, str(entry.generation))
+        if handle:
             self.native.luma_popup_cancel_v1(handle)
 
     def cancel_all(self):
@@ -95,7 +102,7 @@ class PopupAuthority(QObject):
             if now >= started + TTL:
                 self.release(str(handle))
         for entry in self.popups.values():
-            if entry.handle and now >= entry.started + TTL:
+            if entry.handle and not entry.bound and now >= entry.started + TTL:
                 self._cancel(entry)
 
     def watch(self, popup):
@@ -112,7 +119,7 @@ class PopupAuthority(QObject):
             return None
         identity = secrets.token_hex(16)
         popup.setProperty(POPUP_ID, identity)
-        entry = Opening(popup)
+        entry = Opening(popup, identity=identity)
         self.popups[identity] = entry
         # Receiver contexts disconnect every callback when this bridge dies;
         # closures retain identities, never dereference a destroyed QObject.
@@ -258,6 +265,78 @@ class PopupAuthority(QObject):
         handle = self.native.luma_popup_begin_accessible_v1(
             shiboken6.getCppPointer(popup)[0], int(generation), int(invocation))
         return self._started(entry, handle, 'native_accessibility')
+
+    def menu_opening(self, popup):
+        self.prune()
+        if not isinstance(popup, QObject) or not shiboken6.isValid(popup):
+            return None
+        entry = self.popups.get(popup.property(POPUP_ID))
+        if (entry is None or not entry.handle or not entry.bound
+                or not popup.property('visible') or self.bridge.failed):
+            return None
+        entry.popup = popup
+        return entry
+
+    def menu_key(self, popup):
+        entry = self.menu_opening(popup)
+        return f'{entry.identity}:{entry.generation}:{entry.handle}' if entry else ''
+
+    def menu_owner(self, popup, item, target):
+        entry = self.menu_opening(popup)
+        if (entry is None or not canonical_u64(target) or not isinstance(item, QQuickItem)
+                or not shiboken6.isValid(item) or not item.isVisible() or not item.isEnabled()
+                or item.property('windowTarget') != target):
+            return None
+        content = popup.property('contentItem')
+        if not isinstance(content, QQuickItem) or not shiboken6.isValid(content):
+            return None
+        window = content.window()
+        if (window is None or not shiboken6.isValid(window) or window.type() != Qt.Popup
+                or item.window() != window):
+            return None
+        ancestor = item
+        while ancestor is not None and ancestor != content:
+            ancestor = ancestor.parentItem()
+        if ancestor is None:
+            return None
+        identity = item.property(ACTION_ITEM_ID)
+        if not identity:
+            identity = secrets.token_hex(16)
+            item.setProperty(ACTION_ITEM_ID, identity)
+        return MenuOwner(entry.identity, entry.generation, entry.handle, identity, target)
+
+    def owner_popup(self, owner):
+        entry = self.popups.get(owner.popup)
+        if (entry is None or self.menu_opening(entry.popup) is not entry
+                or (entry.generation, entry.handle) != (owner.generation, owner.opening)):
+            return None
+        content = entry.popup.property('contentItem')
+        if not isinstance(content, QQuickItem) or not shiboken6.isValid(content):
+            return None
+        # Follow current C++ item ownership; never a saved PySide wrapper or
+        # a native address which may have been reused after delegate removal.
+        todo = [content]
+        while todo:
+            item = todo.pop()
+            if (item.property(ACTION_ITEM_ID) == owner.item
+                    and self.menu_owner(entry.popup, item, owner.window) == owner):
+                return entry.popup
+            todo.extend(item.childItems())
+        return None
+
+    def menu_context(self, owner):
+        popup = self.owner_popup(owner)
+        if popup is None:
+            return ''
+        token = self.native.luma_popup_context_v1(
+            shiboken6.getCppPointer(popup)[0], owner.opening)
+        return str(token) if token else ''
+
+    def cancel_menu(self, popup):
+        if isinstance(popup, QObject) and shiboken6.isValid(popup):
+            entry = self.popups.get(popup.property(POPUP_ID))
+            if entry is not None:
+                self._cancel(entry)
 
     def snapshot(self):
         return dict(watched=len(self.popups), captures=len(self.captures),

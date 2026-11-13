@@ -45,12 +45,17 @@
       "path": "dependencies/qt-wayland/0006-shell-popup-authority.patch",
       "sha256": "e95ecbea0a462343c6b49760dadfe3b8cec482f219afb747ee1b72521c5829b8",
       "bytes": 41326
+    },
+    {
+      "path": "dependencies/qt-wayland/0007-shell-popup-context.patch",
+      "sha256": "2dd73417ff85c2665a859423cf69bf1be6b41badbd7500c21bf6d6803619c151",
+      "bytes": 17040
     }
   ],
   "protocol": {
     "path": "protocols/luma-shell-input-v1.xml",
-    "sha256": "b955e7100d9c85407fa3a86e7645c2fed8e8eef14dafd2aed4a4a0b294279741",
-    "bytes": 6558
+    "sha256": "a94ca3a7b8d83023a233a3de714756538a68be1090e3fd71d52529a2525a5db1",
+    "bytes": 7344
   },
   "patched_files": {
     "src/plugins/platforms/wayland/CMakeLists.txt": {
@@ -74,16 +79,16 @@
       "bytes": 67513
     },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
-      "sha256": "b1c65276ee2b89143b7e21677e2902fb775e9428637110e0b5a7fa912baef821",
-      "bytes": 23079
+      "sha256": "a2bc4d3049e4a65c5481ea3b5d89a81f1addb98ed944dde65e286636bec27580",
+      "bytes": 23948
     },
     "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
-      "sha256": "89892d4b23f590c288e5c70a38d1def22c57872e265e21af77dee373e9250db4",
-      "bytes": 2951
+      "sha256": "dbb693df7aecfaff333f78992ab3f9441dc102da820d7938dc02b45fe6e0cdce",
+      "bytes": 3235
     },
     "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
-      "sha256": "b955e7100d9c85407fa3a86e7645c2fed8e8eef14dafd2aed4a4a0b294279741",
-      "bytes": 6558
+      "sha256": "a94ca3a7b8d83023a233a3de714756538a68be1090e3fd71d52529a2525a5db1",
+      "bytes": 7344
     },
     "src/gui/accessible/linux/qspiapplicationadaptor.cpp": {
       "sha256": "0c67cdbbc91561cdec56cfbe258e4a1831e6ef973f1e0f04cd5cadc4ee0807e5",
@@ -94,12 +99,12 @@
       "bytes": 1481
     },
     "src/plugins/platforms/wayland/qwaylandlumapopup.cpp": {
-      "sha256": "5d10bdc698849161e3b554cda5281c54595b3b525f7acc575bc2302107bea628",
-      "bytes": 12142
+      "sha256": "ec7386dac5665c4c133811a2e055d14385f7577fa25f9ba73f1b384f6db940d7",
+      "bytes": 17775
     },
     "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp": {
-      "sha256": "31e51ba3802510a16111c1c3d009042401f650d5542baf0c7d311f2cb65c07c2",
-      "bytes": 34557
+      "sha256": "51dcfa73c0d276919c427cca29c265bd20ce5245a356cb8045c90a51f953efc0",
+      "bytes": 34685
     }
   },
   "vulkan_headers": {
