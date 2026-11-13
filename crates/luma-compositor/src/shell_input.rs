@@ -52,6 +52,7 @@ use protocol::{
     luma_shell_pointer_v1::{self, LumaShellPointerV1},
 };
 
+mod dock_entry;
 mod popup;
 
 const MAX_FEEDS: usize = 64;
@@ -194,6 +195,7 @@ pub(crate) struct GesturePermit {
 
 #[derive(Default)]
 pub struct ShellInput {
+    dock_entries: dock_entry::DockEntries,
     popup_authority: popup::PopupAuthority,
     gestures: GestureTracker<InputOrigin>,
     feeds: Vec<Feed>,
@@ -223,6 +225,7 @@ impl ShellInput {
     }
 
     pub fn revoke(&mut self) {
+        self.dock_entries.revoke_all();
         self.popup_authority.revoke();
         self.gestures.cancel_all();
         self.revoked = self.revoked.saturating_add(self.receipts.len() as u64);
@@ -234,6 +237,7 @@ impl ShellInput {
         self.gestures.prune(now);
         self.feeds
             .retain(|feed| feed.alive() && feed.belongs_to(seat));
+        self.dock_entries.prune(&self.feeds, current);
         let before = self.receipts.len();
         self.receipts.retain(|receipt| {
             Some(receipt.origin) == current
@@ -250,6 +254,7 @@ impl ShellInput {
     }
 
     fn remove_feed(&mut self, id: &ObjectId) {
+        self.dock_entries.remove_feed(id);
         self.feeds.retain(|feed| feed.id() != *id);
         let before = self.receipts.len();
         self.receipts.retain(|receipt| receipt.feed != *id);
@@ -448,6 +453,7 @@ impl ShellInput {
         json!({
             "action_enforcement": false,
             "popup_authority": self.popup_authority.snapshot(),
+            "dock_entry": self.dock_entries.snapshot(),
             "enforced_commands": ["shell_action"],
             "gesture_records": self.gestures.record_count(), "held_gestures": self.gestures.held_count(),
             "gesture_exhausted": self.gestures.exhausted(), "host_ttl_ms": HOST_TTL.as_millis(),
@@ -479,7 +485,7 @@ fn gesture_reason(error: GestureError) -> &'static str {
 }
 
 pub fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaShellInputManagerV1, _>(3, ());
+    display.create_global::<Luma, LumaShellInputManagerV1, _>(4, ());
 }
 
 impl Luma {

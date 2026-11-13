@@ -18,9 +18,10 @@ RECEIPT_PATCH = 'dependencies/qt-wayland/0004-shell-input-receipts.patch'
 ATSPI_PATCH = 'dependencies/qt-wayland/0005-preserve-atspi-key-copy-receipts.patch'
 POPUP_PATCH = 'dependencies/qt-wayland/0006-shell-popup-authority.patch'
 CONTEXT_PATCH = 'dependencies/qt-wayland/0007-shell-popup-context.patch'
+DOCK_ENTRY_PATCH = 'dependencies/qt-wayland/0008-dock-keyboard-entry.patch'
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
-BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, SOURCE_LOCK, PROTOCOL,
+BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, SOURCE_LOCK, PROTOCOL,
                 'dependencies/qt-wayland/CMakeLists.txt', 'dependencies/qt-wayland/.cmake.conf',
                 'dependencies/qt-wayland-sources.sha256', 'dependencies/qt-build-packages.txt',
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
@@ -48,7 +49,7 @@ def source_lock():
     lock = json.loads((ROOT / SOURCE_LOCK).read_text())
     if lock['schema'] != 'luma.qt-wayland-source.v1' or lock['version'] != VERSION:
         raise ValueError('unsupported Qt source lock')
-    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH]:
+    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH]:
         raise ValueError('Qt patch order changed')
     for item in [*lock['patches'], lock['protocol']]:
         if file_info(ROOT / item['path']) != {key: item[key] for key in ('sha256', 'bytes')}:
@@ -194,7 +195,8 @@ def verify_abi(prefix, libraries):
                           'luma_input_remove', 'luma_popup_capture_input_v1', 'luma_popup_capture_trigger_v1',
                           'luma_popup_release_capture_v1', 'luma_popup_begin_input_v1',
                           'luma_popup_begin_accessible_v1', 'luma_popup_bind_window_v1', 'luma_popup_cancel_v1',
-                          'luma_popup_context_v1'],
+                          'luma_popup_context_v1', 'luma_dock_entry_observe_v1',
+                          'luma_dock_entry_unobserve_v1', 'luma_dock_entry_consume_v1'],
         'XdgShell': ['qt_plugin_instance', 'qt_plugin_query_metadata_v2', 'luma_popup_plugin_abi_v1'],
     }
     baseline_paths = runtime_output_paths(libraries.parent)
@@ -347,6 +349,7 @@ def prepare(environment, mode):
         metadata['atspi_patch_sha256'] = digest(ROOT / ATSPI_PATCH)
         metadata['popup_patch_sha256'] = digest(ROOT / POPUP_PATCH)
         metadata['context_patch_sha256'] = digest(ROOT / CONTEXT_PATCH)
+        metadata['dock_entry_patch_sha256'] = digest(ROOT / DOCK_ENTRY_PATCH)
         metadata['source_lock_sha256'] = digest(ROOT / SOURCE_LOCK)
         metadata['protocol_sha256'] = digest(ROOT / PROTOCOL)
         metadata['source_tree_sha256'] = manifest['source']['tree_sha256']

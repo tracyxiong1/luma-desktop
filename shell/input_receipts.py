@@ -39,6 +39,11 @@ class InputReceipts:
             'luma_popup_context_v1': ([ctypes.c_void_p, ctypes.c_uint64], ctypes.c_uint64),
             'luma_popup_cancel_v1': ([ctypes.c_uint64], ctypes.c_bool),
             'luma_popup_release_capture_v1': ([ctypes.c_uint64], None),
+            'luma_dock_entry_observe_v1': ([ctypes.c_void_p, ctypes.c_void_p], ctypes.c_bool),
+            'luma_dock_entry_unobserve_v1': ([ctypes.c_void_p], ctypes.c_bool),
+            'luma_dock_entry_consume_v1': ([ctypes.c_void_p, ctypes.c_uint64,
+                                           ctypes.POINTER(ctypes.c_uint64),
+                                           ctypes.POINTER(ctypes.c_uint64)], ctypes.c_bool),
         }
         for name, (arguments, result) in signatures.items():
             function = getattr(self.library, name)
@@ -60,6 +65,27 @@ class InputReceipts:
             return ''
         value = self.library.luma_input_current_receipt()
         return str(value) if value else ''
+
+    def observe_dock_entry(self, root, receiver):
+        return (not self.failed and self.library.luma_dock_entry_observe_v1(
+            shiboken6.getCppPointer(root)[0], shiboken6.getCppPointer(receiver)[0]))
+
+    def unobserve_dock_entry(self, receiver):
+        return self.library.luma_dock_entry_unobserve_v1(shiboken6.getCppPointer(receiver)[0])
+
+    def consume_dock_entry(self, root, notice):
+        # The callback's original integer is an immutable notification handle,
+        # not an input receipt or a request for the current/latest entry.
+        if self.failed or type(notice) is not int or not 0 < notice <= (1 << 64) - 1:
+            return None
+        shell_generation, entry_generation = ctypes.c_uint64(), ctypes.c_uint64()
+        if not self.library.luma_dock_entry_consume_v1(
+                shiboken6.getCppPointer(root)[0], notice,
+                ctypes.byref(shell_generation), ctypes.byref(entry_generation)):
+            return None
+        if not shell_generation.value or not entry_generation.value:
+            return None
+        return str(shell_generation.value), entry_generation.value
 
     def fail(self):
         if not self.failed:

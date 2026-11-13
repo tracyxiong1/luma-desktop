@@ -234,9 +234,16 @@ class Desktop(QObject):
         self._root_identity = None
         self._root_focused = False
         self._focus_in_shell_family = False
+        self._dock_entry_observing = False
+        self._pending_dock_entry_notices = []
+        self._last_dock_entry_generation = 0
+        self._dock_entry_consumed = 0
+        self._dock_entry_rejected = 0
+        self._dock_entry_last = None
         self._popups = PopupAuthority(QGuiApplication.instance(), self)
         self._popups.invalidated.connect(self._window_actions.cancel_opening)
         QGuiApplication.instance().focusWindowChanged.connect(self.focus_window_changed)
+        QGuiApplication.instance().aboutToQuit.connect(self.stop_dock_entry_observation)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._directory = ApplicationDirectory(self.token, self)
         self._directory.changed.connect(self.directory_changed)
@@ -267,6 +274,7 @@ class Desktop(QObject):
         return {}
 
     def bind_root_window(self, window):
+        self.stop_dock_entry_observation()
         identity = secrets.token_hex(16)
         self._root_identity = identity
         self._root_window = window
@@ -276,14 +284,84 @@ class Desktop(QObject):
         window.setProperty('_luma_dock_root_identity', identity)
         QObject.connect(window, SIGNAL('destroyed(QObject*)'), self,
                         lambda _destroyed: self.root_window_destroyed(identity))
+        self.observe_dock_entry()
         self.focus_window_changed(QGuiApplication.focusWindow())
 
     def root_window_destroyed(self, identity):
         if identity != self._root_identity:
             return
+        self.stop_dock_entry_observation()
         self._root_identity = None
         self._root_window = None
         self.focus_window_changed(QGuiApplication.focusWindow())
+
+    def observe_dock_entry(self):
+        if self._dock_entry_observing:
+            return
+        # Qt can replace a Python wrapper while the same root QObject lives.
+        # Recover only that QObject's bound identity, without changing focus.
+        root = next((window for window in QGuiApplication.allWindows()
+                     if self.is_root_window(window)), None)
+        if root is None:
+            return
+        self._root_window = root
+        if not self._popups.bridge.observe_dock_entry(self._root_window, self):
+            raise RuntimeError('Cannot observe the pinned native Dock entry bridge')
+        self._dock_entry_observing = True
+
+    def stop_dock_entry_observation(self):
+        self._pending_dock_entry_notices.clear()
+        if self._dock_entry_observing:
+            self._dock_entry_observing = False
+            self._popups.bridge.unobserve_dock_entry(self)
+        # Native QPointer/destruction hooks remove a destroyed Desktop too;
+        # Python must not dereference its wrapper after QObject destruction.
+
+    def reject_dock_entry(self, notice, reason):
+        self._dock_entry_rejected += 1
+        self._dock_entry_last = dict(event='rejected', notice=str(notice), reason=reason)
+        self.record_state()
+
+    @Slot('qulonglong')
+    def nativeDockEntry(self, notice):
+        if (type(notice) is not int or not 0 < notice <= U64_MAX
+                or not self._dock_entry_observing or self._retiring):
+            self.reject_dock_entry(notice, 'entry_observer_unavailable')
+            return
+        if not self._registered:
+            # The original native event can precede the control registration
+            # reply. Keep only bounded original handles; leave, revoke or later
+            # native input invalidates them in Qt before this delayed consume.
+            if notice not in self._pending_dock_entry_notices:
+                if len(self._pending_dock_entry_notices) >= 8:
+                    self.reject_dock_entry(notice, 'entry_pending_capacity')
+                    return
+                self._pending_dock_entry_notices.append(notice)
+            self._dock_entry_last = dict(event='pending_registration', notice=str(notice))
+            self.record_state()
+            return
+        root = QGuiApplication.focusWindow()
+        if not self.is_root_window(root):
+            self.reject_dock_entry(notice, 'entry_root_not_focused')
+            return
+        original = self._popups.bridge.consume_dock_entry(root, notice)
+        if original is None:
+            self.reject_dock_entry(notice, 'entry_notice_unavailable')
+            return
+        shell_generation, entry_generation = original
+        if (shell_generation != self._dock_actions.generation
+                or entry_generation <= self._last_dock_entry_generation):
+            self.reject_dock_entry(notice, 'entry_generation_mismatch')
+            return
+        self._last_dock_entry_generation = entry_generation
+        self._dock_entry_consumed += 1
+        self._dock_entry_last = dict(event='consumed', notice=str(notice),
+            shell_generation=shell_generation, entry_generation=str(entry_generation))
+        # Qt has flushed the matching real keyboard-enter focus. Refresh the
+        # local root state from that actual QWindow, never a control snapshot.
+        self.focus_window_changed(root)
+        self.dockRootEntered.emit()
+        self.record_state()
 
     def is_root_window(self, window):
         return (self._root_identity is not None and isinstance(window, QWindow)
@@ -301,15 +379,12 @@ class Desktop(QObject):
                 break
             parent = current.parent()
             current = parent if isinstance(parent, QWindow) else current.transientParent()
-        entered_root = root_focused and not self._focus_in_shell_family
         self._focus_in_shell_family = in_family
         if not in_family:
             self._popups.cancel_all()
         if self._root_focused != root_focused:
             self._root_focused = root_focused
             self.rootFocusChanged.emit()
-        if entered_root:
-            self.dockRootEntered.emit()
         self.record_state()
 
     @Property('QVariantMap', notify=changed)
@@ -368,6 +443,9 @@ class Desktop(QObject):
                     self._pinned_epoch = message["epoch"]
                     self.epoch = message["epoch"]
                     self.command("subscribe")
+                    # EOF detaches the previous observer. Reattach before the
+                    # new registration can cause an early native notification.
+                    self.observe_dock_entry()
                     self.command("register_shell")
                 elif command == "register_shell" and message.get("status") == "accepted":
                     try:
@@ -378,6 +456,10 @@ class Desktop(QObject):
                         self.socket.abort()
                         return
                     self._registered = True
+                    self._last_dock_entry_generation = 0
+                    pending, self._pending_dock_entry_notices = self._pending_dock_entry_notices, []
+                    for notice in pending:
+                        self.nativeDockEntry(notice)
                     self.changed.emit()
                 elif command == 'window_action':
                     try:
@@ -441,6 +523,10 @@ class Desktop(QObject):
                 catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
                 shell_root_focused=self._root_focused,
+                dock_entry=dict(observing=self._dock_entry_observing,
+                    pending=len(self._pending_dock_entry_notices),
+                    consumed=self._dock_entry_consumed, rejected=self._dock_entry_rejected,
+                    last=self._dock_entry_last),
                 dock_actions=self._dock_actions.snapshot(),
                 window_actions=self._window_actions.snapshot(),
                 popup_authority=self._popups.snapshot())
@@ -448,6 +534,7 @@ class Desktop(QObject):
             temporary.replace(destination)
 
     def disconnected(self):
+        self.stop_dock_entry_observation()
         self._popups.cancel_all()
         self._dock_actions.disconnect()
         self._window_actions.disconnect()

@@ -50,12 +50,17 @@
       "path": "dependencies/qt-wayland/0007-shell-popup-context.patch",
       "sha256": "2dd73417ff85c2665a859423cf69bf1be6b41badbd7500c21bf6d6803619c151",
       "bytes": 17040
+    },
+    {
+      "path": "dependencies/qt-wayland/0008-dock-keyboard-entry.patch",
+      "sha256": "2b331e90a00d914180f0b7e678f4251baa9979ba1025b5f092d58edbc5949daa",
+      "bytes": 24633
     }
   ],
   "protocol": {
     "path": "protocols/luma-shell-input-v1.xml",
-    "sha256": "a94ca3a7b8d83023a233a3de714756538a68be1090e3fd71d52529a2525a5db1",
-    "bytes": 7344
+    "sha256": "be4245ee2e353d250396b1cf17c96242a6941a0b0bea42ebd357e29801ef514b",
+    "bytes": 9211
   },
   "patched_files": {
     "src/plugins/platforms/wayland/CMakeLists.txt": {
@@ -67,8 +72,8 @@
       "bytes": 45084
     },
     "src/plugins/platforms/wayland/qwaylandinputdevice.cpp": {
-      "sha256": "8e66e8ec2aeebc6fbec8c332c5b0f88f85e8eebc9807e393279fc47d738e9362",
-      "bytes": 59071
+      "sha256": "b9bd37507e1133407881b353a27fb7bb0dda9f99ccb874ddb7dbc007484c7922",
+      "bytes": 59380
     },
     "src/plugins/platforms/wayland/qwaylandinputdevice_p.h": {
       "sha256": "71b61eed7001b7951e6433fa685743a4eb17725b3aef9949219998989f6e4cb0",
@@ -79,16 +84,16 @@
       "bytes": 67513
     },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
-      "sha256": "a2bc4d3049e4a65c5481ea3b5d89a81f1addb98ed944dde65e286636bec27580",
-      "bytes": 23948
+      "sha256": "35a1b5737ff60be57e70f3aa6831283c3e8f5a349c55fe6788d8d2413bb9b670",
+      "bytes": 36492
     },
     "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
-      "sha256": "dbb693df7aecfaff333f78992ab3f9441dc102da820d7938dc02b45fe6e0cdce",
-      "bytes": 3235
+      "sha256": "5566f419b9365f26e2e2312cbf387b995a11ddb901fbd52a723293988a87d727",
+      "bytes": 3408
     },
     "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
-      "sha256": "a94ca3a7b8d83023a233a3de714756538a68be1090e3fd71d52529a2525a5db1",
-      "bytes": 7344
+      "sha256": "be4245ee2e353d250396b1cf17c96242a6941a0b0bea42ebd357e29801ef514b",
+      "bytes": 9211
     },
     "src/gui/accessible/linux/qspiapplicationadaptor.cpp": {
       "sha256": "0c67cdbbc91561cdec56cfbe258e4a1831e6ef973f1e0f04cd5cadc4ee0807e5",

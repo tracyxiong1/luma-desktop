@@ -88,7 +88,10 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
     ) {
         data.ime_gate.focus_changed();
         match self {
-            Self::Wayland(surface) => KeyboardTarget::enter(surface, seat, data, keys, serial),
+            Self::Wayland(surface) => {
+                data.issue_dock_entry(seat, surface, serial);
+                KeyboardTarget::enter(surface, seat, data, keys, serial)
+            }
             Self::X11(_, window) => KeyboardTarget::enter(&**window, seat, data, keys, serial),
         }
     }

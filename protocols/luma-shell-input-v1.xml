@@ -4,7 +4,7 @@
     Copyright 2026 Luma Desktop contributors
     SPDX-License-Identifier: MIT
   </copyright>
-  <interface name="luma_shell_input_manager_v1" version="3">
+  <interface name="luma_shell_input_manager_v1" version="4">
     <description summary="private input receipts for the registered Luma Shell">
       This private protocol associates an immutable receipt with one actual
       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
@@ -92,7 +92,7 @@
       <arg name="context_lo" type="uint"/>
     </event>
   </interface>
-  <interface name="luma_shell_keyboard_v1" version="1">
+  <interface name="luma_shell_keyboard_v1" version="4">
     <request name="destroy" type="destructor"/>
     <event name="input">
       <description summary="receipt immediately preceding the matching keyboard key">
@@ -110,6 +110,37 @@
       <arg name="state" type="uint"/>
       <arg name="receipt_hi" type="uint"/>
       <arg name="receipt_lo" type="uint"/>
+    </event>
+    <event name="dock_entry" since="4">
+      <description summary="one new trusted Dock borrow before its actual enter">
+        Sent on the bound keyboard feed immediately before the matching
+        wl_keyboard.enter, with its exact serial and root surface. The nonzero
+        Shell and entry generations identify the original accepted borrow in
+        this protocol connection, not a receipt or application activation grant.
+        Match and consume once at that native enter. Never read a latest entry
+        to fill an old focus notification. NULL is a destroyed proxy: discard.
+        A repeated shortcut within a valid existing borrow sends no new entry.
+        Only version 4 feeds receive these events; older clients are unchanged.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface" allow-null="true"/>
+      <arg name="serial" type="uint"/>
+      <arg name="shell_generation_hi" type="uint"/>
+      <arg name="shell_generation_lo" type="uint"/>
+      <arg name="entry_generation_hi" type="uint"/>
+      <arg name="entry_generation_lo" type="uint"/>
+    </event>
+    <event name="dock_entry_revoked" since="4">
+      <description summary="retire exactly this original Dock borrow">
+        Sent when the original borrow or input source is cancelled, including
+        retirement without a subsequent keyboard leave. Retire its pending or
+        active native notices permanently before dispatching later input. Native
+        keyboard leave, feed/root destruction and local observer destruction
+        independently invalidate notices. This event never creates a new entry.
+      </description>
+      <arg name="shell_generation_hi" type="uint"/>
+      <arg name="shell_generation_lo" type="uint"/>
+      <arg name="entry_generation_hi" type="uint"/>
+      <arg name="entry_generation_lo" type="uint"/>
     </event>
   </interface>
   <interface name="luma_shell_pointer_v1" version="1">

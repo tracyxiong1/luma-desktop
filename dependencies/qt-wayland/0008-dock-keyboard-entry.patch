@@ -1,0 +1,448 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -33,12 +33,21 @@
+     LumaInputReceipt receipt;
+     uint32_t serial = 0, code = 0, state = 0;
+ };
++struct PendingDockEntry {
++    bool present = false;
++    QPointer<QWaylandSurface> surface;
++    uint32_t serial = 0;
++    quint64 shell = 0, entry = 0;
++};
+ struct Keyboard {
+     QWaylandDisplay *display = nullptr;
+     wl_keyboard *device = nullptr;
+     luma_shell_keyboard_v1 *feed = nullptr;
+     Pending pending;
+     std::shared_ptr<const char> identity;
++    PendingDockEntry dockPending;
++    quint64 dockNotice = 0;
++    QPointer<QWaylandSurface> dockFocus;
+     ~Keyboard() { if (feed) luma_shell_keyboard_v1_destroy(feed); }
+ };
+ struct Pointer {
+@@ -84,6 +93,10 @@
+     record({{"stage", "metadata"}, {"kind", kind}, {"receipt", QString::number(pending.receipt.value)},
+             {"serial", int(serial)}, {"code", int(code)}, {"state", int(state)}});
+ }
++static void receiveDockEntry(Keyboard &, luma_shell_keyboard_v1 *, wl_surface *, uint32_t, quint64, quint64);
++static void revokeDockEntry(Keyboard &, luma_shell_keyboard_v1 *, quint64, quint64);
++static void dockNativeInput(QWaylandDisplay *);
++static void clearDockObserver();
+ static const luma_shell_input_manager_v1_listener managerListener = {
+     [](void *data, luma_shell_input_manager_v1 *object, ::xdg_popup *popup,
+        uint32_t hi, uint32_t lo) {
+@@ -96,6 +109,15 @@
+     [](void *data, luma_shell_keyboard_v1 *, wl_surface *s, uint32_t serial, uint32_t code,
+        uint32_t state, uint32_t hi, uint32_t lo) {
+         metadata(static_cast<Keyboard *>(data)->pending, s, serial, code, state, hi, lo, "key");
++    },
++    [](void *data, luma_shell_keyboard_v1 *feed, wl_surface *surface, uint32_t serial,
++       uint32_t shi, uint32_t slo, uint32_t ehi, uint32_t elo) {
++        receiveDockEntry(*static_cast<Keyboard *>(data), feed, surface, serial,
++                         (quint64(shi) << 32) | slo, (quint64(ehi) << 32) | elo);
++    },
++    [](void *data, luma_shell_keyboard_v1 *feed, uint32_t shi, uint32_t slo, uint32_t ehi, uint32_t elo) {
++        revokeDockEntry(*static_cast<Keyboard *>(data), feed,
++                        (quint64(shi) << 32) | slo, (quint64(ehi) << 32) | elo);
+     }
+ };
+ static const luma_shell_pointer_v1_listener pointerListener = {
+@@ -123,7 +145,7 @@
+     if (!enabled() || managers.count(d)) return;
+     auto manager = std::make_unique<Manager>(); manager->id = id; manager->display = d;
+     manager->object = static_cast<luma_shell_input_manager_v1 *>(wl_registry_bind(
+-        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(3))));
++        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(4))));
+     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(manager->object), nullptr);
+     luma_shell_input_manager_v1_add_listener(manager->object, &managerListener, manager.get());
+     for (auto &[device, k] : keyboards) if (k->display == d) bind(*k, *manager);
+@@ -142,7 +164,7 @@
+     if (auto m = managers.find(d); m != managers.end()) bind(*p, *m->second);
+     pointers.emplace(device, std::move(p));
+ }
+-void removeKeyboard(wl_keyboard *device) { keyboards.erase(device); }
++void removeKeyboard(wl_keyboard *device) { loseDockKeyboard(device, "keyboard_removed"); keyboards.erase(device); }
+ void removePointer(wl_pointer *device) {
+     for (auto it = frames.begin(); it != frames.end();) {
+         if (it->second.device == device) it = frames.erase(it); else ++it;
+@@ -152,7 +174,7 @@
+ void removeDisplay(QWaylandDisplay *d) {
+     clearPopupRoles(d);
+     for (auto it = keyboards.begin(); it != keyboards.end();) {
+-        if (it->second->display == d) it = keyboards.erase(it); else ++it;
++        if (it->second->display == d) { loseDockKeyboard(it->first, "display_removed"); it = keyboards.erase(it); } else ++it;
+     }
+     for (auto it = pointers.begin(); it != pointers.end();) {
+         if (it->second->display == d) { auto *device = it->first; ++it; removePointer(device); }
+@@ -165,6 +187,7 @@
+     if (it == managers.end() || it->second->id != id) return;
+     clearPopupRoles(d);
+     for (auto &[device, k] : keyboards) if (k->display == d) {
++        loseDockKeyboard(device, "manager_removed");
+         if (k->feed) luma_shell_keyboard_v1_destroy(k->feed);
+         k->feed = nullptr; k->pending = {}; k->identity.reset();
+     }
+@@ -195,6 +218,7 @@
+ LumaInputReceipt takeKeyboard(wl_keyboard *d, QWaylandSurface *s, QWaylandInputDevice *seat, uint32_t serial, uint32_t code, uint32_t state) {
+     auto it = keyboards.find(d);
+     if (it == keyboards.end() || !seat || it->second->display != seat->display()) return {};
++    dockNativeInput(seat->display());
+     auto result = take(it->second->pending, s, serial, code, state, "key");
+     result.seat = seat; result.feed = it->second->identity;
+     return result;
+@@ -202,6 +226,7 @@
+ LumaInputReceipt takePointer(wl_pointer *d, QWaylandSurface *s, QWaylandInputDevice *seat, uint32_t serial, uint32_t code, uint32_t state) {
+     auto it = pointers.find(d);
+     if (it == pointers.end() || !seat || it->second->display != seat->display()) return {};
++    dockNativeInput(seat->display());
+     auto result = take(it->second->pending, s, serial, code, state, "button");
+     result.seat = seat; result.feed = it->second->identity;
+     return result;
+@@ -349,7 +374,7 @@
+         }
+     return nullptr;
+ }
+-static void disableBridge() { bridgeFault.store(true, std::memory_order_release); current = 0; currentDescriptor = {}; notifications.clear(); clearPopupContexts(); }
++static void disableBridge() { bridgeFault.store(true, std::memory_order_release); current = 0; currentDescriptor = {}; notifications.clear(); clearPopupContexts(); clearDockObserver(); }
+ struct FrameScope { Frame *previous; explicit FrameScope(Frame &f): previous(nativeFrame) { nativeFrame = &f; } ~FrameScope() { nativeFrame = previous; } };
+ class Handler final : public QWindowSystemEventHandler {
+     bool sendEvent(Wsi::WindowSystemEvent *e) override {
+@@ -364,6 +389,200 @@
+ };
+ static std::unique_ptr<Handler> handler;
+ bool inputBridgeReady() { return onGuiThread() && handler && !bridgeFault.load(); }
++// Dock initialization is carried by one exact native enter, never by a focus snapshot.
++struct DockNotice {
++    quint64 handle = 0, shell = 0, entry = 0;
++    uint32_t serial = 0;
++    wl_keyboard *keyboard = nullptr;
++    std::weak_ptr<const char> feed;
++    QPointer<QWindow> root;
++    QPointer<QWaylandSurface> surface;
++    QPointer<QObject> receiver;
++    QWaylandWindow *platform = nullptr; // compared only while both QPointers are live
++    bool notified = false;
++};
++static std::map<quint64, DockNotice> dockNotices;
++static quint64 nextDockNotice = 0, dockObserverGeneration = 0;
++static QPointer<QWindow> dockRoot;
++static QPointer<QObject> dockReceiver;
++static QMetaObject::Connection dockRootDestroyed, dockReceiverDestroyed;
++static QJsonArray dockTrace;
++static quint64 dockCreated = 0, dockConsumed = 0, dockRetired = 0, dockRejected = 0;
++static void dockCount(quint64 &value) { if (value != std::numeric_limits<quint64>::max()) ++value; }
++static void dockRecord(QJsonObject value) { if (dockTrace.size() < 1024) dockTrace.append(value); }
++static QString dockPointer(const void *p) { return QString::number(quintptr(p), 16); }
++static void retireDockNotice(quint64 handle, const char *reason)
++{
++    auto it = dockNotices.find(handle);
++    if (it == dockNotices.end()) return;
++    const auto &n = it->second;
++    dockRecord({{"stage", "retire"}, {"notice", QString::number(handle)},
++        {"shell_generation", QString::number(n.shell)}, {"entry_generation", QString::number(n.entry)},
++        {"reason", reason}});
++    if (auto k = keyboards.find(n.keyboard); k != keyboards.end() && k->second->dockNotice == handle)
++        k->second->dockNotice = 0;
++    dockNotices.erase(it); dockCount(dockRetired);
++}
++void loseDockKeyboard(wl_keyboard *device, const char *reason)
++{
++    if (auto k = keyboards.find(device); k != keyboards.end()) {
++        retireDockNotice(k->second->dockNotice, reason);
++        k->second->dockPending = {}; k->second->dockFocus = nullptr;
++    }
++}
++static void clearDockNotices(const char *reason)
++{
++    while (!dockNotices.empty()) retireDockNotice(dockNotices.begin()->first, reason);
++    for (auto &[device, k] : keyboards) k->dockPending = {};
++}
++static void clearDockObserver()
++{
++    clearDockNotices("observer_removed");
++    QObject::disconnect(dockRootDestroyed); QObject::disconnect(dockReceiverDestroyed);
++    dockRootDestroyed = {}; dockReceiverDestroyed = {};
++    dockRoot = nullptr; dockReceiver = nullptr;
++}
++static void dockNativeInput(QWaylandDisplay *display)
++{
++    // A deferred initialization may not reset a later real Tab/button choice.
++    for (auto &[device, k] : keyboards) if (k->display == display) {
++        retireDockNotice(k->dockNotice, "native_input"); k->dockPending = {};
++    }
++}
++static void receiveDockEntry(Keyboard &k, luma_shell_keyboard_v1 *feed, wl_surface *surface,
++                            uint32_t serial, quint64 shell, quint64 entry)
++{
++    if (feed != k.feed || !inputBridgeReady()) return;
++    if (k.dockPending.present) {
++        k.dockPending.surface = nullptr; k.dockPending.shell = k.dockPending.entry = 0;
++        dockCount(dockRejected);
++    } else {
++        k.dockPending.present = true; k.dockPending.serial = serial;
++        k.dockPending.surface = surface ? QWaylandSurface::fromWlSurface(surface) : nullptr;
++        k.dockPending.shell = shell; k.dockPending.entry = entry;
++    }
++    dockRecord({{"stage", "metadata"}, {"keyboard", dockPointer(k.device)}, {"feed", dockPointer(feed)},
++        {"surface", dockPointer(surface)}, {"serial", double(serial)},
++        {"shell_generation", QString::number(shell)}, {"entry_generation", QString::number(entry)}});
++}
++static void revokeDockEntry(Keyboard &k, luma_shell_keyboard_v1 *feed, quint64 shell, quint64 entry)
++{
++    if (feed != k.feed) return;
++    if (k.dockPending.shell == shell && k.dockPending.entry == entry) k.dockPending = {};
++    auto it = dockNotices.find(k.dockNotice);
++    if (it != dockNotices.end() && it->second.shell == shell && it->second.entry == entry)
++        retireDockNotice(it->first, "server_revoke");
++    dockRecord({{"stage", "revoke"}, {"keyboard", dockPointer(k.device)},
++        {"shell_generation", QString::number(shell)}, {"entry_generation", QString::number(entry)}});
++}
++quint64 enterDockKeyboard(wl_keyboard *device, QWaylandWindow *window, uint32_t serial)
++{
++    auto it = keyboards.find(device);
++    if (it == keyboards.end()) return 0;
++    auto &k = *it->second;
++    const auto pending = std::exchange(k.dockPending, {});
++    retireDockNotice(k.dockNotice, "next_enter");
++    k.dockFocus = window ? window->waylandSurface() : nullptr;
++    const bool exact = inputBridgeReady() && pending.present && pending.shell && pending.entry
++        && pending.surface && pending.serial == serial && pending.surface == k.dockFocus
++        && window && dockRoot && dockReceiver && window->window() == dockRoot
++        && k.identity && dockNotices.size() < 64 && nextDockNotice != std::numeric_limits<quint64>::max();
++    quint64 handle = 0;
++    if (exact) {
++        handle = ++nextDockNotice;
++        dockNotices.emplace(handle, DockNotice{handle, pending.shell, pending.entry, serial,
++            device, k.identity, dockRoot, pending.surface, dockReceiver, window, false});
++        k.dockNotice = handle; dockCount(dockCreated);
++    } else if (pending.present) dockCount(dockRejected);
++    dockRecord({{"stage", "enter"}, {"notice", QString::number(handle)}, {"matched", exact},
++        {"keyboard", dockPointer(device)}, {"window", dockPointer(window ? window->window() : nullptr)},
++        {"surface", dockPointer(k.dockFocus ? k.dockFocus->object() : nullptr)}, {"serial", double(serial)},
++        {"shell_generation", QString::number(pending.shell)}, {"entry_generation", QString::number(pending.entry)}});
++    return handle;
++}
++static bool liveDockNotice(const DockNotice &n)
++{
++    auto k = keyboards.find(n.keyboard);
++    return inputBridgeReady() && n.root && n.surface && n.receiver
++        && n.root == dockRoot && n.receiver == dockReceiver && n.root->handle() == n.platform
++        && k != keyboards.end() && k->second->dockNotice == n.handle
++        && k->second->identity && n.feed.lock() == k->second->identity
++        && k->second->dockFocus == n.surface && n.root->isVisible()
++        && QGuiApplication::focusWindow() == n.root;
++}
++void notifyDockEntry(quint64 handle)
++{
++    auto it = dockNotices.find(handle);
++    if (it == dockNotices.end()) return;
++    if (!liveDockNotice(it->second)) { retireDockNotice(handle, "inactive_after_flush"); return; }
++    if (it->second.notified) return;
++    it->second.notified = true;
++    const QPointer<QObject> receiver = it->second.receiver;
++    dockRecord({{"stage", "notify"}, {"notice", QString::number(handle)}});
++    // This native notice is not a QInputEvent. A Wayland callback can run in
++    // an older input's nested event loop; do not expose that outer receipt.
++    const auto previous = current;
++    const auto previousInput = currentDescriptor; // contains only a weak feed
++    const auto previousScope = notifications.empty() ? 0 : notifications.back().token;
++    current = 0; currentDescriptor = {};
++    const bool invoked = QMetaObject::invokeMethod(receiver.data(), "nativeDockEntry", Qt::DirectConnection,
++                                                   Q_ARG(qulonglong, qulonglong(handle)));
++    current = 0; currentDescriptor = {};
++    const bool restore = inputBridgeReady() && previous && previousInput.value == previous
++        && !notifications.empty() && notifications.back().token == previousScope
++        && notifications.back().receipt == previous && previousInput.surface && previousInput.seat
++        && previousInput.window && !previousInput.feed.expired()
++        && std::chrono::steady_clock::now() - previousInput.receivedAt < std::chrono::seconds(30);
++    if (restore) { current = previous; currentDescriptor = previousInput; }
++    dockRecord({{"stage", "receipt_isolation"}, {"notice", QString::number(handle)},
++        {"outer_receipt", QString::number(previous)}, {"restored", restore}});
++    if (!invoked) retireDockNotice(handle, "notify_failed");
++}
++static bool observeDockEntry(QObject *rootObject, QObject *receiver)
++{
++    if (!inputBridgeReady() || !rootObject || !receiver) return false;
++    auto *root = qobject_cast<QWindow *>(rootObject);
++    if (!root || root->thread() != QThread::currentThread() || receiver->thread() != QThread::currentThread()
++        || receiver->metaObject()->indexOfMethod("nativeDockEntry(qulonglong)") < 0) return false;
++    if (dockRoot || dockReceiver) return dockRoot == root && dockReceiver == receiver;
++    if (dockObserverGeneration == std::numeric_limits<quint64>::max()) return false;
++    const auto generation = ++dockObserverGeneration;
++    dockRoot = root; dockReceiver = receiver;
++    const auto destroyed = [generation] { if (dockObserverGeneration == generation) clearDockObserver(); };
++    dockRootDestroyed = QObject::connect(root, &QObject::destroyed, QCoreApplication::instance(), destroyed);
++    dockReceiverDestroyed = QObject::connect(receiver, &QObject::destroyed, QCoreApplication::instance(), destroyed);
++    return true;
++}
++static bool unobserveDockEntry(QObject *receiver)
++{
++    if (!onGuiThread()) return false;
++    if (!dockReceiver && !dockRoot) return true;
++    if (!receiver || receiver != dockReceiver) return false;
++    clearDockObserver(); return true;
++}
++static bool consumeDockEntry(QObject *rootObject, quint64 handle, quint64 *shell, quint64 *entry)
++{
++    if (shell) *shell = 0;
++    if (entry) *entry = 0;
++    if (!inputBridgeReady() || !rootObject || !shell || !entry) return false;
++    auto it = dockNotices.find(handle);
++    if (it == dockNotices.end()) return false;
++    if (it->second.root != rootObject || !it->second.notified || !liveDockNotice(it->second)) {
++        retireDockNotice(handle, "consume_mismatch"); return false;
++    }
++    *shell = it->second.shell; *entry = it->second.entry;
++    dockRecord({{"stage", "consume"}, {"notice", QString::number(handle)},
++        {"shell_generation", QString::number(*shell)}, {"entry_generation", QString::number(*entry)}});
++    if (auto k = keyboards.find(it->second.keyboard); k != keyboards.end()) k->second->dockNotice = 0;
++    dockNotices.erase(it); dockCount(dockConsumed); return true;
++}
++static QJsonObject dockDiagnostics()
++{
++    return {{"live", int(dockNotices.size())}, {"limit", 64}, {"created", QString::number(dockCreated)},
++        {"consumed", QString::number(dockConsumed)}, {"retired", QString::number(dockRetired)},
++        {"rejected", QString::number(dockRejected)}, {"observer", bool(dockRoot && dockReceiver)}, {"trace", dockTrace}};
++}
++
+ LumaInputReceipt currentInput() {
+     return inputBridgeReady() && current && currentDescriptor.value == current ? currentDescriptor : LumaInputReceipt{};
+ }
+@@ -372,6 +591,15 @@
+ 
+ using namespace QtWaylandClient::LumaInput;
+ extern "C" {
++Q_DECL_EXPORT bool luma_dock_entry_observe_v1(void *root, void *receiver) {
++    return observeDockEntry(static_cast<QObject *>(root), static_cast<QObject *>(receiver));
++}
++Q_DECL_EXPORT bool luma_dock_entry_unobserve_v1(void *receiver) {
++    return unobserveDockEntry(static_cast<QObject *>(receiver));
++}
++Q_DECL_EXPORT bool luma_dock_entry_consume_v1(void *root, quint64 notice, quint64 *shell, quint64 *entry) {
++    return consumeDockEntry(static_cast<QObject *>(root), notice, shell, entry);
++}
+ Q_DECL_EXPORT bool luma_input_install() {
+     if (!enabled() || !QCoreApplication::instance() || !QThread::isMainThread() || Wsi::eventHandler || handler || bridgeFault.load()) return false;
+     if (!luma_atspi_install_key_copy_factory_v1(copyAtspiKey)) return false;
+@@ -415,7 +643,7 @@
+     result = QJsonDocument(QJsonObject{{"matched", int(matched)}, {"unmatched", int(unmatched)},
+         {"collisions", int(collisions)}, {"created", int(created)}, {"destroyed", int(destroyed)},
+         {"frames", int(frames.size())}, {"keyboards", int(keyboards.size())}, {"pointers", int(pointers.size())},
+-        {"scope_depth", int(notifications.size())}, {"popup", popupDiagnostics()},
++        {"scope_depth", int(notifications.size())}, {"popup", popupDiagnostics()}, {"dock_entry", dockDiagnostics()},
+         {"async_created", int(asyncCreated.load())}, {"async_destroyed", int(asyncDestroyed.load())},
+         {"async_live", int(asyncLive.load())}, {"async_claimed", int(asyncClaimed)},
+         {"async_rejected", int(asyncRejected)}, {"async_expired", int(asyncExpired)}, {"disabled", bridgeFault.load()}, {"trace", trace}}).toJson();
+@@ -424,7 +652,7 @@
+ Q_DECL_EXPORT bool luma_input_remove() {
+     if (!onGuiThread() || !handler || !notifications.empty() || nativeFrame || asyncLive.load()) return false;
+     if (!luma_atspi_remove_key_copy_factory_v1(copyAtspiKey)) return false;
+-    removePopupBridge(); Wsi::removeWindowSystemEventhandler(handler.get()); handler.reset();
++    clearDockObserver(); removePopupBridge(); Wsi::removeWindowSystemEventhandler(handler.get()); handler.reset();
+     guiThread.store(nullptr, std::memory_order_release); return !Wsi::eventHandler && !current && created == destroyed;
+ }
+ }
+--- a/src/plugins/platforms/wayland/qwaylandlumainput_p.h
++++ b/src/plugins/platforms/wayland/qwaylandlumainput_p.h
+@@ -47,6 +47,9 @@
+ void addPointer(QWaylandDisplay *, wl_pointer *);
+ void removePointer(wl_pointer *);
+ void clearKeyboard(wl_keyboard *);
++void loseDockKeyboard(wl_keyboard *, const char *reason);
++quint64 enterDockKeyboard(wl_keyboard *, QWaylandWindow *, uint32_t serial);
++void notifyDockEntry(quint64 notice);
+ void clearPointer(wl_pointer *);
+ LumaInputReceipt takeKeyboard(wl_keyboard *, QWaylandSurface *, QWaylandInputDevice *, uint32_t serial, uint32_t code, uint32_t state);
+ LumaInputReceipt takePointer(wl_pointer *, QWaylandSurface *, QWaylandInputDevice *, uint32_t serial, uint32_t code, uint32_t state);
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -1323,6 +1323,8 @@
+ void QWaylandInputDevice::Keyboard::keyboard_enter(uint32_t serial, struct wl_surface *surface, struct wl_array *keys)
+ {
+     LumaInput::clearKeyboard(object());
++    const quint64 dockNotice = LumaInput::enterDockKeyboard(object(),
++        surface ? QWaylandWindow::fromWlSurface(surface) : nullptr, serial);
+     Q_UNUSED(serial);
+     Q_UNUSED(keys);
+ 
+@@ -1345,10 +1347,12 @@
+     connect(mFocus, &QWaylandSurface::destroyed, this, &Keyboard::handleFocusDestroyed);
+ 
+     mParent->mQDisplay->handleKeyboardFocusChanged(mParent);
++    LumaInput::notifyDockEntry(dockNotice);
+ }
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_leave(uint32_t serial, struct wl_surface *surface)
+ {
++    LumaInput::loseDockKeyboard(object(), "keyboard_leave");
+     LumaInput::clearKeyboard(object());
+     Q_UNUSED(serial);
+ 
+@@ -1498,6 +1502,7 @@
+ 
+ void QWaylandInputDevice::Keyboard::handleFocusLost()
+ {
++    LumaInput::loseDockKeyboard(object(), "focus_lost");
+     mFocus = nullptr;
+     mParent->mQDisplay->handleKeyboardFocusChanged(mParent);
+     mRepeatTimer.stop();
+--- a/src/plugins/platforms/wayland/luma-shell-input-v1.xml
++++ b/src/plugins/platforms/wayland/luma-shell-input-v1.xml
+@@ -4,7 +4,7 @@
+     Copyright 2026 Luma Desktop contributors
+     SPDX-License-Identifier: MIT
+   </copyright>
+-  <interface name="luma_shell_input_manager_v1" version="3">
++  <interface name="luma_shell_input_manager_v1" version="4">
+     <description summary="private input receipts for the registered Luma Shell">
+       This private protocol associates an immutable receipt with one actual
+       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
+@@ -92,7 +92,7 @@
+       <arg name="context_lo" type="uint"/>
+     </event>
+   </interface>
+-  <interface name="luma_shell_keyboard_v1" version="1">
++  <interface name="luma_shell_keyboard_v1" version="4">
+     <request name="destroy" type="destructor"/>
+     <event name="input">
+       <description summary="receipt immediately preceding the matching keyboard key">
+@@ -110,6 +110,37 @@
+       <arg name="state" type="uint"/>
+       <arg name="receipt_hi" type="uint"/>
+       <arg name="receipt_lo" type="uint"/>
++    </event>
++    <event name="dock_entry" since="4">
++      <description summary="one new trusted Dock borrow before its actual enter">
++        Sent on the bound keyboard feed immediately before the matching
++        wl_keyboard.enter, with its exact serial and root surface. The nonzero
++        Shell and entry generations identify the original accepted borrow in
++        this protocol connection, not a receipt or application activation grant.
++        Match and consume once at that native enter. Never read a latest entry
++        to fill an old focus notification. NULL is a destroyed proxy: discard.
++        A repeated shortcut within a valid existing borrow sends no new entry.
++        Only version 4 feeds receive these events; older clients are unchanged.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface" allow-null="true"/>
++      <arg name="serial" type="uint"/>
++      <arg name="shell_generation_hi" type="uint"/>
++      <arg name="shell_generation_lo" type="uint"/>
++      <arg name="entry_generation_hi" type="uint"/>
++      <arg name="entry_generation_lo" type="uint"/>
++    </event>
++    <event name="dock_entry_revoked" since="4">
++      <description summary="retire exactly this original Dock borrow">
++        Sent when the original borrow or input source is cancelled, including
++        retirement without a subsequent keyboard leave. Retire its pending or
++        active native notices permanently before dispatching later input. Native
++        keyboard leave, feed/root destruction and local observer destruction
++        independently invalidate notices. This event never creates a new entry.
++      </description>
++      <arg name="shell_generation_hi" type="uint"/>
++      <arg name="shell_generation_lo" type="uint"/>
++      <arg name="entry_generation_hi" type="uint"/>
++      <arg name="entry_generation_lo" type="uint"/>
+     </event>
+   </interface>
+   <interface name="luma_shell_pointer_v1" version="1">

@@ -36,7 +36,9 @@ pub struct DockKeyboard {
 impl Luma {
     /// Safe from a seat focus callback: no seat/IME locks or input dispatch.
     pub(crate) fn cancel_dock_keyboard(&mut self) {
-        if self.dock_keyboard.current.take().is_some() {
+        if let Some(saved) = self.dock_keyboard.current.take() {
+            self.shell_input
+                .revoke_dock_entry(saved.origin, self.dock_keyboard.generation);
             self.needs_redraw = true;
         }
     }
@@ -204,6 +206,12 @@ impl Luma {
         self.discard_pending_ime_keys();
         self.note_input_focus_choice(event.gesture);
         self.shell_popup_focus = None;
+        // A new borrow can start while the seat is already at this root but
+        // the previous Dock context is absent/invalid. Produce a real native
+        // leave/enter; valid repeated shortcuts took the earlier return path.
+        if focused.as_ref().is_some_and(|f| f.surface() == &surface) {
+            keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+        }
         self.dock_keyboard.generation += 1; // readiness checked exhaustion
         self.dock_keyboard.current = Some(DockFocus {
             origin: event.origin.unwrap(),
@@ -214,11 +222,16 @@ impl Luma {
             popups: Vec::new(),
         });
         self.layout_shell();
-        keyboard.set_focus(
-            self,
-            Some(KeyboardFocus::Wayland(surface)),
-            SERIAL_COUNTER.next_serial(),
+        let serial = SERIAL_COUNTER.next_serial();
+        self.shell_input.prepare_dock_entry(
+            &surface,
+            serial,
+            event.origin.unwrap(),
+            self.dock_keyboard.generation,
+            &self.seat,
         );
+        keyboard.set_focus(self, Some(KeyboardFocus::Wayland(surface)), serial);
+        self.shell_input.finish_dock_entry();
         self.needs_redraw = true;
     }
 
