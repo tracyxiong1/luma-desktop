@@ -222,6 +222,17 @@ impl ShellActions {
         }
         Ok(())
     }
+    pub(crate) fn launch_result_terminal(&self, origin: InputOrigin, action: &str) -> bool {
+        self.results
+            .iter()
+            .find(|e| e.origin == origin && e.request.id == action)
+            .is_none_or(|e| e.state != ActionState::Deferred)
+    }
+    pub(crate) fn retire_launch_result(&mut self, origin: InputOrigin, action: &str) {
+        debug_assert!(self.launch_result_terminal(origin, action));
+        self.results
+            .retain(|e| !(e.origin == origin && e.request.id == action));
+    }
     pub(crate) fn finish(&mut self, authority: &ActivationAuthority, state: ActionState) {
         if let Some(entry) = self
             .results
@@ -240,6 +251,7 @@ pub(crate) struct ActivationAuthority {
     pub(crate) order: u64,
     pub(crate) started: Instant,
     pub(crate) choice: u64,
+    pub(crate) launch_id: Option<u64>,
 }
 #[derive(Clone)]
 pub struct PendingActivation {
@@ -401,7 +413,7 @@ impl Luma {
         let target = match &request.action {
             Action::OpenApplication(target) => {
                 self.launch_intents
-                    .check_action_identity(&request.id, origin)?;
+                    .check_plan_actor(target, &request.id, origin)?;
                 self.launch_intents.check_target(target)?;
                 None
             }
@@ -510,18 +522,25 @@ impl Luma {
         } else {
             None
         };
-        if let Some(target) = &launch_target {
-            self.launch_intents
-                .accept(target.clone(), request.id.clone(), origin, started, order);
+        let launch_id = if let Some(target) = &launch_target {
+            Some(self.launch_intents.accept(
+                target.clone(),
+                request.id.clone(),
+                origin,
+                started,
+                order,
+            ))
         } else {
             self.launch_intents.note_choice();
-        }
+            None
+        };
         let authority = ActivationAuthority {
             origin,
             action_id: request.id.clone(),
             order,
             started,
             choice: self.launch_intents.choice,
+            launch_id,
         };
         let id = request.id.clone();
         self.shell_actions.results.push_back(ResultEntry {

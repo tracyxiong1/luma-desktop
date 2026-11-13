@@ -4,6 +4,7 @@ The compositor remains authoritative for windows. This service owns only launch
 records and directly started processes. It does no desktop/session D-Bus calls.
 """
 from dataclasses import dataclass, field
+from collections import deque
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import time
 
 from application_model import process_start
 from application_process import OwnedApplicationProcess
+from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog
 
@@ -27,6 +29,7 @@ MAX_OUTPUT = 1048576
 MAX_CLIENTS = 8
 MAX_LAUNCHES = 64
 MAX_PLANS = 128
+MAX_RECENT_LAUNCHES = 16
 MAX_WINDOW_OWNERS = 256
 MAX_OWNER_PROCESSES = 128
 WORKER_PID = 'LUMA_APPLICATION_WORKER_PID'
@@ -115,11 +118,15 @@ class LaunchPlan:
     desktop_id: str
     entry_fingerprint: str
     mode: str
+    core_epoch: str
+    shell_generation: str
+    plan_sequence: str
     created: float = field(default_factory=time.monotonic)
 
     def public(self):
         return {key: getattr(self, key) for key in ('request_id', 'plan_id', 'worker_generation',
-            'instance', 'desktop_id', 'entry_fingerprint', 'mode')}
+            'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'core_epoch',
+            'shell_generation', 'plan_sequence')}
 
 
 @dataclass
@@ -153,6 +160,10 @@ class ApplicationService:
         self.revision = 0
         self.catalog, self.catalog_errors = {}, []
         self.slots, self.plans, self.preparations, self.commits, self.peers = {}, {}, {}, {}, {}
+        self.journal = None
+        self.plan_queue = deque()
+        self.recent_launches = deque(maxlen=MAX_RECENT_LAUNCHES)
+        self.next_reclaim = 0
         self.children = []
         self.bootstrap_capability = bootstrap_capability
         self.worker_control = None
@@ -210,6 +221,8 @@ class ApplicationService:
             if reply.get('status') != 'accepted' or not decimal(reply.get('worker_generation')):
                 raise RuntimeError(reply.get('reason', 'Worker registration rejected'))
             self.worker_generation = reply['worker_generation']
+            self.journal = ApplicationJournal(self.run/'application-authority'/'launch-journal.sqlite3',
+                self.worker_control.epoch, self.worker_generation, self.epoch)
             self.worker_status = 'registered'
             self.audit('worker_register', worker_generation=self.worker_generation)
         except (OSError, RuntimeError, ValueError) as error:
@@ -229,6 +242,18 @@ class ApplicationService:
         if reply.get('status') != 'accepted':
             raise EntryError(str(reply.get('reason', 'Application execution request rejected'))[:256])
         return reply
+
+    def journal_call(self, method, *args, **values):
+        if self.journal is None:
+            raise EntryError('The application journal is unavailable')
+        try:
+            return getattr(self.journal, method)(*args, **values)
+        except JournalConflict as error:
+            raise EntryError(str(error)) from error
+        except JournalError as error:
+            # The database is never replaced with a permissive in-memory cache.
+            self.fail_worker(error)
+            raise EntryError('The application journal is unavailable') from error
 
     def identity(self, pid):
         self.process_generation += 1
@@ -372,12 +397,16 @@ class ApplicationService:
                 identity = self.identity(record.pid)
                 if identity.start_ticks != record.start_ticks:
                     raise EntryError('Owned application identity changed')
+                self.journal_call('adopt', record.instance, record.desktop_id, identity.pid,
+                    identity.start_ticks, identity.generation)
                 reply = self.worker_request('worker_adopt_instance', instance=record.instance,
                     desktop_id=record.desktop_id, pid=identity.pid, start_ticks=identity.start_ticks,
                     process_handle_generation=identity.generation)
                 generation = reply.get('instance_generation')
                 if not decimal(generation):
                     raise EntryError('Invalid adopted application generation')
+                self.journal_call('update_instance', record.instance, 'executed',
+                    instance_generation=generation)
                 self.slots[record.instance] = LaunchSlot(record.desktop_id, record.instance, record.name,
                     app_ids=record.app_ids, process=process, identity=identity,
                     instance_generation=generation, spawned=True, adopted=True,
@@ -392,14 +421,23 @@ class ApplicationService:
 
     def prepare_launch(self, request):
         desktop_id, request_id = request.get('desktop_id'), request.get('request_id')
-        if not isinstance(desktop_id, str) or len(desktop_id) > 256 or not hex_id(request_id):
+        shell_generation = request.get('shell_generation')
+        if (not isinstance(desktop_id, str) or len(desktop_id) > 256 or not hex_id(request_id)
+                or not decimal(shell_generation)):
             raise EntryError('Invalid application prepare identity')
-        previous = self.preparations.get(request_id)
+        if self.worker_control is None or self.worker_failed or self.journal is None:
+            raise EntryError('The application execution worker is unavailable')
+        if request.get('core_epoch') != self.journal.core_epoch:
+            raise EntryError('Application prepare core epoch changed')
+        previous = self.journal_call('action', shell_generation, request_id)
         if previous is not None:
-            plan = self.plans[previous]
-            if (plan.desktop_id != desktop_id or request.get('expected_entry_fingerprint', plan.entry_fingerprint)
-                    != plan.entry_fingerprint):
+            if (previous['desktop_id'] != desktop_id
+                    or request.get('expected_entry_fingerprint', previous['entry_fingerprint']) != previous['entry_fingerprint']):
                 raise EntryError('Application prepare identity conflicts with its original target')
+            plan = self.plans.get(previous['plan_id'])
+            if (previous['terminal'] or previous['worker_generation'] != self.worker_generation
+                    or plan is None or previous['phase'] == 'prepare_failed'):
+                raise EntryError('launch_plan_retired')
             return plan.public()
         self.refresh()
         entry = self.catalog.get(desktop_id)
@@ -408,8 +446,7 @@ class ApplicationService:
         fingerprint, argv, cwd = self.entry_plan(entry)
         if request.get('expected_entry_fingerprint', fingerprint) != fingerprint:
             raise EntryError('This application entry changed; choose it again')
-        if self.worker_control is None or self.worker_failed:
-            raise EntryError('The application execution worker is unavailable')
+        self.reclaim_plans(force=True)
         if len(self.plans) >= MAX_PLANS:
             raise EntryError('The session has reached its application-plan limit')
         self.adopt_owned()
@@ -423,30 +460,61 @@ class ApplicationService:
         if slot is None:
             if len(self.slots) >= MAX_LAUNCHES:
                 raise EntryError('The session has reached its 64 application-instance limit')
-            instance = secrets.token_hex(12)
-            slot = LaunchSlot(desktop_id, instance, entry.name, fingerprint, argv, cwd, entry.app_ids)
-            self.slots[instance] = slot
         elif slot.fingerprint and slot.fingerprint != fingerprint and not slot.spawned:
             raise EntryError('The reserved application entry changed; choose it after the pending plan retires')
-        mode = 'existing' if slot.instance_generation and slot.process else ('starting' if slot.spawned else 'new')
-        plan = LaunchPlan(request_id, secrets.token_hex(16), self.worker_generation,
-                          slot.instance, desktop_id, fingerprint, mode)
-        fields = dict(plan_id=plan.plan_id, instance=slot.instance, desktop_id=desktop_id,
-                      entry_fingerprint=fingerprint, mode=mode)
+        mode = ('existing' if slot.instance_generation and slot.process else
+                ('starting' if slot.spawned else 'new')) if slot else 'new'
+        record, fresh = self.journal_call('reserve', shell_generation, request_id, desktop_id,
+            fingerprint, slot.instance if slot else None, mode)
+        if not fresh:
+            raise EntryError('launch_plan_retired')
+        if slot is None:
+            slot = LaunchSlot(desktop_id, record['instance'], entry.name, fingerprint, argv, cwd, entry.app_ids)
+            self.slots[slot.instance] = slot
+        plan = LaunchPlan(request_id, record['plan_id'], self.worker_generation, slot.instance,
+            desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'])
+        # Keep the exact reserved row hot even when the Core reply is lost. It
+        # must not become a new preparation under a different sequence.
+        self.plans[plan.plan_id] = plan
+        self.preparations[(shell_generation, request_id)] = plan.plan_id
+        self.plan_queue.append(plan.plan_id)
+        fields = dict(plan_id=plan.plan_id, plan_sequence=plan.plan_sequence,
+            shell_generation=shell_generation, action_id=request_id, instance=slot.instance,
+            desktop_id=desktop_id, entry_fingerprint=fingerprint, mode=mode)
         if mode == 'existing':
             fields['trusted_existing_instance_generation'] = slot.instance_generation
-        reply = self.worker_request('worker_prepare_plan', **fields)
-        if not decimal(reply.get('instance_generation')):
-            raise EntryError('Invalid prepared application generation')
+        try:
+            reply = self.worker_request('worker_prepare_plan', **fields)
+        except EntryError:
+            if not self.worker_failed:
+                self.journal_call('update_plan', plan.plan_id, 'prepare_failed')
+                self.journal_call('finish', plan.plan_id, None, dict(plan_id=plan.plan_id,
+                    instance=plan.instance, execution_state='unaccepted'))
+                self.drop_hot_plan(plan)
+                self.reclaim_slots()
+            raise
+        if (not decimal(reply.get('instance_generation')) or reply.get('plan_id') != plan.plan_id
+                or reply.get('plan_sequence') != plan.plan_sequence):
+            self.fail_worker('Invalid prepared application acknowledgement')
+            raise EntryError('Invalid prepared application acknowledgement')
         if slot.instance_generation and slot.instance_generation != reply['instance_generation']:
             raise EntryError('Prepared application instance generation changed')
         slot.instance_generation = reply['instance_generation']
-        self.plans[plan.plan_id] = plan
-        self.preparations[request_id] = plan.plan_id
+        self.journal_call('update_instance', slot.instance, slot.execution_state,
+            instance_generation=slot.instance_generation)
+        self.journal_call('update_plan', plan.plan_id, 'prepared')
         return plan.public()
 
     def commit_launch(self, request):
         plan_id = request.get('plan_id')
+        record = self.journal_call('plan', plan_id) if hex_id(plan_id) else None
+        if (record and record['terminal'] and request.get('worker_generation') == record['worker_generation']
+                and request.get('instance') == record['instance']
+                and decimal(request.get('launch_id')) and request['launch_id'] == record['launch_id']):
+            result = json.loads(record['result'])
+            if result.get('launch_id') == request['launch_id']:
+                return result
+            raise EntryError('launch_plan_retired')
         plan = self.plans.get(plan_id) if isinstance(plan_id, str) else None
         if (plan is None or request.get('worker_generation') != plan.worker_generation
                 or request.get('instance') != plan.instance or not decimal(request.get('launch_id'))):
@@ -458,12 +526,23 @@ class ApplicationService:
             return dict(previous, execution_state=self.slots[plan.instance].execution_state)
         # Shell's accepted ACK is only a notification. The persistent owning
         # worker connection independently asks the compositor for this plan.
-        claim = self.worker_request('worker_claim_launch', plan_id=plan_id)
+        self.journal_call('update_plan', plan_id, 'claim_requested')
+        try:
+            claim = self.worker_request('worker_claim_launch', plan_id=plan_id)
+        except EntryError:
+            if not self.worker_failed:
+                self.journal_call('update_plan', plan_id, 'prepared')
+            raise
         slot = self.slots[plan.instance]
-        if (claim.get('launch_id') != request['launch_id'] or claim.get('instance') != plan.instance
+        if (not decimal(claim.get('launch_id')) or claim.get('instance') != plan.instance
                 or claim.get('instance_generation') != slot.instance_generation
-                or not decimal(claim.get('claim_id'))):
+                or not decimal(claim.get('claim_id')) or claim.get('execution_mode') not in ('spawn_once','reuse','existing')):
+            self.fail_worker('Invalid compositor launch claim acknowledgement')
             raise EntryError('Compositor claim does not match the prepared application')
+        self.journal_call('update_plan', plan_id, 'claim_granted', launch_id=claim['launch_id'],
+            claim_id=claim['claim_id'], execution_mode=claim['execution_mode'])
+        if claim['launch_id'] != request['launch_id']:
+            raise EntryError('Application commit launch identity conflicts with the compositor claim')
         result = dict(plan_id=plan_id, instance=plan.instance, launch_id=claim['launch_id'])
         self.commits[plan_id] = result
         execution = claim.get('execution_mode')
@@ -474,10 +553,13 @@ class ApplicationService:
                 if slot.process is None:
                     raise EntryError('The original application spawn attempt cannot be retried')
             else:
+                self.journal_call('spawn_attempt', plan_id)
                 slot.spawned = True
                 self.spawn(slot, plan, claim)
         elif execution not in ('reuse', 'existing'):
             raise EntryError('Unknown compositor application execution mode')
+        self.journal_call('update_plan', plan_id, 'committed',
+            execution_state=slot.execution_state, result=json.dumps(dict(result, execution_state=slot.execution_state)))
         return dict(result, execution_state=slot.execution_state)
 
     def spawn(self, slot, plan, claim):
@@ -509,6 +591,8 @@ class ApplicationService:
             os.close(go_read); go_read = None
             os.close(status_write); status_write = None
             slot.identity = self.identity(slot.process.pid)
+            self.journal_call('update_instance', slot.instance, 'gated', pid=slot.identity.pid,
+                start_ticks=slot.identity.start_ticks, process_handle_generation=slot.identity.generation)
             reply = self.worker_request('worker_register_instance', launch_id=claim['launch_id'],
                 claim_id=claim['claim_id'], instance=slot.instance, pid=slot.identity.pid,
                 start_ticks=slot.identity.start_ticks, process_handle_generation=slot.identity.generation)
@@ -516,19 +600,23 @@ class ApplicationService:
                     or reply.get('instance_generation') != slot.instance_generation):
                 raise EntryError('Application instance registration was not acknowledged')
             registered = True
+            self.journal_call('update_instance', slot.instance, 'registered')
             # No authority token or display connection is created by the gate.
             # Remote foreground retirement does not revoke accepted execution.
+            self.journal_call('update_instance', slot.instance, 'go_requested')
             os.write(go_write, b'GO\n')
             os.close(go_write); go_write = None
             os.set_blocking(status_read, False)
             slot.status_fd, status_read = status_read, None
             slot.execution_state = 'exec_pending'
+            self.journal_call('update_instance', slot.instance, 'exec_pending')
             self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, slot.app_ids)
             self.model.save(self.run/'application-launches.json')
         except (OSError, ValueError, RuntimeError) as error:
             slot.state, slot.detail, slot.execution_state = 'failed', str(error)[:256], 'exec_failed'
             self.audit('spawn_failed', plan_id=plan.plan_id, instance=slot.instance,
                        registered=registered, reason=slot.detail)
+            self.report_status(slot, 'exec_failed')
             if slot.process is not None:
                 slot.process.stop()
                 # A lost register reply is unknown, not permission to release PID.
@@ -543,6 +631,8 @@ class ApplicationService:
         if slot.instance_generation is None or slot.last_status == status or self.worker_control is None:
             return
         try:
+            if not slot.retired:
+                self.journal_call('update_instance', slot.instance, status)
             self.worker_request('worker_instance_status', instance_generation=slot.instance_generation,
                                 status=status, bounded_detail=slot.detail[:256])
             slot.last_status = status
@@ -559,6 +649,7 @@ class ApplicationService:
                 pid=slot.identity.pid, start_ticks=slot.identity.start_ticks)
             if reply.get('retired_generation') != slot.instance_generation:
                 return False
+            self.journal_call('retire_instance', slot.instance)
         except EntryError:
             return False
         slot.retired = True
@@ -568,6 +659,90 @@ class ApplicationService:
         slot.children.clear()
         slot.identity.close()
         return True
+
+    def drop_hot_plan(self, plan):
+        self.plans.pop(plan.plan_id, None)
+        self.preparations.pop((plan.shell_generation, plan.request_id), None)
+        self.commits.pop(plan.plan_id, None)
+        try:
+            self.plan_queue.remove(plan.plan_id)
+        except ValueError:
+            pass
+
+    def reclaim_slots(self):
+        referenced = {plan.instance for plan in self.plans.values()}
+        for instance, slot in list(self.slots.items()):
+            if instance in referenced or slot.status_fd is not None:
+                continue
+            if slot.process is not None and (not slot.retired or not slot.process.closed):
+                continue
+            if slot.process is None and slot.identity is not None:
+                continue
+            # No-PID reservations are safe only after every exact plan's Core
+            # terminal acknowledgement (or explicit preparation rejection).
+            if slot.process is None:
+                self.journal_call('retire_instance', instance)
+            if slot.spawned:
+                self.recent_launches.append(slot.public())
+            del self.slots[instance]
+
+    def reclaim_plans(self, *, force=False):
+        if self.worker_control is None or self.worker_failed or self.journal is None:
+            return
+        if not force and time.monotonic() < self.next_reclaim:
+            return
+        self.next_reclaim = time.monotonic()+.25
+        # Rotate rather than stop at the oldest unresolved action. Sequence 1
+        # may remain pending while arbitrarily many later plans settle.
+        for _ in range(min(8, len(self.plan_queue))):
+            plan_id = self.plan_queue.popleft()
+            plan = self.plans.get(plan_id)
+            if plan is None:
+                continue
+            self.plan_queue.append(plan_id)
+            record = self.journal_call('plan', plan_id)
+            slot = self.slots[plan.instance]
+            accepted = record['launch_id'] is not None
+            execution = 'unaccepted'
+            if accepted:
+                if record['execution_mode'] in ('reuse','existing'):
+                    execution = 'reused'
+                elif slot.execution_state in ('executed','exited','exec_failed'):
+                    # The status path reports the eventual process exit to
+                    # Core, while the UI preserves an earlier exec error.
+                    execution = 'exited' if slot.retired else slot.execution_state
+                else:
+                    continue
+            values = dict(plan_id=plan_id, plan_sequence=plan.plan_sequence, execution_state=execution)
+            if accepted:
+                values['launch_id'] = record['launch_id']
+            try:
+                reply = self.worker_request('worker_finish_plan', **values)
+            except EntryError:
+                if self.worker_failed:
+                    return
+                continue
+            if (reply.get('plan_id') != plan_id or reply.get('plan_sequence') != plan.plan_sequence
+                    or type(reply.get('retired')) is not bool or type(reply.get('already_retired')) is not bool
+                    or reply.get('state') not in ('retired','prepared','accepted_unclaimed',
+                                                'execution_pending','foreground_pending','settled')
+                    or (accepted and reply.get('launch_id') not in (None, record['launch_id']))):
+                self.fail_worker('Invalid application plan retirement acknowledgement')
+                return
+            if not reply['retired']:
+                continue
+            if not accepted and reply.get('launch_id') is not None:
+                self.fail_worker('Unclaimed application execution was unexpectedly retired')
+                return
+            result = dict(plan_id=plan_id, instance=plan.instance,
+                          execution_state=slot.execution_state if accepted else 'unaccepted')
+            if accepted:
+                result['launch_id'] = record['launch_id']
+            self.journal_call('finish', plan_id, record['launch_id'], result)
+            self.audit('plan_reclaimed', plan_id=plan_id, plan_sequence=plan.plan_sequence,
+                       instance=plan.instance, execution_state=execution)
+            self.drop_hot_plan(plan)
+        self.reclaim_slots()
 
     def read_exec_status(self, slot):
         if slot.status_fd is None:
@@ -889,9 +1064,15 @@ class ApplicationService:
                   if slot.identity and slot.process and slot.process.poll() is not None}
         self.model.records = [record for record in self.model.records
             if (record.pid, record.start_ticks) not in exited and process_start(record.pid) == record.start_ticks]
+        try:
+            self.reclaim_plans()
+        except EntryError as error:
+            # An uncertain/durable retirement stays hot. journal_call has
+            # already closed the authority connection on storage failure.
+            self.audit('plan_reclamation_unavailable', reason=str(error)[:256])
 
     def snapshot(self):
-        launches = [slot.public() for slot in self.slots.values() if slot.spawned]
+        launches = [*self.recent_launches, *[slot.public() for slot in self.slots.values() if slot.spawned]]
         entries = []
         for entry in sorted(self.catalog.values(), key=lambda value: (value.name.casefold(), value.desktop_id)):
             item = next((launch for launch in reversed(launches) if launch['desktop_id'] == entry.desktop_id), None)
@@ -908,6 +1089,12 @@ class ApplicationService:
         overflow = {'desktop_id': '', 'error': 'Application directory exceeds its message-size limit'}
         state = dict(catalog=[], launches=launches, catalog_errors=errors+[overflow],
                      control_status=self.control_status, worker_status=self.worker_status)
+        state['launch_ledger'] = dict(status='unavailable' if self.worker_failed or self.journal is None else 'ready',
+            plans=len(self.plans), preparations=len(self.preparations), commits=len(self.commits),
+            slots=len(self.slots), children=len(self.children), recent_launches=len(self.recent_launches),
+            limits=dict(plans=MAX_PLANS, preparations=MAX_PLANS, commits=MAX_PLANS,
+                        slots=MAX_LAUNCHES, children=MAX_LAUNCHES, recent_launches=MAX_RECENT_LAUNCHES),
+            **(self.journal.stats if self.journal else {}))
         envelope = dict(event='snapshot', epoch=self.epoch, revision=self.revision+1, state=state)
         budget = MAX_OUTPUT-8192-len((json.dumps(envelope, ensure_ascii=False)+'\n').encode())
         for entry in entries:
@@ -1013,6 +1200,8 @@ class ApplicationService:
                 os.close(slot.status_fd)
                 slot.status_fd = None
         self.publish()
+        if self.journal is not None:
+            self.journal.close()
 
     def compositor_exited(self):
         """Supervisor calls this only after wait() for this session's core."""

@@ -322,6 +322,7 @@ impl Control {
                         }
                         "worker_register"
                         | "worker_prepare_plan"
+                        | "worker_finish_plan"
                         | "worker_claim_launch"
                         | "worker_register_instance"
                         | "worker_adopt_instance"

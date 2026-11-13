@@ -50,6 +50,13 @@ class LaunchIntent:
     release: str = ''
     invocation: str = ''
 
+    def prepare_fields(self):
+        # The service journals the original Shell/Core identity. A later
+        # registration or asynchronous reply must never relabel this intention.
+        return dict(request_id=self.action_id, core_epoch=self.epoch,
+            shell_generation=self.generation, desktop_id=self.owner.desktop_id,
+            expected_entry_fingerprint=self.owner.fingerprint)
+
 
 @dataclass(frozen=True)
 class LaunchPlan:
@@ -193,6 +200,9 @@ class LaunchActions:
             raise ActionError('launch_plan_reply_mismatch')
         if message.get('status') != 'accepted':
             raise ActionError(message.get('reason') or 'launch_prepare_rejected')
+        if (message.get('core_epoch') != intent.epoch
+                or message.get('shell_generation') != intent.generation):
+            raise ActionError('launch_plan_reply_mismatch')
         plan = LaunchPlan(*(message.get(key) for key in
             ('plan_id', 'worker_generation', 'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'epoch')))
         if (not hexadecimal(plan.plan_id, 32) or not canonical_u64(plan.worker_generation)

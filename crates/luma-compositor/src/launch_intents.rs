@@ -1,6 +1,11 @@
 //! Trusted launch execution and one-use foreground grants. Metadata is not authority.
 //! All process inspection and XRes I/O is performed by the pinned session worker.
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
+
+mod capacity;
 
 use serde_json::{json, Value};
 use smithay::{
@@ -88,6 +93,9 @@ struct Worker {
     pid: i32,
     generation: u64,
     incarnation: String,
+    plan_high_water: u64,
+    slot_high_water: u64,
+    adopted_names: HashSet<String>,
 }
 struct Plan {
     target: LaunchTarget,
@@ -96,6 +104,9 @@ struct Plan {
     instance_generation: u64,
     prepared: Instant,
     accepted: Option<u64>,
+    sequence: u64,
+    shell_generation: u64,
+    action: String,
 }
 #[derive(Clone, PartialEq, Eq)]
 struct Process {
@@ -125,6 +136,7 @@ struct Launch {
     started: Instant,
     foreground: &'static str,
     claim: Option<u64>,
+    execution: &'static str,
 }
 struct WindowChallenge {
     id: u64,
@@ -253,7 +265,7 @@ impl LaunchIntents {
         origin: InputOrigin,
         started: Instant,
         order: u64,
-    ) {
+    ) -> u64 {
         self.note_choice();
         let id = self.next_launch;
         self.next_launch += 1;
@@ -271,8 +283,10 @@ impl LaunchIntents {
                 started,
                 foreground: "pending",
                 claim: None,
+                execution: "unclaimed",
             },
         );
+        id
     }
     pub(crate) fn action_reply(&self, action: &str, origin: InputOrigin, reply: &mut Value) {
         if let Some((id, l)) = self
@@ -325,10 +339,15 @@ impl LaunchIntents {
         &self,
         authority: &crate::shell_actions::ActivationAuthority,
     ) -> bool {
-        self.launches
-            .values()
-            .find(|l| l.origin == authority.origin && l.action == authority.action_id)
-            .is_none_or(|l| matches!(l.foreground, "pending" | "claimed"))
+        let Some(id) = authority.launch_id else {
+            return true;
+        };
+        self.launches.get(&id).is_some_and(|l| {
+            l.origin == authority.origin
+                && l.action == authority.action_id
+                && l.choice == authority.choice
+                && matches!(l.foreground, "pending" | "claimed")
+        })
     }
     pub(crate) fn finish_foreground(
         &mut self,
@@ -336,10 +355,13 @@ impl LaunchIntents {
         state: crate::shell_actions::ActionState,
     ) {
         use crate::shell_actions::ActionState;
+        let Some(id) = authority.launch_id else {
+            return;
+        };
         if let Some(l) = self
             .launches
-            .values_mut()
-            .find(|l| l.origin == authority.origin && l.action == authority.action_id)
+            .get_mut(&id)
+            .filter(|l| l.origin == authority.origin && l.action == authority.action_id)
         {
             l.foreground = match state {
                 ActionState::Applied => "consumed",
@@ -348,6 +370,21 @@ impl LaunchIntents {
                 ActionState::Cancelled => "revoked",
             };
         }
+    }
+    pub(crate) fn check_plan_actor(
+        &self,
+        target: &LaunchTarget,
+        action: &str,
+        origin: InputOrigin,
+    ) -> Result<(), &'static str> {
+        let p = self.plans.get(&target.plan).ok_or("launch_plan_retired")?;
+        if p.target != *target
+            || p.action != action
+            || p.shell_generation != origin.shell.generation
+        {
+            return Err("launch_plan_actor_mismatch");
+        }
+        self.check_action_identity(action, origin)
     }
     pub(crate) fn revoked_actions(&self) -> Vec<(InputOrigin, String)> {
         self.launches
@@ -373,6 +410,9 @@ impl LaunchIntents {
                 "execution_state":self.instances.get(&l.instance).map(|i|i.status.as_str())})
         }).collect();
         json!({"worker_generation":self.worker.as_ref().map(|w| w.generation.to_string()),
+            "issued_plan_high_water":self.worker.as_ref().map(|w|w.plan_high_water.to_string()),
+            "issued_slot_high_water":self.worker.as_ref().map(|w|w.slot_high_water.to_string()),
+            "total_accepted":(self.next_launch-1).to_string(),
             "focus_choice_generation":self.choice.to_string(), "prepared":self.plans.len(),
             "instances":self.instances.len(), "accepted":self.launches.len(),
             "pending_foreground":self.launches.values().filter(|l| matches!(l.foreground,"pending"|"claimed")).count(),
@@ -463,12 +503,13 @@ impl Luma {
     ) -> Option<crate::shell_actions::ActivationAuthority> {
         self.launch_intents
             .launches
-            .values()
-            .find(|l| {
+            .iter()
+            .find(|(_, l)| {
                 l.instance == instance
                     && LaunchIntents::valid_foreground(l, origin, self.launch_intents.choice)
             })
-            .map(|l| crate::shell_actions::ActivationAuthority {
+            .map(|(id, l)| crate::shell_actions::ActivationAuthority {
+                launch_id: Some(*id),
                 origin: l.origin,
                 action_id: l.action.clone(),
                 order: l.order,
@@ -551,142 +592,37 @@ impl Luma {
                 pid,
                 generation,
                 incarnation,
+                plan_high_water: 0,
+                slot_high_water: 0,
+                adopted_names: HashSet::new(),
             });
             return Ok(json!({"worker_generation":generation.to_string()}));
         }
         let worker = self.launch_intents.worker(peer, pid, v)?;
         match command {
             "worker_prepare_plan" => {
-                fields(
-                    v,
-                    &[
-                        "worker_generation",
-                        "plan_id",
-                        "instance",
-                        "desktop_id",
-                        "entry_fingerprint",
-                        "mode",
-                        "trusted_existing_instance_generation",
-                    ],
-                )?;
-                let target = LaunchTarget::parse(
-                    &json!({"plan_id":v["plan_id"],"worker_generation":v["worker_generation"],"instance":v["instance"],"desktop_id":v["desktop_id"]}),
-                )?;
-                let fingerprint = hex(&v["entry_fingerprint"], 64)?;
-                let mode = text(&v["mode"], 16)?;
-                if !["new", "starting", "existing"].contains(&mode.as_str()) {
-                    return Err("invalid_launch_mode");
-                }
-                if let Some(p) = self.launch_intents.plans.get(&target.plan) {
-                    if p.target != target || p.fingerprint != fingerprint || p.mode != mode {
-                        return Err("launch_plan_conflict");
-                    }
-                    return Ok(
-                        json!({"prepared":true,"instance_generation":p.instance_generation.to_string()}),
-                    );
-                }
                 self.launch_intents
-                    .plans
-                    .retain(|_, p| p.accepted.is_some() || p.prepared.elapsed() < HOST_TTL);
-                if self.launch_intents.plans.len() >= MAX_PLANS {
-                    return Err("launch_capacity");
-                }
-                let existing = self
-                    .launch_intents
-                    .instances
-                    .iter()
-                    .find(|(_, i)| i.worker == worker && i.name == target.instance)
-                    .map(|(id, _)| *id);
-                let instance_generation = if let Some(id) = existing {
-                    let i = &self.launch_intents.instances[&id];
-                    if i.retired
-                        || i.desktop != target.desktop
-                        || !i.fingerprint.is_empty() && i.fingerprint != fingerprint
-                    {
-                        return Err("launch_instance_conflict");
-                    }
-                    if mode == "existing"
-                        && decimal(&v["trusted_existing_instance_generation"])? != id
-                    {
-                        return Err("launch_instance_conflict");
-                    }
-                    id
-                } else {
-                    if mode != "new" || self.launch_intents.instances.len() >= MAX_INSTANCES {
-                        return Err("launch_instance_unavailable");
-                    }
-                    let id = self.launch_intents.next_instance;
-                    self.launch_intents.next_instance =
-                        id.checked_add(1).ok_or("launch_capacity")?;
-                    self.launch_intents.instances.insert(
-                        id,
-                        Instance {
-                            name: target.instance.clone(),
-                            desktop: target.desktop.clone(),
-                            fingerprint: fingerprint.clone(),
-                            worker,
-                            process: None,
-                            children: Vec::new(),
-                            birth_floor: self.next_client_generation,
-                            claim: None,
-                            retired: false,
-                            status: "prepared".into(),
-                        },
-                    );
-                    id
-                };
-                self.launch_intents.plans.insert(
-                    target.plan.clone(),
-                    Plan {
-                        target,
-                        fingerprint,
-                        mode,
-                        instance_generation,
-                        prepared: Instant::now(),
-                        accepted: None,
-                    },
-                );
-                Ok(json!({"prepared":true,"instance_generation":instance_generation.to_string()}))
+                    .prepare_plan(worker, v, self.next_client_generation)
             }
-            "worker_claim_launch" => {
-                fields(v, &["worker_generation", "plan_id"])?;
-                let p = self
+            "worker_finish_plan" => {
+                self.refresh_shell_actions();
+                let pending = self
+                    .pending_activation
+                    .as_ref()
+                    .and_then(|p| p.authority.as_ref())
+                    .and_then(|a| a.launch_id);
+                let actions = &self.shell_actions;
+                let result = self
                     .launch_intents
-                    .plans
-                    .get(&hex(&v["plan_id"], 32)?)
-                    .ok_or("launch_plan_unavailable")?;
-                if p.target.worker != worker {
-                    return Err("worker_generation_mismatch");
+                    .finish_plan(worker, v, |id, origin, action| {
+                        pending != Some(id) && actions.launch_result_terminal(origin, action)
+                    })?;
+                if let Some((origin, action)) = result.action {
+                    self.shell_actions.retire_launch_result(origin, &action);
                 }
-                let id = p.accepted.ok_or("launch_not_accepted")?;
-                let l = self
-                    .launch_intents
-                    .launches
-                    .get_mut(&id)
-                    .ok_or("launch_unavailable")?;
-                let already = l.claim.is_some();
-                l.claim = Some(id);
-                let i = self
-                    .launch_intents
-                    .instances
-                    .get_mut(&l.instance)
-                    .ok_or("instance_unavailable")?;
-                if i.retired {
-                    return Err("instance_retired");
-                }
-                let execution = if i.process.is_some() {
-                    "existing"
-                } else if i.claim.is_none() || i.claim == Some(id) {
-                    i.claim = Some(id);
-                    "spawn_once"
-                } else {
-                    "reuse"
-                };
-                Ok(
-                    json!({"launch_id":id.to_string(),"claim_id":id.to_string(),"instance":i.name,"instance_generation":l.instance.to_string(),
-                    "execution_mode":execution,"already_claimed":already,"foreground_state":l.foreground}),
-                )
+                Ok(result.reply)
             }
+            "worker_claim_launch" => self.launch_intents.claim_plan(worker, v),
             "worker_register_instance" | "worker_adopt_instance" => {
                 let adopt = command == "worker_adopt_instance";
                 fields(
@@ -712,6 +648,14 @@ impl Luma {
                     handle: decimal(&v["process_handle_generation"])?,
                 };
                 let name = text(&v["instance"], 128)?;
+                if adopt
+                    && name.len() == 32
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err("invalid_adopted_instance");
+                }
                 let id = if adopt {
                     if let Some((id, _)) = self
                         .launch_intents
@@ -721,13 +665,32 @@ impl Luma {
                     {
                         *id
                     } else {
-                        if self.launch_intents.instances.len() >= MAX_INSTANCES {
+                        if name.len() == 32
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        {
+                            return Err("invalid_adopted_instance");
+                        }
+                        let w = self.launch_intents.worker.as_ref().unwrap();
+                        if w.adopted_names.contains(&name) {
+                            return Err("launch_instance_retired");
+                        }
+                        if w.adopted_names.len() >= MAX_INSTANCES
+                            || self.launch_intents.instances.len() >= MAX_INSTANCES
+                        {
                             return Err("launch_capacity");
                         }
                         let id = self.launch_intents.next_instance;
                         let desktop = text(&v["desktop_id"], 512)?;
                         self.launch_intents.next_instance =
                             id.checked_add(1).ok_or("launch_capacity")?;
+                        self.launch_intents
+                            .worker
+                            .as_mut()
+                            .unwrap()
+                            .adopted_names
+                            .insert(name.clone());
                         self.launch_intents.instances.insert(
                             id,
                             Instance {
@@ -981,7 +944,8 @@ impl Luma {
                 self.promote_launch_instance(id);
                 Ok(json!({"bound":true,"window":window.to_string()}))
             }
-            "worker_instance_status" | "retire_instance" => {
+            "retire_instance" => self.launch_intents.retire_instance(worker, v),
+            "worker_instance_status" => {
                 fields(
                     v,
                     &[
@@ -989,8 +953,6 @@ impl Luma {
                         "instance_generation",
                         "status",
                         "bounded_detail",
-                        "pid",
-                        "start_ticks",
                     ],
                 )?;
                 let id = decimal(&v["instance_generation"])?;
@@ -1000,27 +962,20 @@ impl Luma {
                     .get_mut(&id)
                     .filter(|i| i.worker == worker)
                     .ok_or("instance_unavailable")?;
-                if command == "retire_instance" {
-                    if i.process.as_ref().is_none_or(|p| {
-                        Some(p.pid as i64) != v["pid"].as_i64()
-                            || decimal(&v["start_ticks"]).ok() != Some(p.start)
-                    }) {
-                        return Err("launch_process_mismatch");
-                    }
-                    i.retired = true;
-                    i.status = "exited".into();
+                let status = text(&v["status"], 32)?;
+                if !["exec_failed", "executed", "running", "exited"].contains(&status.as_str()) {
+                    return Err("invalid_launch_status");
+                }
+                if i.retired && status != "exited" {
+                    return Err("instance_retired");
+                }
+                i.status = status;
+                if matches!(i.status.as_str(), "exec_failed" | "exited") {
                     for l in self.launch_intents.launches.values_mut().filter(|l| {
                         l.instance == id && matches!(l.foreground, "pending" | "claimed")
                     }) {
                         l.foreground = "revoked";
                     }
-                } else {
-                    let status = text(&v["status"], 32)?;
-                    if !["exec_failed", "executed", "running", "exited"].contains(&status.as_str())
-                    {
-                        return Err("invalid_launch_status");
-                    }
-                    i.status = status;
                 }
                 Ok(json!({"retired_generation":id.to_string()}))
             }
@@ -1087,6 +1042,9 @@ mod tests {
             pid: 42,
             generation: 1,
             incarnation: "test".into(),
+            plan_high_water: 1,
+            slot_high_water: 1,
+            adopted_names: HashSet::new(),
         });
         let target = LaunchTarget {
             plan: "a".repeat(32),
@@ -1122,6 +1080,9 @@ mod tests {
                 instance_generation: 1,
                 prepared: Instant::now(),
                 accepted: None,
+                sequence: 1,
+                shell_generation: 1,
+                action: "c".repeat(32),
             },
         );
         (l, target)
@@ -1156,6 +1117,7 @@ mod tests {
             order: 0,
             started: Instant::now(),
             choice: l.choice,
+            launch_id: Some(1),
         };
         assert!(l.consume_foreground(1, Some(origin(1))));
         assert!(l.activation_valid(&a));

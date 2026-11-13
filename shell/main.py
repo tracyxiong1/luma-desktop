@@ -230,8 +230,7 @@ class ApplicationDirectory(QObject):
             raise ActionError('application_service_unavailable')
         self.error = ''
         return self.command('prepare_launch', action_id=intent.action_id,
-            request_id=intent.action_id, desktop_id=intent.owner.desktop_id,
-            expected_entry_fingerprint=intent.owner.fingerprint)
+            **intent.prepare_fields())
 
     def commit_launch(self, action, launch_id):
         if not self._ready or self.epoch != action.plan.service_epoch:
