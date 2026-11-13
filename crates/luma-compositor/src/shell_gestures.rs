@@ -133,6 +133,7 @@ pub enum GestureError {
     Spent,
     EdgeMismatch,
     PairMismatch,
+    NotHeld,
 }
 
 #[derive(Clone, Copy)]
@@ -349,6 +350,62 @@ impl<O: Copy + Eq> GestureTracker<O> {
         Ok(record)
     }
 
+    /// A queued original press remains usable after its real release. Repeat
+    /// and release edges cannot stand in for that original press.
+    pub fn inspect_press(
+        &self,
+        press: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<&GestureRecord<O>, GestureError> {
+        if press.phase != EdgePhase::Press {
+            return Err(GestureError::UnsupportedEdge);
+        }
+        self.inspect(press, current, now)
+    }
+
+    /// A long-press opening additionally needs the exact physical slot to be
+    /// held now. A later press of the same key/button cannot extend its life.
+    pub fn inspect_held_press(
+        &self,
+        press: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<&GestureRecord<O>, GestureError> {
+        let record = self.inspect_press(press, current, now)?;
+        let held = self.held.get(&(press.kind, press.code));
+        if record.status != GestureStatus::Pressed
+            || !held.is_some_and(|held| {
+                held.id == record.id && held.origin == record.origin && !held.cancelled
+            })
+        {
+            return Err(GestureError::NotHeld);
+        }
+        Ok(record)
+    }
+
+    /// Caller checks the delivered receipt, trigger type and target first.
+    /// Consumption is per physical gesture, including all feed copies/pairs.
+    pub fn consume_press(
+        &mut self,
+        press: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<GestureRecord<O>, GestureError> {
+        let id = self.inspect_press(press, current, now)?.id;
+        Ok(self.spend(id))
+    }
+
+    pub fn consume_held_press(
+        &mut self,
+        press: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<GestureRecord<O>, GestureError> {
+        let id = self.inspect_held_press(press, current, now)?.id;
+        Ok(self.spend(id))
+    }
+
     /// Read-only validation used before reserving an action result/target.
     /// A caller must additionally validate exact same feed/client/seat/surface.
     pub fn inspect_pair(
@@ -380,13 +437,17 @@ impl<O: Copy + Eq> GestureTracker<O> {
         now: Instant,
     ) -> Result<GestureRecord<O>, GestureError> {
         let id = self.inspect_pair(press, release, current, now)?.id;
+        Ok(self.spend(id))
+    }
+
+    fn spend(&mut self, id: u64) -> GestureRecord<O> {
         let record = self
             .records
             .iter_mut()
             .find(|record| record.id == id)
             .expect("validated record cannot disappear within one exclusive call");
         record.status = GestureStatus::Spent;
-        Ok(*record)
+        *record
     }
 
     /// Revoke pending authority, retaining physical held slots until real up.
@@ -501,6 +562,98 @@ mod tests {
             .observe(origin, GestureKind::Button, FIRST_BUTTON_CODE, false, now)
             .unwrap();
         (down, up)
+    }
+
+    #[test]
+    fn queued_press_can_be_consumed_after_up_but_hold_cannot() {
+        let now = Instant::now();
+        let origin = Some(Origin::Native);
+        let mut tracker = Tracker::new();
+        let (down, up) = click(&mut tracker, origin, now);
+        assert_eq!(
+            tracker.consume_held_press(down, origin, now),
+            Err(GestureError::NotHeld)
+        );
+        assert_eq!(
+            tracker.consume_press(up, origin, now),
+            Err(GestureError::UnsupportedEdge)
+        );
+        assert!(tracker.consume_press(down, origin, now).is_ok());
+        assert_eq!(
+            tracker.consume_pair(down, up, origin, now),
+            Err(GestureError::Spent)
+        );
+        assert_eq!(
+            tracker.consume_press(down, origin, now),
+            Err(GestureError::Spent)
+        );
+    }
+
+    #[test]
+    fn consuming_a_hold_keeps_physical_repeat_and_real_up_cleanup() {
+        let now = Instant::now();
+        let origin = Some(Origin::Lease(1));
+        let mut tracker = Tracker::new();
+        let down = key(&mut tracker, origin, 108, true, now);
+        assert!(tracker.consume_held_press(down, origin, now).is_ok());
+        assert_eq!(tracker.held_count(), 1);
+        let repeat = key(&mut tracker, origin, 108, true, now);
+        assert_eq!(repeat.phase(), EdgePhase::Repeat);
+        assert_eq!(
+            tracker.consume_press(repeat, origin, now),
+            Err(GestureError::UnsupportedEdge)
+        );
+        let up = key(&mut tracker, origin, 108, false, now);
+        assert_eq!(tracker.held_count(), 0);
+        assert_eq!(
+            tracker.consume_pair(down, up, origin, now),
+            Err(GestureError::Spent)
+        );
+        let fresh = key(&mut tracker, origin, 108, true, now);
+        assert_ne!(fresh.id(), down.id());
+        assert!(tracker.consume_press(fresh, origin, now).is_ok());
+    }
+
+    #[test]
+    fn pair_consumption_prevents_press_and_hold_reuse_of_the_same_gesture() {
+        let now = Instant::now();
+        let origin = Some(Origin::Native);
+        let mut tracker = Tracker::new();
+        let (down, up) = click(&mut tracker, origin, now);
+        assert!(tracker.consume_pair(down, up, origin, now).is_ok());
+        assert_eq!(
+            tracker.consume_press(down, origin, now),
+            Err(GestureError::Spent)
+        );
+        assert_eq!(
+            tracker.consume_held_press(down, origin, now),
+            Err(GestureError::Spent)
+        );
+    }
+
+    #[test]
+    fn press_consumption_preserves_origin_cancel_and_expiry_checks() {
+        let now = Instant::now();
+        let origin = Some(Origin::Lease(1));
+        let mut tracker = Tracker::new();
+        let down = key(&mut tracker, origin, 139, true, now);
+        assert_eq!(
+            tracker.consume_press(down, Some(Origin::Lease(2)), now),
+            Err(GestureError::OriginMismatch)
+        );
+        assert_eq!(
+            tracker.consume_held_press(down, origin, now + HOST_TTL),
+            Err(GestureError::Expired)
+        );
+        tracker.cancel_all();
+        assert_eq!(
+            tracker.consume_press(down, origin, now),
+            Err(GestureError::Cancelled)
+        );
+        assert_eq!(
+            tracker.consume_held_press(down, origin, now),
+            Err(GestureError::Cancelled)
+        );
     }
 
     #[test]
