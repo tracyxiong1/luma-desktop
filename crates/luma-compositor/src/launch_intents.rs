@@ -439,7 +439,15 @@ impl Luma {
             self.launch_window_instance(a),
             self.launch_window_instance(b),
         ) {
-            return i == j;
+            if i == j
+                && self
+                    .launch_intents
+                    .instances
+                    .get(&i)
+                    .is_some_and(|instance| !instance.retired)
+            {
+                return true;
+            }
         }
         a.x11_surface().is_none()
             && b.x11_surface().is_none()
@@ -500,6 +508,14 @@ impl Luma {
         {
             self.promote_launch_instance(i);
         }
+    }
+    pub(crate) fn authorize_launch_worker(
+        &self,
+        peer: u64,
+        pid: i32,
+        v: &Value,
+    ) -> Result<u64, &'static str> {
+        self.launch_intents.worker(peer, pid, v)
     }
     pub(crate) fn worker_command(
         &mut self,
@@ -870,6 +886,7 @@ impl Luma {
                         "xwayland_generation",
                         "challenge",
                         "window_generation",
+                        "owner_binding",
                     ],
                 )?;
                 let id = decimal(&v["instance_generation"])?;
@@ -903,24 +920,28 @@ impl Luma {
                     return Err("launch_window_mismatch");
                 }
                 if let Some(x) = w.x11_surface() {
-                    let c = self
-                        .launch_intents
-                        .challenges
-                        .remove(&w)
-                        .ok_or("window_challenge_unavailable")?;
-                    if decimal(&v["challenge"])? != c.id
-                        || c.worker != worker
-                        || c.xwayland != self.xwayland_generation
-                        || c.issued.elapsed() >= std::time::Duration::from_secs(2)
-                        || decimal(&v["window_generation"])? != window
-                    {
-                        return Err("window_challenge_mismatch");
-                    }
-                    if v["x11_id"].as_u64() != Some(x.window_id() as u64)
-                        || v["xwayland_generation"].as_str()
-                            != Some(&self.xwayland_generation.to_string())
-                    {
-                        return Err("launch_window_mismatch");
+                    if v.get("owner_binding").is_some() {
+                        self.validate_window_owner_binding(&w, v, pid, start)?;
+                    } else {
+                        let c = self
+                            .launch_intents
+                            .challenges
+                            .remove(&w)
+                            .ok_or("window_challenge_unavailable")?;
+                        if decimal(&v["challenge"])? != c.id
+                            || c.worker != worker
+                            || c.xwayland != self.xwayland_generation
+                            || c.issued.elapsed() >= std::time::Duration::from_secs(2)
+                            || decimal(&v["window_generation"])? != window
+                        {
+                            return Err("window_challenge_mismatch");
+                        }
+                        if v["x11_id"].as_u64() != Some(x.window_id() as u64)
+                            || v["xwayland_generation"].as_str()
+                                != Some(&self.xwayland_generation.to_string())
+                        {
+                            return Err("launch_window_mismatch");
+                        }
                     }
                 } else {
                     let generation = self

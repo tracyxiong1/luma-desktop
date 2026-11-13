@@ -27,6 +27,8 @@ MAX_OUTPUT = 1048576
 MAX_CLIENTS = 8
 MAX_LAUNCHES = 64
 MAX_PLANS = 128
+MAX_WINDOW_OWNERS = 256
+MAX_OWNER_PROCESSES = 128
 WORKER_PID = 'LUMA_APPLICATION_WORKER_PID'
 WORKER_CAPABILITY = 'LUMA_APPLICATION_WORKER_CAPABILITY'
 
@@ -55,6 +57,17 @@ class ProcessIdentity:
         if self.fd >= 0:
             os.close(self.fd)
             self.fd = -1
+
+
+@dataclass(frozen=True)
+class X11WindowOwner:
+    window: str
+    window_generation: str
+    x11_id: int
+    xwayland_generation: str
+    worker_generation: str
+    owner_binding: str
+    process_key: tuple
 
 
 @dataclass
@@ -150,6 +163,9 @@ class ApplicationService:
         self.audit_count = 0
         self.owned_processes = {process.pid: process for process in owned_processes}
         self.binding_failures = {}
+        # These pidfds observe arbitrary same-UID X11 owners. They never own a
+        # process and must not enter LaunchSlot/children or signal/reap a client.
+        self.window_owners, self.owner_processes, self.owner_failures = {}, {}, {}
         self.selector = selectors.DefaultSelector()
         self.server = None
         self.core_state = {'applications': [], 'windows': []}
@@ -172,7 +188,15 @@ class ApplicationService:
         if self.worker_control is not None:
             self.worker_control.close()
             self.worker_control = None
+        self.clear_window_owners()
         self.audit('worker_unavailable', reason=str(reason)[:256])
+
+    def clear_window_owners(self):
+        for identity in self.owner_processes.values():
+            identity.close()
+        self.window_owners.clear()
+        self.owner_processes.clear()
+        self.owner_failures.clear()
 
     def register_worker(self):
         if self.worker_generation or self.worker_failed or not self.bootstrap_capability:
@@ -645,7 +669,148 @@ class ApplicationService:
                 return slot, identity
         return None
 
+    def owner_window_key(self, window):
+        if window.get('backend') != 'x11' or not decimal(self.worker_generation):
+            return None
+        wid = str(window.get('id', ''))
+        generation = window.get('window_generation')
+        xwayland = window.get('xwayland_generation')
+        xid = window.get('x11_id')
+        if (not decimal(wid) or not decimal(generation) or not decimal(xwayland)
+                or type(xid) is not int or not 0 < xid <= 0xffffffff):
+            return None
+        return self.worker_generation, wid, generation, xid, xwayland
+
+    @staticmethod
+    def owner_process_live(identity):
+        try:
+            return identity is not None and identity.live()
+        except (OSError, ValueError):
+            return False
+
+    def retire_window_owner(self, key):
+        owner = self.window_owners.get(key)
+        if owner is None:
+            return True
+        try:
+            # An accepted retired=false means Core already removed this exact
+            # binding. It is not permission to retire a replacement by PID/XID.
+            self.worker_request('worker_retire_window_owner', window=owner.window,
+                window_generation=owner.window_generation, owner_binding=owner.owner_binding)
+        except (OSError, RuntimeError, ValueError) as error:
+            # A lost/rejected retirement must not leave unknown authority live.
+            # Closing the owning peer revokes all Core owners and challenges.
+            if not self.worker_failed:
+                self.fail_worker(error)
+            return False
+        self.window_owners.pop(key, None)
+        for slot in self.slots.values():
+            slot.bound_windows.discard(owner.window)
+        if not any(other.process_key == owner.process_key for other in self.window_owners.values()):
+            identity = self.owner_processes.pop(owner.process_key, None)
+            if identity is not None:
+                identity.close()
+        return True
+
+    def reconcile_window_owners(self):
+        if self.worker_control is None or self.worker_failed:
+            self.clear_window_owners()
+            return
+        live_keys = {key for window in self.core_state['windows']
+                     if (key := self.owner_window_key(window)) is not None}
+        self.owner_failures = {key: value for key, value in self.owner_failures.items() if key in live_keys}
+        for key, owner in list(self.window_owners.items()):
+            if (key not in live_keys
+                    or not self.owner_process_live(self.owner_processes.get(owner.process_key))):
+                if not self.retire_window_owner(key):
+                    return
+
+    def bind_x11_window_owner(self, key):
+        from x11_client_identity import query_x11_client_identity
+        worker, wid, generation, xid, xwayland = key
+        if worker != self.worker_generation or self.worker_failed:
+            raise EntryError('X11 owner worker identity changed')
+        if len(self.window_owners) >= MAX_WINDOW_OWNERS:
+            raise EntryError('X11 window owner capacity reached')
+        challenge = self.worker_request('worker_window_owner_challenge', window=wid,
+            window_generation=generation, x11_id=xid, xwayland_generation=xwayland).get('challenge')
+        if not decimal(challenge):
+            raise EntryError('X11 owner challenge is unavailable')
+        proof = query_x11_client_identity(self.environment.get('DISPLAY'),
+            self.environment.get('XAUTHORITY'), window_id=xid, window_generation=generation,
+            xwayland_generation=xwayland, challenge=challenge)
+        if (proof.get('window_id'), proof.get('window_generation'),
+                proof.get('xwayland_generation'), proof.get('challenge')) != (xid, generation, xwayland, challenge):
+            raise EntryError('X11 owner proof does not match its query')
+        self.audit('xres_window_identity', proof=proof)
+        process_key = proof['pid'], proof['start_ticks']
+        identity = self.owner_processes.get(process_key)
+        temporary = None
+        try:
+            if identity is None:
+                if len(self.owner_processes) >= MAX_OWNER_PROCESSES:
+                    raise EntryError('X11 owner process capacity reached')
+                temporary = identity = self.identity(proof['pid'])
+            if identity.start_ticks != proof['start_ticks'] or not self.owner_process_live(identity):
+                raise EntryError('X11 owner process ended before binding')
+            reply = self.worker_request('worker_bind_window_owner', window=wid,
+                window_generation=generation, x11_id=xid, xwayland_generation=xwayland,
+                challenge=challenge, client_resource_base=proof['client_resource_base'],
+                pid=identity.pid, start_ticks=identity.start_ticks,
+                process_handle_generation=identity.generation)
+            binding = reply.get('owner_binding')
+            if not decimal(binding):
+                # Core may have installed an owner whose identifier was lost.
+                self.fail_worker('Invalid X11 window owner acknowledgement')
+                raise EntryError('X11 owner binding acknowledgement is unavailable')
+            owner = X11WindowOwner(wid, generation, xid, xwayland, worker, binding, process_key)
+            self.owner_processes[process_key] = identity
+            temporary = None
+            self.window_owners[key] = owner
+            self.owner_failures.pop(key, None)
+            self.binding_failures.pop(wid, None)
+            if not self.owner_process_live(identity):
+                self.retire_window_owner(key)
+                raise EntryError('X11 owner process ended after binding')
+            return owner
+        finally:
+            if temporary is not None:
+                temporary.close()
+
+    def bind_x11_window_owners(self):
+        self.reconcile_window_owners()
+        if self.worker_control is None or self.worker_failed:
+            return
+        attempted = 0
+        # This pass is independent of role, LaunchSlot and launch-bound caches.
+        # Override-redirect and ordinary unmanaged clients need the same proof.
+        for window in self.core_state['windows']:
+            key = self.owner_window_key(window)
+            if key is None or key in self.window_owners:
+                continue
+            if key not in self.owner_failures and len(self.owner_failures) >= MAX_WINDOW_OWNERS:
+                continue
+            failures, retry = self.owner_failures.get(key, (0, 0))
+            if failures >= 8 or retry > time.monotonic() or attempted >= 2:
+                continue
+            attempted += 1
+            try:
+                self.bind_x11_window_owner(key)
+            except (OSError, ValueError, RuntimeError) as error:
+                if self.worker_failed:
+                    return
+                self.owner_failures[key] = (failures+1, time.monotonic()+.25*2**min(failures, 4))
+                self.audit('window_owner_unavailable', window=key[1], reason=str(error)[:256])
+            # A bounded XRes child can wait up to two seconds. Recheck already
+            # held pidfds between queries, not only at the next catalog tick.
+            self.reconcile_window_owners()
+            if self.worker_control is None or self.worker_failed:
+                return
+
     def bind_windows(self):
+        if self.worker_control is None:
+            return
+        self.bind_x11_window_owners()
         if self.worker_control is None:
             return
         attempted = 0
@@ -658,6 +823,11 @@ class ApplicationService:
             if (window.get('role') != 'application' or not decimal(wid)
                     or any(wid in slot.bound_windows for slot in self.slots.values())):
                 continue
+            owner = None
+            if window.get('backend') == 'x11':
+                owner = self.window_owners.get(self.owner_window_key(window))
+                if owner is None or not self.owner_process_live(self.owner_processes.get(owner.process_key)):
+                    continue
             failures, retry = self.binding_failures.get(wid, (0, 0))
             if failures >= 8 or retry > time.monotonic() or attempted >= 2:
                 continue
@@ -665,26 +835,8 @@ class ApplicationService:
             try:
                 fields = dict(window=wid)
                 if window.get('backend') == 'x11':
-                    from x11_client_identity import query_x11_client_identity
-                    generation = window.get('window_generation')
-                    xwayland = window.get('xwayland_generation')
-                    xid = window.get('x11_id')
-                    if not decimal(generation) or not decimal(xwayland) or type(xid) is not int:
-                        raise EntryError('X11 window identity is unavailable')
-                    challenge = self.worker_request('worker_window_challenge', window=wid,
-                        window_generation=generation, x11_id=xid, xwayland_generation=xwayland).get('challenge')
-                    if not decimal(challenge):
-                        raise EntryError('X11 window challenge is unavailable')
-                    proof = query_x11_client_identity(self.environment.get('DISPLAY'),
-                        self.environment.get('XAUTHORITY'), window_id=xid, window_generation=generation,
-                        xwayland_generation=xwayland, challenge=challenge)
-                    if (proof.get('window_id'), proof.get('window_generation'),
-                            proof.get('xwayland_generation'), proof.get('challenge')) != (xid, generation, xwayland, challenge):
-                        raise EntryError('X11 identity proof does not match its query')
-                    self.audit('xres_window_identity', proof=proof)
-                    matched = self.match_process(proof.get('pid'), proof.get('start_ticks'))
-                    fields.update(window_generation=generation, x11_id=xid,
-                                  xwayland_generation=xwayland, challenge=challenge)
+                    matched = self.match_process(*owner.process_key)
+                    fields['owner_binding'] = owner.owner_binding
                 else:
                     generation = window.get('client_generation')
                     if not decimal(generation):
@@ -705,6 +857,7 @@ class ApplicationService:
                 self.audit('window_binding_unavailable', window=wid, reason=str(error)[:256])
 
     def lifecycle(self):
+        self.reconcile_window_owners()
         for slot in self.slots.values():
             process = slot.process
             if process is None:
@@ -827,6 +980,10 @@ class ApplicationService:
             self.server = None
         self.selector.close()
         (self.runtime/'applications.sock').unlink(missing_ok=True)
+        for key in list(self.window_owners):
+            if not self.retire_window_owner(key):
+                break
+        self.clear_window_owners()
         # Retire registered PID matching while the owning connection is still
         # alive. On a lost ACK, leaders remain reserved for supervisor cleanup
         # after that compositor has actually exited.

@@ -306,6 +306,20 @@ impl Control {
                         "shell_action" => {
                             state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
+                        "worker_window_owner_challenge"
+                        | "worker_bind_window_owner"
+                        | "worker_retire_window_owner" => {
+                            match state.window_owner_command(peer.id, peer.pid, &request) {
+                                Ok(extra) => {
+                                    reply["status"] = json!("accepted");
+                                    reply
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .extend(extra.as_object().unwrap().clone());
+                                }
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "worker_register"
                         | "worker_prepare_plan"
                         | "worker_claim_launch"
@@ -545,6 +559,7 @@ impl Control {
                 state.needs_redraw = true;
             }
             if peer.closed {
+                state.window_owner_peer_closed(peer.id);
                 state.launch_intents.peer_closed(peer.id);
             }
         }
@@ -770,6 +785,7 @@ impl Luma {
                 "client_generation":self.launch_window_client_generation(window).map(|g|g.to_string()),
                 "window_generation":id.to_string(),
                 "launch_instance_generation":self.launch_window_instance(window).map(|g|g.to_string()),
+                "x11_owner":self.window_owners.window_snapshot(window),
                 "xwayland_generation":window.x11_surface().map(|_|self.xwayland_generation.to_string()),
                 "input_popups":input_popups,
                 "buffer":buffer,
@@ -812,6 +828,7 @@ impl Luma {
             .collect();
         let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "launch_intents":self.launch_intents.snapshot(),
+            "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,

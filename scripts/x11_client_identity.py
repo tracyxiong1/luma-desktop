@@ -137,8 +137,10 @@ def query_x11_client_identity(display, xauthority, *, window_id, window_generati
 
     Timeout covers child startup, authentication, both XRes queries and exit.
     The child is killed and reaped on timeout.  A fresh connection_nonce denotes
-    this query's connection, not the target client's birth.  The service must
-    additionally match pid/start_ticks to its already registered owned process.
+    this query's connection, not the target client's birth. The service must
+    additionally hold and recheck an exact pidfd/start_ticks identity before
+    binding a window owner. That owner need not be a launched instance; any
+    separate launch association still requires a registered held process.
     """
     request = _request(display, xauthority, window_id, window_generation,
                        xwayland_generation, challenge)

@@ -426,25 +426,14 @@ impl Luma {
         let parent = self.refresh_window_parent(window);
         if let Some(parent) = parent {
             self.window_parents.insert(window.clone(), parent.clone());
-            if let Some(parent_rect) = self.retained_geometry(&parent) {
-                let size = window.geometry().size;
-                let location = parent_rect.loc
-                    + smithay::utils::Point::from((
-                        (parent_rect.size.w - size.w) / 2,
-                        (parent_rect.size.h - size.h) / 2,
-                    ));
-                if let Some(x11) = window.x11_surface() {
-                    let _ = x11.configure(smithay::utils::Rectangle::new(location, size));
-                }
-                self.space.map_element(window.clone(), location, false);
-            }
+            self.center_transient(window, &parent);
             if self.sync_minimized_parent(window) {
                 return;
             }
             // A transient of an inactive app must not steal another app's focus.
             if launch_foreground
                 || self.active_window.as_ref() == Some(&parent)
-                    && self.launch_same_client(window, &parent)
+                    && self.trusted_transient_relation(window, &parent)
             {
                 let result = self.activate_with_authority(window, launch_authority.clone());
                 if let Some(authority) = &launch_authority {
@@ -497,6 +486,7 @@ impl Luma {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.window_owners.remove(window);
         self.withdraw_window(window);
         self.window_ids.remove(window);
         self.unmapped_windows.remove(window);

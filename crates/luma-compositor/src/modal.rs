@@ -58,6 +58,7 @@ impl Luma {
         loop {
             let child = self.space.elements().rfind(|child| {
                 self.window_parents.get(*child) == Some(&target)
+                    && self.trusted_transient_relation(child, &target)
                     && self.mapped_windows.contains(*child)
                     && self.modal_hint(child)
                     && self.window_has_buffer(child)
@@ -92,6 +93,7 @@ impl Luma {
                         .cloned()
                 })
         };
+        let parent = parent.filter(|parent| self.trusted_transient_relation(window, parent));
         // Defend against stale/cyclic X11 hints as well as parent replacement.
         let mut ancestor = parent.clone();
         let mut visited = vec![window.clone()];
@@ -120,6 +122,33 @@ impl Luma {
             }
         }
         parent
+    }
+
+    pub(crate) fn center_transient(&mut self, window: &Window, parent: &Window) {
+        if self.window_is_constrained(window) {
+            return;
+        }
+        if window
+            .x11_surface()
+            .is_some_and(|x| x.is_override_redirect())
+        {
+            return;
+        }
+        if self.space.element_location(window).is_none() {
+            return;
+        }
+        if let Some(parent_rect) = self.retained_geometry(parent) {
+            let size = window.geometry().size;
+            let location = parent_rect.loc
+                + smithay::utils::Point::from((
+                    (parent_rect.size.w - size.w) / 2,
+                    (parent_rect.size.h - size.h) / 2,
+                ));
+            if let Some(x11) = window.x11_surface() {
+                let _ = x11.configure(smithay::utils::Rectangle::new(location, size));
+            }
+            self.space.map_element(window.clone(), location, false);
+        }
     }
 
     pub fn enforce_modal_focus(&mut self) {
