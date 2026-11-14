@@ -1,0 +1,327 @@
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -198,6 +198,15 @@
+         }
+     }
+ 
++    /// Whether both handles refer to the same original X11 window instance.
++    ///
++    /// Unlike numeric XIDs or `PartialEq`, this identity remains valid after
++    /// destruction and cannot match a later window reusing the same XID.
++    /// It does not imply that either the window or its connection is alive.
++    pub fn same_window_instance(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.state, &other.state)
++    }
++
+     /// Returns the id of the X11Wm responsible for this surface, if any
+     pub fn xwm_id(&self) -> Option<XwmId> {
+         self.xwm
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -140,7 +140,9 @@
+ 
+ pub mod settings;
+ use settings::{NameError, Value, XSettings};
++mod pending;
+ mod prepared;
++pub(crate) use pending::PendingX11Surface;
+ mod surface;
+ pub use self::surface::*;
+ 
+@@ -152,6 +154,7 @@
+ mod atoms {
+     x11rb::atom_manager! {
+         /// Atoms used by the XWM and X11Surface types
++        #[cfg_attr(test, derive(Default))]
+         pub Atoms:
+         AtomsCookie {
+             // wayland-stuff
+@@ -441,7 +444,7 @@
+     randr_primary: u32,
+     event_source: Option<RegistrationToken>,
+ 
+-    pub(crate) unpaired_surfaces: HashMap<u64, X11Window>,
++    pub(crate) unpaired_surfaces: HashMap<u64, PendingX11Surface>,
+     sequences_to_ignore: BinaryHeap<Reverse<u16>>,
+ 
+     // selections
+@@ -1830,6 +1833,9 @@
+         }
+         Event::UnmapNotify(n) => {
+             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == n.window).cloned() {
++                // Only real client withdrawal reaches this branch; WM iconify
++                // was filtered above. Retire before any fallible server request.
++                pending::retire_for(&mut xwm.unpaired_surfaces, &surface);
+                 xwm.client_list.retain(|w| *w != surface.window_id());
+                 xwm.client_list_stacking.retain(|w| *w != surface.window_id());
+                 {
+@@ -1917,6 +1923,7 @@
+ 
+             if let Some(pos) = xwm.windows.iter().position(|x| x.window_id() == n.window) {
+                 let surface = xwm.windows.remove(pos);
++                pending::retire_for(&mut xwm.unpaired_surfaces, &surface);
+                 surface.state.lock().unwrap().alive = false;
+                 drop(_guard);
+                 state.destroyed_window(xwm_id, surface);
+@@ -2445,6 +2452,19 @@
+                         let serial_hi = msg.data.as_data32()[1];
+                         let serial = u64::from(serial_lo) | (u64::from(serial_hi) << 32);
+ 
++                        // A new serial supersedes only this original instance.
++                        // Equal numeric XIDs are not sufficient for retirement.
++                        let xwm = state.xwm_state(xwm_id);
++                        pending::retire_for(&mut xwm.unpaired_surfaces, &xsurface);
++                        if !pending::serial_available(
++                            &xwm.unpaired_surfaces,
++                            &xwm.windows,
++                            &xsurface,
++                            serial,
++                        ) {
++                            warn!(serial, "X11 serial already belongs to another window instance");
++                            return Ok(());
++                        }
+                         let surface_state = xsurface.state.clone();
+                         let mut guard = surface_state.lock().unwrap();
+                         guard.wl_surface_serial = Some(serial);
+@@ -2472,7 +2492,8 @@
+                                 "no matching wl_surface for X11 window",
+                             );
+                             let xwm = state.xwm_state(xwm_id);
+-                            xwm.unpaired_surfaces.insert(serial, xsurface.window_id());
++                            xwm.unpaired_surfaces
++                                .insert(serial, PendingX11Surface::new(xsurface.clone(), serial));
+                             guard.wl_surface = None;
+                         }
+                     }
+--- /dev/null
++++ b/src/xwayland/xwm/pending.rs
+@@ -0,0 +1,198 @@
++//! Pending X11/Wayland associations retain the original X11 object lifetime.
++use super::X11Surface;
++use std::collections::HashMap;
++
++#[derive(Debug)]
++pub(crate) struct PendingX11Surface {
++    surface: X11Surface,
++    serial: u64,
++}
++
++impl PendingX11Surface {
++    pub(crate) fn new(surface: X11Surface, serial: u64) -> Self {
++        Self { surface, serial }
++    }
++
++    /// Return only the captured instance, never a current object with its XID.
++    /// The caller also checks that the underlying connection remains alive.
++    pub(crate) fn resolve(self, serial: u64, windows: &[X11Surface]) -> Option<X11Surface> {
++        if self.serial != serial
++            || !windows
++                .iter()
++                .any(|window| window.same_window_instance(&self.surface))
++        {
++            return None;
++        }
++        {
++            let state = self.surface.state.lock().unwrap();
++            if !state.alive || state.wl_surface_serial != Some(self.serial) {
++                return None;
++            }
++        }
++        Some(self.surface)
++    }
++}
++
++/// A duplicate serial may refer to the same instance, but cannot replace an
++/// association still owned by another pending or paired X11 instance.
++pub(super) fn serial_available(
++    pending: &HashMap<u64, PendingX11Surface>,
++    windows: &[X11Surface],
++    surface: &X11Surface,
++    serial: u64,
++) -> bool {
++    if pending
++        .get(&serial)
++        .is_some_and(|binding| !binding.surface.same_window_instance(surface))
++    {
++        return false;
++    }
++    !windows.iter().any(|window| {
++        if window.same_window_instance(surface) {
++            return false;
++        }
++        let state = window.state.lock().unwrap();
++        state.alive && state.wl_surface_serial == Some(serial)
++    })
++}
++
++/// Withdraw, destroy and replacement serials retire only this exact instance.
++/// WM iconification does not call this; its UnmapNotify is already filtered.
++pub(super) fn retire_for(pending: &mut HashMap<u64, PendingX11Surface>, surface: &X11Surface) {
++    pending.retain(|_, binding| !binding.surface.same_window_instance(surface));
++    surface.state.lock().unwrap().wl_surface_serial = None;
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::utils::Rectangle;
++    use std::sync::Weak;
++
++    fn surface(xid: u32, serial: u64) -> X11Surface {
++        // No server, socket or global Xlib state is needed for object identity.
++        let surface = X11Surface::new(
++            None,
++            xid,
++            false,
++            Weak::new(),
++            super::super::Atoms::default(),
++            Rectangle::new((0, 0).into(), (1, 1).into()),
++        );
++        surface.state.lock().unwrap().wl_surface_serial = Some(serial);
++        surface
++    }
++
++    #[test]
++    fn instance_identity_survives_destroy_without_changing_partial_eq() {
++        let original = surface(10, 1);
++        let clone = original.clone();
++        let replacement = surface(10, 1);
++        assert_eq!(original, replacement); // Existing XID/liveness equality.
++        assert!(original.same_window_instance(&clone));
++        assert!(!original.same_window_instance(&replacement));
++        original.state.lock().unwrap().alive = false;
++        assert_ne!(original, clone);
++        assert!(original.same_window_instance(&clone));
++        assert!(!original.same_window_instance(&replacement));
++    }
++
++    #[test]
++    fn pending_serial_returns_the_original_registered_instance() {
++        let original = surface(10, 1);
++        let returned = PendingX11Surface::new(original.clone(), 1)
++            .resolve(1, &[original.clone()])
++            .unwrap();
++        assert!(returned.same_window_instance(&original));
++    }
++
++    #[test]
++    fn reused_xid_and_serial_cannot_select_a_replacement() {
++        let original = surface(10, 1);
++        let replacement = surface(10, 1);
++        assert!(PendingX11Surface::new(original, 1)
++            .resolve(1, &[replacement])
++            .is_none());
++    }
++
++    #[test]
++    fn destroyed_instance_cannot_resolve_even_if_still_in_registry() {
++        let original = surface(10, 1);
++        let pending = PendingX11Surface::new(original.clone(), 1);
++        original.state.lock().unwrap().alive = false;
++        assert!(pending.resolve(1, &[original]).is_none());
++    }
++
++    #[test]
++    fn old_serial_cannot_replace_a_new_serial_on_the_same_instance() {
++        let original = surface(10, 1);
++        let pending = PendingX11Surface::new(original.clone(), 1);
++        original.state.lock().unwrap().wl_surface_serial = Some(2);
++        assert!(pending.resolve(1, &[original]).is_none());
++    }
++
++    #[test]
++    fn event_serial_must_match_the_captured_serial() {
++        let original = surface(10, 1);
++        assert!(PendingX11Surface::new(original.clone(), 1)
++            .resolve(2, &[original])
++            .is_none());
++    }
++
++    #[test]
++    fn retiring_old_instance_preserves_same_xid_replacement() {
++        let original = surface(10, 1);
++        let replacement = surface(10, 2);
++        let mut pending = HashMap::from([
++            (1, PendingX11Surface::new(original.clone(), 1)),
++            (2, PendingX11Surface::new(replacement.clone(), 2)),
++        ]);
++        retire_for(&mut pending, &original);
++        assert_eq!(original.wl_surface_serial(), None);
++        assert_eq!(replacement.wl_surface_serial(), Some(2));
++        assert!(!pending.contains_key(&1));
++        assert!(pending
++            .remove(&2)
++            .unwrap()
++            .resolve(2, &[replacement])
++            .is_some());
++    }
++
++    #[test]
++    fn withdrawal_and_fresh_serial_do_not_revive_the_previous_pending() {
++        let original = surface(10, 1);
++        let mut pending = HashMap::from([(1, PendingX11Surface::new(original.clone(), 1))]);
++        retire_for(&mut pending, &original);
++        assert!(pending.is_empty());
++        original.state.lock().unwrap().wl_surface_serial = Some(2);
++        pending.insert(2, PendingX11Surface::new(original.clone(), 2));
++        assert!(pending.remove(&1).is_none());
++        assert!(pending
++            .remove(&2)
++            .unwrap()
++            .resolve(2, &[original])
++            .is_some());
++        assert!(pending.remove(&2).is_none());
++    }
++
++    #[test]
++    fn duplicate_serial_cannot_overwrite_another_pending_instance() {
++        let original = surface(10, 1);
++        let replacement = surface(10, 2);
++        let pending = HashMap::from([(1, PendingX11Surface::new(original.clone(), 1))]);
++        let windows = [original.clone(), replacement.clone()];
++        assert!(serial_available(&pending, &windows, &original, 1));
++        assert!(!serial_available(&pending, &windows, &replacement, 1));
++        assert!(serial_available(&pending, &windows, &replacement, 2));
++    }
++
++    #[test]
++    fn duplicate_serial_cannot_replace_an_already_paired_instance() {
++        let original = surface(10, 1);
++        let replacement = surface(10, 2);
++        let pending = HashMap::new();
++        let windows = [original.clone(), replacement.clone()];
++        assert!(serial_available(&pending, &windows, &original, 1));
++        assert!(!serial_available(&pending, &windows, &replacement, 1));
++    }
++}
+--- a/src/wayland/xwayland_shell.rs
++++ b/src/wayland/xwayland_shell.rs
+@@ -273,12 +273,10 @@
+                 // This handles the case that the serial was set on the X11
+                 // window before surface. To handle the other case, we look for
+                 // a matching surface when the WL_SURFACE_SERIAL atom is sent.
+-                if let Some(window) = xwm.unpaired_surfaces.remove(&serial) {
+-                    if let Some(xsurface) = xwm
+-                        .windows
+-                        .iter()
+-                        .find(|x| x.window_id() == window || x.mapped_window_id() == Some(window))
+-                        .cloned()
++                if let Some(pending) = xwm.unpaired_surfaces.remove(&serial) {
++                    if let Some(xsurface) = pending
++                        .resolve(serial, &xwm.windows)
++                        .filter(|surface| surface.alive())
+                     {
+                         debug!(
+                             window = xsurface.window_id(),
+@@ -291,9 +289,9 @@
+                         XWaylandShellHandler::surface_associated(state, *xwm_id, surface.clone(), xsurface);
+                     } else {
+                         warn!(
+-                            window,
++                            serial,
+                             wl_surface = ?surface.id().protocol_id(),
+-                            "Unknown X11 window associated to wl_surface in commit hook"
++                            "Retired X11 instance cannot be associated to a late wl_surface"
+                         )
+                     }
+                 } else {

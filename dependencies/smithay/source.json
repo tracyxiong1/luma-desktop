@@ -43,6 +43,10 @@
     {
       "path": "dependencies/smithay/0010-private-host-keyboard-observer.patch",
       "sha256": "a004eadac350893357ee2b61ebc0ae4e11e825c5072a4ccb922d8405739903b6"
+    },
+    {
+      "path": "dependencies/smithay/0011-x11-window-instance-lifecycle.patch",
+      "sha256": "e26981ac38c9c053c115538c44471d1744fb1a1cc2629f22879a55c1ee4b397e"
     }
   ]
 }

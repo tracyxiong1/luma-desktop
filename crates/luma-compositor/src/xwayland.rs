@@ -89,7 +89,12 @@ impl Luma {
     fn x11_window(&self, x11: &X11Surface) -> Option<Window> {
         self.window_ids
             .keys()
-            .find(|w| w.x11_surface() == Some(x11))
+            // Destroy callbacks arrive after alive=false. Numeric XIDs can be
+            // reused, so retain the exact surface lifetime even during teardown.
+            .find(|w| {
+                w.x11_surface()
+                    .is_some_and(|surface| surface.same_window_instance(x11))
+            })
             .cloned()
     }
 

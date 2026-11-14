@@ -84,6 +84,16 @@ them to drain both seat bookkeeping sets after withdrawing remote input focus;
 the accessors do not change normal event dispatch. The patch is checksum-locked
 in the same Smithay manifest and retains the upstream MIT notice.
 
+`0011-x11-window-instance-lifecycle.patch` adds an exact `X11Surface` instance
+comparison that remains usable for destruction callbacks without changing
+existing `PartialEq` semantics. Pending X11/Wayland serial associations retain
+the original surface and serial, reject replacement objects reusing its XID,
+and retire on client withdrawal, destruction or a newer serial for that same
+instance. WM iconification retains its existing association. The patch includes
+server-free lifetime tests and is checksum-locked in the Smithay manifest; it
+does not add the separate post-XRes XWM ordering barrier. The upstream MIT notice
+also covers these XWM and xwayland-shell changes.
+
 The software XWayland build uses the unmodified X.Org release archives
 `xwayland-24.1.14` and `xorgproto-2024.1`. Their SHA-256 hashes are in
 `dependencies/xwayland-sources.sha256`; download URLs and build options are in

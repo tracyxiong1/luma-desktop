@@ -253,6 +253,9 @@ impl Luma {
         pid: i32,
         start: u64,
     ) -> Result<(), &'static str> {
+        if !w.alive() {
+            return Err("window_unavailable");
+        }
         let b = self
             .window_owners
             .bindings
@@ -301,7 +304,7 @@ impl Luma {
             self.refresh_owner_relations();
             return Ok(json!({"retired":true}));
         }
-        let w = window.ok_or("window_unavailable")?;
+        let w = window.filter(|w| w.alive()).ok_or("window_unavailable")?;
         let x = w.x11_surface().ok_or("window_owner_mismatch")?;
         if v["x11_id"].as_u64() != Some(x.window_id() as u64)
             || decimal(&v["xwayland_generation"])? != self.xwayland_generation
