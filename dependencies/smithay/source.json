@@ -51,6 +51,10 @@
     {
       "path": "dependencies/smithay/0012-xwm-post-proof-lifecycle-fence.patch",
       "sha256": "c6a8ad47ded83e9541139bfb53a0e41d01ba1087efb835e41ad31972cc635743"
+    },
+    {
+      "path": "dependencies/smithay/0013-xwm-metadata-window-birth.patch",
+      "sha256": "13879e2b7b4c80e5c649435d978c7d9e31641e7971919392f36f8903413da909"
     }
   ]
 }

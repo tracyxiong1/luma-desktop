@@ -1,0 +1,771 @@
+--- a/src/xwayland/xwm/birth.rs
++++ b/src/xwayland/xwm/birth.rs
+@@ -0,0 +1,253 @@
++//! Reader birth identity and main-loop admission, independent of numeric XIDs.
++use super::{prepared, Atoms};
++use std::{
++    collections::HashMap,
++    sync::{
++        atomic::{AtomicBool, Ordering},
++        Arc,
++    },
++};
++use x11rb::protocol::{xproto::Window, Event};
++
++const MAX_BIRTHS: usize = 16_384;
++
++#[derive(Clone, Debug)]
++pub(super) struct Birth {
++    generation: u64,
++    live: Arc<AtomicBool>,
++}
++
++impl Birth {
++    fn retire(&self) {
++        self.live.store(false, Ordering::Release);
++    }
++    fn live(&self) -> bool {
++        self.live.load(Ordering::Acquire)
++    }
++    fn same(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.live, &other.live)
++    }
++}
++
++#[derive(Clone, Debug, Default)]
++pub(super) enum Admission {
++    #[default]
++    Untracked,
++    Born(Window, Birth),
++    Existing(Window, Birth),
++    Destroyed(Window, Birth),
++    Unknown(Window),
++}
++
++impl Admission {
++    pub(super) fn obsolete(&self) -> bool {
++        match self {
++            Self::Born(_, birth) | Self::Existing(_, birth) => !birth.live(),
++            Self::Unknown(_) => true,
++            Self::Untracked | Self::Destroyed(..) => false,
++        }
++    }
++
++    pub(super) fn retired(&self) -> bool {
++        matches!(self, Self::Born(_, b) | Self::Existing(_, b) | Self::Destroyed(_, b) if !b.live())
++    }
++
++    pub(super) fn admit(&self, installed: &mut HashMap<Window, Birth>) -> bool {
++        match self {
++            Self::Untracked => true,
++            Self::Unknown(window) => {
++                let _ = window;
++                false
++            }
++            Self::Born(window, birth) => {
++                if !birth.live() {
++                    return false;
++                }
++                debug_assert!(birth.generation != 0);
++                installed.insert(*window, birth.clone());
++                true
++            }
++            Self::Existing(window, birth) => {
++                birth.live() && installed.get(window).is_some_and(|b| b.same(birth))
++            }
++            Self::Destroyed(window, birth) => {
++                if installed.get(window).is_some_and(|b| b.same(birth)) {
++                    installed.remove(window);
++                    true
++                } else {
++                    false
++                }
++            }
++        }
++    }
++}
++
++#[derive(Debug, Default)]
++pub(super) struct Registry {
++    next: u64,
++    live: HashMap<Window, Birth>,
++}
++
++impl Registry {
++    fn create(&mut self, window: Window) -> Result<Admission, ()> {
++        if !self.live.contains_key(&window) && self.live.len() >= MAX_BIRTHS {
++            return Err(());
++        }
++        self.next = self.next.checked_add(1).ok_or(())?;
++        let birth = Birth {
++            generation: self.next,
++            live: Arc::new(AtomicBool::new(true)),
++        };
++        if let Some(old) = self.live.insert(window, birth.clone()) {
++            old.retire();
++        }
++        Ok(Admission::Born(window, birth))
++    }
++
++    fn existing(&self, window: Window) -> Admission {
++        self.live
++            .get(&window)
++            .cloned()
++            .map(|b| Admission::Existing(window, b))
++            .unwrap_or(Admission::Unknown(window))
++    }
++
++    fn destroy(&mut self, window: Window) -> Admission {
++        match self.live.remove(&window) {
++            Some(b) => {
++                b.retire();
++                Admission::Destroyed(window, b)
++            }
++            None => Admission::Unknown(window),
++        }
++    }
++
++    pub(super) fn observe(&mut self, event: &Event, atoms: &Atoms) -> Result<Admission, ()> {
++        Ok(match event {
++            Event::CreateNotify(e) if e.response_type & 0x80 == 0 => return self.create(e.window),
++            Event::CreateNotify(e) => Admission::Unknown(e.window),
++            Event::DestroyNotify(e) if e.response_type & 0x80 == 0 => self.destroy(e.window),
++            Event::DestroyNotify(e) => Admission::Unknown(e.window),
++            Event::MapRequest(e) => self.existing(e.window),
++            Event::PropertyNotify(e) if prepared::metadata_atoms(atoms).contains(&e.atom) => {
++                self.existing(e.window)
++            }
++            Event::ClientMessage(e) if [atoms.WL_SURFACE_ID, atoms.WL_SURFACE_SERIAL].contains(&e.type_) => {
++                self.existing(e.window)
++            }
++            // Frame MapNotify and selection requestors have distinct lifetimes.
++            // Their existing paths must not borrow a client-window birth.
++            _ => Admission::Untracked,
++        })
++    }
++}
++
++impl Drop for Registry {
++    fn drop(&mut self) {
++        for b in self.live.values() {
++            b.retire();
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn metadata_for_old_birth_never_targets_same_xid_replacement() {
++        let mut r = Registry::default();
++        let mut main = HashMap::new();
++        let a = r.create(12).unwrap();
++        assert!(a.admit(&mut main));
++        let property = r.existing(12);
++        let destroy = r.destroy(12);
++        let b = r.create(12).unwrap();
++        assert!(property.obsolete());
++        assert!(!property.admit(&mut main));
++        assert!(destroy.admit(&mut main));
++        assert!(b.admit(&mut main));
++        assert!(!destroy.admit(&mut main));
++        assert!(!property.admit(&mut main));
++        assert!(r.existing(12).admit(&mut main));
++    }
++    #[test]
++    fn birth_retired_during_query_cannot_be_created_in_main() {
++        let mut r = Registry::default();
++        let mut main = HashMap::new();
++        let a = r.create(9).unwrap();
++        let destroy = r.destroy(9);
++        let b = r.create(9).unwrap();
++        assert!(!a.admit(&mut main));
++        assert!(!destroy.admit(&mut main));
++        assert!(b.admit(&mut main));
++    }
++    #[test]
++    fn source_eof_invalidates_already_queued_metadata() {
++        let mut r = Registry::default();
++        let mut main = HashMap::new();
++        let a = r.create(1).unwrap();
++        assert!(a.admit(&mut main));
++        let property = r.existing(1);
++        drop(r);
++        assert!(!property.admit(&mut main));
++        assert!(property.retired());
++    }
++    #[test]
++    fn unknown_and_exhausted_births_never_borrow_live_identity() {
++        let mut r = Registry::default();
++        let mut main = HashMap::new();
++        assert!(!r.existing(1).admit(&mut main));
++        let a = r.create(1).unwrap();
++        assert!(a.admit(&mut main));
++        r.next = u64::MAX;
++        assert!(r.create(1).is_err());
++        assert!(r.existing(1).admit(&mut main));
++    }
++    #[test]
++    fn duplicate_create_retires_only_original_and_ids_do_not_recur() {
++        let mut r = Registry::default();
++        let a = r.create(3).unwrap();
++        let b = r.create(3).unwrap();
++        assert!(a.obsolete());
++        assert!(!b.obsolete());
++        let (Admission::Born(_, a), Admission::Born(_, b)) = (a, b) else {
++            panic!()
++        };
++        assert_ne!(a.generation, b.generation);
++        assert!(!a.same(&b));
++    }
++    #[test]
++    fn synthetic_lifecycle_packets_cannot_replace_or_retire_real_birth() {
++        use x11rb::protocol::xproto::{CreateNotifyEvent, DestroyNotifyEvent};
++        let mut r = Registry::default();
++        let mut main = HashMap::new();
++        let atoms = Atoms::default();
++        let a = r.create(17).unwrap();
++        assert!(a.admit(&mut main));
++        let create = Event::CreateNotify(CreateNotifyEvent {
++            response_type: 0x80 | 16,
++            window: 17,
++            ..Default::default()
++        });
++        let destroy = Event::DestroyNotify(DestroyNotifyEvent {
++            response_type: 0x80 | 17,
++            window: 17,
++            ..Default::default()
++        });
++        assert!(!r.observe(&create, &atoms).unwrap().admit(&mut main));
++        assert!(!r.observe(&destroy, &atoms).unwrap().admit(&mut main));
++        assert!(r.existing(17).admit(&mut main));
++        assert!(!a.obsolete());
++    }
++
++    #[test]
++    fn bounded_live_registry_allows_new_birth_only_after_retirement() {
++        let mut r = Registry::default();
++        for id in 0..MAX_BIRTHS {
++            r.create(id as u32).unwrap();
++        }
++        assert!(r.create(MAX_BIRTHS as u32).is_err());
++        r.destroy(1);
++        assert!(r.create(MAX_BIRTHS as u32).is_ok());
++    }
++}
+--- a/src/xwayland/xwm/fence.rs
++++ b/src/xwayland/xwm/fence.rs
+@@ -4,7 +4,7 @@
+ //! drained, prepared, and applied by the main loop before the typed marker.
+ //! This does not establish the birth identity of query-by-XID metadata.
+ 
+-use super::{prepared, Atoms};
++use super::{birth, prepared, Atoms};
+ use calloop::{
+     channel::{sync_channel, Channel, ChannelError, Event as ChannelEvent, SyncSender},
+     EventSource, Poll, PostAction, Readiness, Token, TokenFactory,
+@@ -32,6 +32,8 @@
+ 
+ const TICKET_LIMIT: usize = 16;
+ const EVENT_CAPACITY: usize = 5;
++// Only raw envelopes are staged; at most one prepared payload (up to 4 MiB).
++const MAX_STAGED_EVENTS: usize = 4096;
+ const WAKER_STOP_INTERVAL: Duration = Duration::from_millis(25);
+ 
+ /// Failure to admit a local lifecycle fence. No owner permission is granted.
+@@ -278,11 +280,7 @@
+             Event::Error(_) => (Lifecycle, "AsynchronousXError", None),
+             _ => (Other, "Other", None),
+         };
+-        Self {
+-            class,
+-            kind,
+-            window,
+-        }
++        Self { class, kind, window }
+     }
+ 
+     pub(super) fn tracking_uncertain(self) -> bool {
+@@ -334,16 +332,7 @@
+             let connection = connection.clone();
+             let shared = shared.clone();
+             let pending = pending.clone();
+-            spawn(move || {
+-                wake_loop(
+-                    connection,
+-                    wm_window,
+-                    atoms,
+-                    command_receiver,
+-                    pending,
+-                    shared,
+-                )
+-            })
++            spawn(move || wake_loop(connection, wm_window, atoms, command_receiver, pending, shared))
+         };
+         let reader = {
+             let connection = connection.clone();
+@@ -356,6 +345,8 @@
+                     atoms,
+                     context,
+                     ordinal: 0,
++                    births: birth::Registry::default(),
++                    backlog: VecDeque::new(),
+                     shared,
+                 };
+                 while !reader.shared.closed.load(Ordering::Acquire) {
+@@ -366,16 +357,12 @@
+                         }
+                         continue;
+                     }
+-                    match reader.connection.wait_for_event() {
+-                        Ok(event) => {
+-                            if reader.emit_event(event).is_err() {
+-                                break;
+-                            }
+-                        }
+-                        Err(err) => {
+-                            error!(?err, "XWM lifecycle reader disconnected");
+-                            break;
+-                        }
++                    let envelope = match reader.next_event() {
++                        Ok(envelope) => envelope,
++                        Err(()) => break,
++                    };
++                    if reader.emit_envelope(envelope).is_err() {
++                        break;
+                     }
+                 }
+                 // Release only internal tickets; external cancel handles do not own permits.
+@@ -454,35 +441,97 @@
+     pending.lock().unwrap().clear();
+ }
+ 
++struct Envelope {
++    event: Event,
++    birth: birth::Admission,
++}
++
+ struct Reader {
+     connection: Arc<RustConnection>,
+     sender: SyncSender<SourceItem>,
+     atoms: Atoms,
+     context: prepared::Context,
+     ordinal: u64,
++    births: birth::Registry,
++    backlog: VecDeque<Envelope>,
+     shared: Arc<Shared>,
+ }
+ 
+ impl Reader {
+     fn next_ordinal(&mut self) -> Result<u64, ()> {
+-        self.ordinal = self
+-            .ordinal
+-            .checked_add(1)
+-            .ok_or_else(|| self.shared.poison())?;
++        self.ordinal = self.ordinal.checked_add(1).ok_or_else(|| self.shared.poison())?;
+         Ok(self.ordinal)
+     }
+ 
+-    fn emit_event(&mut self, event: Event) -> Result<(), ()> {
++    fn observe_event(&mut self, event: Event) -> Result<Envelope, ()> {
++        let birth = self
++            .births
++            .observe(&event, &self.atoms)
++            .map_err(|()| self.shared.poison())?;
++        Ok(Envelope { event, birth })
++    }
++
++    fn next_event(&mut self) -> Result<Envelope, ()> {
++        if let Some(envelope) = self.backlog.pop_front() {
++            return Ok(envelope);
++        }
++        let event = self.connection.wait_for_event().map_err(|err| {
++            error!(?err, "XWM lifecycle reader disconnected");
++        })?;
++        self.observe_event(event)
++    }
++
++    fn drain_cached_births(&mut self) -> Result<(), ()> {
++        loop {
++            match self.connection.poll_for_event() {
++                Ok(Some(event)) => {
++                    if self.backlog.len() >= MAX_STAGED_EVENTS {
++                        self.shared.poison();
++                        error!(
++                            limit = MAX_STAGED_EVENTS,
++                            "XWM metadata staging capacity exceeded; closing source"
++                        );
++                        return Err(());
++                    }
++                    let envelope = self.observe_event(event)?;
++                    self.backlog.push_back(envelope);
++                }
++                Ok(None) => return Ok(()),
++                Err(err) => {
++                    error!(?err, "XWM metadata frontier disconnected");
++                    return Err(());
++                }
++            }
++        }
++    }
++
++    fn emit_envelope(&mut self, envelope: Envelope) -> Result<(), ()> {
++        let Envelope { event, birth } = envelope;
+         let identity = EventIdentity::of(&event, &self.atoms);
+-        // Unknown asynchronous X errors have no PreparedEvent error return.
+-        // Keep the narrow, known retirement diagnostics separate; fail closed
+-        // for every other request class and every checked lifecycle failure.
+         if matches!(event, Event::Error(_)) && identity.tracking_uncertain() {
+             self.shared.poison();
+         }
+-        let prepared = prepared::prepare(&self.connection, &self.atoms, &self.context, event);
+-        if prepared.is_err() && identity.tracking_uncertain() {
+-            self.shared.poison();
++        let queries = prepared::queries_window(&event, &self.atoms);
++        let mut prepared = if birth.obsolete() {
++            Ok(prepared::PreparedEvent::empty(event))
++        } else {
++            prepared::prepare(&self.connection, &self.atoms, &self.context, event)
++        };
++        if queries {
++            // Metadata replies can already describe a replacement resource.
++            // Observe the complete cached lifecycle prefix before exposing the
++            // payload. Stamping an XID alone cannot establish its birth.
++            self.drain_cached_births()?;
++        }
++        if let Err(err) = &prepared {
++            let retired_bad_window = birth.retired()
++                && matches!(err, ReplyOrIdError::X11Error(e) if e.error_kind == x11rb::protocol::ErrorKind::Window);
++            if identity.tracking_uncertain() && !retired_bad_window {
++                self.shared.poison();
++            }
++        }
++        if let Ok(event) = &mut prepared {
++            event.birth = birth;
+         }
+         let ordinal = self.next_ordinal()?;
+         trace!(
+@@ -503,11 +552,7 @@
+             .map_err(|_| ())
+     }
+ 
+-    fn emit_marker(
+-        &mut self,
+-        ticket: Ticket,
+-        result: Result<u64, LifecycleFenceFailure>,
+-    ) -> Result<(), ()> {
++    fn emit_marker(&mut self, ticket: Ticket, result: Result<u64, LifecycleFenceFailure>) -> Result<(), ()> {
+         let ordinal = self.next_ordinal()?;
+         // Recheck before send; the main-loop callback checks again after queueing.
+         let result = result.and_then(|sequence| ticket.status(Instant::now()).map(|()| sequence));
+@@ -577,14 +622,18 @@
+         loop {
+             // No fixed event count is a frontier. Continuous input may exhaust
+             // the original deadline; that produces only failed markers.
+-            if active
+-                .iter()
+-                .all(|ticket| ticket.status(Instant::now()).is_err())
+-            {
++            if active.iter().all(|ticket| ticket.status(Instant::now()).is_err()) {
+                 break;
+             }
++            if let Some(envelope) = self.backlog.pop_front() {
++                self.emit_envelope(envelope)?;
++                continue;
++            }
+             match self.connection.poll_for_event() {
+-                Ok(Some(event)) => self.emit_event(event)?,
++                Ok(Some(event)) => {
++                    let envelope = self.observe_event(event)?;
++                    self.emit_envelope(envelope)?;
++                }
+                 Ok(None) => break,
+                 Err(err) => {
+                     warn!(?err, "XWM lifecycle drain disconnected");
+@@ -606,10 +655,7 @@
+         // Both steps precede either join: unblock bounded sends and X11 reads/writes.
+         self.channel.take();
+         let _ = rustix::net::shutdown(self.connection.stream(), rustix::net::Shutdown::Both);
+-        for handle in [self.reader.take(), self.waker.take()]
+-            .into_iter()
+-            .flatten()
+-        {
++        for handle in [self.reader.take(), self.waker.take()].into_iter().flatten() {
+             if handle.join().is_err() {
+                 warn!("XWM lifecycle worker panicked during shutdown");
+             }
+@@ -1050,12 +1096,7 @@
+         }
+         assert_eq!(source.shared.internal_tickets.load(Ordering::Acquire), 0);
+         assert_eq!(source.shared.roundtrip_waits.load(Ordering::Acquire), 0);
+-        fixture
+-            .client
+-            .destroy_window(target)
+-            .unwrap()
+-            .check()
+-            .unwrap();
++        fixture.client.destroy_window(target).unwrap().check().unwrap();
+         // This real reply establishes that Destroy was processed before admission.
+         fixture.client.get_input_focus().unwrap().reply().unwrap();
+         let _cancel = handle
+@@ -1071,8 +1112,7 @@
+                 } => {
+                     assert!(current > ordinal);
+                     ordinal = current;
+-                    if matches!(prepared.unwrap().event, Event::DestroyNotify(e) if e.window == target)
+-                    {
++                    if matches!(prepared.unwrap().event, Event::DestroyNotify(e) if e.window == target) {
+                         saw_destroy = true;
+                         println!("REAL_DESTROY_CONSUMED ordinal={current} xid={target}");
+                     }
+@@ -1108,7 +1148,7 @@
+ 
+     #[test]
+     #[ignore = "requires an explicitly supplied private Xvfb"]
+-    fn real_prepare_badwindow_poison_rejects_fence_after_original_failed_event() {
++    fn real_retired_birth_badwindow_does_not_poison_following_fence() {
+         let fixture = Fixture::new();
+         fixture
+             .connection
+@@ -1125,16 +1165,12 @@
+         // The reader is blocked sending the sixth preceding real event. Create
+         // and Destroy are both on the real server before metadata can be read.
+         let target = fixture.client_window();
+-        fixture
+-            .client
+-            .destroy_window(target)
+-            .unwrap()
+-            .check()
+-            .unwrap();
++        fixture.client.destroy_window(target).unwrap().check().unwrap();
+         let _cancel = handle
+             .try_enqueue(81, Instant::now() + Duration::from_secs(3))
+             .unwrap();
+         let mut failed_create = false;
++        let mut destroyed = false;
+         loop {
+             match next(&source) {
+                 SourceItem::Event {
+@@ -1142,6 +1178,9 @@
+                     prepared,
+                     ordinal,
+                 } => {
++                    if identity.kind == "DestroyNotify" && identity.window == Some(target) {
++                        destroyed = true;
++                    }
+                     if identity.kind == "CreateNotify" && identity.window == Some(target) {
+                         assert!(prepared.is_err());
+                         failed_create = true;
+@@ -1152,20 +1191,16 @@
+                 }
+                 SourceItem::Fence { ticket, result, .. } => {
+                     assert!(failed_create);
+-                    assert_eq!(
+-                        ticket.outcome(result, Instant::now()),
+-                        Err(LifecycleFenceFailure::TrackingFailed)
+-                    );
++                    assert!(destroyed);
++                    assert_eq!(ticket.outcome(result, Instant::now()), Ok(()));
+                     break;
+                 }
+             }
+         }
+-        assert_eq!(
+-            handle
+-                .try_enqueue(82, Instant::now() + Duration::from_secs(1))
+-                .unwrap_err(),
+-            LifecycleFenceEnqueueError::Untrusted
+-        );
++        let later = handle
++            .try_enqueue(82, Instant::now() + Duration::from_secs(1))
++            .unwrap();
++        later.cancel();
+         drop(source);
+         assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
+     }
+@@ -1190,10 +1225,7 @@
+                 .unwrap_err(),
+             LifecycleFenceEnqueueError::Closed
+         );
+-        println!(
+-            "REAL_SHUTDOWN_FULL_FIFO_JOINED duration={:?}",
+-            started.elapsed()
+-        );
++        println!("REAL_SHUTDOWN_FULL_FIFO_JOINED duration={:?}", started.elapsed());
+     }
+ 
+     #[test]
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -141,6 +141,7 @@
+ 
+ pub mod settings;
+ use settings::{NameError, Value, XSettings};
++mod birth;
+ mod fence;
+ pub use fence::{LifecycleFenceCancel, LifecycleFenceEnqueueError, LifecycleFenceFailure};
+ mod pending;
+@@ -438,6 +439,7 @@
+     randr_primary: u32,
+     event_source: Option<RegistrationToken>,
+     lifecycle_fences: fence::Handle,
++    window_births: HashMap<X11Window, birth::Birth>,
+ 
+     pub(crate) unpaired_surfaces: HashMap<u64, PendingX11Surface>,
+     sequences_to_ignore: BinaryHeap<Reverse<u16>>,
+@@ -952,6 +954,7 @@
+             unpaired_surfaces: Default::default(),
+             sequences_to_ignore: Default::default(),
+             windows: Vec::new(),
++            window_births: HashMap::new(),
+             client_list: Vec::new(),
+             client_list_stacking: Vec::new(),
+             span,
+@@ -1575,6 +1578,7 @@
+ {
+     let prepared::PreparedEvent {
+         event,
++        birth,
+         properties,
+         geometry,
+         selection_property,
+@@ -1584,6 +1588,14 @@
+         randr_primary,
+     } = prepared;
+     let xwm = state.xwm_state(xwm_id);
++    if !birth.admit(&mut xwm.window_births) {
++        trace!(
++            ?birth,
++            ?event,
++            "XWM_METADATA_BIRTH rejected obsolete or unassociated event"
++        );
++        return Ok(());
++    }
+     let _guard = xwm.span.enter();
+     let conn = xwm.conn.clone();
+ 
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -1,5 +1,5 @@
+ //! Ordered metadata reads on the X11 reader thread, outside the compositor loop.
+-use super::Atoms;
++use super::{birth, Atoms};
+ use std::{
+     collections::HashMap,
+     sync::{Arc, Mutex},
+@@ -9,8 +9,8 @@
+     protocol::{
+         randr::{ConnectionExt as _, Notify},
+         xproto::{
+-            Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask,
+-            GetGeometryReply, GetPropertyReply, Property, Window,
++            Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, GetGeometryReply,
++            GetPropertyReply, Property, Window,
+         },
+         Event,
+     },
+@@ -79,6 +79,7 @@
+ #[derive(Debug)]
+ pub(super) struct PreparedEvent {
+     pub event: Event,
++    pub birth: birth::Admission,
+     pub properties: Properties,
+     pub geometry: Option<GetGeometryReply>,
+     pub selection_property: Option<GetPropertyReply>,
+@@ -86,6 +87,27 @@
+     pub offered_targets: Option<(Vec<String>, Vec<Atom>)>,
+     pub requested_mime: Option<String>,
+     pub randr_primary: Option<(u32, Option<String>)>,
++}
++
++pub(super) fn queries_window(event: &Event, atoms: &Atoms) -> bool {
++    matches!(event, Event::CreateNotify(_) | Event::MapRequest(_))
++        || matches!(event, Event::PropertyNotify(e) if metadata_atoms(atoms).contains(&e.atom))
++}
++
++impl PreparedEvent {
++    pub(super) fn empty(event: Event) -> Self {
++        Self {
++            event,
++            birth: birth::Admission::Untracked,
++            properties: Properties::default(),
++            geometry: None,
++            selection_property: None,
++            source_mime_atoms: Vec::new(),
++            offered_targets: None,
++            requested_mime: None,
++            randr_primary: None,
++        }
++    }
+ }
+ 
+ pub(super) fn prepare(
+@@ -132,8 +154,7 @@
+         {
+             if n.target == atoms.TARGETS {
+                 // The main loop checks the per-offer requestor generation.
+-                selection_property =
+-                    read_selection(conn, n.requestor, n.property, MAX_TARGETS as u32)?;
++                selection_property = read_selection(conn, n.requestor, n.property, MAX_TARGETS as u32)?;
+                 if let Some(prop) = selection_property
+                     .as_ref()
+                     .filter(|p| p.type_ == AtomEnum::ATOM.into())
+@@ -145,13 +166,10 @@
+                     }
+                 }
+             } else {
+-                selection_property =
+-                    read_selection(conn, n.requestor, n.property, MAX_SELECTION_BYTES / 4)?;
++                selection_property = read_selection(conn, n.requestor, n.property, MAX_SELECTION_BYTES / 4)?;
+             }
+         }
+-        Event::PropertyNotify(n)
+-            if n.atom == atoms._WL_SELECTION && n.state == Property::NEW_VALUE =>
+-        {
++        Event::PropertyNotify(n) if n.atom == atoms._WL_SELECTION && n.state == Property::NEW_VALUE => {
+             // Do not delete here: only the main loop knows whether this is an
+             // active INCR chunk. Deletion acknowledges consumption to its owner.
+             selection_property = read_selection(conn, n.window, n.atom, MAX_SELECTION_BYTES / 4)?;
+@@ -171,8 +189,7 @@
+                         .get(&n.owner)
+                         .cloned()
+                         .unwrap_or_default();
+-                    if mimes.len() <= MAX_TARGETS && mimes.iter().all(|m| m.len() <= MAX_MIME_BYTES)
+-                    {
++                    if mimes.len() <= MAX_TARGETS && mimes.iter().all(|m| m.len() <= MAX_MIME_BYTES) {
+                         let mut targets = vec![atoms.TARGETS, atoms.TIMESTAMP];
+                         for mime in &mimes {
+                             targets.push(match mime.as_str() {
+@@ -193,9 +210,7 @@
+             let name = if output == x11rb::NONE {
+                 None
+             } else {
+-                let res = conn
+-                    .randr_get_screen_resources_current(context.root)?
+-                    .reply()?;
++                let res = conn.randr_get_screen_resources_current(context.root)?.reply()?;
+                 let info = conn
+                     .randr_get_output_info(output, res.config_timestamp)?
+                     .reply()?;
+@@ -207,6 +222,7 @@
+     }
+     Ok(PreparedEvent {
+         event,
++        birth: birth::Admission::Untracked,
+         properties,
+         geometry,
+         selection_property,
+@@ -229,11 +245,7 @@
+     Ok(reply.filter(|r| r.bytes_after == 0))
+ }
+ 
+-fn mime_name(
+-    conn: &RustConnection,
+-    atoms: &Atoms,
+-    atom: Atom,
+-) -> Result<Option<String>, ReplyOrIdError> {
++fn mime_name(conn: &RustConnection, atoms: &Atoms, atom: Atom) -> Result<Option<String>, ReplyOrIdError> {
+     if atom == atoms.UTF8_STRING {
+         return Ok(Some("text/plain;charset=utf-8".into()));
+     }
