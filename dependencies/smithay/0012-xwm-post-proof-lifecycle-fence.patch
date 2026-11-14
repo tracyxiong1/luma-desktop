@@ -1,0 +1,1821 @@
+diff --git a/src/xwayland/xwm/fence.rs b/src/xwayland/xwm/fence.rs
+new file mode 100644
+--- /dev/null
++++ b/src/xwayland/xwm/fence.rs
+@@ -0,0 +1,1280 @@
++//! A post-proof frontier on the dedicated XWM reader and its original FIFO.
++//!
++//! The X server reply is not the completion: preceding events must also be
++//! drained, prepared, and applied by the main loop before the typed marker.
++//! This does not establish the birth identity of query-by-XID metadata.
++
++use super::{prepared, Atoms};
++use calloop::{
++    channel::{sync_channel, Channel, ChannelError, Event as ChannelEvent, SyncSender},
++    EventSource, Poll, PostAction, Readiness, Token, TokenFactory,
++};
++use std::{
++    collections::VecDeque,
++    sync::{
++        atomic::{AtomicBool, AtomicUsize, Ordering},
++        mpsc::{self, Receiver, RecvTimeoutError, TrySendError},
++        Arc, Mutex,
++    },
++    thread::{spawn, JoinHandle},
++    time::{Duration, Instant},
++};
++use tracing::{error, trace, warn};
++use x11rb::{
++    connection::Connection as _,
++    errors::ReplyOrIdError,
++    protocol::{
++        xproto::{ClientMessageEvent, ConnectionExt as _, EventMask, Window, CLIENT_MESSAGE_EVENT},
++        Event,
++    },
++    rust_connection::RustConnection,
++};
++
++const TICKET_LIMIT: usize = 16;
++const EVENT_CAPACITY: usize = 5;
++const WAKER_STOP_INTERVAL: Duration = Duration::from_millis(25);
++
++/// Failure to admit a local lifecycle fence. No owner permission is granted.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum LifecycleFenceEnqueueError {
++    /// Sixteen internal tickets are still queued, executing, or awaiting dispatch.
++    Busy,
++    /// The dedicated source has closed or is shutting down.
++    Closed,
++    /// A prior lifecycle event could not be prepared or applied completely.
++    Untrusted,
++    /// The original deadline has already elapsed.
++    Expired,
++    /// IDs must be nonzero and strictly increase for this XWM source.
++    InvalidId,
++}
++
++/// A lifecycle frontier that did not complete. None of these grant authority.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum LifecycleFenceFailure {
++    /// The caller cancelled the original ticket.
++    Cancelled,
++    /// Its original deadline elapsed, including while its marker was queued.
++    Expired,
++    /// The dedicated source closed before the completion was dispatched.
++    SourceClosed,
++    /// A lifecycle event was lost or failed preparation/application.
++    TrackingFailed,
++    /// The real GetInputFocus request or its reply failed.
++    RoundTripFailed,
++}
++
++/// Cancels only the original ticket. Dropping this handle also cancels it.
++///
++/// Cancellation does not return queue capacity. The source keeps its permit
++/// until the internal ticket/marker is actually destroyed. The caller must
++/// maintain its own deadline and source/peer lifetime; teardown need not
++/// dispatch a callback for tickets still inside the source.
++#[must_use = "dropping this handle cancels the original lifecycle fence"]
++#[derive(Debug)]
++pub struct LifecycleFenceCancel {
++    cancelled: Arc<AtomicBool>,
++}
++
++impl LifecycleFenceCancel {
++    /// Revoke this ticket without waiting for reader I/O or returning capacity.
++    pub fn cancel(&self) {
++        self.cancelled.store(true, Ordering::Release);
++    }
++}
++
++impl Drop for LifecycleFenceCancel {
++    fn drop(&mut self) {
++        self.cancel();
++    }
++}
++
++#[derive(Debug, Default)]
++struct Shared {
++    closed: AtomicBool,
++    poisoned: AtomicBool,
++    internal_tickets: AtomicUsize,
++    // Scheduling observations only: these do not construct events or replies.
++    #[cfg(test)]
++    events_prepared: AtomicUsize,
++    #[cfg(test)]
++    waker_queued: AtomicUsize,
++    #[cfg(test)]
++    roundtrip_waits: AtomicUsize,
++}
++
++impl Shared {
++    fn poison(&self) {
++        self.poisoned.store(true, Ordering::Release);
++    }
++}
++
++#[derive(Debug)]
++struct Permit(Arc<Shared>);
++
++impl Permit {
++    fn reserve(shared: &Arc<Shared>) -> Option<Self> {
++        let count = shared.internal_tickets.load(Ordering::Acquire);
++        if count >= TICKET_LIMIT {
++            return None;
++        }
++        // Admission may conservatively return Busy under contention. Never spin
++        // or wait on the compositor thread while a worker releases a permit.
++        shared
++            .internal_tickets
++            .compare_exchange(count, count + 1, Ordering::AcqRel, Ordering::Acquire)
++            .ok()?;
++        Some(Self(shared.clone()))
++    }
++}
++
++impl Drop for Permit {
++    fn drop(&mut self) {
++        self.0.internal_tickets.fetch_sub(1, Ordering::AcqRel);
++    }
++}
++
++#[derive(Debug)]
++pub(super) struct Ticket {
++    pub(super) id: u64,
++    deadline: Instant,
++    cancelled: Arc<AtomicBool>,
++    permit: Permit,
++}
++
++impl Ticket {
++    fn status(&self, now: Instant) -> Result<(), LifecycleFenceFailure> {
++        if self.cancelled.load(Ordering::Acquire) {
++            Err(LifecycleFenceFailure::Cancelled)
++        } else if now >= self.deadline {
++            Err(LifecycleFenceFailure::Expired)
++        } else if self.permit.0.closed.load(Ordering::Acquire) {
++            Err(LifecycleFenceFailure::SourceClosed)
++        } else if self.permit.0.poisoned.load(Ordering::Acquire) {
++            Err(LifecycleFenceFailure::TrackingFailed)
++        } else {
++            Ok(())
++        }
++    }
++
++    // Also checked on the main thread, after all preceding event callbacks.
++    pub(super) fn outcome(
++        &self,
++        reader_result: Result<u64, LifecycleFenceFailure>,
++        now: Instant,
++    ) -> Result<(), LifecycleFenceFailure> {
++        reader_result?;
++        self.status(now)
++    }
++}
++
++#[derive(Debug)]
++pub(super) struct Handle {
++    sender: mpsc::SyncSender<Ticket>,
++    shared: Arc<Shared>,
++    last_id: u64,
++}
++
++impl Handle {
++    pub(super) fn try_enqueue(
++        &mut self,
++        id: u64,
++        deadline: Instant,
++    ) -> Result<LifecycleFenceCancel, LifecycleFenceEnqueueError> {
++        if self.shared.closed.load(Ordering::Acquire) {
++            return Err(LifecycleFenceEnqueueError::Closed);
++        }
++        if self.shared.poisoned.load(Ordering::Acquire) {
++            return Err(LifecycleFenceEnqueueError::Untrusted);
++        }
++        if id == 0 || id <= self.last_id {
++            return Err(LifecycleFenceEnqueueError::InvalidId);
++        }
++        if deadline <= Instant::now() {
++            return Err(LifecycleFenceEnqueueError::Expired);
++        }
++        let permit = Permit::reserve(&self.shared).ok_or(LifecycleFenceEnqueueError::Busy)?;
++        let cancelled = Arc::new(AtomicBool::new(false));
++        let ticket = Ticket {
++            id,
++            deadline,
++            cancelled: cancelled.clone(),
++            permit,
++        };
++        // Even an enqueue race that returns Busy/Closed must not reuse this ID.
++        self.last_id = id;
++        match self.sender.try_send(ticket) {
++            Ok(()) => {
++                trace!(fence = id, stage = "enqueue", "XWM_LIFECYCLE_FENCE");
++                Ok(LifecycleFenceCancel { cancelled })
++            }
++            Err(TrySendError::Full(_)) => Err(LifecycleFenceEnqueueError::Busy),
++            Err(TrySendError::Disconnected(_)) => Err(LifecycleFenceEnqueueError::Closed),
++        }
++    }
++
++    pub(super) fn tracking_trusted(&self) -> bool {
++        !self.shared.closed.load(Ordering::Acquire) && !self.shared.poisoned.load(Ordering::Acquire)
++    }
++
++    pub(super) fn poison(&self) {
++        self.shared.poison();
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum EventClass {
++    Lifecycle,
++    Selection,
++    RetiredWindowDiagnostic,
++    Other,
++}
++
++/// Captured before preparation, so an error retains its original event identity.
++#[derive(Debug, Clone, Copy)]
++pub(super) struct EventIdentity {
++    class: EventClass,
++    kind: &'static str,
++    window: Option<Window>,
++}
++
++impl EventIdentity {
++    fn of(event: &Event, atoms: &Atoms) -> Self {
++        use EventClass::*;
++        let (class, kind, window) = match event {
++            Event::CreateNotify(e) => (Lifecycle, "CreateNotify", Some(e.window)),
++            Event::DestroyNotify(e) => (Lifecycle, "DestroyNotify", Some(e.window)),
++            Event::MapNotify(e) => (Lifecycle, "MapNotify", Some(e.window)),
++            Event::MapRequest(e) => (Lifecycle, "MapRequest", Some(e.window)),
++            Event::UnmapNotify(e) => (Lifecycle, "UnmapNotify", Some(e.window)),
++            Event::ReparentNotify(e) => (Lifecycle, "ReparentNotify", Some(e.window)),
++            Event::ConfigureNotify(e) => (Lifecycle, "ConfigureNotify", Some(e.window)),
++            Event::ConfigureRequest(e) => (Lifecycle, "ConfigureRequest", Some(e.window)),
++            Event::CirculateNotify(e) => (Lifecycle, "CirculateNotify", Some(e.window)),
++            Event::CirculateRequest(e) => (Lifecycle, "CirculateRequest", Some(e.window)),
++            Event::PropertyNotify(e) if e.atom == atoms._WL_SELECTION => {
++                (Selection, "SelectionProperty", Some(e.window))
++            }
++            Event::PropertyNotify(e) => (Lifecycle, "PropertyNotify", Some(e.window)),
++            Event::ClientMessage(e) => (Lifecycle, "ClientMessage", Some(e.window)),
++            Event::SelectionClear(e) => (Selection, "SelectionClear", Some(e.owner)),
++            Event::SelectionNotify(e) => (Selection, "SelectionNotify", Some(e.requestor)),
++            Event::SelectionRequest(e) => (Selection, "SelectionRequest", Some(e.requestor)),
++            Event::XfixesSelectionNotify(e) => (Selection, "XfixesSelectionNotify", Some(e.window)),
++            // These asynchronous BadWindow replies do not discard an X event:
++            // the withdrawal/destroy callback has still run. GTK can destroy a
++            // window before our reparent/property cleanup reaches the server.
++            // Checked prepare/handle failures remain lifecycle failures below.
++            Event::Error(e)
++                if e.error_kind == x11rb::protocol::ErrorKind::Window
++                    && matches!(e.major_opcode, 7 | 18 | 19 | 25 | 42) =>
++            {
++                (
++                    RetiredWindowDiagnostic,
++                    "RetiredWindowRequestError",
++                    Some(e.bad_value),
++                )
++            }
++            Event::Error(_) => (Lifecycle, "AsynchronousXError", None),
++            _ => (Other, "Other", None),
++        };
++        Self {
++            class,
++            kind,
++            window,
++        }
++    }
++
++    pub(super) fn tracking_uncertain(self) -> bool {
++        // Selection-only failures and the enumerated asynchronous retirement
++        // diagnostics do not discard a lifecycle callback. Unknown failures do.
++        !matches!(
++            self.class,
++            EventClass::Selection | EventClass::RetiredWindowDiagnostic
++        )
++    }
++}
++
++#[derive(Debug)]
++pub(super) enum SourceItem {
++    Event {
++        ordinal: u64,
++        identity: EventIdentity,
++        prepared: Result<prepared::PreparedEvent, ReplyOrIdError>,
++    },
++    Fence {
++        ordinal: u64,
++        ticket: Ticket,
++        result: Result<u64, LifecycleFenceFailure>,
++    },
++}
++
++/// Dedicated connection only: ordinary utils::x11rb::X11Source is unchanged.
++#[derive(Debug)]
++pub(super) struct Source {
++    connection: Arc<RustConnection>,
++    channel: Option<Channel<SourceItem>>,
++    reader: Option<JoinHandle<()>>,
++    waker: Option<JoinHandle<()>>,
++    shared: Arc<Shared>,
++}
++
++impl Source {
++    pub(super) fn new(
++        connection: Arc<RustConnection>,
++        wm_window: Window,
++        atoms: Atoms,
++        context: prepared::Context,
++    ) -> (Self, Handle) {
++        let shared = Arc::new(Shared::default());
++        let pending = Arc::new(Mutex::new(VecDeque::with_capacity(TICKET_LIMIT)));
++        let (commands, command_receiver) = mpsc::sync_channel(TICKET_LIMIT);
++        let (sender, channel) = sync_channel(EVENT_CAPACITY);
++        let waker = {
++            let connection = connection.clone();
++            let shared = shared.clone();
++            let pending = pending.clone();
++            spawn(move || {
++                wake_loop(
++                    connection,
++                    wm_window,
++                    atoms,
++                    command_receiver,
++                    pending,
++                    shared,
++                )
++            })
++        };
++        let reader = {
++            let connection = connection.clone();
++            let shared = shared.clone();
++            spawn(move || {
++                let _exit = CloseOnExit(shared.clone(), connection.clone());
++                let mut reader = Reader {
++                    connection,
++                    sender,
++                    atoms,
++                    context,
++                    ordinal: 0,
++                    shared,
++                };
++                while !reader.shared.closed.load(Ordering::Acquire) {
++                    let batch = std::mem::take(&mut *pending.lock().unwrap());
++                    if !batch.is_empty() {
++                        if reader.fence_batch(batch).is_err() {
++                            break;
++                        }
++                        continue;
++                    }
++                    match reader.connection.wait_for_event() {
++                        Ok(event) => {
++                            if reader.emit_event(event).is_err() {
++                                break;
++                            }
++                        }
++                        Err(err) => {
++                            error!(?err, "XWM lifecycle reader disconnected");
++                            break;
++                        }
++                    }
++                }
++                // Release only internal tickets; external cancel handles do not own permits.
++                pending.lock().unwrap().clear();
++            })
++        };
++        let handle = Handle {
++            sender: commands,
++            shared: shared.clone(),
++            last_id: 0,
++        };
++        (
++            Self {
++                connection,
++                channel: Some(channel),
++                reader: Some(reader),
++                waker: Some(waker),
++                shared,
++            },
++            handle,
++        )
++    }
++}
++
++struct CloseOnExit(Arc<Shared>, Arc<RustConnection>);
++impl Drop for CloseOnExit {
++    fn drop(&mut self) {
++        self.0.closed.store(true, Ordering::Release);
++        // Interrupt the other fixed worker even when the main loop has not
++        // dispatched channel closure yet. This connection is dedicated to XWM.
++        let _ = rustix::net::shutdown(self.1.stream(), rustix::net::Shutdown::Both);
++    }
++}
++
++fn wake_loop(
++    connection: Arc<RustConnection>,
++    wm_window: Window,
++    atoms: Atoms,
++    receiver: Receiver<Ticket>,
++    pending: Arc<Mutex<VecDeque<Ticket>>>,
++    shared: Arc<Shared>,
++) {
++    // This is one fixed thread, not one thread per request. It never consumes events.
++    let _exit = CloseOnExit(shared.clone(), connection.clone());
++    while !shared.closed.load(Ordering::Acquire) {
++        let ticket = match receiver.recv_timeout(WAKER_STOP_INTERVAL) {
++            Ok(ticket) => ticket,
++            Err(RecvTimeoutError::Timeout) => continue,
++            Err(RecvTimeoutError::Disconnected) => break,
++        };
++        if shared.closed.load(Ordering::Acquire) {
++            break;
++        }
++        pending.lock().unwrap().push_back(ticket);
++        #[cfg(test)]
++        shared.waker_queued.fetch_add(1, Ordering::Release);
++        // No ID, result, sequence, or cancellation bit is carried on the wire.
++        // A foreign copy can only wake the reader. The reader checks local tickets
++        // regardless of event payload and still performs its own real round-trip.
++        let event = ClientMessageEvent {
++            response_type: CLIENT_MESSAGE_EVENT,
++            format: 8,
++            sequence: 0,
++            window: wm_window,
++            type_: atoms._SMITHAY_LIFECYCLE_FENCE_WAKE,
++            data: [0; 20].into(),
++        };
++        let sent = connection.send_event(false, wm_window, EventMask::NO_EVENT, event);
++        if sent.is_err() || connection.flush().is_err() {
++            shared.closed.store(true, Ordering::Release);
++            // Wake a reader already blocked in wait_for_event or a real reply.
++            let _ = rustix::net::shutdown(connection.stream(), rustix::net::Shutdown::Both);
++            break;
++        }
++    }
++    pending.lock().unwrap().clear();
++}
++
++struct Reader {
++    connection: Arc<RustConnection>,
++    sender: SyncSender<SourceItem>,
++    atoms: Atoms,
++    context: prepared::Context,
++    ordinal: u64,
++    shared: Arc<Shared>,
++}
++
++impl Reader {
++    fn next_ordinal(&mut self) -> Result<u64, ()> {
++        self.ordinal = self
++            .ordinal
++            .checked_add(1)
++            .ok_or_else(|| self.shared.poison())?;
++        Ok(self.ordinal)
++    }
++
++    fn emit_event(&mut self, event: Event) -> Result<(), ()> {
++        let identity = EventIdentity::of(&event, &self.atoms);
++        // Unknown asynchronous X errors have no PreparedEvent error return.
++        // Keep the narrow, known retirement diagnostics separate; fail closed
++        // for every other request class and every checked lifecycle failure.
++        if matches!(event, Event::Error(_)) && identity.tracking_uncertain() {
++            self.shared.poison();
++        }
++        let prepared = prepared::prepare(&self.connection, &self.atoms, &self.context, event);
++        if prepared.is_err() && identity.tracking_uncertain() {
++            self.shared.poison();
++        }
++        let ordinal = self.next_ordinal()?;
++        trace!(
++            ordinal,
++            kind = identity.kind,
++            window = identity.window,
++            stage = "event_send",
++            "XWM_LIFECYCLE_FENCE"
++        );
++        #[cfg(test)]
++        self.shared.events_prepared.fetch_add(1, Ordering::Release);
++        self.sender
++            .send(SourceItem::Event {
++                ordinal,
++                identity,
++                prepared,
++            })
++            .map_err(|_| ())
++    }
++
++    fn emit_marker(
++        &mut self,
++        ticket: Ticket,
++        result: Result<u64, LifecycleFenceFailure>,
++    ) -> Result<(), ()> {
++        let ordinal = self.next_ordinal()?;
++        // Recheck before send; the main-loop callback checks again after queueing.
++        let result = result.and_then(|sequence| ticket.status(Instant::now()).map(|()| sequence));
++        trace!(
++            fence = ticket.id,
++            ordinal,
++            ?result,
++            stage = "marker_send",
++            "XWM_LIFECYCLE_FENCE"
++        );
++        self.sender
++            .send(SourceItem::Fence {
++                ordinal,
++                ticket,
++                result,
++            })
++            .map_err(|_| ())
++    }
++
++    fn fence_batch(&mut self, batch: VecDeque<Ticket>) -> Result<(), ()> {
++        // Freeze the batch before issuing GetInputFocus. Newly enqueued proofs
++        // must wait for a later round-trip and cannot borrow this reply.
++        let mut active = Vec::with_capacity(batch.len());
++        for ticket in batch {
++            match ticket.status(Instant::now()) {
++                Ok(()) => active.push(ticket),
++                Err(err) => self.emit_marker(ticket, Err(err))?,
++            }
++        }
++        if active.is_empty() {
++            return Ok(());
++        }
++        let round_trip = (|| {
++            let cookie = self.connection.get_input_focus()?;
++            let sequence = cookie.sequence_number();
++            trace!(
++                sequence,
++                tickets = active.len(),
++                stage = "request",
++                "XWM_LIFECYCLE_FENCE"
++            );
++            for ticket in &active {
++                trace!(
++                    fence = ticket.id,
++                    sequence,
++                    stage = "request_ticket",
++                    "XWM_LIFECYCLE_FENCE"
++                );
++            }
++            #[cfg(test)]
++            self.shared.roundtrip_waits.fetch_add(1, Ordering::Release);
++            cookie.reply()?;
++            trace!(sequence, stage = "reply", "XWM_LIFECYCLE_FENCE");
++            Ok::<_, x11rb::errors::ReplyError>(sequence)
++        })();
++        let sequence = match round_trip {
++            Ok(sequence) => sequence,
++            Err(err) => {
++                warn!(?err, "XWM lifecycle round-trip failed");
++                self.shared.poison();
++                for ticket in active {
++                    self.emit_marker(ticket, Err(LifecycleFenceFailure::RoundTripFailed))?;
++                }
++                return Ok(());
++            }
++        };
++        loop {
++            // No fixed event count is a frontier. Continuous input may exhaust
++            // the original deadline; that produces only failed markers.
++            if active
++                .iter()
++                .all(|ticket| ticket.status(Instant::now()).is_err())
++            {
++                break;
++            }
++            match self.connection.poll_for_event() {
++                Ok(Some(event)) => self.emit_event(event)?,
++                Ok(None) => break,
++                Err(err) => {
++                    warn!(?err, "XWM lifecycle drain disconnected");
++                    self.shared.closed.store(true, Ordering::Release);
++                    break;
++                }
++            }
++        }
++        for ticket in active {
++            self.emit_marker(ticket, Ok(sequence))?;
++        }
++        Ok(())
++    }
++}
++
++impl Drop for Source {
++    fn drop(&mut self) {
++        self.shared.closed.store(true, Ordering::Release);
++        // Both steps precede either join: unblock bounded sends and X11 reads/writes.
++        self.channel.take();
++        let _ = rustix::net::shutdown(self.connection.stream(), rustix::net::Shutdown::Both);
++        for handle in [self.reader.take(), self.waker.take()]
++            .into_iter()
++            .flatten()
++        {
++            if handle.join().is_err() {
++                warn!("XWM lifecycle worker panicked during shutdown");
++            }
++        }
++    }
++}
++
++impl EventSource for Source {
++    type Event = ChannelEvent<SourceItem>;
++    type Metadata = ();
++    type Ret = ();
++    type Error = ChannelError;
++
++    fn process_events<C>(
++        &mut self,
++        readiness: Readiness,
++        token: Token,
++        callback: C,
++    ) -> Result<PostAction, ChannelError>
++    where
++        C: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
++    {
++        match &mut self.channel {
++            Some(channel) => channel.process_events(readiness, token, callback),
++            None => Ok(PostAction::Remove),
++        }
++    }
++
++    fn register(&mut self, poll: &mut Poll, factory: &mut TokenFactory) -> calloop::Result<()> {
++        if let Some(channel) = &mut self.channel {
++            channel.register(poll, factory)?;
++        }
++        Ok(())
++    }
++
++    fn reregister(&mut self, poll: &mut Poll, factory: &mut TokenFactory) -> calloop::Result<()> {
++        if let Some(channel) = &mut self.channel {
++            channel.reregister(poll, factory)?;
++        }
++        Ok(())
++    }
++
++    fn unregister(&mut self, poll: &mut Poll) -> calloop::Result<()> {
++        if let Some(channel) = &mut self.channel {
++            channel.unregister(poll)?;
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn ordinary_retirement_diagnostics_do_not_disable_later_owner_proofs() {
++        use x11rb::{protocol::ErrorKind, x11_utils::X11Error};
++        let atoms = super::super::Atoms::default();
++        let error = |kind, code, opcode| {
++            Event::Error(X11Error {
++                error_kind: kind,
++                error_code: code,
++                sequence: 9,
++                bad_value: 23,
++                minor_opcode: 0,
++                major_opcode: opcode,
++                extension_name: None,
++                request_name: None,
++            })
++        };
++        for opcode in [7, 18, 19, 25, 42] {
++            let identity = EventIdentity::of(&error(ErrorKind::Window, 3, opcode), &atoms);
++            assert!(!identity.tracking_uncertain());
++            assert_eq!(identity.window, Some(23));
++        }
++        assert!(EventIdentity::of(&error(ErrorKind::Window, 3, 4), &atoms).tracking_uncertain());
++        assert!(EventIdentity::of(&error(ErrorKind::Value, 2, 18), &atoms).tracking_uncertain());
++    }
++
++    fn admission() -> (Handle, Receiver<Ticket>) {
++        let (sender, receiver) = mpsc::sync_channel(TICKET_LIMIT);
++        (
++            Handle {
++                sender,
++                shared: Arc::new(Shared::default()),
++                last_id: 0,
++            },
++            receiver,
++        )
++    }
++
++    #[test]
++    fn trust_query_observes_poison_or_close_without_io() {
++        let (handle, _receiver) = admission();
++        assert!(handle.tracking_trusted());
++        handle.poison();
++        assert!(!handle.tracking_trusted());
++        let (handle, _receiver) = admission();
++        assert!(handle.tracking_trusted());
++        handle.shared.closed.store(true, Ordering::Release);
++        assert!(!handle.tracking_trusted());
++    }
++
++    #[test]
++    fn cancelled_queued_tickets_keep_all_sixteen_permits() {
++        let (mut handle, receiver) = admission();
++        let deadline = Instant::now() + Duration::from_secs(60);
++        for id in 1..=16 {
++            drop(handle.try_enqueue(id, deadline).unwrap());
++        }
++        assert_eq!(
++            handle.try_enqueue(17, deadline).unwrap_err(),
++            LifecycleFenceEnqueueError::Busy
++        );
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 16);
++        drop(receiver.recv().unwrap());
++        let _next = handle.try_enqueue(18, deadline).unwrap();
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 16);
++    }
++
++    #[test]
++    fn moving_into_inflight_or_marker_does_not_release_capacity() {
++        let (mut handle, receiver) = admission();
++        let mut cancels = Vec::new();
++        let deadline = Instant::now() + Duration::from_secs(60);
++        for id in 1..=16 {
++            cancels.push(handle.try_enqueue(id, deadline).unwrap());
++        }
++        let inflight: Vec<_> = (0..16).map(|_| receiver.recv().unwrap()).collect();
++        assert_eq!(
++            handle.try_enqueue(17, deadline).unwrap_err(),
++            LifecycleFenceEnqueueError::Busy
++        );
++        let markers: Vec<_> = inflight
++            .into_iter()
++            .map(|ticket| SourceItem::Fence {
++                ordinal: 1,
++                ticket,
++                result: Ok(12),
++            })
++            .collect();
++        drop(cancels);
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 16);
++        drop(markers);
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
++    }
++
++    #[test]
++    fn expiry_during_marker_queue_cannot_succeed_at_dispatch() {
++        let (mut handle, receiver) = admission();
++        let deadline = Instant::now() + Duration::from_secs(60);
++        let _cancel = handle.try_enqueue(1, deadline).unwrap();
++        let ticket = receiver.recv().unwrap();
++        assert_eq!(
++            ticket.outcome(Ok(3), deadline),
++            Err(LifecycleFenceFailure::Expired)
++        );
++    }
++
++    #[test]
++    fn cancellation_after_reader_success_cannot_succeed_at_dispatch() {
++        let (mut handle, receiver) = admission();
++        let cancel = handle
++            .try_enqueue(1, Instant::now() + Duration::from_secs(60))
++            .unwrap();
++        let ticket = receiver.recv().unwrap();
++        cancel.cancel();
++        assert_eq!(
++            ticket.outcome(Ok(3), Instant::now()),
++            Err(LifecycleFenceFailure::Cancelled)
++        );
++    }
++
++    #[test]
++    fn earlier_apply_failure_invalidates_marker_and_future_admission() {
++        let (mut handle, receiver) = admission();
++        let deadline = Instant::now() + Duration::from_secs(60);
++        let _cancel = handle.try_enqueue(1, deadline).unwrap();
++        let ticket = receiver.recv().unwrap();
++        handle.poison();
++        assert_eq!(
++            ticket.outcome(Ok(3), Instant::now()),
++            Err(LifecycleFenceFailure::TrackingFailed)
++        );
++        assert_eq!(
++            handle.try_enqueue(2, deadline).unwrap_err(),
++            LifecycleFenceEnqueueError::Untrusted
++        );
++    }
++
++    #[test]
++    fn source_close_invalidates_queued_marker_without_reusing_id() {
++        let (mut handle, receiver) = admission();
++        let deadline = Instant::now() + Duration::from_secs(60);
++        let _cancel = handle.try_enqueue(4, deadline).unwrap();
++        let ticket = receiver.recv().unwrap();
++        handle.shared.closed.store(true, Ordering::Release);
++        assert_eq!(
++            ticket.outcome(Ok(3), Instant::now()),
++            Err(LifecycleFenceFailure::SourceClosed)
++        );
++        assert_eq!(
++            handle.try_enqueue(5, deadline).unwrap_err(),
++            LifecycleFenceEnqueueError::Closed
++        );
++    }
++
++    #[test]
++    fn completed_or_cancelled_ids_are_not_reissued() {
++        let (mut handle, receiver) = admission();
++        let deadline = Instant::now() + Duration::from_secs(60);
++        let cancel = handle.try_enqueue(7, deadline).unwrap();
++        drop(receiver.recv().unwrap());
++        drop(cancel);
++        for id in [0, 6, 7] {
++            assert_eq!(
++                handle.try_enqueue(id, deadline).unwrap_err(),
++                LifecycleFenceEnqueueError::InvalidId
++            );
++        }
++        let _next = handle.try_enqueue(8, deadline).unwrap();
++    }
++
++    #[test]
++    fn reader_failure_is_not_overwritten_by_current_ticket_health() {
++        let (mut handle, receiver) = admission();
++        let _cancel = handle
++            .try_enqueue(1, Instant::now() + Duration::from_secs(60))
++            .unwrap();
++        let ticket = receiver.recv().unwrap();
++        assert_eq!(
++            ticket.outcome(Err(LifecycleFenceFailure::RoundTripFailed), Instant::now()),
++            Err(LifecycleFenceFailure::RoundTripFailed)
++        );
++    }
++
++    #[test]
++    fn only_explicit_selection_errors_are_exempt_from_tracking_poison() {
++        let atoms = Atoms::default();
++        let property = x11rb::protocol::xproto::PropertyNotifyEvent {
++            atom: atoms._WL_SELECTION,
++            ..Default::default()
++        };
++        assert!(!EventIdentity::of(&Event::PropertyNotify(property), &atoms).tracking_uncertain());
++        let destroy = x11rb::protocol::xproto::DestroyNotifyEvent {
++            window: 23,
++            ..Default::default()
++        };
++        let identity = EventIdentity::of(&Event::DestroyNotify(destroy), &atoms);
++        assert!(identity.tracking_uncertain());
++        assert_eq!(identity.window, Some(23));
++        assert_eq!(identity.kind, "DestroyNotify");
++    }
++}
++
++// These tests require an explicitly supplied, private Xvfb. They exercise the
++// actual Source/Reader and actual X11 replies, without constructing reply bytes.
++#[cfg(test)]
++mod real_server_tests {
++    use super::*;
++    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, CreateWindowAux, WindowClass};
++
++    pub(super) struct Fixture {
++        connection: Arc<RustConnection>,
++        client: RustConnection,
++        atoms: Atoms,
++        window: Window,
++        root: Window,
++    }
++
++    impl Fixture {
++        pub(super) fn new() -> Self {
++            let display = std::env::var("LUMA_XWM_FENCE_TEST_DISPLAY")
++                .expect("supply a private Xvfb display explicitly");
++            let (connection, screen) = RustConnection::connect(Some(&display)).unwrap();
++            let root = connection.setup().roots[screen].root;
++            let window = connection.generate_id().unwrap();
++            connection
++                .create_window(
++                    x11rb::COPY_DEPTH_FROM_PARENT,
++                    window,
++                    root,
++                    0,
++                    0,
++                    16,
++                    16,
++                    0,
++                    WindowClass::INPUT_OUTPUT,
++                    x11rb::COPY_FROM_PARENT,
++                    &CreateWindowAux::default(),
++                )
++                .unwrap()
++                .check()
++                .unwrap();
++            let atoms = Atoms::new(&connection).unwrap().reply().unwrap();
++            let (client, _) = RustConnection::connect(Some(&display)).unwrap();
++            Self {
++                connection: Arc::new(connection),
++                client,
++                atoms,
++                window,
++                root,
++            }
++        }
++
++        pub(super) fn source(&self) -> (Source, Handle) {
++            Source::new(
++                self.connection.clone(),
++                self.window,
++                self.atoms,
++                prepared::Context {
++                    root: self.root,
++                    clipboard: self.window,
++                    primary: self.window,
++                    offers: Arc::new(Mutex::new(Default::default())),
++                },
++            )
++        }
++
++        fn foreign_wakes(&self, count: u32) {
++            for id in 1..=count {
++                // An unrelated connection can claim arbitrary IDs in its bytes.
++                // Only the real server's event transport is used here.
++                self.client
++                    .send_event(
++                        false,
++                        self.window,
++                        EventMask::NO_EVENT,
++                        ClientMessageEvent::new(
++                            32,
++                            self.window,
++                            self.atoms._SMITHAY_LIFECYCLE_FENCE_WAKE,
++                            [id, u32::MAX, 1, 0, 0],
++                        ),
++                    )
++                    .unwrap();
++            }
++            self.client.get_input_focus().unwrap().reply().unwrap();
++        }
++
++        fn client_window(&self) -> Window {
++            let window = self.client.generate_id().unwrap();
++            self.client
++                .create_window(
++                    x11rb::COPY_DEPTH_FROM_PARENT,
++                    window,
++                    self.root,
++                    0,
++                    0,
++                    16,
++                    16,
++                    0,
++                    WindowClass::INPUT_OUTPUT,
++                    x11rb::COPY_FROM_PARENT,
++                    &CreateWindowAux::default(),
++                )
++                .unwrap()
++                .check()
++                .unwrap();
++            window
++        }
++    }
++
++    pub(super) fn until(mut condition: impl FnMut() -> bool) {
++        let deadline = Instant::now() + Duration::from_secs(3);
++        while !condition() {
++            assert!(
++                Instant::now() < deadline,
++                "private Xvfb scheduling condition timed out"
++            );
++            std::thread::sleep(Duration::from_millis(1));
++        }
++    }
++
++    pub(super) fn next(source: &Source) -> SourceItem {
++        let mut result = None;
++        until(|| match source.channel.as_ref().unwrap().try_recv() {
++            Ok(item) => {
++                result = Some(item);
++                true
++            }
++            Err(mpsc::TryRecvError::Empty) => false,
++            Err(err) => panic!("source unexpectedly closed: {err}"),
++        });
++        result.unwrap()
++    }
++
++    struct PausedServer(String);
++    impl PausedServer {
++        fn new() -> Self {
++            let pid = std::env::var("LUMA_XWM_FENCE_TEST_SERVER_PID").unwrap();
++            assert!(pid.parse::<u32>().unwrap() > 1);
++            assert!(std::process::Command::new("kill")
++                .args(["-STOP", &pid])
++                .status()
++                .unwrap()
++                .success());
++            Self(pid)
++        }
++    }
++    impl Drop for PausedServer {
++        fn drop(&mut self) {
++            let _ = std::process::Command::new("kill")
++                .args(["-CONT", &self.0])
++                .status();
++        }
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly supplied private Xvfb"]
++    fn real_fifo_roundtrip_destroy_precedes_marker_and_foreign_wakes_cannot_complete() {
++        let fixture = Fixture::new();
++        let target = fixture.client_window();
++        fixture
++            .connection
++            .change_window_attributes(
++                target,
++                &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
++            )
++            .unwrap()
++            .check()
++            .unwrap();
++        let (source, mut handle) = fixture.source();
++        fixture.foreign_wakes(3);
++        let mut ordinal = 0;
++        for _ in 0..3 {
++            let SourceItem::Event {
++                ordinal: current,
++                prepared,
++                ..
++            } = next(&source)
++            else {
++                panic!("foreign wake constructed a typed marker");
++            };
++            assert!(current > ordinal);
++            ordinal = current;
++            assert!(matches!(prepared.unwrap().event, Event::ClientMessage(_)));
++        }
++        assert_eq!(source.shared.internal_tickets.load(Ordering::Acquire), 0);
++        assert_eq!(source.shared.roundtrip_waits.load(Ordering::Acquire), 0);
++        fixture
++            .client
++            .destroy_window(target)
++            .unwrap()
++            .check()
++            .unwrap();
++        // This real reply establishes that Destroy was processed before admission.
++        fixture.client.get_input_focus().unwrap().reply().unwrap();
++        let _cancel = handle
++            .try_enqueue(71, Instant::now() + Duration::from_secs(3))
++            .unwrap();
++        let mut saw_destroy = false;
++        loop {
++            match next(&source) {
++                SourceItem::Event {
++                    ordinal: current,
++                    prepared,
++                    ..
++                } => {
++                    assert!(current > ordinal);
++                    ordinal = current;
++                    if matches!(prepared.unwrap().event, Event::DestroyNotify(e) if e.window == target)
++                    {
++                        saw_destroy = true;
++                        println!("REAL_DESTROY_CONSUMED ordinal={current} xid={target}");
++                    }
++                }
++                SourceItem::Fence {
++                    ordinal: current,
++                    ticket,
++                    result,
++                } => {
++                    assert!(saw_destroy);
++                    assert!(current > ordinal);
++                    assert_eq!(ticket.id, 71);
++                    assert!(result.unwrap() > 0);
++                    assert_eq!(ticket.outcome(result, Instant::now()), Ok(()));
++                    println!(
++                        "REAL_MARKER_CONSUMED ordinal={current} id={} request_sequence={result:?}",
++                        ticket.id
++                    );
++                    break;
++                }
++            }
++        }
++        assert_eq!(source.shared.internal_tickets.load(Ordering::Acquire), 0);
++        // Handle deliberately remains alive while both fixed workers are joined.
++        drop(source);
++        assert_eq!(
++            handle
++                .try_enqueue(72, Instant::now() + Duration::from_secs(1))
++                .unwrap_err(),
++            LifecycleFenceEnqueueError::Closed
++        );
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly supplied private Xvfb"]
++    fn real_prepare_badwindow_poison_rejects_fence_after_original_failed_event() {
++        let fixture = Fixture::new();
++        fixture
++            .connection
++            .change_window_attributes(
++                fixture.root,
++                &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
++            )
++            .unwrap()
++            .check()
++            .unwrap();
++        let (source, mut handle) = fixture.source();
++        fixture.foreign_wakes(8);
++        until(|| source.shared.events_prepared.load(Ordering::Acquire) >= EVENT_CAPACITY + 1);
++        // The reader is blocked sending the sixth preceding real event. Create
++        // and Destroy are both on the real server before metadata can be read.
++        let target = fixture.client_window();
++        fixture
++            .client
++            .destroy_window(target)
++            .unwrap()
++            .check()
++            .unwrap();
++        let _cancel = handle
++            .try_enqueue(81, Instant::now() + Duration::from_secs(3))
++            .unwrap();
++        let mut failed_create = false;
++        loop {
++            match next(&source) {
++                SourceItem::Event {
++                    identity,
++                    prepared,
++                    ordinal,
++                } => {
++                    if identity.kind == "CreateNotify" && identity.window == Some(target) {
++                        assert!(prepared.is_err());
++                        failed_create = true;
++                        println!(
++                            "REAL_PREPARE_ERROR ordinal={ordinal} identity={identity:?} error={prepared:?}"
++                        );
++                    }
++                }
++                SourceItem::Fence { ticket, result, .. } => {
++                    assert!(failed_create);
++                    assert_eq!(
++                        ticket.outcome(result, Instant::now()),
++                        Err(LifecycleFenceFailure::TrackingFailed)
++                    );
++                    break;
++                }
++            }
++        }
++        assert_eq!(
++            handle
++                .try_enqueue(82, Instant::now() + Duration::from_secs(1))
++                .unwrap_err(),
++            LifecycleFenceEnqueueError::Untrusted
++        );
++        drop(source);
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly supplied private Xvfb"]
++    fn real_shutdown_full_fifo_keeps_external_handle_without_leaking_workers() {
++        let fixture = Fixture::new();
++        let (source, mut handle) = fixture.source();
++        fixture.foreign_wakes(32);
++        until(|| source.shared.events_prepared.load(Ordering::Acquire) >= EVENT_CAPACITY + 1);
++        let _cancel = handle
++            .try_enqueue(91, Instant::now() + Duration::from_secs(3))
++            .unwrap();
++        let started = Instant::now();
++        drop(source);
++        assert!(started.elapsed() < Duration::from_secs(2));
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
++        assert_eq!(
++            handle
++                .try_enqueue(92, Instant::now() + Duration::from_secs(1))
++                .unwrap_err(),
++            LifecycleFenceEnqueueError::Closed
++        );
++        println!(
++            "REAL_SHUTDOWN_FULL_FIFO_JOINED duration={:?}",
++            started.elapsed()
++        );
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly supplied private Xvfb"]
++    fn real_shutdown_stopped_server_interrupts_reply_without_returning_cancelled_quota_early() {
++        let fixture = Fixture::new();
++        let (source, mut handle) = fixture.source();
++        fixture.foreign_wakes(8);
++        until(|| source.shared.events_prepared.load(Ordering::Acquire) >= EVENT_CAPACITY + 1);
++        let _paused = PausedServer::new();
++        let cancel = handle
++            .try_enqueue(101, Instant::now() + Duration::from_millis(300))
++            .unwrap();
++        until(|| source.shared.waker_queued.load(Ordering::Acquire) >= 1);
++        // Drain preceding events to let the real reader issue its actual request
++        // against a stopped real server. No fabricated response is supplied.
++        until(|| {
++            while let Ok(item) = source.channel.as_ref().unwrap().try_recv() {
++                assert!(matches!(item, SourceItem::Event { .. }));
++            }
++            source.shared.roundtrip_waits.load(Ordering::Acquire) >= 1
++        });
++        cancel.cancel();
++        std::thread::sleep(Duration::from_millis(350));
++        assert_eq!(source.shared.internal_tickets.load(Ordering::Acquire), 1);
++        assert!(source.channel.as_ref().unwrap().try_recv().is_err());
++        let started = Instant::now();
++        drop(source);
++        assert!(started.elapsed() < Duration::from_secs(2));
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
++        assert_eq!(
++            handle
++                .try_enqueue(102, Instant::now() + Duration::from_secs(1))
++                .unwrap_err(),
++            LifecycleFenceEnqueueError::Closed
++        );
++        println!(
++            "REAL_SHUTDOWN_BLOCKED_REPLY_JOINED duration={:?}",
++            started.elapsed()
++        );
++    }
++}
++
++#[cfg(test)]
++mod real_eof_tests {
++    use super::{real_server_tests::*, *};
++
++    #[test]
++    #[ignore = "requires its own explicitly supplied private Xvfb; terminates that server"]
++    fn real_server_eof_invalidates_queued_success_and_joins_both_workers() {
++        let fixture = Fixture::new();
++        let (source, mut handle) = fixture.source();
++        let _cancel = handle
++            .try_enqueue(111, Instant::now() + Duration::from_secs(3))
++            .unwrap();
++        let (ticket, result) = loop {
++            if let SourceItem::Fence { ticket, result, .. } = next(&source) {
++                assert!(result.is_ok());
++                break (ticket, result);
++            }
++        };
++        let pid = std::env::var("LUMA_XWM_FENCE_TEST_SERVER_PID").unwrap();
++        assert!(std::process::Command::new("kill")
++            .args(["-TERM", &pid])
++            .status()
++            .unwrap()
++            .success());
++        until(|| source.shared.closed.load(Ordering::Acquire));
++        assert_eq!(
++            ticket.outcome(result, Instant::now()),
++            Err(LifecycleFenceFailure::SourceClosed)
++        );
++        drop(ticket);
++        drop(source);
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
++        assert_eq!(
++            handle
++                .try_enqueue(112, Instant::now() + Duration::from_secs(1))
++                .unwrap_err(),
++            LifecycleFenceEnqueueError::Closed
++        );
++        println!("REAL_EOF_REJECTED_QUEUED_SUCCESS_AND_JOINED");
++    }
++}
+diff --git a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -93,7 +93,7 @@
+ 
+ use crate::{
+     output::Output,
+-    utils::{x11rb::X11Source, Client, Logical, Point, Rectangle, Size},
++    utils::{Client, Logical, Point, Rectangle, Size},
+     wayland::{
+         selection::SelectionTarget,
+         xwayland_shell::{self, XWaylandShellHandler},
+@@ -111,6 +111,7 @@
+         net::UnixStream,
+     },
+     sync::{atomic::Ordering, Arc},
++    time::Instant,
+ };
+ use tracing::{debug, debug_span, error, info, trace, warn};
+ use wayland_server::Resource;
+@@ -140,6 +141,8 @@
+ 
+ pub mod settings;
+ use settings::{NameError, Value, XSettings};
++mod fence;
++pub use fence::{LifecycleFenceCancel, LifecycleFenceEnqueueError, LifecycleFenceFailure};
+ mod pending;
+ mod prepared;
+ pub(crate) use pending::PendingX11Surface;
+@@ -163,6 +166,7 @@
+ 
+             // private
+             _SMITHAY_CLOSE_CONNECTION,
++            _SMITHAY_LIFECYCLE_FENCE_WAKE,
+ 
+             // data formats
+             UTF8_STRING,
+@@ -348,13 +352,7 @@
+         let _ = (xwm, window);
+     }
+     /// Window requests independent horizontal and vertical maximization states.
+-    fn maximize_axes_request(
+-        &mut self,
+-        xwm: XwmId,
+-        window: X11Surface,
+-        horizontal: bool,
+-        vertical: bool,
+-    ) {
++    fn maximize_axes_request(&mut self, xwm: XwmId, window: X11Surface, horizontal: bool, vertical: bool) {
+         if horizontal && vertical {
+             self.maximize_request(xwm, window);
+         } else if !horizontal && !vertical {
+@@ -382,13 +380,7 @@
+     ///
+     /// The window will be holding a grab on the mouse button provided and requests
+     /// to be resized on the edges passed.
+-    fn resize_request(
+-        &mut self,
+-        xwm: XwmId,
+-        window: X11Surface,
+-        button: u32,
+-        resize_edge: ResizeEdge,
+-    );
++    fn resize_request(&mut self, xwm: XwmId, window: X11Surface, button: u32, resize_edge: ResizeEdge);
+     /// Window requests to be moved.
+     ///
+     /// The window will be holding a grab on the mouse button provided.
+@@ -401,13 +393,7 @@
+     }
+ 
+     /// The given selection is being read by an X client and needs to be written to the provided file descriptor
+-    fn send_selection(
+-        &mut self,
+-        xwm: XwmId,
+-        selection: SelectionTarget,
+-        mime_type: String,
+-        fd: OwnedFd,
+-    ) {
++    fn send_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
+         let _ = (xwm, selection, mime_type, fd);
+         panic!("`allow_selection_access` returned true without `send_selection` implementation to handle transfers.");
+     }
+@@ -426,6 +412,14 @@
+     fn randr_primary_output_change(&mut self, xwm: XwmId, output_name: Option<String>) {
+         let _ = (xwm, output_name);
+     }
++
++    /// A local post-proof lifecycle fence reached the main-loop frontier or failed.
++    ///
++    /// Success means a real reply and its preceding event prefix were processed;
++    /// it does not grant ownership. Recheck the original object, peer, generation,
++    /// and deadline before binding. Teardown may drop queued tickets without a
++    /// callback: callers must revoke them on disconnect and their own deadlines.
++    fn lifecycle_fence(&mut self, _xwm: XwmId, _id: u64, _outcome: Result<(), LifecycleFenceFailure>) {}
+ 
+     /// WM has lost connection to X server
+     fn disconnected(&mut self, _xwm: XwmId) {}
+@@ -443,6 +437,7 @@
+     xsettings: XSettings,
+     randr_primary: u32,
+     event_source: Option<RegistrationToken>,
++    lifecycle_fences: fence::Handle,
+ 
+     pub(crate) unpaired_surfaces: HashMap<u64, PendingX11Surface>,
+     sequences_to_ignore: BinaryHeap<Reverse<u16>>,
+@@ -936,13 +931,7 @@
+             primary: primary.window,
+             offers: selection_offers.clone(),
+         };
+-        let source = X11Source::with_preprocessor(
+-            Arc::clone(&conn),
+-            win,
+-            atoms._SMITHAY_CLOSE_CONNECTION,
+-            move |event, connection| prepared::prepare(connection, &atoms, &context, event),
+-        )
+-        .with_connection_shutdown();
++        let (source, lifecycle_fences) = fence::Source::new(Arc::clone(&conn), win, atoms, context);
+ 
+         drop(_guard);
+         let mut wm = Self {
+@@ -954,6 +943,7 @@
+             xsettings,
+             randr_primary,
+             event_source: None,
++            lifecycle_fences,
+             wm_window: win,
+             _xfixes_data,
+             clipboard,
+@@ -975,13 +965,50 @@
+                 return;
+             };
+             match event {
+-                calloop::channel::Event::Msg(Ok(event)) => {
+-                    if let Err(err) = handle_event(&event_handle, data, id, event) {
+-                        warn!(id = id.0, err = ?err, "Failed to handle X11 event");
++                calloop::channel::Event::Msg(fence::SourceItem::Event {
++                    ordinal,
++                    identity,
++                    prepared,
++                }) => {
++                    match prepared {
++                        Ok(event) => {
++                            if let Err(err) = handle_event(&event_handle, data, id, event) {
++                                if identity.tracking_uncertain() {
++                                    data.xwm_state(id).lifecycle_fences.poison();
++                                }
++                                warn!(id = id.0, ordinal, ?identity, ?err, "Failed to handle X11 event");
++                            }
++                        }
++                        Err(err) => {
++                            // The reader already poisoned uncertain preparation failures.
++                            warn!(id = id.0, ordinal, ?identity, ?err, "Failed to prepare X11 event");
++                        }
+                     }
+-                }
+-                calloop::channel::Event::Msg(Err(err)) => {
+-                    warn!(id = id.0, ?err, "Failed to prepare X11 event");
++                    trace!(
++                        id = id.0,
++                        ordinal,
++                        stage = "event_callback_returned",
++                        "XWM_LIFECYCLE_FENCE"
++                    );
++                }
++                calloop::channel::Event::Msg(fence::SourceItem::Fence {
++                    ordinal,
++                    ticket,
++                    result,
++                }) => {
++                    let outcome = ticket.outcome(result, Instant::now());
++                    trace!(
++                        id = id.0,
++                        fence = ticket.id,
++                        ordinal,
++                        ?result,
++                        ?outcome,
++                        stage = "marker_dispatch",
++                        "XWM_LIFECYCLE_FENCE"
++                    );
++                    data.lifecycle_fence(id, ticket.id, outcome);
++                    // The internal quota remains held through the callback.
++                    drop(ticket);
+                 }
+                 calloop::channel::Event::Closed => {
+                     // Transfer sources outlive their vector entries unless their
+@@ -1024,6 +1051,32 @@
+         }
+     }
+ 
++    /// Try to queue a post-proof lifecycle frontier on this dedicated XWM source.
++    ///
++    /// This method performs only local atomic checks and a bounded `try_send`.
++    /// It never reads/writes the X connection, waits for a reply, or joins a thread.
++    /// IDs are nonzero, monotonically increasing, and must never be reused by
++    /// the caller across source generations. A failed enqueue may consume an ID.
++    /// The original absolute deadline is not extended by queueing or polling.
++    pub fn try_lifecycle_fence(
++        &mut self,
++        id: u64,
++        deadline: Instant,
++    ) -> Result<LifecycleFenceCancel, LifecycleFenceEnqueueError> {
++        self.lifecycle_fences.try_enqueue(id, deadline)
++    }
++
++    /// Whether this dedicated source is currently open and lifecycle tracking
++    /// has not failed. Reads only local atomic state and performs no X11 I/O.
++    ///
++    /// Recheck before using a previously completed fence: later lifecycle errors
++    /// or EOF permanently invalidate trust until this XWM source is rebuilt.
++    /// Callers must also maintain the original object, peer, generation and
++    /// deadline checks; this instantaneous health query is not a new fence.
++    pub fn lifecycle_tracking_trusted(&self) -> bool {
++        self.lifecycle_fences.tracking_trusted()
++    }
++
+     /// Id of this X11 WM
+     pub fn id(&self) -> XwmId {
+         self.id
+@@ -1031,11 +1084,7 @@
+ 
+     /// Iconify or restore a managed client and its reparenting frame together.
+     /// Unlike withdrawing a client, WM-originated unmap must preserve its identity.
+-    pub fn set_minimized(
+-        &mut self,
+-        window: &X11Surface,
+-        minimized: bool,
+-    ) -> Result<(), X11SurfaceError> {
++    pub fn set_minimized(&mut self, window: &X11Surface, minimized: bool) -> Result<(), X11SurfaceError> {
+         if window.is_override_redirect() {
+             return Err(X11SurfaceError::UnsupportedForOverrideRedirect);
+         }
+@@ -1053,7 +1102,8 @@
+             // Other clients cannot interleave a withdrawal with this sequence.
+             // Keep ignoring the corresponding real UnmapNotify, but accept a
+             // later synthetic withdrawal even when the client is already hidden.
+-            self.sequences_to_ignore.push(Reverse(cookie.sequence_number() as u16));
++            self.sequences_to_ignore
++                .push(Reverse(cookie.sequence_number() as u16));
+         } else {
+             conn.map_window(window.window_id())?;
+         }
+@@ -1066,10 +1116,7 @@
+     ///
+     /// Needs to be called to match raising of windows inside the compositor to keep the stacking order
+     /// in sync with the compositor to avoid erroneous behavior.
+-    pub fn raise_window<'a, W: X11Relatable + 'a>(
+-        &mut self,
+-        window: &'a W,
+-    ) -> Result<(), ConnectionError> {
++    pub fn raise_window<'a, W: X11Relatable + 'a>(&mut self, window: &'a W) -> Result<(), ConnectionError> {
+         if let Some(elem) = self.windows.iter().find(|s| window.is_window(s)) {
+             if self.client_list_stacking.last() == Some(&elem.window_id()) {
+                 return Ok(());
+@@ -1242,9 +1289,7 @@
+             .map(|f| f.id)
+             .next()
+         else {
+-            return Err(ReplyOrIdError::ConnectionError(
+-                ConnectionError::UnknownError,
+-            ));
++            return Err(ReplyOrIdError::ConnectionError(ConnectionError::UnknownError));
+             // TODO proper error type
+         };
+         let picture = PictureWrapper::create_picture(
+@@ -1271,10 +1316,8 @@
+         let cursor = self.conn.generate_id()?;
+         self.conn
+             .render_create_cursor(cursor, picture.picture(), hotspot.x, hotspot.y)?;
+-        self.conn.change_window_attributes(
+-            self.screen.root,
+-            &ChangeWindowAttributesAux::new().cursor(cursor),
+-        )?;
++        self.conn
++            .change_window_attributes(self.screen.root, &ChangeWindowAttributesAux::new().cursor(cursor))?;
+         let _ = self.conn.free_cursor(cursor);
+         Ok(())
+     }
+@@ -1306,10 +1349,7 @@
+                 .set_selection_owner(selection.window, selection.atom, x11rb::CURRENT_TIME)?;
+         } else if selection.owner == selection.window {
+             selection.mime_types = Vec::new();
+-            self.selection_offers
+-                .lock()
+-                .unwrap()
+-                .remove(&selection.window);
++            self.selection_offers.lock().unwrap().remove(&selection.window);
+             self.conn
+                 .set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
+         }
+@@ -1479,10 +1519,7 @@
+     }
+ 
+     /// Updates the primary output as advertised by xrandr
+-    pub fn set_randr_primary_output(
+-        &mut self,
+-        output: Option<&Output>,
+-    ) -> Result<(), PrimaryOutputError> {
++    pub fn set_randr_primary_output(&mut self, output: Option<&Output>) -> Result<(), PrimaryOutputError> {
+         let current_primary = self
+             .conn
+             .randr_get_output_primary(self.screen.root)?
+@@ -2006,11 +2043,7 @@
+                     selection.targets_window = None;
+                     conn.destroy_window(n.requestor)?;
+                 }
+-                if let Some(pos) = selection
+-                    .incoming
+-                    .iter()
+-                    .position(|t| t.window == n.requestor)
+-                {
++                if let Some(pos) = selection.incoming.iter().position(|t| t.window == n.requestor) {
+                     selection.incoming.remove(pos).destroy(loop_handle);
+                 }
+                 return Ok(());
+@@ -2033,11 +2066,7 @@
+                 let selection_type = selection.type_;
+                 drop(_guard);
+                 state.new_selection(xwm_id, selection_type, mime_types);
+-            } else if let Some(pos) = selection
+-                .incoming
+-                .iter()
+-                .position(|t| t.window == n.requestor)
+-            {
++            } else if let Some(pos) = selection.incoming.iter().position(|t| t.window == n.requestor) {
+                 let Some(prop) = selection_property else {
+                     warn!("Selection property unavailable or exceeds 4 MiB; aborting transfer");
+                     selection.incoming.remove(pos).destroy(loop_handle);
+@@ -2147,9 +2176,7 @@
+                     target => {
+                         let mime_type = match target {
+                             x if x == xwm.atoms.TEXT => "text/plain".to_string(),
+-                            x if x == xwm.atoms.UTF8_STRING => {
+-                                "text/plain;charset=utf-8".to_string()
+-                            }
++                            x if x == xwm.atoms.UTF8_STRING => "text/plain;charset=utf-8".to_string(),
+                             x => {
+                                 let Some(mime) = requested_mime else {
+                                     debug!("Unable to determine mime type from atom: {}", x);
+@@ -2186,11 +2213,7 @@
+                                     requestor = transfer.request.requestor,
+                                     "Destroying stale transfer",
+                                 );
+-                                send_selection_notify_resp(
+-                                    &transfer.conn,
+-                                    &transfer.request,
+-                                    false,
+-                                )?;
++                                send_selection_notify_resp(&transfer.conn, &transfer.request, false)?;
+                                 selection.outgoing.remove(i).destroy(loop_handle);
+                             } else {
+                                 i += 1;
+@@ -2213,12 +2236,8 @@
+                                     .iter_mut()
+                                     .find(|t| t.request.requestor == requestor)
+                                 {
+-                                    match read_selection_callback(
+-                                        &xwm.conn,
+-                                        &xwm.atoms,
+-                                        fd.as_fd(),
+-                                        transfer,
+-                                    ) {
++                                    match read_selection_callback(&xwm.conn, &xwm.atoms, fd.as_fd(), transfer)
++                                    {
+                                         Ok(OutgoingAction::WaitForReadable) => {
+                                             return Ok(PostAction::Continue);
+                                         }
+@@ -2280,15 +2299,13 @@
+         }
+         Event::PropertyNotify(n) => {
+             if n.state == Property::NEW_VALUE && n.atom == xwm.atoms._WL_SELECTION {
+-                if let Some(selection) =
+-                    if xwm.clipboard.incoming.iter().any(|t| t.window == n.window) {
+-                        Some(&mut xwm.clipboard)
+-                    } else if xwm.primary.incoming.iter().any(|t| t.window == n.window) {
+-                        Some(&mut xwm.primary)
+-                    } else {
+-                        None
+-                    }
+-                {
++                if let Some(selection) = if xwm.clipboard.incoming.iter().any(|t| t.window == n.window) {
++                    Some(&mut xwm.clipboard)
++                } else if xwm.primary.incoming.iter().any(|t| t.window == n.window) {
++                    Some(&mut xwm.primary)
++                } else {
++                    None
++                } {
+                     let transfer = selection
+                         .incoming
+                         .iter_mut()
+@@ -2326,8 +2343,7 @@
+                                     selection.incoming.remove(pos);
+                                 }
+                             }
+-                        } else if let Some(pos) =
+-                            selection.incoming.iter().position(|t| t.window == n.window)
++                        } else if let Some(pos) = selection.incoming.iter().position(|t| t.window == n.window)
+                         {
+                             warn!("INCR property unavailable or exceeds 4 MiB; aborting transfer");
+                             selection.incoming.remove(pos).destroy(loop_handle);
+@@ -2337,13 +2353,19 @@
+             }
+ 
+             if n.state == Property::DELETE {
+-                if let Some(selection) = if xwm.clipboard.outgoing.iter().any(|t| {
+-                    t.incr && t.request.requestor == n.window && t.request.property == n.atom
+-                }) {
++                if let Some(selection) = if xwm
++                    .clipboard
++                    .outgoing
++                    .iter()
++                    .any(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
++                {
+                     Some(&mut xwm.clipboard)
+-                } else if xwm.primary.outgoing.iter().any(|t| {
+-                    t.incr && t.request.requestor == n.window && t.request.property == n.atom
+-                }) {
++                } else if xwm
++                    .primary
++                    .outgoing
++                    .iter()
++                    .any(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
++                {
+                     Some(&mut xwm.primary)
+                 } else {
+                     None
+@@ -2351,11 +2373,7 @@
+                     let transfer = selection
+                         .outgoing
+                         .iter_mut()
+-                        .find(|t| {
+-                            t.incr
+-                                && t.request.requestor == n.window
+-                                && t.request.property == n.atom
+-                        })
++                        .find(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
+                         .unwrap();
+ 
+                     transfer.property_set = false;
+@@ -2365,7 +2383,9 @@
+                         let requestor = transfer.request.requestor;
+                         trace!(requestor, len, "Send data chunk");
+                         if len < INCR_CHUNK_SIZE {
+-                            if let Some(token) = transfer.token.as_ref() { let _ = loop_handle.enable(token); }
++                            if let Some(token) = transfer.token.as_ref() {
++                                let _ = loop_handle.enable(token);
++                            }
+                         }
+ 
+                         if transfer.token.is_none() {
+@@ -2422,9 +2442,11 @@
+                         surface = ?wid,
+                         "mapped X11 window to surface",
+                     );
+-                    if let Some(surface) = xwm.windows.iter_mut().find(|x| {
+-                        x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window)
+-                    }) {
++                    if let Some(surface) = xwm
++                        .windows
++                        .iter_mut()
++                        .find(|x| x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window))
++                    {
+                         // This is the old, deprecated method for associating a
+                         // wl_surface with an X11 window. It can race with the
+                         // lifecycle of the wl_surface. Still, we can make it
+@@ -2441,9 +2463,7 @@
+                     if let Some(xsurface) = xwm
+                         .windows
+                         .iter_mut()
+-                        .find(|x| {
+-                            x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window)
+-                        })
++                        .find(|x| x.window_id() == msg.window || x.mapped_window_id() == Some(msg.window))
+                         .cloned()
+                     {
+                         drop(_guard);
+@@ -2456,12 +2476,8 @@
+                         // Equal numeric XIDs are not sufficient for retirement.
+                         let xwm = state.xwm_state(xwm_id);
+                         pending::retire_for(&mut xwm.unpaired_surfaces, &xsurface);
+-                        if !pending::serial_available(
+-                            &xwm.unpaired_surfaces,
+-                            &xwm.windows,
+-                            &xsurface,
+-                            serial,
+-                        ) {
++                        if !pending::serial_available(&xwm.unpaired_surfaces, &xwm.windows, &xsurface, serial)
++                        {
+                             warn!(serial, "X11 serial already belongs to another window instance");
+                             return Ok(());
+                         }
+@@ -2482,9 +2498,7 @@
+ 
+                             guard.wl_surface = Some(wl_surface.clone());
+                             std::mem::drop(guard);
+-                            XWaylandShellHandler::surface_associated(
+-                                state, xwm_id, wl_surface, xsurface,
+-                            );
++                            XWaylandShellHandler::surface_associated(state, xwm_id, wl_surface, xsurface);
+                         } else {
+                             debug!(
+                                 window = ?msg.window,
+@@ -2519,7 +2533,8 @@
+                             2 => "TOGGLE",
+                             _ => "Unknown",
+                         },
+-                        data[1], data[2],
++                        data[1],
++                        data[2],
+                     );
+                     if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
+                         let modal_atom = xwm.atoms._NET_WM_STATE_MODAL;
+@@ -2556,12 +2571,7 @@
+                             vertical = update(vertical);
+                         }
+                         if horizontal_requested || vertical_requested {
+-                            state.maximize_axes_request(
+-                                xwm_id,
+-                                surface.clone(),
+-                                horizontal,
+-                                vertical,
+-                            );
++                            state.maximize_axes_request(xwm_id, surface.clone(), horizontal, vertical);
+                         }
+                         if data[1..=2].contains(&fullscreen_atom) {
+                             if update(surface.is_fullscreen()) {
+@@ -2639,7 +2649,9 @@
+     // Keep at most one unsent chunk. A paused X11 requestor propagates pipe
+     // backpressure to the Wayland source instead of growing core memory.
+     let budget = INCR_CHUNK_SIZE.saturating_sub(transfer.source_data.len());
+-    if budget == 0 { return Ok(OutgoingAction::WaitForProperty) }
++    if budget == 0 {
++        return Ok(OutgoingAction::WaitForProperty);
++    }
+     let mut buf = [0; INCR_CHUNK_SIZE];
+     let Ok(len) = rustix::io::read(fd, &mut buf[..budget]) else {
+         debug!(

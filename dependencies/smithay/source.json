@@ -47,6 +47,10 @@
     {
       "path": "dependencies/smithay/0011-x11-window-instance-lifecycle.patch",
       "sha256": "e26981ac38c9c053c115538c44471d1744fb1a1cc2629f22879a55c1ee4b397e"
+    },
+    {
+      "path": "dependencies/smithay/0012-xwm-post-proof-lifecycle-fence.patch",
+      "sha256": "c6a8ad47ded83e9541139bfb53a0e41d01ba1087efb835e41ad31972cc635743"
     }
   ]
 }

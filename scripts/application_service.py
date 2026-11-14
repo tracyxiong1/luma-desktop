@@ -32,12 +32,14 @@ MAX_PLANS = 128
 MAX_RECENT_LAUNCHES = 16
 MAX_WINDOW_OWNERS = 256
 MAX_OWNER_PROCESSES = 128
+OWNER_PROOF_BUDGET = 2.0
+OWNER_POLL_INTERVAL = .05
 WORKER_PID = 'LUMA_APPLICATION_WORKER_PID'
 WORKER_CAPABILITY = 'LUMA_APPLICATION_WORKER_CAPABILITY'
 
 
 def decimal(value):
-    return (isinstance(value, str) and value.isascii() and value.isdecimal()
+    return (isinstance(value, str) and 0 < len(value) <= 20 and value.isascii() and value.isdecimal()
             and value == str(int(value)) and 0 < int(value) < 2**64)
 
 
@@ -71,6 +73,20 @@ class X11WindowOwner:
     worker_generation: str
     owner_binding: str
     process_key: tuple
+
+
+@dataclass
+class PendingX11WindowOwner:
+    key: tuple
+    pending_id: str
+    process_key: tuple
+    process_generation: str
+    identity: ProcessIdentity = field(repr=False)
+    deadline: float
+    control: object = field(repr=False)
+    core_epoch: str
+    proof: dict = field(repr=False)
+    next_poll: float = 0
 
 
 @dataclass
@@ -177,6 +193,7 @@ class ApplicationService:
         # These pidfds observe arbitrary same-UID X11 owners. They never own a
         # process and must not enter LaunchSlot/children or signal/reap a client.
         self.window_owners, self.owner_processes, self.owner_failures = {}, {}, {}
+        self.pending_window_owner = None
         self.selector = selectors.DefaultSelector()
         self.server = None
         self.core_state = {'applications': [], 'windows': []}
@@ -193,17 +210,37 @@ class ApplicationService:
                 stream.write(json.dumps(dict(monotonic_ns=time.monotonic_ns(), command=command, **values))+'\n')
             self.audit_count += 1
 
-    def fail_worker(self, reason):
+    def fail_worker(self, reason, *, authority_control=None):
         self.worker_failed = True
         self.worker_status = 'unavailable'
-        if self.worker_control is not None:
-            self.worker_control.close()
-            self.worker_control = None
+        pending = self.pending_window_owner
+        controls = (authority_control, pending.control if pending is not None else None,
+                    self.worker_control)
+        self.worker_control = None
+        closed = set()
+        for control in controls:
+            if control is not None and id(control) not in closed:
+                control.close()
+                closed.add(id(control))
         self.clear_window_owners()
         self.audit('worker_unavailable', reason=str(reason)[:256])
 
     def clear_window_owners(self):
-        for identity in self.owner_processes.values():
+        # Do not release an observed process while an uncertain Core owner can
+        # still exist. fail_worker closes the peer before taking this branch.
+        if self.worker_control is not None and not self.worker_failed:
+            if not self.cancel_pending_window_owner('owner_clear'):
+                return
+            for key in list(self.window_owners):
+                if not self.retire_window_owner(key):
+                    return
+        identities = list(self.owner_processes.values())
+        if self.pending_window_owner is not None:
+            original = self.pending_window_owner.identity
+            if not any(identity is original for identity in identities):
+                identities.append(original)
+        self.pending_window_owner = None
+        for identity in identities:
             identity.close()
         self.window_owners.clear()
         self.owner_processes.clear()
@@ -235,7 +272,9 @@ class ApplicationService:
             raise EntryError('The application execution worker is unavailable')
         try:
             reply = self.worker_control.request(command, worker_generation=self.worker_generation, **values)
-        except (OSError, RuntimeError, ValueError) as error:
+            if not isinstance(reply, dict):
+                raise ValueError('Invalid application execution reply')
+        except (OSError, RuntimeError, ValueError, AttributeError, TypeError) as error:
             self.fail_worker(error)
             raise EntryError('The application execution worker connection was lost') from error
         self.audit(command, request=values, reply=reply)
@@ -864,6 +903,9 @@ class ApplicationService:
             return False
 
     def retire_window_owner(self, key):
+        if self.pending_window_owner is not None and self.pending_window_owner.key == key:
+            if not self.cancel_pending_window_owner('window_retired'):
+                return False
         owner = self.window_owners.get(key)
         if owner is None:
             return True
@@ -881,18 +923,132 @@ class ApplicationService:
         self.window_owners.pop(key, None)
         for slot in self.slots.values():
             slot.bound_windows.discard(owner.window)
-        if not any(other.process_key == owner.process_key for other in self.window_owners.values()):
-            identity = self.owner_processes.pop(owner.process_key, None)
-            if identity is not None:
-                identity.close()
+        self.release_owner_process(owner.process_key)
         return True
+
+    def release_owner_process(self, process_key):
+        pending = self.pending_window_owner
+        if ((pending is not None and pending.process_key == process_key)
+                or any(owner.process_key == process_key for owner in self.window_owners.values())):
+            return
+        identity = self.owner_processes.pop(process_key, None)
+        if identity is not None:
+            identity.close()
+
+    def owner_binding_failed(self, key, reason):
+        failures, _ = self.owner_failures.get(key, (0, 0))
+        self.owner_failures[key] = (failures+1, time.monotonic()+.25*2**min(failures, 4))
+        self.audit('window_owner_unavailable', window=key[1], reason=str(reason)[:256])
+
+    def cancel_pending_window_owner(self, reason, *, failed=False):
+        pending = self.pending_window_owner
+        if pending is None:
+            return True
+        if (self.worker_control is not pending.control or self.worker_failed
+                or self.worker_generation != pending.key[0]
+                or self.worker_control.epoch != pending.core_epoch
+                or self.owner_processes.get(pending.process_key) is not pending.identity):
+            self.fail_worker('X11 owner pending peer identity changed')
+            return False
+        try:
+            reply = self.worker_request('worker_cancel_window_owner_pending',
+                                        pending_id=pending.pending_id)
+            if (reply.get('cancelled') is not True
+                    or reply.get('pending_id', pending.pending_id) != pending.pending_id):
+                raise EntryError('X11 owner pending cancellation was not confirmed')
+            if (self.worker_control is not pending.control or self.worker_failed
+                    or self.worker_generation != pending.key[0]
+                    or pending.control.epoch != pending.core_epoch):
+                raise EntryError('X11 owner pending peer identity changed during cancel')
+        except (OSError, RuntimeError, ValueError) as error:
+            if not self.worker_failed:
+                self.fail_worker(error)
+            return False
+        self.pending_window_owner = None
+        self.release_owner_process(pending.process_key)
+        self.audit('window_owner_pending_cancelled', pending_id=pending.pending_id,
+                   window=pending.key[1], reason=str(reason)[:256])
+        if failed:
+            self.owner_binding_failed(pending.key, reason)
+        return True
+
+    def pending_owner_invalid(self, pending, live_keys):
+        if (self.worker_control is not pending.control or self.worker_failed
+                or self.worker_generation != pending.key[0]
+                or pending.control.epoch != pending.core_epoch):
+            return 'X11 owner pending peer identity changed'
+        if time.monotonic() >= pending.deadline:
+            return 'X11 owner proof deadline expired'
+        if pending.key not in live_keys:
+            return 'X11 owner original window retired'
+        identity = self.owner_processes.get(pending.process_key)
+        if (identity is not pending.identity or identity.generation != pending.process_generation
+                or not self.owner_process_live(identity)):
+            return 'X11 owner original process ended'
+        return None
+
+    def poll_pending_window_owner(self):
+        pending = self.pending_window_owner
+        if pending is None:
+            return
+        if (self.worker_control is not pending.control or self.worker_failed
+                or self.worker_generation != pending.key[0]
+                or self.worker_control.epoch != pending.core_epoch):
+            self.fail_worker('X11 owner pending peer identity changed')
+            return
+        if reason := self.pending_owner_invalid(pending, self.live_owner_keys()):
+            self.cancel_pending_window_owner(reason, failed=True)
+            return
+        if time.monotonic() < pending.next_poll:
+            return
+        pending.next_poll = time.monotonic()+OWNER_POLL_INTERVAL
+        try:
+            reply = self.worker_request('worker_poll_window_owner', pending_id=pending.pending_id)
+        except (OSError, RuntimeError, ValueError) as error:
+            if not self.worker_failed:
+                self.cancel_pending_window_owner(error, failed=True)
+            return
+        state = reply.get('binding_state')
+        if (reply.get('pending_id', pending.pending_id) != pending.pending_id
+                or state not in ('pending', 'bound', 'failed')
+                or (state != 'bound' and reply.get('owner_binding') is not None)
+                or (state == 'bound' and not decimal(reply.get('owner_binding')))
+                or (state == 'failed' and (not isinstance(reply.get('reason'), str)
+                                          or not reply['reason']))):
+            self.cancel_pending_window_owner('Invalid X11 owner pending acknowledgement', failed=True)
+            return
+        # A synchronous reply can cross the original deadline or process exit.
+        # Keep the original pending ID so any already-installed binding can be
+        # precisely cancelled; never replace it with a fresh snapshot/proof.
+        if reason := self.pending_owner_invalid(pending, self.live_owner_keys()):
+            self.cancel_pending_window_owner(reason, failed=True)
+            return
+        if state == 'failed':
+            self.cancel_pending_window_owner(reply['reason'], failed=True)
+            return
+        if state == 'pending':
+            return
+        worker, wid, generation, xid, xwayland = pending.key
+        self.window_owners[pending.key] = X11WindowOwner(wid, generation, xid, xwayland,
+            worker, reply['owner_binding'], pending.process_key)
+        self.pending_window_owner = None
+        self.owner_failures.pop(pending.key, None)
+        self.binding_failures.pop(wid, None)
+        self.audit('window_owner_bound', pending_id=pending.pending_id, window=wid,
+                   owner_binding=reply['owner_binding'])
+
+    def live_owner_keys(self):
+        return {key for window in self.core_state['windows']
+                if (key := self.owner_window_key(window)) is not None}
 
     def reconcile_window_owners(self):
         if self.worker_control is None or self.worker_failed:
             self.clear_window_owners()
             return
-        live_keys = {key for window in self.core_state['windows']
-                     if (key := self.owner_window_key(window)) is not None}
+        self.poll_pending_window_owner()
+        if self.worker_control is None or self.worker_failed:
+            return
+        live_keys = self.live_owner_keys()
         self.owner_failures = {key: value for key, value in self.owner_failures.items() if key in live_keys}
         for key, owner in list(self.window_owners.items()):
             if (key not in live_keys
@@ -903,21 +1059,38 @@ class ApplicationService:
     def bind_x11_window_owner(self, key):
         from x11_client_identity import query_x11_client_identity
         worker, wid, generation, xid, xwayland = key
-        if worker != self.worker_generation or self.worker_failed:
+        if worker != self.worker_generation or self.worker_failed or self.worker_control is None:
             raise EntryError('X11 owner worker identity changed')
+        if self.pending_window_owner is not None:
+            raise EntryError('X11 owner proof is already pending')
+        if key in self.window_owners:
+            raise EntryError('X11 window owner is already held')
         if len(self.window_owners) >= MAX_WINDOW_OWNERS:
             raise EntryError('X11 window owner capacity reached')
+        control, core_epoch = self.worker_control, self.worker_control.epoch
+        # Earlier than the Core challenge creation; never extend its two-second
+        # budget while querying or waiting for the ordered XWM fence.
+        deadline = time.monotonic()+OWNER_PROOF_BUDGET
         challenge = self.worker_request('worker_window_owner_challenge', window=wid,
             window_generation=generation, x11_id=xid, xwayland_generation=xwayland).get('challenge')
         if not decimal(challenge):
             raise EntryError('X11 owner challenge is unavailable')
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            raise EntryError('X11 owner proof deadline expired before query')
         proof = query_x11_client_identity(self.environment.get('DISPLAY'),
             self.environment.get('XAUTHORITY'), window_id=xid, window_generation=generation,
-            xwayland_generation=xwayland, challenge=challenge)
+            xwayland_generation=xwayland, challenge=challenge, timeout=remaining)
         if (proof.get('window_id'), proof.get('window_generation'),
                 proof.get('xwayland_generation'), proof.get('challenge')) != (xid, generation, xwayland, challenge):
             raise EntryError('X11 owner proof does not match its query')
         self.audit('xres_window_identity', proof=proof)
+        if (self.worker_control is not control or self.worker_failed
+                or self.worker_generation != worker or self.worker_control.epoch != core_epoch):
+            self.fail_worker('X11 owner proof peer identity changed', authority_control=control)
+            raise EntryError('X11 owner worker identity changed')
+        if time.monotonic() >= deadline:
+            raise EntryError('X11 owner proof deadline expired after query')
         process_key = proof['pid'], proof['start_ticks']
         identity = self.owner_processes.get(process_key)
         temporary = None
@@ -928,26 +1101,35 @@ class ApplicationService:
                 temporary = identity = self.identity(proof['pid'])
             if identity.start_ticks != proof['start_ticks'] or not self.owner_process_live(identity):
                 raise EntryError('X11 owner process ended before binding')
+            if time.monotonic() >= deadline or key not in self.live_owner_keys():
+                raise EntryError('X11 owner original proof expired before binding')
+            if (self.worker_control is not control or self.worker_failed
+                    or self.worker_generation != worker or control.epoch != core_epoch):
+                self.fail_worker('X11 owner proof peer identity changed', authority_control=control)
+                raise EntryError('X11 owner worker identity changed')
             reply = self.worker_request('worker_bind_window_owner', window=wid,
                 window_generation=generation, x11_id=xid, xwayland_generation=xwayland,
                 challenge=challenge, client_resource_base=proof['client_resource_base'],
                 pid=identity.pid, start_ticks=identity.start_ticks,
                 process_handle_generation=identity.generation)
-            binding = reply.get('owner_binding')
-            if not decimal(binding):
-                # Core may have installed an owner whose identifier was lost.
+            if (self.worker_control is not control or self.worker_failed
+                    or self.worker_generation != worker or control.epoch != core_epoch):
+                self.fail_worker('X11 owner pending peer identity changed', authority_control=control)
+                raise EntryError('X11 owner worker identity changed')
+            pending_id = reply.get('pending_id')
+            if (reply.get('binding_state') != 'pending' or not decimal(pending_id)
+                    or reply.get('owner_binding') is not None):
+                # Without the exact pending ID its eventual authority cannot
+                # be cancelled. Close the original peer before releasing fd.
                 self.fail_worker('Invalid X11 window owner acknowledgement')
-                raise EntryError('X11 owner binding acknowledgement is unavailable')
-            owner = X11WindowOwner(wid, generation, xid, xwayland, worker, binding, process_key)
+                raise EntryError('X11 owner pending acknowledgement is unavailable')
             self.owner_processes[process_key] = identity
             temporary = None
-            self.window_owners[key] = owner
-            self.owner_failures.pop(key, None)
-            self.binding_failures.pop(wid, None)
-            if not self.owner_process_live(identity):
-                self.retire_window_owner(key)
-                raise EntryError('X11 owner process ended after binding')
-            return owner
+            self.pending_window_owner = PendingX11WindowOwner(key, pending_id, process_key,
+                identity.generation, identity, deadline, control, core_epoch, dict(proof))
+            if reason := self.pending_owner_invalid(self.pending_window_owner, self.live_owner_keys()):
+                self.cancel_pending_window_owner(reason, failed=True)
+            return None
         finally:
             if temporary is not None:
                 temporary.close()
@@ -955,6 +1137,8 @@ class ApplicationService:
     def bind_x11_window_owners(self):
         self.reconcile_window_owners()
         if self.worker_control is None or self.worker_failed:
+            return
+        if self.pending_window_owner is not None:
             return
         attempted = 0
         # This pass is independent of role, LaunchSlot and launch-bound caches.
@@ -974,8 +1158,9 @@ class ApplicationService:
             except (OSError, ValueError, RuntimeError) as error:
                 if self.worker_failed:
                     return
-                self.owner_failures[key] = (failures+1, time.monotonic()+.25*2**min(failures, 4))
-                self.audit('window_owner_unavailable', window=key[1], reason=str(error)[:256])
+                self.owner_binding_failed(key, error)
+            if self.pending_window_owner is not None:
+                return
             # A bounded XRes child can wait up to two seconds. Recheck already
             # held pidfds between queries, not only at the next catalog tick.
             self.reconcile_window_owners()
@@ -1138,6 +1323,7 @@ class ApplicationService:
             next_update = 0
             while not stopped.is_set():
                 self.io(.05)
+                self.reconcile_window_owners()
                 if time.monotonic() >= next_update:
                     try:
                         if control is None:

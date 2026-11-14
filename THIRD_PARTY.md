@@ -151,3 +151,5 @@ global-menu capabilities. Startup tokens, menu integration and titlebar gesture
 handling are separate, unfinished features. The GTK client implementation used
 to check event ordering is the same tag's
 [`gdk/wayland/gdkwindow-wayland.c`](https://github.com/GNOME/gtk/blob/3.24.38/gdk/wayland/gdkwindow-wayland.c).
+
+Smithay 第十二份补丁 `0012-xwm-post-proof-lifecycle-fence.patch` 在专用 XWM reader 上增加真实 round-trip、事件排空与原 FIFO typed marker，提供有界异步 lifecycle fence、原期限/取消和 tracking health。渲染线程入队不等待 X11 reply；外部 ClientMessage 仅唤醒，不提供完成身份。固定 reader/waker 与关闭顺序、未知生命周期错误失效分别有局部/隔离服务器检查。正常关闭窗口后，已处理清理请求的限定异步 BadWindow 诊断不使整个 source 失效；实际 lifecycle prepare/handle 错误及其他异步错误仍使其失效。Core、真实 XRes 与 service pending/poll 的正常路径、销毁、到期、worker EOF 和迟到 bound 撤销已有分项真实验证，见 `docs/verification/2026-11-14-m1-xwm-owner-frontier.md`；实际同 XID 复用竞争、prepared metadata 的 birth/staging 与全部 XWM 行为仍未验收。

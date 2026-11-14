@@ -308,6 +308,8 @@ impl Control {
                         }
                         "worker_window_owner_challenge"
                         | "worker_bind_window_owner"
+                        | "worker_poll_window_owner"
+                        | "worker_cancel_window_owner_pending"
                         | "worker_retire_window_owner" => {
                             match state.window_owner_command(peer.id, peer.pid, &request) {
                                 Ok(extra) => {

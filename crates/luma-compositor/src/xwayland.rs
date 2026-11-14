@@ -47,6 +47,7 @@ pub fn start(
                 display_number,
             } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
                 Ok(wm) => {
+                    state.invalidate_window_owner_source();
                     state.xwayland_generation = state
                         .xwayland_generation
                         .checked_add(1)
@@ -129,6 +130,14 @@ impl Luma {
 }
 
 impl XwmHandler for Luma {
+    fn lifecycle_fence(
+        &mut self,
+        xwm: XwmId,
+        id: u64,
+        outcome: Result<(), smithay::xwayland::xwm::LifecycleFenceFailure>,
+    ) {
+        self.complete_window_owner_fence(xwm, id, outcome);
+    }
     fn allow_selection_access(
         &mut self,
         xwm: XwmId,
@@ -385,6 +394,7 @@ impl XwmHandler for Luma {
         );
     }
     fn disconnected(&mut self, xwm: XwmId) {
+        self.invalidate_window_owner_source();
         let windows: Vec<_> = self
             .window_ids
             .keys()

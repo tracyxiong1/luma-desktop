@@ -13,6 +13,9 @@ const MAX_OWNERS: usize = 1024;
 const MAX_CHALLENGES: usize = 128;
 const CHALLENGE_TTL: Duration = Duration::from_secs(2);
 
+mod pending;
+use pending::PendingOwner;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClientOwner {
     worker: u64,
@@ -144,6 +147,9 @@ pub struct WindowOwners {
     challenges: HashMap<Window, Challenge>,
     next_binding: u64,
     next_challenge: u64,
+    pending: HashMap<u64, PendingOwner>,
+    next_pending: u64,
+    maintenance: Option<(smithay::reexports::calloop::RegistrationToken, Instant)>,
 }
 impl Default for WindowOwners {
     fn default() -> Self {
@@ -153,6 +159,9 @@ impl Default for WindowOwners {
             challenges: HashMap::new(),
             next_binding: 1,
             next_challenge: 1,
+            pending: HashMap::new(),
+            next_pending: 1,
+            maintenance: None,
         }
     }
 }
@@ -161,10 +170,14 @@ impl WindowOwners {
         self.bindings.retain(|w, _| w.alive());
         self.challenges
             .retain(|w, c| w.alive() && c.created.elapsed() < CHALLENGE_TTL);
+        self.prune_owner_proofs(Instant::now());
     }
     pub(crate) fn remove(&mut self, w: &Window) {
         self.bindings.remove(w);
         self.challenges.remove(w);
+        for p in self.pending.values_mut().filter(|p| &p.window == w) {
+            p.fail("window_retired", Instant::now());
+        }
     }
     fn same_client(&self, a: &Window, b: &Window, xwayland: u64) -> bool {
         self.bindings
@@ -174,7 +187,10 @@ impl WindowOwners {
     }
     pub(crate) fn snapshot(&self) -> Value {
         json!({"verified_windows":self.bindings.len(),"pending_challenges":self.challenges.len(),
-            "max_windows":MAX_OWNERS,"max_challenges":MAX_CHALLENGES})
+            "max_windows":MAX_OWNERS,"max_challenges":MAX_CHALLENGES,
+            "pending_proofs":self.pending.values().filter(|p| p.stage.active()).count(),
+            "proof_results":self.pending.values().filter(|p| !p.stage.active()).count(),
+            "issued_proof_high_water":self.next_pending.saturating_sub(1).to_string()})
     }
     pub(crate) fn window_snapshot(&self, w: &Window) -> Value {
         self.bindings.get(w).map(|b|json!({"binding":b.id.to_string(),
@@ -201,6 +217,14 @@ impl Luma {
         // Wayland set_parent can reference only this client's role objects.
         // Xwayland shares one wl_client across all X11 clients, so never use
         // that common Wayland connection to establish an X11 relation.
+        if (child.x11_surface().is_some() || parent.x11_surface().is_some())
+            && !self
+                .xwm
+                .as_ref()
+                .is_some_and(|x| x.lifecycle_tracking_trusted())
+        {
+            return false;
+        }
         self.launch_same_client(child, parent)
             || child.x11_surface().is_some()
                 && parent.x11_surface().is_some()
@@ -243,6 +267,8 @@ impl Luma {
             self.window_owners.worker_peer = None;
             self.window_owners.bindings.clear();
             self.window_owners.challenges.clear();
+            self.window_owners.pending.clear();
+            self.schedule_owner_proof_maintenance();
             self.refresh_owner_relations();
         }
     }
@@ -255,6 +281,13 @@ impl Luma {
     ) -> Result<(), &'static str> {
         if !w.alive() {
             return Err("window_unavailable");
+        }
+        if !self
+            .xwm
+            .as_ref()
+            .is_some_and(|x| x.lifecycle_tracking_trusted())
+        {
+            return Err("window_owner_source_untrusted");
         }
         let b = self
             .window_owners
@@ -278,6 +311,13 @@ impl Luma {
     ) -> Result<Value, &'static str> {
         let worker = self.authorize_launch_worker(peer, pid, v)?;
         let command = v["command"].as_str().ok_or("invalid_owner_request")?;
+        if matches!(
+            command,
+            "worker_poll_window_owner" | "worker_cancel_window_owner_pending"
+        ) {
+            fields(v, &["pending_id"])?;
+            return self.pending_window_owner_command(peer, worker, v);
+        }
         let id = decimal(&v["window"])?;
         if decimal(&v["window_generation"])? != id {
             return Err("window_owner_mismatch");
@@ -305,6 +345,13 @@ impl Luma {
             return Ok(json!({"retired":true}));
         }
         let w = window.filter(|w| w.alive()).ok_or("window_unavailable")?;
+        if !self
+            .xwm
+            .as_ref()
+            .is_some_and(|x| x.lifecycle_tracking_trusted())
+        {
+            return Err("window_owner_source_untrusted");
+        }
         let x = w.x11_surface().ok_or("window_owner_mismatch")?;
         if v["x11_id"].as_u64() != Some(x.window_id() as u64)
             || decimal(&v["xwayland_generation"])? != self.xwayland_generation
@@ -364,23 +411,7 @@ impl Luma {
                     return Err("window_owner_challenge_mismatch");
                 }
                 let owner = ClientOwner::parse(v, worker, self.xwayland_generation)?;
-                if let Some(old) = self.window_owners.bindings.get(&w) {
-                    if old.owner != owner {
-                        return Err("window_owner_conflict");
-                    }
-                    return Ok(json!({"owner_binding":old.id.to_string()}));
-                }
-                if self.window_owners.bindings.len() >= MAX_OWNERS {
-                    return Err("window_owner_capacity");
-                }
-                let binding = self.window_owners.next_binding;
-                self.window_owners.next_binding =
-                    binding.checked_add(1).ok_or("window_owner_exhausted")?;
-                self.window_owners
-                    .bindings
-                    .insert(w, OwnerBinding { id: binding, owner });
-                self.refresh_owner_relations();
-                Ok(json!({"owner_binding":binding.to_string()}))
+                self.begin_window_owner_proof(peer, worker, w, owner, c)
             }
             _ => Err("unsupported_owner_command"),
         }
