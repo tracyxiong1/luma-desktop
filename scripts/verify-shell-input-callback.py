@@ -127,7 +127,7 @@ def main():
         for name,value in {**probe_manifest['source_sha256'],**probe_manifest['libraries']}.items():
             assert digest(ROOT/name)==value
         sources += [manifest_path,*[ROOT/name for name in probe_manifest['source_sha256']]]
-    result=dict(scope='private notify scheduling after real bridge.begin and before QML, ordinary Core/Qt, actual RFB',
+    result=dict(scope='private original-input scheduling; selected boundary recorded per stage; ordinary Core/Qt and actual RFB',
                 checks=[],stages=[],source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources},wsi_probe=probe_manifest)
     process=session=remote=stopped=timer=None
     try:
