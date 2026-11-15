@@ -1,0 +1,87 @@
+--- a/src/xwayland/xwm/fence.rs
++++ b/src/xwayland/xwm/fence.rs
+@@ -1066,6 +1066,84 @@
+ 
+     #[test]
+     #[ignore = "requires an explicitly supplied private Xvfb"]
++    fn real_delayed_serial_payload_cannot_admit_replacement_birth() {
++        let fixture = Fixture::new();
++        fixture.connection.change_window_attributes(fixture.root,
++            &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY))
++            .unwrap().check().unwrap();
++        let (source, mut handle) = fixture.source();
++        let target = fixture.client_window();
++        let mut installed = std::collections::HashMap::new();
++        loop {
++            if let SourceItem::Event { identity, prepared, .. } = next(&source) {
++                if identity.kind == "CreateNotify" && identity.window == Some(target) {
++                    assert!(prepared.unwrap().birth.admit(&mut installed));
++                    break;
++                }
++            }
++        }
++        let payload = [0x76543210, 0xfedcba98, 0, 0, 0];
++        let mut delayed = Vec::new();
++        for atom in [fixture.atoms.WL_SURFACE_SERIAL, fixture.atoms.WL_SURFACE_ID] {
++            fixture.client.send_event(false, fixture.window, EventMask::NO_EVENT,
++                ClientMessageEvent::new(32, target, atom, payload)).unwrap().check().unwrap();
++            loop {
++                if let SourceItem::Event { identity, prepared, .. } = next(&source) {
++                    if identity.kind == "ClientMessage" && identity.window == Some(target) {
++                        let event = prepared.unwrap();
++                        let Event::ClientMessage(msg) = &event.event else { panic!("expected actual serial event") };
++                        assert_eq!(msg.type_, atom);
++                        assert_eq!(msg.data.as_data32(), payload);
++                        assert_ne!(msg.response_type & 0x80, 0);
++                        assert!(event.birth.admit(&mut installed));
++                        delayed.push(event);
++                        break;
++                    }
++                }
++            }
++        }
++        fixture.client.destroy_window(target).unwrap().check().unwrap();
++        fixture.client.create_window(x11rb::COPY_DEPTH_FROM_PARENT, target, fixture.root,
++            0, 0, 41, 53, 0, WindowClass::INPUT_OUTPUT, x11rb::COPY_FROM_PARENT,
++            &CreateWindowAux::default()).unwrap().check().unwrap();
++        let _cancel = handle.try_enqueue(901, Instant::now() + Duration::from_secs(3)).unwrap();
++        let (mut destroyed, mut created) = (false, false);
++        loop {
++            match next(&source) {
++                SourceItem::Event { identity, prepared, .. } if identity.window == Some(target) => {
++                    let event = prepared.unwrap();
++                    if identity.kind == "DestroyNotify" { assert!(event.birth.admit(&mut installed)); destroyed = true; }
++                    if identity.kind == "CreateNotify" { assert!(event.birth.admit(&mut installed)); created = true; }
++                }
++                SourceItem::Fence { ticket, result, .. } => {
++                    assert_eq!(ticket.outcome(result, Instant::now()), Ok(())); break;
++                }
++                _ => {}
++            }
++        }
++        assert!(destroyed && created);
++        for event in delayed {
++            assert!(event.birth.retired());
++            assert!(!event.birth.admit(&mut installed));
++            println!("REAL_DELAYED_SERIAL rejected original payload={:?}", event.event);
++        }
++        fixture.client.send_event(false, fixture.window, EventMask::NO_EVENT,
++            ClientMessageEvent::new(32, target, fixture.atoms.WL_SURFACE_SERIAL, payload))
++            .unwrap().check().unwrap();
++        loop {
++            if let SourceItem::Event { identity, prepared, .. } = next(&source) {
++                if identity.kind == "ClientMessage" && identity.window == Some(target) {
++                    assert!(prepared.unwrap().birth.admit(&mut installed)); break;
++                }
++            }
++        }
++        assert_eq!(installed.len(), 1);
++        drop(source);
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly supplied private Xvfb"]
+     fn real_initial_create_map_same_xid_replacement() {
+         let fixture = Fixture::new();
+         fixture.connection.change_window_attributes(fixture.root,
