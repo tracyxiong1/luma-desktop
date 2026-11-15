@@ -183,6 +183,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 私有快照新增 `applications`，每个窗口的 `application` 指向其归属。会话启动记录按 desktop-file ID 和实例登记，
 未登记顶层窗口保留独立分组；从 Dock 主按钮激活该实例最近使用的窗口，数量按钮或右键菜单选择具体窗口。
 [应用身份验证](docs/verification/2026-11-06-m1-applications.md)覆盖真实 Chrome、两个 Chromium 配置和多窗恢复。
+当前应用元数据 bind/unbind 仅由已注册 worker 的原连接维护；普通 control peer 不再具有写入权限。验证客户端应通过真实 Launcher/应用服务启动，详见[调用主体验证](docs/verification/2026-11-16-m1-metadata-subject.md)。部分历史准备脚本尚待迁移。
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。
 当前[真实逐窗菜单与双输入模态回归](docs/verification/2026-11-16-m1-modal-window-menu.md)分别通过原生12项和实际RFB12项；`/usr/bin/python3 scripts/verify-modal.py`与附加`--remote-input`分别运行相同矩阵。多根选择原父窗口，再由核心处理模态重定向。
