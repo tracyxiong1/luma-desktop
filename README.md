@@ -237,6 +237,9 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 /usr/bin/python3 scripts/sessionctl.py <会话目录> stop
 ```
 
+窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
+[原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
+
 窗口动作使用 Dock、窗口菜单和应用标题栏控件；诊断 CLI 只保留 snapshot、metrics 和输出比例操作。普通 control 的激活、最小化、填满/全屏及旧切换器命令现返回 shell_action_required，不能从无原输入的旧请求改变窗口。原生客户端自己的标准 Wayland/X11 请求继续受各自窗口策略处理。
 
 当前原生切换器和恢复检查已改用真实 Dock/F11、客户端最小化请求，入口为 scripts/verify-switcher-shell.py、scripts/verify-switcher-recovery.py。其他历史验证器中仍有旧 control 准备步骤，迁移前不计为当前构建通过；历史原结果保持。范围见[旧窗口命令退役验证](docs/verification/2026-11-16-m1-legacy-window-control.md)。

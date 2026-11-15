@@ -701,10 +701,19 @@ ApplicationWindow {
                                     if (item) items.push({window: item.windowTarget,
                                         focused: item.activeFocus, index: i})
                                 }
+                                const stateControls = []
+                                if (windowsMenu.visible) {
+                                    for (let i = 0; i < windowStateItems.count; ++i) {
+                                        const control = windowStateItems.itemAt(i)
+                                        if (control) stateControls.push({window: control.windowTarget,
+                                            operation: control.operation, focused: control.activeFocus,
+                                            geometry: shellWindow.buttonGeometry(control, true)})
+                                    }
+                                }
                                 return {application: applicationInfo.application_id,
                                     visible: windowsMenu.visible, opening: windowsMenu.openingKey,
                                     current_index: windowList.currentIndex, items: items,
-                                    error: windowsMenu.actionError}
+                                    error: windowsMenu.actionError, state_controls: stateControls}
                             }
                             DockButton {
                                 id: applicationButton
@@ -869,6 +878,16 @@ ApplicationWindow {
                                 property string openingKey: ""
                                 property string pendingAction: ""
                                 property string actionError: ""
+                                readonly property string selectedWindowTarget: {
+                                    const item = windowItems.itemAt(windowList.currentIndex)
+                                    return item ? item.windowTarget : ""
+                                }
+                                function focusState(index) {
+                                    if (!visible || !selectedWindowTarget.length || !windowStateItems.count) return
+                                    const item = windowStateItems.itemAt((index + windowStateItems.count) % windowStateItems.count)
+                                    if (item) item.forceActiveFocus(Qt.TabFocusReason)
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
                                 function openKey() {
                                     if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), "")) open()
@@ -886,6 +905,10 @@ ApplicationWindow {
                                     for (let i = 0; i < windowItems.count; ++i) {
                                         const item = windowItems.itemAt(i)
                                         if (item) item.cancelActivation()
+                                    }
+                                    for (let i = 0; i < windowStateItems.count; ++i) {
+                                        const item = windowStateItems.itemAt(i)
+                                        if (item) item.cancelState()
                                     }
                                 }
                                 function choose(index) {
@@ -948,7 +971,7 @@ ApplicationWindow {
                                     function onWindowActionFinished(actionId, accepted, reason) {
                                         if (windowsMenu.pendingAction !== actionId) return
                                         windowsMenu.pendingAction = ""
-                                        windowsMenu.actionError = accepted ? "" : "Could not activate this window."
+                                        windowsMenu.actionError = accepted ? "" : "Could not complete this window action."
                                         // Desktop closes only after accepted and a second
                                         // exact popup/item/opening lifetime validation.
                                     }
@@ -967,7 +990,7 @@ ApplicationWindow {
                                     Flickable {
                                         id: windowFlick
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: Math.min(windowList.implicitHeight, 320)
+                                        Layout.preferredHeight: Math.min(windowList.implicitHeight, Math.max(40, desktop.outputHeight - 300), 320)
                                         contentWidth: width
                                         contentHeight: windowList.implicitHeight
                                         clip: true
@@ -988,9 +1011,11 @@ ApplicationWindow {
                                                     width: windowList.width
                                                     text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || "Untitled window")
                                                     focusPolicy: Qt.StrongFocus
-                                                    highlighted: activeFocus || hovered
+                                                    highlighted: activeFocus || hovered || windowList.currentIndex === index
                                                     Accessible.role: Accessible.MenuItem
                                                     Accessible.name: text
+                                                    Accessible.selected: windowList.currentIndex === index
+                                                    onHoveredChanged: if (hovered && !windowsMenu.pendingAction.length) windowList.currentIndex = index
                                                     property string activationHandle: ""
                                                     property int activationKey: 0
                                                     function cancelActivation() {
@@ -1040,6 +1065,11 @@ ApplicationWindow {
                                                     }
                                                     Keys.priority: Keys.BeforeItem
                                                     Keys.onPressed: event => {
+                                                        if (event.key === Qt.Key_Right && !event.isAutoRepeat) {
+                                                            event.accepted = true
+                                                            windowsMenu.focusState(0)
+                                                            return
+                                                        }
                                                         if (windowsMenu.handleKey(event)) return
                                                         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                                                             event.accepted = true
@@ -1054,6 +1084,107 @@ ApplicationWindow {
                                                     }
                                                 }
                                                 onItemRemoved: (index, item) => { item.cancelActivation() }
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: {
+                                            const item = windowItems.itemAt(windowList.currentIndex)
+                                            return item ? "Actions for " + (item.windowInfo.title || "Untitled window") : "Window actions"
+                                        }
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 11
+                                    }
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: 2
+                                        columnSpacing: 4
+                                        rowSpacing: 4
+                                        Repeater {
+                                            id: windowStateItems
+                                            model: [{operation: "minimize", label: "Minimize"},
+                                                {operation: "maximize", label: "Fill"},
+                                                {operation: "unmaximize", label: "Restore from Fill"},
+                                                {operation: "fullscreen", label: "Full Screen"},
+                                                {operation: "unfullscreen", label: "Exit Full Screen"}]
+                                            delegate: Button {
+                                                id: windowStateButton
+                                                required property var modelData
+                                                required property int index
+                                                readonly property string operation: modelData.operation
+                                                property string windowTarget: windowsMenu.selectedWindowTarget
+                                                property string stateHandle: ""
+                                                property int stateKey: 0
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 30
+                                                text: modelData.label
+                                                focusPolicy: Qt.StrongFocus
+                                                enabled: windowTarget.length > 0
+                                                Accessible.name: text
+                                                Accessible.description: "Apply to the selected window"
+                                                function cancelState() {
+                                                    if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)
+                                                    stateHandle = ""
+                                                    stateKey = 0
+                                                }
+                                                function beginState(key) {
+                                                    if (windowsMenu.pendingAction.length) return
+                                                    cancelState()
+                                                    stateKey = key
+                                                    stateHandle = desktop.beginWindowState(windowsMenu, windowStateButton,
+                                                        windowTarget, operation, desktop.captureInput())
+                                                    windowsMenu.actionError = stateHandle.length ? "" : "Could not start this window action."
+                                                }
+                                                function finishState() {
+                                                    const original = stateHandle
+                                                    stateHandle = ""
+                                                    stateKey = 0
+                                                    if (!original.length) return
+                                                    windowsMenu.pendingAction = desktop.completeWindowState(windowsMenu,
+                                                        windowStateButton, windowTarget, operation, original, desktop.captureInput())
+                                                    windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not complete this window action."
+                                                }
+                                                onPressed: beginState(0)
+                                                onClicked: finishState()
+                                                onCanceled: cancelState()
+                                                onActiveFocusChanged: {
+                                                    if (!activeFocus) cancelState()
+                                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                                }
+                                                onVisibleChanged: if (!visible) cancelState()
+                                                onEnabledChanged: if (!enabled) cancelState()
+                                                onWindowTargetChanged: cancelState()
+                                                onOperationChanged: cancelState()
+                                                Component.onDestruction: cancelState()
+                                                Accessible.onPressAction: {
+                                                    cancelState()
+                                                    if (!windowsMenu.pendingAction.length)
+                                                        windowsMenu.pendingAction = desktop.stateWindowAccessible(windowsMenu,
+                                                            windowStateButton, windowTarget, operation)
+                                                }
+                                                Keys.priority: Keys.BeforeItem
+                                                Keys.onPressed: event => {
+                                                    if (event.key === Qt.Key_Escape) { windowsMenu.handleKey(event); return }
+                                                    if (event.key === Qt.Key_Left || event.key === Qt.Key_Up
+                                                            || event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && event.modifiers & Qt.ShiftModifier)) {
+                                                        event.accepted = true
+                                                        if (index === 0) windowsMenu.choose(windowList.currentIndex)
+                                                        else windowsMenu.focusState(index - 1)
+                                                    } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down || event.key === Qt.Key_Tab) {
+                                                        event.accepted = true
+                                                        windowsMenu.focusState(index + 1)
+                                                    } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                        event.accepted = true
+                                                        if (!event.isAutoRepeat && !stateHandle.length) beginState(event.key)
+                                                    } else event.accepted = false
+                                                }
+                                                Keys.onReleased: event => {
+                                                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                        event.accepted = true
+                                                        if (!event.isAutoRepeat && stateKey === event.key) finishState()
+                                                    }
+                                                }
                                             }
                                         }
                                     }

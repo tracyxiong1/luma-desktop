@@ -10,6 +10,8 @@ import uuid
 
 from actions import ActionError, PENDING_LIMIT, PENDING_TTL, U64_MAX, canonical_u64
 
+OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen')
+
 
 @dataclass(frozen=True)
 class MenuOwner:
@@ -28,6 +30,7 @@ class WindowPress:
     owner: MenuOwner
     receipt: str
     started: float
+    operation: str = 'activate'
 
 
 @dataclass(frozen=True)
@@ -42,11 +45,14 @@ class WindowAction:
     release: str = ''
     invocation: str = ''
     popup_context: str = ''
+    operation: str = 'activate'
 
     def message(self):
         value = dict(command='shell_action', epoch=self.epoch, action_id=self.action_id,
                      shell_generation=self.generation, actor=self.actor,
                      action=dict(type='activate_window', window=self.owner.window))
+        if self.operation != 'activate':
+            value['action'] = dict(type='set_window_state', window=self.owner.window, operation=self.operation)
         if self.actor == 'input':
             value['trigger'] = dict(press=self.press, release=self.release)
         else:
@@ -88,15 +94,17 @@ class WindowActions:
         if len(self.inflight) >= PENDING_LIMIT:
             raise ActionError('action_capacity')
 
-    def begin(self, owner, receipt):
+    def begin(self, owner, receipt, operation='activate'):
         self._ready(owner)
+        if operation not in OPERATIONS:
+            raise ActionError('unsupported_window_operation')
         if not canonical_u64(receipt):
             raise ActionError('receipt_unavailable')
         if len(self.presses) >= PENDING_LIMIT:
             raise ActionError('action_capacity')
         handle = uuid.uuid4().hex
         self.presses[handle] = WindowPress(handle, self.registration.epoch,
-            self.registration.generation, owner, receipt, self.clock())
+            self.registration.generation, owner, receipt, self.clock(), operation)
         return handle
 
     def cancel(self, handle):
@@ -106,7 +114,7 @@ class WindowActions:
         self.presses = {key: press for key, press in self.presses.items()
                         if (press.owner.popup, str(press.owner.generation)) != (popup, generation)}
 
-    def finish(self, handle, owner, release):
+    def finish(self, handle, owner, release, operation='activate'):
         self.prune()
         press = self.presses.pop(handle, None)
         if press is None:
@@ -114,15 +122,19 @@ class WindowActions:
         self._ready(owner)
         if press.owner != owner:
             raise ActionError('menu_owner_changed')
+        if press.operation != operation:
+            raise ActionError('window_operation_changed')
         if (press.epoch, press.generation) != (self.registration.epoch, self.registration.generation):
             raise ActionError('shell_generation_mismatch')
         if not canonical_u64(release):
             raise ActionError('receipt_unavailable')
         return WindowAction(press.action_id, press.epoch, press.generation, press.owner,
-                            'input', press.started, press.receipt, release)
+                            'input', press.started, press.receipt, release, operation=press.operation)
 
-    def accessible(self, owner, context):
+    def accessible(self, owner, context, operation='activate'):
         self._ready(owner)
+        if operation not in OPERATIONS:
+            raise ActionError('unsupported_window_operation')
         if not self.registration.native_accessibility:
             raise ActionError('native_accessibility_unavailable')
         if not canonical_u64(context):
@@ -132,7 +144,7 @@ class WindowActions:
         self.registration.invocation += 1
         return WindowAction(uuid.uuid4().hex, self.registration.epoch,
             self.registration.generation, owner, 'native_accessibility', self.clock(),
-            invocation=str(self.registration.invocation), popup_context=context)
+            invocation=str(self.registration.invocation), popup_context=context, operation=operation)
 
     def submitted(self, request_id, action):
         self._ready(action.owner)
@@ -140,6 +152,7 @@ class WindowActions:
             raise ActionError('shell_generation_mismatch')
         self.inflight[request_id] = action
         self.last = dict(event='submitted', action_id=action.action_id, actor=action.actor,
+                         operation=action.operation,
                          window=action.owner.window, popup=action.owner.popup,
                          opening=str(action.owner.opening), popup_context=action.popup_context)
 
@@ -151,6 +164,7 @@ class WindowActions:
         if message.get('epoch') != action.epoch or message.get('action_id') != action.action_id:
             raise ActionError('action_reply_mismatch')
         self.last = dict(event='reply', action_id=action.action_id, actor=action.actor,
+                         operation=action.operation,
                          window=action.owner.window, popup=action.owner.popup,
                          opening=str(action.owner.opening), status=message.get('status'),
                          action_state=message.get('action_state'), reason=message.get('reason'),

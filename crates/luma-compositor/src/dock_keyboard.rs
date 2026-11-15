@@ -34,6 +34,22 @@ pub struct DockKeyboard {
 }
 
 impl Luma {
+    /// A consumed window-state gesture may preserve the same popup's return
+    /// context. Never transfer it across origins or lend it to another focus.
+    pub(crate) fn continue_dock_window_state(&mut self, origin: InputOrigin, order: u64) {
+        let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let valid = self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+            saved.origin == origin
+                && self.dock_context_valid(saved)
+                && focused.as_ref().is_some_and(|f| saved.contains(f))
+        });
+        if valid {
+            self.dock_keyboard.current.as_mut().unwrap().order = order;
+        } else {
+            self.cancel_dock_keyboard();
+        }
+    }
+
     /// Safe from a seat focus callback: no seat/IME locks or input dispatch.
     pub(crate) fn cancel_dock_keyboard(&mut self) {
         if let Some(saved) = self.dock_keyboard.current.take() {

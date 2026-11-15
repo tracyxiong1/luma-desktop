@@ -365,7 +365,8 @@ impl LaunchIntents {
         {
             l.foreground = match state {
                 ActionState::Applied => "consumed",
-                ActionState::Deferred => l.foreground,
+                // A submitted window configure is not a foreground claim.
+                ActionState::Deferred | ActionState::Submitted => l.foreground,
                 ActionState::Failed => "failed",
                 ActionState::Cancelled => "revoked",
             };

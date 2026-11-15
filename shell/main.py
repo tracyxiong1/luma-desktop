@@ -522,9 +522,10 @@ class Desktop(QObject):
                         self.socket.abort()
                         return
                     if action is not None:
+                        states = ('applied', 'deferred') if action.operation == 'activate' else ('applied', 'submitted')
                         accepted = (message.get('status') == 'accepted'
                                     and message.get('consumed') is True
-                                    and message.get('action_state') in ('applied', 'deferred'))
+                                    and message.get('action_state') in states)
                         self._window_actions.last['owner_current'] = self._popups.owner_popup(action.owner) is not None
                         self.windowActionFinished.emit(action.action_id, accepted,
                                                        message.get('reason') or '')
@@ -784,6 +785,42 @@ class Desktop(QObject):
                 raise ActionError('menu_owner_unavailable')
             context = self._popups.menu_context(owner)
             return self.send_window_action(self._window_actions.accessible(owner, context))
+        except ActionError as error:
+            self.reject_window_action(error)
+            return ''
+
+    @Slot(QObject, QObject, str, str, str, result=str)
+    def beginWindowState(self, popup, item, window, operation, receipt):
+        try:
+            if not self.ready:
+                raise ActionError('shell_unavailable')
+            owner = self._popups.menu_owner(popup, item, window)
+            handle = self._window_actions.begin(owner, receipt, operation)
+            self.record_state()
+            return handle
+        except ActionError as error:
+            self.reject_window_action(error)
+            return ''
+
+    @Slot(QObject, QObject, str, str, str, str, result=str)
+    def completeWindowState(self, popup, item, window, operation, handle, receipt):
+        try:
+            owner = self._popups.menu_owner(popup, item, window)
+            return self.send_window_action(self._window_actions.finish(handle, owner, receipt, operation))
+        except ActionError as error:
+            self.reject_window_action(error)
+            return ''
+
+    @Slot(QObject, QObject, str, str, result=str)
+    def stateWindowAccessible(self, popup, item, window, operation):
+        try:
+            if not self.ready:
+                raise ActionError('shell_unavailable')
+            owner = self._popups.menu_owner(popup, item, window)
+            if owner is None:
+                raise ActionError('menu_owner_unavailable')
+            context = self._popups.menu_context(owner)
+            return self.send_window_action(self._window_actions.accessible(owner, context, operation))
         except ActionError as error:
             self.reject_window_action(error)
             return ''

@@ -1,6 +1,6 @@
 //! Acceptance of immutable Shell intentions on the unique registered peer.
-//! The old control actions are still separate migration work. Only this API
-//! consumes host gestures; its cache never supplies authority to a new peer.
+//! Mutation RPCs without original authority are retired. This API consumes
+//! original gestures; its cache never supplies authority to a new peer.
 use std::{collections::VecDeque, time::Instant};
 
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ const MAX_RESULTS: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActionState {
     Applied,
+    Submitted,
     Deferred,
     Failed,
     Cancelled,
@@ -26,6 +27,7 @@ impl ActionState {
     fn name(self) -> &'static str {
         match self {
             Self::Applied => "applied",
+            Self::Submitted => "submitted",
             Self::Deferred => "deferred",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -49,6 +51,10 @@ enum Actor {
 enum Action {
     ActivateApplication(u64),
     ActivateWindow(u64),
+    SetWindowState {
+        window: u64,
+        operation: WindowOperation,
+    },
     ConfirmSwitcher {
         generation: u64,
         entry: u64,
@@ -56,6 +62,35 @@ enum Action {
     },
     OpenApplication(crate::launch_intents::LaunchTarget),
     Preview(Preview),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowOperation {
+    Minimize,
+    Maximize,
+    Unmaximize,
+    Fullscreen,
+    Unfullscreen,
+}
+impl WindowOperation {
+    fn parse(value: &Value) -> Result<Self, &'static str> {
+        match value.as_str() {
+            Some("minimize") => Ok(Self::Minimize),
+            Some("maximize") => Ok(Self::Maximize),
+            Some("unmaximize") => Ok(Self::Unmaximize),
+            Some("fullscreen") => Ok(Self::Fullscreen),
+            Some("unfullscreen") => Ok(Self::Unfullscreen),
+            _ => Err("unsupported_window_operation"),
+        }
+    }
+    fn command(self) -> &'static str {
+        match self {
+            Self::Minimize => "minimize",
+            Self::Maximize => "maximize",
+            Self::Unmaximize => "unmaximize",
+            Self::Fullscreen => "fullscreen",
+            Self::Unfullscreen => "unfullscreen",
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Preview {
@@ -151,6 +186,13 @@ impl Request {
                 fields(&value["action"], &["type", "window"])?;
                 Action::ActivateWindow(decimal(&value["action"]["window"])?)
             }
+            Some("set_window_state") => {
+                fields(&value["action"], &["type", "window", "operation"])?;
+                Action::SetWindowState {
+                    window: decimal(&value["action"]["window"])?,
+                    operation: WindowOperation::parse(&value["action"]["operation"])?,
+                }
+            }
             Some("start_switcher") => {
                 fields(&value["action"], &["type", "previous_generation", "mode"])?;
                 let previous = &value["action"]["previous_generation"];
@@ -203,7 +245,10 @@ impl Request {
         };
         if let Actor::NativeAccessibility { popup_context, .. } = actor {
             if !matches!(action, Action::OpenApplication(_))
-                && matches!(action, Action::ActivateWindow(_)) != popup_context.is_some()
+                && matches!(
+                    action,
+                    Action::ActivateWindow(_) | Action::SetWindowState { .. }
+                ) != popup_context.is_some()
             {
                 return Err("popup_context_required");
             }
@@ -533,6 +578,7 @@ impl Luma {
                 let id = match action {
                     Action::ActivateApplication(id) => self.applications.activation_target(*id),
                     Action::ActivateWindow(id) => Some(*id),
+                    Action::SetWindowState { window, .. } => Some(*window),
                     Action::ConfirmSwitcher { window, .. } => Some(*window),
                     _ => unreachable!(),
                 }
@@ -561,6 +607,7 @@ impl Luma {
                 let p = if matches!(
                     request.action,
                     Action::ActivateWindow(_)
+                        | Action::SetWindowState { .. }
                         | Action::Preview(_)
                         | Action::ConfirmSwitcher { .. }
                         | Action::OpenApplication(_)
@@ -607,6 +654,7 @@ impl Luma {
             let follows = if matches!(
                 request.action,
                 Action::ActivateWindow(_)
+                    | Action::SetWindowState { .. }
                     | Action::Preview(_)
                     | Action::ConfirmSwitcher { .. }
                     | Action::OpenApplication(_)
@@ -651,6 +699,35 @@ impl Luma {
             };
             let state = if applied {
                 ActionState::Applied
+            } else {
+                ActionState::Failed
+            };
+            let id = request.id.clone();
+            self.shell_actions.results.push_back(ResultEntry {
+                request,
+                origin,
+                accepted: Instant::now(),
+                state,
+            });
+            return Ok((id, state, false));
+        }
+        if let Action::SetWindowState { operation, .. } = &request.action {
+            // The immutable request is consumed before issuing its configure.
+            // Client commit is a separate transaction; "submitted" never
+            // claims the pending buffer or geometry has already been applied.
+            self.continue_dock_window_state(origin, order);
+            self.cancel_pending_activation();
+            self.shell_actions.focus_order = order;
+            self.launch_intents.note_choice();
+            let window = target.as_ref().expect("window state target");
+            let state = if *operation == WindowOperation::Minimize {
+                if self.minimize_window(window) {
+                    ActionState::Applied
+                } else {
+                    ActionState::Failed
+                }
+            } else if self.set_window_layout(window, operation.command()) {
+                ActionState::Submitted
             } else {
                 ActionState::Failed
             };
@@ -726,6 +803,59 @@ mod tests {
     use super::*;
     fn request() -> Value {
         json!({"command":"shell_action", "id":1, "epoch":"a", "action_id":"00000000000000000000000000000001", "shell_generation":"1", "actor":"input", "trigger":{"press":"9007199254740993", "release":"18446744073709551615"}, "action":{"type":"activate_window", "window":"1"}})
+    }
+    #[test]
+    fn window_state_has_a_closed_operation_set_and_original_popup_actor_rules() {
+        let mut value = request();
+        value["action"] =
+            json!({"type":"set_window_state", "window":"9007199254740993", "operation":"maximize"});
+        assert!(Request::parse(&value).is_ok());
+        for operation in [json!("toggle"), json!("activate"), json!(1), Value::Null] {
+            value["action"]["operation"] = operation;
+            assert!(Request::parse(&value).is_err());
+        }
+        value["action"]["operation"] = json!("minimize");
+        value["popup_context"] = json!("1");
+        assert!(Request::parse(&value).is_err());
+        value["actor"] = json!("native_accessibility");
+        value["invocation"] = json!("1");
+        value.as_object_mut().unwrap().remove("trigger");
+        assert!(Request::parse(&value).is_ok());
+        value.as_object_mut().unwrap().remove("popup_context");
+        assert_eq!(Request::parse(&value), Err("popup_context_required"));
+    }
+
+    #[test]
+    fn a_submitted_layout_cannot_be_replayed_as_a_different_operation() {
+        let origin = InputOrigin {
+            source: InputSource::Native,
+            shell: crate::shell_identity::ShellRegistration {
+                peer_id: 1,
+                pid: 1,
+                generation: 1,
+            },
+        };
+        let mut value = request();
+        value["action"] = json!({"type":"set_window_state", "window":"1", "operation":"maximize"});
+        let request = Request::parse(&value).unwrap();
+        let mut actions = ShellActions::default();
+        actions.results.push_back(ResultEntry {
+            request: request.clone(),
+            origin,
+            accepted: Instant::now(),
+            state: ActionState::Submitted,
+        });
+        assert_eq!(
+            actions.replay(&request, origin),
+            Ok(Some(ActionState::Submitted))
+        );
+        value["action"]["operation"] = json!("fullscreen");
+        assert_eq!(
+            actions.replay(&Request::parse(&value).unwrap(), origin),
+            Err("action_id_conflict")
+        );
+        actions.prune(Instant::now() + HOST_TTL);
+        assert!(actions.results.is_empty());
     }
     #[test]
     fn counters_are_exact_canonical_strings() {

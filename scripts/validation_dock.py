@@ -103,7 +103,8 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                 method='pointer', input='native XTEST')
 
 
-def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None):
+def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
+                         operation='activate', pointer=False):
     """Select the exact live window in the actual keyboard-driven Dock menu.
 
     The selected root can legitimately resolve to its modal descendant; callers
@@ -112,6 +113,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     def ui():
         return json.loads((run/'shell-state.json').read_text())['switcher_ui']
 
+    assert operation in ('activate','minimize','maximize','unmaximize','fullscreen','unfullscreen')
     state = control.state()['state']
     target = next(w for w in state['windows'] if w['id']==window_id)
     application = target['application']
@@ -120,7 +122,15 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                'original application Dock entry')
     key = row['key']
     send_input('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
-    wait(lambda: ui().get('root_focused'), 'actual keyboard enters Dock')
+    def entered():
+        diagnostic = json.loads((run/'shell-state.json').read_text())
+        view = diagnostic['switcher_ui']
+        current = control.state()['state']['dock_keyboard']
+        notice = diagnostic.get('dock_entry',{}).get('last') or {}
+        return (current['active'] and view.get('root_focused')
+                and view.get('dock_keyboard',{}).get('generation')==current['generation']
+                and notice.get('entry_generation')==current['generation'])
+    wait(entered, 'actual current Dock entry consumed and presented')
     visited = []
     for _ in range(128):
         view = ui()
@@ -150,12 +160,50 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
             continue
         selected.append(focused['window'])
         if focused['window']==str(window_id):
-            send_input('key', 'Return')
-            wait(lambda: menu() is None and any(w['id']==expected and w['active']
-                 for w in control.state()['state']['windows']), 'original menu selection resolves expected focus')
-            diagnostic = json.loads((run/'shell-state.json').read_text())
+            if operation=='activate':
+                send_input('key', 'Return')
+            else:
+                send_input('key', 'Right')
+                for _ in range(6):
+                    current = wait(menu, 'original window menu with state controls')
+                    assert current['opening']==opening
+                    controls = current.get('state_controls',[])
+                    chosen = next((c for c in controls if c['focused']),None)
+                    if not chosen:
+                        wait(lambda: any(c['focused'] for c in menu()['state_controls']), 'state control focus')
+                        continue
+                    assert chosen['window']==str(window_id)
+                    if chosen['operation']==operation:
+                        if pointer:
+                            rect = chosen['geometry']
+                            now = control.state()['state']
+                            shell = next(w for w in now['windows'] if w['role']=='shell' and w['mapped'])
+                            scale = now['outputs'][0]['scale']
+                            send_input('mousemove', round((shell['x']+rect['x']+rect['width']/2)*scale),
+                                       round((shell['y']+rect['y']+rect['height']/2)*scale),'click',1)
+                        else:
+                            send_input('key','Return')
+                        break
+                    previous = chosen['operation']
+                    send_input('key','Right')
+                    wait(lambda: any(c['focused'] and c['operation']!=previous for c in menu()['state_controls']), 'state control advances')
+                else:
+                    raise AssertionError('Original window operation not reachable')
+            def completed():
+                diagnostic = json.loads((run/'shell-state.json').read_text())
+                last = diagnostic.get('window_actions',{}).get('last') or {}
+                parts = opening.split(':')
+                accepted = (last.get('event')=='reply' and last.get('window')==str(window_id)
+                    and last.get('operation','activate')==operation and last.get('popup')==parts[0]
+                    and last.get('opening')==parts[-1] and last.get('status')=='accepted'
+                    and last.get('consumed') is True and not last.get('replayed'))
+                focus = operation!='activate' or any(w['id']==expected and w['active']
+                            for w in control.state()['state']['windows'])
+                return diagnostic if menu() is None and accepted and focus else None
+            diagnostic = wait(completed, 'original menu action accepted and popup closed')
             return dict(window=window_id, expected_focus=expected, application=application,
                         opening=opening, dock_visited=visited, menu_visited=selected,
+                        operation=operation, pointer=pointer,
                         method='Dock keyboard Super+F6/Right/Down/Return',
                         window_action=diagnostic.get('window_actions',{}).get('last'))
         previous = focused['window']
