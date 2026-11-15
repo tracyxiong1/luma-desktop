@@ -77,3 +77,51 @@ def wait_xserver(process, number, timeout=20):
             pass
         time.sleep(.02)
     raise TimeoutError(f'Owned X server :{number} did not become ready')
+
+
+def snapshot_xserver_paths(process, number):
+    """Capture only this live child's backend paths before startup can fail."""
+    if not 100 <= number < 400 or process.poll() is not None:
+        raise RuntimeError('Cannot record an unverified or exited backend')
+    lock = Path(f'/tmp/.X{number}-lock')
+    socket = Path(f'/tmp/.X11-unix/X{number}')
+    if int(lock.read_text().strip()) != process.pid:
+        raise RuntimeError('Backend lock does not identify this child')
+    files = {}
+    for path, kind in ((lock, stat.S_ISREG), (socket, stat.S_ISSOCK)):
+        info = path.lstat()
+        if info.st_uid != os.getuid() or not kind(info.st_mode):
+            raise RuntimeError('Unexpected backend path ownership or type')
+        files[str(path)] = [info.st_dev, info.st_ino, info.st_uid]
+    if process.poll() is not None:
+        raise RuntimeError('Backend exited during identity capture')
+    return dict(display=number, server_pid=process.pid, files=files)
+
+
+def cleanup_xserver_paths(process, snapshot):
+    """Remove captured inodes only after the original server has been reaped."""
+    number = snapshot['display']
+    expected = {f'/tmp/.X{number}-lock', f'/tmp/.X11-unix/X{number}'}
+    if (not 100 <= number < 400 or snapshot['server_pid'] != process.pid
+            or set(snapshot['files']) != expected):
+        raise RuntimeError('Unexpected backend cleanup identity')
+    if process.poll() is None:
+        raise RuntimeError('Cannot clean paths of a live backend')
+    result = dict(server_pid=process.pid, server_exit=process.returncode,
+                  removed=[], already_gone=[], preserved=[])
+    for name, identity in snapshot['files'].items():
+        path = Path(name)
+        try:
+            info = path.lstat()
+            current = [info.st_dev, info.st_ino, info.st_uid]
+            if current != identity or info.st_uid != os.getuid():
+                result['preserved'].append(name)
+                continue
+            if name.endswith('-lock') and path.read_text().strip() != str(process.pid):
+                result['preserved'].append(name)
+                continue
+            path.unlink()
+            result['removed'].append(name)
+        except FileNotFoundError:
+            result['already_gone'].append(name)
+    return result

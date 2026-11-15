@@ -21,7 +21,7 @@ from control_client import ControlClient
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
-from display_lease import DisplayLease, wait_xserver
+from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
 from qt_runtime import prepare as prepare_qt
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure
 
@@ -249,6 +249,7 @@ def main():
     application_service = None
     compositor = None
     xvfb = None
+    backend_paths = None
     worker_capability = secrets.token_hex(32)
 
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
@@ -331,6 +332,8 @@ def main():
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
                       pass_fds=(display_lease.fd,))
         wait_xserver(xvfb, display)
+        backend_paths = snapshot_xserver_paths(xvfb, display)
+        (run / 'backend-display.json').write_text(json.dumps(backend_paths, indent=2) + '\n')
         host_keyboard = {'schema': 1, 'status': 'disabled_remote'}
         if source_epoch is None:
             try:
@@ -830,6 +833,9 @@ def main():
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+        if backend_paths is not None:
+            cleanup = cleanup_xserver_paths(xvfb, backend_paths)
+            (run / 'backend-display-cleanup.json').write_text(json.dumps(cleanup, indent=2) + '\n')
         if xwayland_pidfd is not None:
             if not select.select([xwayland_pidfd], [], [], 2)[0]:
                 signal.pidfd_send_signal(xwayland_pidfd, signal.SIGKILL)
