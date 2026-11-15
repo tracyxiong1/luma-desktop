@@ -142,6 +142,30 @@ impl Luma {
                     self.cancel_switcher_input();
                 }
 
+                if button_state == ButtonState::Pressed
+                    && pointer.pressed_buttons().is_empty()
+                    && self
+                        .popup_grab
+                        .as_ref()
+                        .is_some_and(|grab| pointer.has_grab(grab.serial()))
+                {
+                    // A keyboard-opened popup can replace the surface below a
+                    // stationary pointer. Refresh through its existing grab
+                    // before delivering this first press. An ongoing button
+                    // sequence keeps its original implicit-grab target.
+                    let location = pointer.current_location();
+                    let under = self.surface_under(location);
+                    pointer.motion(
+                        self,
+                        under,
+                        &MotionEvent {
+                            location,
+                            serial,
+                            time: event.time_msec(),
+                        },
+                    );
+                }
+
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
                     // Resolve before raising anything: a blocked parent click
                     // must not become a click in the dialog newly placed above it.

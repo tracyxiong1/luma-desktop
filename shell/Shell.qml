@@ -699,7 +699,8 @@ ApplicationWindow {
                                 for (let i = 0; i < windowItems.count; ++i) {
                                     const item = windowItems.itemAt(i)
                                     if (item) items.push({window: item.windowTarget,
-                                        focused: item.activeFocus, index: i})
+                                        focused: item.activeFocus, index: i,
+                                        geometry: shellWindow.buttonGeometry(item, true)})
                                 }
                                 const stateControls = []
                                 if (windowsMenu.visible) {
@@ -881,9 +882,36 @@ ApplicationWindow {
                                 property string openingKey: ""
                                 property string pendingAction: ""
                                 property string actionError: ""
-                                readonly property string selectedWindowTarget: {
+                                property string selectedWindowTarget: ""
+                                function refreshSelectedWindow() {
                                     const item = windowItems.itemAt(windowList.currentIndex)
-                                    return item ? item.windowTarget : ""
+                                    selectedWindowTarget = item ? item.windowTarget : ""
+                                }
+                                function windowItemsChanged(removedTarget) {
+                                    // Repeater.itemAt() has no dependency for a
+                                    // row removed at the same selected index.
+                                    // Revoke the removed selection immediately.
+                                    // Other rows may change without replacing
+                                    // the original selected window or gesture.
+                                    if (removedTarget.length && removedTarget === selectedWindowTarget) {
+                                        cancelPresses()
+                                        selectedWindowTarget = ""
+                                    }
+                                    Qt.callLater(function() {
+                                        if (selectedWindowTarget.length) {
+                                            for (let i = 0; i < windowItems.count; ++i) {
+                                                const item = windowItems.itemAt(i)
+                                                if (item && item.windowTarget === selectedWindowTarget) {
+                                                    windowList.currentIndex = i
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        if (windowList.currentIndex >= windowItems.count)
+                                            windowList.currentIndex = windowItems.count - 1
+                                        refreshSelectedWindow()
+                                        shellWindow.recordSwitcherUi()
+                                    })
                                 }
                                 function focusState(index) {
                                     if (!visible || !selectedWindowTarget.length || !windowStateItems.count) return
@@ -1007,6 +1035,7 @@ ApplicationWindow {
                                             id: windowList
                                             width: windowFlick.width
                                             property int currentIndex: -1
+                                            onCurrentIndexChanged: windowsMenu.refreshSelectedWindow()
                                             Repeater {
                                                 id: windowItems
                                                 model: applicationInfo.windowsModel
@@ -1060,7 +1089,10 @@ ApplicationWindow {
                                                     }
                                                     onVisibleChanged: if (!visible) cancelActivation()
                                                     onEnabledChanged: if (!enabled) cancelActivation()
-                                                    onWindowTargetChanged: cancelActivation()
+                                                    onWindowTargetChanged: {
+                                                        cancelActivation()
+                                                        windowsMenu.refreshSelectedWindow()
+                                                    }
                                                     Component.onDestruction: cancelActivation()
                                                     Accessible.onPressAction: {
                                                         cancelActivation()
@@ -1090,13 +1122,18 @@ ApplicationWindow {
                                                         }
                                                     }
                                                 }
-                                                onItemRemoved: (index, item) => { item.cancelActivation() }
+                                                onItemAdded: (index, item) => { windowsMenu.windowItemsChanged("") }
+                                                onItemRemoved: (index, item) => {
+                                                    item.cancelActivation()
+                                                    windowsMenu.windowItemsChanged(item.windowTarget)
+                                                }
                                             }
                                         }
                                     }
                                     Label {
                                         Layout.fillWidth: true
                                         text: {
+                                            if (!windowsMenu.selectedWindowTarget.length) return "Window actions"
                                             const item = windowItems.itemAt(windowList.currentIndex)
                                             return item ? "Actions for " + (item.windowInfo.title || "Untitled window") : "Window actions"
                                         }

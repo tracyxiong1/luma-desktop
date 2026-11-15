@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Withdraw exact window-state targets while real input remains held."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import time
+import traceback
+
+from capture import capture
+from application_model import SessionApplications, install_fixture_entry
+from control_client import ControlClient
+from qt_runtime import prepare
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true', help='drive the same modal matrix through an actual authenticated RFB lease')
+    args = parser.parse_args()
+    run = ROOT / '.local/verification' / f"window-state-withdrawal-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    result = {'scope': 'Real held Shell state buttons, target withdrawal/replacement and mixed input; software output',
+              'gpu_validation': False, 'input_mode': 'RFB' if args.remote_input else 'native XTEST', 'checks': []}
+    sources = [*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
+               ROOT/'tests/clients/modal_probe.py', ROOT/'scripts/validation_dock.py',
+               ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
+               ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/qt_runtime.py', ROOT/'scripts/capture.py', ROOT/'tests/clients/qt_bootstrap.py',
+               ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh',
+               ROOT/'scripts/application_model.py', ROOT/'scripts/desktop_catalog.py',
+               ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
+    result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
+    process = fixture = session = remote = None
+    try:
+        flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
+                                    '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   start_new_session=True)
+        def ready():
+            if process.poll() is not None:
+                raise RuntimeError(process.communicate())
+            return (run / 'session.json').exists()
+        wait(ready, 'session startup', 40)
+        session = json.loads((run / 'session.json').read_text())
+        result['compositor_build'] = session['compositor_build']
+        result['running_core_sha256'] = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
+        assert result['running_core_sha256'] == session['compositor_build']['sha256']
+        environment, result['qt_build'] = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
+            WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+            QT_QPA_PLATFORM='wayland', QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
+            LUMA_MODAL_LOG=str(run / 'modal.json')), 'luma')
+        with (run / 'fixture.log').open('wb') as log:
+            fixture = subprocess.Popen([str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/modal_probe.py')],
+                env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+        fixture_id = 'org.luma.ModalProbe.desktop'
+        fixture_argv = [str(ROOT/'.local/venv/bin/python'),str(ROOT/'tests/clients/modal_probe.py')]
+        install_fixture_entry(run/'data',fixture_id,'Window State Probe',fixture_argv,app_ids=['org.luma.ModalProbe'])
+        model = SessionApplications(data_home=run/'data')
+        model.track(fixture,fixture_id,'withdrawal','Window State Probe',['org.luma.ModalProbe'])
+        model.save(run/'fixture-launch.json')
+        input_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+        def ev(*args):
+            with (run/'input.jsonl').open('a') as log:
+                log.write(json.dumps(dict(time_ns=time.monotonic_ns(), args=args))+'\n')
+            if remote:
+                remote.input(*args)
+            else:
+                subprocess.run(['xdotool', *map(str, args)], env=input_env, check=True, capture_output=True)
+        def client():
+            path = run / 'modal.json'
+            return json.loads(path.read_text()) if path.exists() else {'sequence': 0, 'windows': {}}
+        sequence = 0
+        def command(op, **values):
+            nonlocal sequence
+            sequence += 1
+            fixture.stdin.write((json.dumps(dict(op=op, sequence=sequence, **values)) + '\n').encode())
+            fixture.stdin.flush()
+            wait(lambda: client()['sequence'] == sequence, 'fixture command ' + op)
+        def record(name, **details):
+            result['checks'].append(dict(name=name, passed=True, **details))
+            print(name, flush=True)
+        with ControlClient(session['runtime']) as control:
+            if args.remote_input:
+                remote = RemoteInput(session, run, control)
+                result['remote_handshake'], result['remote_active'] = remote.handshake, remote.active
+            def windows():
+                model.update(control)
+                return control.state()['state']['windows']
+            def window(name):
+                return next((w for w in windows() if w['title'] == 'Luma Modal ' + name
+                             and w['buffer'] and w['buffer']['width']), None)
+            def active(name):
+                return (w := window(name)) and w['active']
+            def activate(name, target=None):
+                action = activate_window_menu(control, run, window(name)['id'], ev,
+                    expected_window_id=window(target or name)['id'])
+                result.setdefault('window_menu_input', []).append(action)
+                wait(lambda: active(target or name), 'activate ' + (target or name))
+            def widget(name, kind, scale=1, click=True):
+                w = window(name)
+                box = client()['windows'][name]['widgets'][kind]
+                # Pick an uncovered point near the left edge of the wide parent widgets.
+                x = w['x'] - w['geometry_offset']['x'] + box[0] + min(12, box[2] // 2)
+                y = w['y'] - w['geometry_offset']['y'] + box[1] + box[3] // 2
+                ev('mousemove', round(x * scale), round(y * scale))
+                if click:
+                    ev('click', 1)
+            def text(name, expected):
+                wait(lambda: client()['windows'][name]['text'] == expected, 'text in ' + name)
+            def create(name, parent=None, modal=False, size=None):
+                command('create', name=name, parent=parent, modal=modal, size=size or [320, 180])
+                return wait(lambda: window(name), 'mapped ' + name)
+            def destroy(name):
+                command('destroy', name=name)
+                wait(lambda: not window(name), 'destroyed ' + name)
+
+            def diagnostic():
+                return json.loads((run/'shell-state.json').read_text())
+
+            def by_id(identity):
+                return next((w for w in windows() if w['id']==identity), None)
+
+            def opened_menu(identity):
+                target = by_id(identity)
+                assert target and target['mapped']
+                row = wait(lambda: next((row for row in diagnostic()['switcher_ui']['dock_buttons']
+                    if row['application']==by_id(identity)['application']), None), 'original Dock row')
+                ev('keydown','Super_L','key','F6','keyup','Super_L')
+                def entered():
+                    observed = diagnostic()
+                    current = control.state()['state']['dock_keyboard']
+                    return (current['active'] and observed['shell_root_focused']
+                        and observed['state']['dock_keyboard']==current
+                        and (observed.get('dock_entry',{}).get('last') or {}).get('entry_generation')==current['generation'])
+                wait(entered, 'original native Dock entry')
+                for _ in range(128):
+                    ui = diagnostic()['switcher_ui']
+                    if ui['dock_focus']==row['key']:
+                        break
+                    previous = ui['dock_focus']
+                    ev('key','Right')
+                    wait(lambda: diagnostic()['switcher_ui']['dock_focus']!=previous, 'Dock focus advances')
+                else:
+                    raise AssertionError('Original Dock row not reachable')
+                ev('key','Down')
+
+                def menu():
+                    return next((m for m in diagnostic()['switcher_ui']['window_menus']
+                        if m['application']==row['application'] and m['visible'] and m['opening']), None)
+
+                original = wait(lambda: (m if (m:=menu()) and m['native_focused'] else None), 'native window menu focus')
+                for _ in range(len(original['items'])+1):
+                    selected = wait(lambda: next((item for item in menu()['items'] if item['focused']), None), 'focused window item')
+                    if selected['window']==str(identity):
+                        break
+                    previous = selected['window']
+                    ev('key','Down')
+                    wait(lambda: any(item['focused'] and item['window']!=previous for item in menu()['items']), 'window focus advances')
+                else:
+                    raise AssertionError('Original window not reachable')
+                assert menu()['opening']==original['opening']
+                return menu, original['opening']
+
+            def point(item, scale):
+                root = next(w for w in windows() if w['role']=='shell' and w['mapped'])
+                box = item['geometry']
+                return (round((root['x']+box['x']+box['width']/2)*scale),
+                        round((root['y']+box['y']+box['height']/2)*scale))
+
+            def layout_snapshot():
+                keys = ('id','pid','window_generation','mapped','minimized','maximized','fullscreen',
+                        'layout_pending','x','y','width','height')
+                return {str(w['id']):{key:w[key] for key in keys} for w in windows()
+                        if w['pid']==fixture.pid}
+
+            wait(lambda: window('parent'), 'parent mapped')
+            other = create('other', size=[500,300])
+            parent = window('parent')
+            assert parent['parent'] is None and other['parent'] is None
+            assert parent['application']==other['application']
+            group = next(a for a in control.state()['state']['applications'] if a['id']==parent['application'])
+            assert group['identity_source']=='session_launch' and len(group['root_window_ids'])==2
+            result['fixture_application'] = group
+            if not remote:
+                ev('windowfocus','--sync',session['host_window'])
+                wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host focus')
+            for scale in (1,2):
+                reply = (remote.configure_output(1280,800,scale) if remote else
+                    control.request('configure_output',width=1280,height=800,scale=scale))
+                assert reply['status']=='accepted'
+                wait(lambda: control.state()['state']['outputs'][0]['configuration_id']==reply['configuration_id'], 'output applied')
+                for kind in ('hide','destroy','replace','mixed','unrelated'):
+                    parent = wait(lambda: window('parent') and window('parent')['mapped'] and window('parent'), 'original parent mapped')
+                    activate('parent')
+                    menu, opening = opened_menu(parent['id'])
+                    ev('key','Right')
+                    wait(lambda: any(c['focused'] and c['operation']=='minimize' for c in menu()['state_controls']), 'state controls focused')
+                    ev('key','Right')
+                    fill = wait(lambda: next((c for c in menu()['state_controls'] if c['focused'] and c['operation']=='maximize'), None), 'original Fill focused')
+                    assert fill['window']==str(parent['id'])
+                    before_action = diagnostic()['window_actions']['last']
+                    if kind=='unrelated':
+                        ev('keydown','Return')
+                    else:
+                        ev('mousemove',*point(fill,scale),'mousedown',1)
+                    held = wait(lambda: (d if (d:=diagnostic())['window_actions']['pending']==1 else None), 'real press retained before withdrawal')
+                    assert held['window_actions']['inflight']==0
+                    if kind!='unrelated':
+                        assert control.request('metrics')['pointer_buttons_pressed']==1
+                    stage = dict(kind=kind,scale=scale,original=parent,opening=opening,held=held)
+                    result.setdefault('stages',[]).append(stage)
+                    if kind=='unrelated':
+                        # Removing an unselected row must preserve the exact
+                        # surviving target and its original keyboard gesture.
+                        command('hide',name='other')
+                        wait(lambda: by_id(other['id']) is None or not by_id(other['id'])['mapped'], 'unselected window withdrawn')
+                        def retained():
+                            d=diagnostic()
+                            current=menu()
+                            return (d if current and len(current['items'])==1
+                                and all(c['window']==str(parent['id']) for c in current['state_controls'])
+                                and d['window_actions']['pending']==1 else None)
+                        stage['retained_after_row_removal']=wait(retained,'surviving original press retained')
+                        ev('keyup','Return')
+                        def applied():
+                            last=diagnostic()['window_actions']['last'] or {}
+                            return (last if last!=before_action and last.get('event')=='reply'
+                                and last.get('window')==str(parent['id']) and last.get('operation')=='maximize'
+                                and last.get('status')=='accepted' and last.get('consumed') is True else None)
+                        stage['original_reply']=wait(applied,'original held keyboard action accepted')
+                        wait(lambda: by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'surviving original target filled')
+                        stage['filled_original']=by_id(parent['id'])
+                        activate_window_menu(control,run,parent['id'],ev,operation='unmaximize')
+                        wait(lambda: not by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'original target restored')
+                        command('show',name='other')
+                        other=wait(lambda: window('other') and window('other')['mapped'] and window('other'), 'same unselected widget shown')
+                        stage['shown_other']=other
+                        record(f'unselected row withdrawal at {scale}x preserves original held target and action')
+                        continue
+                    if kind=='hide':
+                        command('hide',name='parent')
+                        wait(lambda: by_id(parent['id']) is None or not by_id(parent['id'])['mapped'], 'original actually withdrawn by hide')
+                    elif kind in ('destroy','replace'):
+                        destroy('parent')
+                        wait(lambda: by_id(parent['id']) is None, 'original Core identity retired')
+                        if kind=='replace':
+                            replacement = create('parent',size=[600,400])
+                            assert replacement['id']!=parent['id'] and replacement['pid']==parent['pid']
+                            stage['replacement'] = replacement
+                    else:
+                        # A pressed Qt button owns mouse delivery, so hovering
+                        # another delegate need not change selection. Use real
+                        # keyboard navigation during the original mouse hold.
+                        ev('key','Up')
+                        wait(lambda: any(c['focused'] and c['operation']=='minimize' for c in menu()['state_controls']), 'mixed input moves to first state control')
+                        ev('key','Up')
+                        wait(lambda: any(item['focused'] and item['window']==str(parent['id']) for item in menu()['items']), 'mixed input returns to original row')
+                        ev('key','Down')
+                        wait(lambda: menu() and any(item['focused'] and item['window']==str(other['id']) for item in menu()['items'])
+                             and all(c['window']==str(other['id']) for c in menu()['state_controls']), 'actual keyboard changes selected window during mouse hold')
+                        # Return under the still-held mouse button to the same
+                        # Fill control, now displaying the other window target.
+                        fill = next(c for c in menu()['state_controls'] if c['operation']=='maximize')
+                        ev('mousemove',*point(fill,scale))
+                    canceled = wait(lambda: (d if (d:=diagnostic())['window_actions']['pending']==0 else None), 'original QML press canceled')
+                    stage['before_release'] = canceled
+                    protected = layout_snapshot()
+                    ev('mouseup',1)
+                    wait(lambda: control.request('metrics')['pointer_buttons_pressed']==0, 'real pointer release delivered')
+                    observations = []
+                    deadline = time.monotonic()+0.5
+                    while time.monotonic()<deadline:
+                        now = diagnostic()['window_actions']
+                        assert now['pending']==0 and now['inflight']==0
+                        assert now['last']==before_action or (now['last'].get('event')=='local_rejection' and now['last'].get('sent') is False), now
+                        assert layout_snapshot()==protected, 'Old release changed another or replacement window'
+                        observations.append(dict(time_ns=time.monotonic_ns(),actions=now,windows=layout_snapshot()))
+                        time.sleep(.02)
+                    stage['release_observations'] = observations
+                    capture(session['display'],session['xauthority'],run/f'{kind}-{scale}x.png',session['host_window'])
+                    if menu():
+                        ev('key','Escape')
+                    if control.state()['state']['dock_keyboard']['active']:
+                        ev('key','Escape')
+                    if kind=='hide':
+                        command('show',name='parent')
+                        wait(lambda: window('parent') and window('parent')['mapped'], 'same parent shown')
+                        # Qt can destroy its Wayland role during QWidget.hide;
+                        # showing that same widget then creates a new Core ID.
+                        stage['shown_parent'] = window('parent')
+                        assert window('parent')['pid']==parent['pid']
+                    elif kind=='destroy':
+                        replacement = create('parent',size=[600,400])
+                        assert replacement['id']!=parent['id']
+                    # A fresh physical gesture must still apply to its exact
+                    # target and the original independent editor must work.
+                    stage['before_recovery'] = diagnostic()
+                    capture(session['display'],session['xauthority'],run/f'{kind}-{scale}x-recovery-before.png',session['host_window'])
+                    fresh = activate_window_menu(control,run,other['id'],ev,operation='maximize',pointer=True)
+                    assert fresh['window_action']['action_state']=='submitted'
+                    wait(lambda: by_id(other['id'])['maximized'] and not by_id(other['id'])['layout_pending'], 'fresh original other Fill commits')
+                    restored = activate_window_menu(control,run,other['id'],ev,operation='unmaximize')
+                    wait(lambda: not by_id(other['id'])['maximized'] and not by_id(other['id'])['layout_pending'], 'fresh restore commits')
+                    stage['recovery_actions'] = [fresh,restored]
+                    activate('other')
+                    widget('other','entry',scale)
+                    value = f'{kind}-{scale}-live'
+                    ev('key','ctrl+a');ev('type','--clearmodifiers',value);text('other',value)
+                    assert window('other')['id']==other['id'] and window('other')['pid']==other['pid']
+                    record(f'{kind} while Fill held at {scale}x cancels original press and preserves fresh operations')
+        result['passed'] = True
+    except BaseException as error:
+        result.update(passed=False,error=str(error),traceback=traceback.format_exc())
+        if session:
+            try:
+                result['failure_shell'] = json.loads((run/'shell-state.json').read_text())
+                with ControlClient(session['runtime']) as control:
+                    result['failure_state'] = control.state()['state']
+                capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
+            except Exception as secondary:
+                result['capture_error'] = repr(secondary)
+    finally:
+        if remote and remote.socket:
+            try:
+                with ControlClient(session['runtime']) as control:
+                    result['remote_terminal'] = remote.close(control)
+            except Exception as error:
+                result.update(passed=False,remote_cleanup_error=repr(error))
+        if fixture and fixture.poll() is None:
+            fixture.terminate()
+            fixture.wait(timeout=5)
+        if process:
+            if process.poll() is None:
+                os.kill(session['session_pid'] if session else process.pid,signal.SIGTERM)
+            stdout,stderr = process.communicate(timeout=20)
+            run.mkdir(parents=True,exist_ok=True)
+            (run/'launcher.log').write_bytes(stdout+stderr)
+            result['supervisor_exit'] = process.returncode
+        if session:
+            owned = [value for key,value in session.items() if key.endswith('_pid') and type(value)is int]
+            owned += session.get('remote_pids',[])+([fixture.pid] if fixture else [])
+            result['cleanup'] = process.returncode==0 and not Path(session['runtime']).exists() and all(not Path('/proc',str(pid)).exists() for pid in owned)
+            if session['remote']:
+                with socket.socket() as probe:
+                    result['remote_port_closed'] = probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
+                result['cleanup'] &= result['remote_port_closed'] and not (run/'remote-url').exists()
+            for display in [session['display'],session.get('xwayland_display')]:
+                if display:
+                    number=display[1:].split('.')[0]
+                    result['cleanup'] &= not Path('/tmp/.X11-unix/X'+number).exists() and not Path('/tmp/.X'+number+'-lock').exists()
+            result['checks'].append(dict(name='owned processes, runtime, displays and remote port cleanup',passed=result['cleanup']))
+        result['sources_unchanged'] = all(hashlib.sha256(p.read_bytes()).hexdigest()==result['source_sha256'][str(p.relative_to(ROOT))] for p in sources)
+        result['passed'] = result.get('passed',False) and result.get('cleanup',False) and result['sources_unchanged']
+        run.mkdir(parents=True,exist_ok=True)
+        (run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+        print(run,flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__=='__main__':
+    raise SystemExit(main())
+
