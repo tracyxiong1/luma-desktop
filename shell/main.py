@@ -439,6 +439,11 @@ class Desktop(QObject):
             self._root_focused = root_focused
             self.rootFocusChanged.emit()
         self.record_state()
+        if (os.environ.get('LUMA_SHELL_STATE_LOG') and self._root_window is not None
+                and shiboken6.isValid(self._root_window)):
+            # Window.active may remain true across a transient focus change.
+            # Refresh optional UI diagnostics at the actual focus-window edge.
+            QMetaObject.invokeMethod(self._root_window, 'recordSwitcherUi', Qt.QueuedConnection)
 
     @Property('QVariantMap', notify=changed)
     def switcher(self):
@@ -724,6 +729,10 @@ class Desktop(QObject):
     @Slot(QObject, result=str)
     def windowMenuOpening(self, popup):
         return self._popups.menu_key(popup) if self.ready else ''
+
+    @Slot(QObject, result=bool)
+    def windowMenuFocused(self, popup):
+        return self.ready and self._popups.menu_focused(popup)
 
     @Slot(QObject)
     def cancelWindowMenu(self, popup):

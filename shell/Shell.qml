@@ -713,9 +713,7 @@ ApplicationWindow {
                                 }
                                 return {application: applicationInfo.application_id,
                                     visible: windowsMenu.visible, opening: windowsMenu.openingKey,
-                                    native_focused: windowsMenu.contentItem
-                                        && windowsMenu.contentItem.Window.window
-                                        ? windowsMenu.contentItem.Window.window.active : false,
+                                    native_focused: desktop.windowMenuFocused(windowsMenu),
                                     current_index: windowList.currentIndex, items: items,
                                     error: windowsMenu.actionError, state_controls: stateControls}
                             }

@@ -9,7 +9,7 @@ import secrets
 import time
 
 from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt
-from PySide6.QtGui import QWindow
+from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQuick import QQuickItem
 import shiboken6
 
@@ -280,6 +280,18 @@ class PopupAuthority(QObject):
     def menu_key(self, popup):
         entry = self.menu_opening(popup)
         return f'{entry.identity}:{entry.generation}:{entry.handle}' if entry else ''
+
+    def menu_focused(self, popup):
+        if self.menu_opening(popup) is None:
+            return False
+        content = popup.property('contentItem')
+        if not isinstance(content, QQuickItem) or not shiboken6.isValid(content):
+            return False
+        window = content.window()
+        # QWindow.active also includes active transient ancestors. Only this
+        # exact QWindow proves that keyboard enter reached the original popup.
+        return (window is not None and shiboken6.isValid(window)
+                and QGuiApplication.focusWindow() == window)
 
     def menu_owner(self, popup, item, target):
         entry = self.menu_opening(popup)
