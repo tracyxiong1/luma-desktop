@@ -712,6 +712,9 @@ ApplicationWindow {
                                 }
                                 return {application: applicationInfo.application_id,
                                     visible: windowsMenu.visible, opening: windowsMenu.openingKey,
+                                    native_focused: windowsMenu.contentItem
+                                        && windowsMenu.contentItem.Window.window
+                                        ? windowsMenu.contentItem.Window.window.active : false,
                                     current_index: windowList.currentIndex, items: items,
                                     error: windowsMenu.actionError, state_controls: stateControls}
                             }
@@ -966,6 +969,10 @@ ApplicationWindow {
                                     pendingAction = ""
                                 }
                                 onClosed: shellWindow.recordSwitcherUi()
+                                Connections {
+                                    target: windowsMenu.contentItem ? windowsMenu.contentItem.Window.window : null
+                                    function onActiveChanged() { Qt.callLater(shellWindow.recordSwitcherUi) }
+                                }
                                 Connections {
                                     target: desktop
                                     function onWindowActionFinished(actionId, accepted, reason) {

@@ -114,25 +114,33 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
         return json.loads((run/'shell-state.json').read_text())['switcher_ui']
 
     assert operation in ('activate','minimize','maximize','unmaximize','fullscreen','unfullscreen')
-    state = control.state()['state']
-    target = next(w for w in state['windows'] if w['id']==window_id)
-    application = target['application']
     expected = window_id if expected_window_id is None else expected_window_id
-    row = wait(lambda: next((r for r in ui()['dock_buttons'] if r['application']==application), None),
-               'original application Dock entry')
-    key = row['key']
+
+    def current_row():
+        # Startup metadata can replace an application's catalog association.
+        # Follow only the same original window, never a title or another root.
+        target = next((w for w in control.state()['state']['windows'] if w['id']==window_id), None)
+        assert target is not None, 'Original window was withdrawn'
+        return next((r for r in ui()['dock_buttons'] if r['application']==target['application']), None)
+
+    wait(current_row, 'original application Dock entry')
     send_input('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
     def entered():
         diagnostic = json.loads((run/'shell-state.json').read_text())
-        view = diagnostic['switcher_ui']
         current = control.state()['state']['dock_keyboard']
         notice = diagnostic.get('dock_entry',{}).get('last') or {}
-        return (current['active'] and view.get('root_focused')
-                and view.get('dock_keyboard',{}).get('generation')==current['generation']
+        observed = diagnostic['state']['dock_keyboard']
+        # An unchanged focused control need not render another frame. The
+        # last frame's UI snapshot can legitimately retain the prior entry;
+        # use the live Qt focus and subscribed Core state for entry readiness.
+        return (current['active'] and diagnostic.get('shell_root_focused')
+                and observed.get('active') and observed.get('generation')==current['generation']
                 and notice.get('entry_generation')==current['generation'])
     wait(entered, 'actual current Dock entry consumed and presented')
     visited = []
     for _ in range(128):
+        row = wait(current_row, 'current original window application Dock entry')
+        key, application = row['key'], row['application']
         view = ui()
         if view['dock_focus']==key:
             break
@@ -149,6 +157,8 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                      if m['application']==application and m['visible'] and m['opening']), None)
     opened = wait(menu, 'actual original window menu opens')
     opening = opened['opening']
+    wait(lambda: (current := menu()) and current['opening']==opening and current['native_focused'],
+         'original popup QWindow receives native keyboard focus')
     assert any(item['window']==str(window_id) for item in opened['items']), 'Original target missing from menu'
     selected = []
     for _ in range(len(opened['items'])+1):
