@@ -27,15 +27,19 @@ ApplicationWindow {
     }
     function box(item) {
         const p = item.mapToItem(window.contentItem, 0, 0)
+        let focused = window.activeFocusItem
+        while (focused && focused !== item) focused = focused.parent
         return {x: p.x + window.contentItem.x, y: p.y + window.contentItem.y,
             width: item.width, height: item.height,
-            enabled: item.enabled, focused: item.activeFocus}
+            enabled: item.enabled, focused: focused === item}
     }
     function record() {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             close: box(closeButton), viewport: box(page), window_height: window.height,
-            scrolling: page.contentItem.moving, content_y: page.contentItem.contentY})
+            scrolling: page.contentItem.moving, content_y: page.contentItem.contentY,
+            native_focused: displays.windowFocused(window),
+            focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: record()
     header: ToolBar {
@@ -135,6 +139,7 @@ ApplicationWindow {
                         from: 640; to: Math.max(640, window.displayState.max_width); stepSize: 4; editable: true
                         value: window.displayState.draft.width
                         enabled: window.displayState.can_edit
+                        Component.onCompleted: displays.watchEditor(contentItem)
                         Accessible.name: "Desktop width"
                         onValueModified: displays.edit(value, window.displayState.draft.height, window.displayState.draft.scale)
                     }
@@ -145,6 +150,7 @@ ApplicationWindow {
                         from: 480; to: Math.max(480, window.displayState.max_height); stepSize: 4; editable: true
                         value: window.displayState.draft.height
                         enabled: window.displayState.can_edit
+                        Component.onCompleted: displays.watchEditor(contentItem)
                         Accessible.name: "Desktop height"
                         onValueModified: displays.edit(window.displayState.draft.width, value, window.displayState.draft.scale)
                     }
@@ -180,7 +186,12 @@ ApplicationWindow {
                     Layout.leftMargin: 24; Layout.rightMargin: 24
                     Item { Layout.fillWidth: true }
                     BusyIndicator { running: window.displayState.busy; visible: running; implicitWidth: 28; implicitHeight: 28 }
-                    Button { id: resetButton; text: "Reset"; enabled: window.displayState.can_edit && window.displayState.dirty; onClicked: displays.reset() }
+                    Button {
+                        id: resetButton
+                        text: "Reset"
+                        enabled: window.displayState.can_edit && (window.displayState.dirty || window.displayState.error)
+                        onClicked: displays.reset()
+                    }
                     Button { id: applyButton; text: "Apply"; highlighted: true; enabled: window.displayState.can_apply; onClicked: displays.apply() }
                 }
                 Item { Layout.preferredHeight: 8 }

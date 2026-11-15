@@ -16,6 +16,7 @@ from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from qt_runtime import prepare
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,11 +25,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--default-output-limit', action='store_true')
+    parser.add_argument('--background-updates', action='store_true')
     args = parser.parse_args()
     if args.remote_input and args.default_output_limit:
         parser.error('remote sessions reserve their own output size')
+    if args.remote_input and args.background_updates:
+        parser.error('background update coverage uses the native input path')
     run = ROOT/'.local/verification'/f'display-settings-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), *sorted((ROOT/'settings').glob('*.*')),
+    sources = [Path(__file__), ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
@@ -38,7 +42,7 @@ def main():
     result = dict(scope='actual native display settings and remote read-only behavior', gpu_validation=False,
         input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
-    process = session = remote = app_pid = None
+    process = session = remote = app_pid = noise = None
     try:
         flags = ['--with-remote'] if args.remote_input else ([] if args.default_output_limit else ['--max-output-size','3200x2400'])
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
@@ -90,6 +94,20 @@ def main():
             result['application']=wait(claimed,'real worker claims settings')
             wait(lambda:settings().get('model',{}).get('ready')and settings().get('ui',{}).get('apply'),'actual settings state and controls')
             record('actual Launcher launches worker-owned native settings with the real output')
+            if args.background_updates:
+                environment, result['background_qt'] = prepare(dict(os.environ,
+                    XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
+                    DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], QT_QPA_PLATFORM='wayland',
+                    QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
+                    LUMA_TITLE_UPDATES_LOG=str(run/'title-updates.json')), 'luma')
+                environment.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
+                with (run/'title-updates.log').open('wb') as log:
+                    noise=subprocess.Popen([str(ROOT/'.local/venv/bin/python'),str(ROOT/'tests/clients/title_updates.py')],
+                        env=environment,stdout=log,stderr=log,start_new_session=True)
+                wait(lambda:any(w['pid']==noise.pid and w['mapped']and w['title'].startswith('Background update ')for w in state()['windows']),
+                     'ordinary background Qt client mapped with real changing title')
+                activate_window_menu(control,run,original['id'],ev)
+                result['background_pid']=noise.pid
             def click(name):
                 for _ in range(16):
                     wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
@@ -106,7 +124,9 @@ def main():
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
             def number(name,value):
-                click(name);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
+                click(name);ev('key','ctrl+a')
+                ev('type', *(['--delay',160] if args.background_updates else []), '--clearmodifiers',str(value))
+                ev('key','Tab')
                 wait(lambda:settings()['model']['draft'][name]==value,'user edits '+name)
             if args.remote_input:
                 assert settings()['model']['remote']and not settings()['model']['can_edit']and not settings()['ui']['apply']['enabled']
@@ -154,6 +174,11 @@ def main():
                 record('each real Apply produces exactly one accepted native output request')
             capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
             result['final_settings']=settings()
+            if noise:
+                result['background_updates']=json.loads((run/'title-updates.json').read_text())
+                assert result['background_updates']['count']>30
+                record('slow real typing survives unrelated mapped-client title updates')
+                noise.terminate();noise.wait(timeout=5)
             # Standard client close, then actual application worker observes exit.
             click('close')
             wait(lambda:not any(w['pid']==app_pid for w in state()['windows']),'real settings close removes its window')
@@ -173,13 +198,15 @@ def main():
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as observation_error:result['observation_error']=repr(observation_error)
     finally:
+        if noise and noise.poll()is None:
+            noise.terminate();noise.wait(timeout=5)
         if remote and remote.socket:
             with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
         if process:
             if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
             stdout,stderr=process.communicate(timeout=20);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr);result['supervisor_exit']=process.returncode
         if session:
-            pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])
+            pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])+([noise.pid]if noise else[])
             port=True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0

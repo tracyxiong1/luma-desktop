@@ -11,10 +11,11 @@ from qt_runtime import preload_python_gui
 
 preload_python_gui()
 
-from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickItem
 
 SCALES = (1.0, 1.25, 1.5, 2.0)
 
@@ -43,6 +44,7 @@ class Displays(QObject):
         self.deadline = None
         self.message = 'Connecting to your desktop…'
         self.error = False
+        self.change_error = ''
         self.ui = {}
         self.events = []
         self.timer = QTimer(self)
@@ -75,13 +77,13 @@ class Displays(QObject):
             self.socket.abort()
 
     def disconnected(self):
-        was_pending = self.pending is not None
+        if self.pending is not None:
+            self.fail_change('Connection was lost during the change. Check the current display before applying again.')
         self.ready = False
         self.remote = None
         self.requests.clear()
         self.pending = self.deadline = None
-        self.message = ('Connection lost. Reconnecting to check the actual display state…'
-                        if was_pending else 'Reconnecting to your desktop…')
+        self.message = self.change_error or 'Reconnecting to your desktop…'
         self.error = True
         self.publish()
 
@@ -89,9 +91,7 @@ class Displays(QObject):
         self.connect()
         if self.deadline is not None and time.monotonic() >= self.deadline:
             self.requests.pop(self.pending['request'], None)
-            self.pending = self.deadline = None
-            self.message = 'The display did not finish updating. Check its current size before applying again.'
-            self.error = True
+            self.fail_change('The display did not finish updating. Check its current size before applying again.')
             self.publish()
 
     def receive(self):
@@ -135,9 +135,9 @@ class Displays(QObject):
             if value.get('status') == 'accepted':
                 self.remote = bool(value['remote_input']['enabled'])
                 self.ready = bool(self.output)
-                self.error = False
-                self.message = ('Use the display options in your browser to resize this remote desktop.'
-                                if self.remote else '')
+                self.error = bool(self.change_error)
+                self.message = self.change_error or (
+                    'Use the display options in your browser to resize this remote desktop.' if self.remote else '')
                 self.publish()
         elif command == 'configure_output':
             self.audit(dict(event='reply', reply={key: value.get(key) for key in
@@ -145,9 +145,7 @@ class Displays(QObject):
             if self.pending is None or value.get('id') != self.pending['request']:
                 return
             if value.get('status') != 'accepted':
-                self.pending = self.deadline = None
-                self.error = True
-                self.message = 'This display change was not accepted. Its current size is shown above.'
+                self.fail_change('This display change was not accepted. Its current size is shown above.')
             else:
                 self.pending['configuration_id'] = value['configuration_id']
                 self.message = 'Updating display and application layouts…'
@@ -162,9 +160,7 @@ class Displays(QObject):
         if actual < expected:
             return
         if actual > expected:
-            self.pending = self.deadline = None
-            self.message = 'The display was changed by another operation. Review its current size.'
-            self.error = True
+            self.fail_change('The display was changed by another operation. Review its current size.')
             return
         if any(self.output[key] != self.pending[key] for key in ('width', 'height', 'scale')):
             return
@@ -175,6 +171,13 @@ class Displays(QObject):
         self.error = False
         self.draft = {key: self.output[key] for key in ('width', 'height', 'scale')}
         self.message = 'Display settings applied.'
+
+    def fail_change(self, message):
+        self.pending = self.deadline = None
+        # Transport readiness cannot turn an incomplete operation into success.
+        # Keep this outcome until an explicit Reset or a new Apply.
+        self.change_error = self.message = message
+        self.error = True
 
     @Property('QVariantMap', notify=changed)
     def model(self):
@@ -201,8 +204,8 @@ class Displays(QObject):
         height = max(480, min(height, min(2400, int(maximum[1] / scale)) // 4 * 4))
         self.draft = dict(width=width, height=height, scale=scale)
         self.dirty = any(self.output.get(key) != val for key, val in self.draft.items())
-        self.message = ''
-        self.error = False
+        self.message = self.change_error
+        self.error = bool(self.change_error)
         if width % 4 or height % 4:
             self.message = 'Use desktop dimensions in steps of 4 pixels.'
             self.error = True
@@ -214,6 +217,7 @@ class Displays(QObject):
             return
         self.draft = {key: self.output[key] for key in ('width', 'height', 'scale')}
         self.dirty = False
+        self.change_error = ''
         self.error = False
         self.message = ''
         self.publish()
@@ -223,17 +227,41 @@ class Displays(QObject):
         if not self.model['can_apply']:
             return
         # Exactly one user request; never replay it after timeout or reconnect.
-        self.pending = dict(self.draft)
-        self.pending['request'] = self.send('configure_output', **self.draft)
+        self.pending = dict(self.draft, request=self.sequence + 1)
         self.deadline = time.monotonic() + 10
         self.message = 'Requesting display change…'
         self.error = False
+        self.change_error = ''
+        # Set the pending identity before write: an immediate socket error may
+        # synchronously clear it. Never recreate pending after such an EOF.
+        self.send('configure_output', **self.draft)
         self.publish()
 
     @Slot('QVariantMap')
     def recordUi(self, value):
         self.ui = value
         self.record()
+
+    @Slot(QObject)
+    def watchEditor(self, editor):
+        if isinstance(editor, QQuickItem):
+            editor.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.MouseButtonPress
+                and event.button() == Qt.LeftButton
+                and isinstance(watched, QQuickItem)
+                and watched.isEnabled() and watched.property('activeFocusOnPress')
+                and not watched.hasActiveFocus()):
+            # Qt 6.11.3 TextInput can select all and return before restoring
+            # focus on a third click, even after an intervening Reset. Restore
+            # its normal press focus first; retain Qt's selection/cursor event.
+            watched.forceActiveFocus(Qt.MouseFocusReason)
+        return False
+
+    @Slot(QObject, result=bool)
+    def windowFocused(self, window):
+        return window is not None and QGuiApplication.focusWindow() == window
 
     def audit(self, value):
         self.events.append(value)

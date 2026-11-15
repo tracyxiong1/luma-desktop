@@ -424,6 +424,15 @@ impl Luma {
         }
         let (launch_foreground, launch_authority) = self.launch_first_map(window);
         let parent = self.refresh_window_parent(window);
+        if parent.is_none() {
+            if let Some(location) = self.space.element_location(window) {
+                // The first committed buffer supplies the actual window size.
+                // Use the same bounds as output changes and restore, without
+                // raising a newly mapped background window here.
+                let position = self.clamp_window_location(window, location);
+                self.relocate_window(window, position);
+            }
+        }
         if let Some(parent) = parent {
             self.window_parents.insert(window.clone(), parent.clone());
             self.center_transient(window, &parent);

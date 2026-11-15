@@ -59,20 +59,12 @@ impl Luma {
             if self.is_shell(&window) {
                 continue;
             }
-            if let (Some(output_geometry), Some(location)) = (
-                self.space.output_geometry(&output),
-                self.space.element_location(&window),
-            ) {
-                let size = window.geometry().size;
-                let position = (
-                    location
-                        .x
-                        .clamp(0, (output_geometry.size.w - size.w).max(0)),
-                    location
-                        .y
-                        .clamp(0, (output_geometry.size.h - size.h).max(0)),
-                );
-                self.relocate_window(&window, position.into());
+            if let Some(location) = self.space.element_location(&window) {
+                // Keep ordinary floating windows above the reserved Dock area,
+                // using the same bounds as restore. Fullscreen keeps the full
+                // output; unmanaged X11 popups retain their previous bounds.
+                let position = self.clamp_window_location(&window, location);
+                self.relocate_window(&window, position);
             }
         }
         let constrained: Vec<_> = self.window_layouts.keys().cloned().collect();

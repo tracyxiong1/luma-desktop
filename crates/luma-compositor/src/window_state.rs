@@ -192,11 +192,28 @@ impl Luma {
         window: &Window,
         location: Point<i32, Logical>,
     ) -> Point<i32, Logical> {
-        let output = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|o| self.space.output_geometry(o));
+        let unmanaged = window
+            .x11_surface()
+            .is_some_and(|surface| surface.is_override_redirect());
+        let mut ancestor = Some(window);
+        let mut visited = Vec::new();
+        let mut fullscreen_tree = false;
+        while let Some(current) = ancestor {
+            if self.window_is_fullscreen(current) {
+                fullscreen_tree = true;
+                break;
+            }
+            if visited.contains(&current) {
+                break;
+            }
+            visited.push(current);
+            ancestor = self.window_parents.get(current);
+        }
+        let output = if fullscreen_tree || unmanaged {
+            self.output_rect()
+        } else {
+            self.work_area()
+        };
         if let Some(output) = output {
             let size = window.geometry().size;
             return (
