@@ -185,6 +185,29 @@ ApplicationWindow {
         DockFocusRing {}
     }
 
+    component PreviewGesture: QtObject {
+        property string operation: ""
+        property string mode: ""
+        property bool reverse: false
+        property string handle: ""
+        function cancel() {
+            if (handle.length) desktop.cancelSwitcherPreview(handle)
+            handle = ""
+        }
+        function begin() {
+            cancel()
+            handle = desktop.beginSwitcherPreview(operation, mode, reverse, desktop.captureInput())
+        }
+        function complete() {
+            const original = handle
+            handle = ""
+            if (original.length) desktop.completeSwitcherPreview(original, desktop.captureInput())
+        }
+        function accessible() {
+            cancel()
+            desktop.switcherPreviewAccessible(operation, mode, reverse)
+        }
+    }
     component SwitcherButton: Button {
         Layout.preferredHeight: 54
         Layout.preferredWidth: 32
@@ -219,27 +242,25 @@ ApplicationWindow {
                 contentItem: Text { text: launcherButton.text; color: "white"; font: launcherButton.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 PopupPress { id: launcherPopupPress }
                 property bool pressedSwitcher: false
-                property var pressedSwitcherGeneration: 0
+                PreviewGesture { id: launcherCancelGesture; operation: "cancel" }
                 function cancelPopupPress() {
                     if (launcherPopupPress) launcherPopupPress.cancel()
                     pressedSwitcher = false
-                    pressedSwitcherGeneration = 0
+                    launcherCancelGesture.cancel()
                 }
                 onPressed: {
                     cancelPopupPress()
                     pressedSwitcher = shellWindow.switcherState.active
-                    pressedSwitcherGeneration = shellWindow.switcherState.generation
-                    if (!pressedSwitcher) launcherPopupPress.begin()
+                    if (pressedSwitcher) launcherCancelGesture.begin()
+                    else launcherPopupPress.begin()
                 }
                 onClicked: {
                     const cancelSwitcher = pressedSwitcher
-                    const generation = pressedSwitcherGeneration
                     const press = launcherPopupPress.take()
                     pressedSwitcher = false
-                    pressedSwitcherGeneration = 0
                     if (cancelSwitcher) {
                         desktop.releasePopupCapture(press)
-                        desktop.cancelSwitcher(generation)
+                        launcherCancelGesture.complete()
                     } else if (!shellWindow.switcherState.active) {
                         applicationDirectory.openPair(press, desktop.capturePopupInput())
                     } else {
@@ -249,7 +270,7 @@ ApplicationWindow {
                 Accessible.onPressAction: {
                     cancelPopupPress()
                     if (shellWindow.switcherState.active)
-                        desktop.cancelSwitcher(shellWindow.switcherState.generation)
+                        launcherCancelGesture.accessible()
                     else applicationDirectory.openAccessible()
                 }
                 onCanceled: cancelPopupPress()
@@ -613,7 +634,14 @@ ApplicationWindow {
                     padding: 0
                     Accessible.name: "Switch applications"
                     Accessible.description: "Preview recently used applications"
-                    onClicked: desktop.startSwitcher("applications")
+                    PreviewGesture { id: appsGesture; operation: "start"; mode: "applications" }
+                    Accessible.onPressAction: appsGesture.accessible()
+                    onPressed: appsGesture.begin()
+                    onClicked: appsGesture.complete()
+                    onCanceled: appsGesture.cancel()
+                    onVisibleChanged: if (!visible) appsGesture.cancel()
+                    onEnabledChanged: if (!enabled) appsGesture.cancel()
+                    Component.onDestruction: appsGesture.cancel()
                 }
                 DockButton {
                     id: switchWindows
@@ -625,7 +653,14 @@ ApplicationWindow {
                     padding: 0
                     Accessible.name: "Switch windows in current application"
                     Accessible.description: "Preview windows belonging to the active application"
-                    onClicked: desktop.startSwitcher("windows")
+                    PreviewGesture { id: windowsGesture; operation: "start"; mode: "windows" }
+                    Accessible.onPressAction: windowsGesture.accessible()
+                    onPressed: windowsGesture.begin()
+                    onClicked: windowsGesture.complete()
+                    onCanceled: windowsGesture.cancel()
+                    onVisibleChanged: if (!visible) windowsGesture.cancel()
+                    onEnabledChanged: if (!enabled) windowsGesture.cancel()
+                    Component.onDestruction: windowsGesture.cancel()
                 }
             }
             Flickable {
@@ -1059,7 +1094,14 @@ ApplicationWindow {
                     font.pixelSize: 22
                     enabled: shellWindow.switcherState.entries.length > 1
                     Accessible.name: "Previous switcher item"
-                    onClicked: desktop.cycleSwitcher(pressedGeneration, true)
+                    PreviewGesture { id: previousGesture; operation: "cycle"; reverse: true }
+                    Accessible.onPressAction: previousGesture.accessible()
+                    onPressed: previousGesture.begin()
+                    onClicked: previousGesture.complete()
+                    onCanceled: previousGesture.cancel()
+                    onVisibleChanged: if (!visible) previousGesture.cancel()
+                    onEnabledChanged: if (!enabled) previousGesture.cancel()
+                    Component.onDestruction: previousGesture.cancel()
                 }
                 SwitcherButton {
                     id: switchNext
@@ -1067,7 +1109,14 @@ ApplicationWindow {
                     font.pixelSize: 22
                     enabled: shellWindow.switcherState.entries.length > 1
                     Accessible.name: "Next switcher item"
-                    onClicked: desktop.cycleSwitcher(pressedGeneration, false)
+                    PreviewGesture { id: nextGesture; operation: "cycle" }
+                    Accessible.onPressAction: nextGesture.accessible()
+                    onPressed: nextGesture.begin()
+                    onClicked: nextGesture.complete()
+                    onCanceled: nextGesture.cancel()
+                    onVisibleChanged: if (!visible) nextGesture.cancel()
+                    onEnabledChanged: if (!enabled) nextGesture.cancel()
+                    Component.onDestruction: nextGesture.cancel()
                 }
                 SwitcherButton {
                     id: switchConfirm
@@ -1108,7 +1157,14 @@ ApplicationWindow {
                     text: "×"
                     font.pixelSize: 20
                     Accessible.name: "Cancel window switcher"
-                    onClicked: desktop.cancelSwitcher(pressedGeneration)
+                    PreviewGesture { id: cancelGesture; operation: "cancel" }
+                    Accessible.onPressAction: cancelGesture.accessible()
+                    onPressed: cancelGesture.begin()
+                    onClicked: cancelGesture.complete()
+                    onCanceled: cancelGesture.cancel()
+                    onVisibleChanged: if (!visible) cancelGesture.cancel()
+                    onEnabledChanged: if (!enabled) cancelGesture.cancel()
+                    Component.onDestruction: cancelGesture.cancel()
                 }
             }
         }

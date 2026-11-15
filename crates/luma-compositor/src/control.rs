@@ -209,10 +209,7 @@ impl Control {
                     reply["consumed"] = json!(false);
                     reply["replayed"] = json!(false);
                 }
-                let remote_authorization = if matches!(
-                    command,
-                    "configure_output" | "set_scale" | "cancel_switcher_input"
-                ) {
+                let remote_authorization = if matches!(command, "configure_output" | "set_scale") {
                     state
                         .remote_input
                         .authorize_owner(peer.id, peer.pid, &request)
@@ -439,20 +436,13 @@ impl Control {
                                 reply["reason"] = json!("no_activatable_window");
                             }
                         }
-                        "switcher_confirm" => {
+                        "switcher_start"
+                        | "switcher_cycle"
+                        | "switcher_select"
+                        | "switcher_confirm"
+                        | "switcher_cancel"
+                        | "cancel_switcher_input" => {
                             reply["reason"] = json!("shell_action_required");
-                        }
-                        "switcher_start" | "switcher_cycle" | "switcher_select"
-                        | "switcher_cancel" => {
-                            if state.switcher_command(command, &request) {
-                                reply["status"] = json!("accepted");
-                            } else {
-                                reply["reason"] = json!("invalid_switcher_state_or_generation");
-                            }
-                        }
-                        "cancel_switcher_input" => {
-                            state.cancel_switcher_input();
-                            reply["status"] = json!("accepted");
                         }
                         "metrics" => {
                             reply["status"] = json!("accepted");

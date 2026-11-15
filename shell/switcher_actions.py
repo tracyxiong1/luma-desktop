@@ -1,7 +1,10 @@
 """Capture exact switcher selections before queued QML callbacks can change them."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+import time
+import uuid
 
-from actions import ActionError, DockAction, identity_string
+from actions import (ActionError, DockAction, identity_string, canonical_u64,
+                     PENDING_LIMIT, PENDING_TTL, U64_MAX)
 
 
 def selection(state):
@@ -63,3 +66,134 @@ class SwitcherConfirmations:
         generation, entry, window = selection(state)
         base = self.registration.accessible(window)
         return SwitcherConfirmation(**asdict(base), switcher_generation=generation, entry=entry)
+
+
+@dataclass(frozen=True)
+class PreviewAction:
+    action_id: str
+    epoch: str
+    shell_generation: str
+    operation: tuple
+    actor: str
+    started: float
+    press: str = ''
+    release: str = ''
+    invocation: str = ''
+
+    def message(self):
+        value = dict(command='shell_action', action_id=self.action_id, epoch=self.epoch,
+                     shell_generation=self.shell_generation, actor=self.actor,
+                     action=dict(self.operation))
+        if self.actor == 'input':
+            value['trigger'] = dict(press=self.press, release=self.release)
+        else:
+            value['invocation'] = self.invocation
+        return value
+
+
+def preview_operation(state, operation, mode, reverse):
+    if operation == 'start':
+        previous = state.get('generation')
+        if state.get('active') or mode not in ('applications', 'windows'):
+            raise ActionError('switcher_unavailable')
+        generation = '0' if type(previous) is int and previous == 0 else identity_string(previous)
+        if not generation:
+            raise ActionError('switcher_generation_unavailable')
+        return tuple(dict(type='start_switcher', previous_generation=generation, mode=mode).items())
+    generation, entry, _ = selection(state)
+    if operation == 'cycle':
+        return tuple(dict(type='cycle_switcher', generation=generation, entry=entry,
+                          reverse=reverse is True).items())
+    if operation == 'cancel':
+        return tuple(dict(type='cancel_switcher', generation=generation).items())
+    raise ActionError('unsupported_switcher_operation')
+
+
+class PreviewActions:
+    def __init__(self, registration, clock=None):
+        self.registration = registration
+        self.clock = clock or time.monotonic
+        self.presses = {}
+        self.inflight = {}
+        self.last = None
+
+    def disconnect(self):
+        self.presses.clear()
+        self.inflight.clear()
+
+    def prune(self):
+        now = self.clock()
+        self.presses = {k: v for k, v in self.presses.items() if now < v.started + PENDING_TTL}
+
+    def ready(self):
+        self.prune()
+        if not self.registration.epoch or not self.registration.generation:
+            raise ActionError('shell_unavailable')
+        if len(self.inflight) >= PENDING_LIMIT:
+            raise ActionError('action_capacity')
+
+    def reject(self, error):
+        self.last = dict(event='local_rejection', reason=str(error), sent=False)
+
+    def begin(self, state, operation, mode, reverse, receipt):
+        self.ready()
+        spec = preview_operation(state, operation, mode, reverse)
+        if not canonical_u64(receipt):
+            raise ActionError('receipt_unavailable')
+        if len(self.presses) >= PENDING_LIMIT:
+            raise ActionError('action_capacity')
+        handle = uuid.uuid4().hex
+        self.presses[handle] = PreviewAction(handle, self.registration.epoch,
+            self.registration.generation, spec, 'input', self.clock(), press=receipt)
+        return handle
+
+    def cancel(self, handle):
+        self.presses.pop(handle, None)
+
+    def finish(self, handle, state, receipt):
+        self.prune()
+        action = self.presses.pop(handle, None)
+        if action is None:
+            raise ActionError('press_unavailable')
+        self.ready()
+        if (action.epoch, action.shell_generation) != (self.registration.epoch, self.registration.generation):
+            raise ActionError('shell_generation_mismatch')
+        spec = dict(action.operation)
+        operation = {'start_switcher': 'start', 'cycle_switcher': 'cycle', 'cancel_switcher': 'cancel'}[spec['type']]
+        if action.operation != preview_operation(state, operation, spec.get('mode', ''), spec.get('reverse', False)):
+            raise ActionError('switcher_selection_changed')
+        if not canonical_u64(receipt):
+            raise ActionError('receipt_unavailable')
+        return replace(action, release=receipt)
+
+    def accessible(self, state, operation, mode, reverse):
+        self.ready()
+        spec = preview_operation(state, operation, mode, reverse)
+        if not self.registration.native_accessibility:
+            raise ActionError('native_accessibility_unavailable')
+        if self.registration.invocation == U64_MAX:
+            raise ActionError('invocation_exhausted')
+        self.registration.invocation += 1
+        return PreviewAction(uuid.uuid4().hex, self.registration.epoch, self.registration.generation,
+            spec, 'native_accessibility', self.clock(), invocation=str(self.registration.invocation))
+
+    def submitted(self, request_id, action):
+        self.ready()
+        if (action.epoch, action.shell_generation) != (self.registration.epoch, self.registration.generation):
+            raise ActionError('shell_generation_mismatch')
+        self.inflight[request_id] = action
+        self.last = dict(event='submitted', action_id=action.action_id, action=dict(action.operation), actor=action.actor)
+
+    def reply(self, request_id, message):
+        action = self.inflight.pop(request_id, None)
+        if action is None:
+            return
+        if message.get('epoch') != action.epoch or message.get('action_id') != action.action_id:
+            raise ActionError('action_reply_mismatch')
+        self.last = dict(event='reply', action_id=action.action_id, action=dict(action.operation), actor=action.actor,
+            status=message.get('status'), reason=message.get('reason'), consumed=message.get('consumed'),
+            replayed=message.get('replayed'), action_state=message.get('action_state'))
+
+    def snapshot(self):
+        self.prune()
+        return dict(pending=len(self.presses), inflight=len(self.inflight), last=self.last)

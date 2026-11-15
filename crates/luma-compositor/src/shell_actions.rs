@@ -55,6 +55,22 @@ enum Action {
         window: u64,
     },
     OpenApplication(crate::launch_intents::LaunchTarget),
+    Preview(Preview),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Preview {
+    Start {
+        previous_generation: u64,
+        mode: String,
+    },
+    Cycle {
+        generation: u64,
+        entry: u64,
+        reverse: bool,
+    },
+    Cancel {
+        generation: u64,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
@@ -134,6 +150,43 @@ impl Request {
             Some("activate_window") => {
                 fields(&value["action"], &["type", "window"])?;
                 Action::ActivateWindow(decimal(&value["action"]["window"])?)
+            }
+            Some("start_switcher") => {
+                fields(&value["action"], &["type", "previous_generation", "mode"])?;
+                let previous = &value["action"]["previous_generation"];
+                let previous_generation = if previous.as_str() == Some("0") {
+                    0
+                } else {
+                    decimal(previous)?
+                };
+                let mode = value["action"]["mode"]
+                    .as_str()
+                    .filter(|m| matches!(*m, "applications" | "windows"))
+                    .ok_or("invalid_action_request")?
+                    .to_owned();
+                Action::Preview(Preview::Start {
+                    previous_generation,
+                    mode,
+                })
+            }
+            Some("cycle_switcher") => {
+                fields(
+                    &value["action"],
+                    &["type", "generation", "entry", "reverse"],
+                )?;
+                Action::Preview(Preview::Cycle {
+                    generation: decimal(&value["action"]["generation"])?,
+                    entry: decimal(&value["action"]["entry"])?,
+                    reverse: value["action"]["reverse"]
+                        .as_bool()
+                        .ok_or("invalid_action_request")?,
+                })
+            }
+            Some("cancel_switcher") => {
+                fields(&value["action"], &["type", "generation"])?;
+                Action::Preview(Preview::Cancel {
+                    generation: decimal(&value["action"]["generation"])?,
+                })
             }
             Some("confirm_switcher") => {
                 fields(&value["action"], &["type", "generation", "entry", "window"])?;
@@ -442,7 +495,34 @@ impl Luma {
                 return Err("switcher_selection_changed");
             }
         }
+        if let Action::Preview(preview) = &request.action {
+            self.control_model();
+            let valid = match preview {
+                Preview::Start {
+                    previous_generation,
+                    ..
+                } => {
+                    !self.switcher.active
+                        && self.switcher.generation == *previous_generation
+                        && *previous_generation < u64::MAX
+                }
+                Preview::Cycle {
+                    generation, entry, ..
+                } => {
+                    self.switcher.active
+                        && self.switcher.generation == *generation
+                        && self.switcher.selected == Some(*entry)
+                }
+                Preview::Cancel { generation } => {
+                    self.switcher.active && self.switcher.generation == *generation
+                }
+            };
+            if !valid {
+                return Err("switcher_selection_changed");
+            }
+        }
         let target = match &request.action {
+            Action::Preview(_) => None,
             Action::OpenApplication(target) => {
                 self.launch_intents
                     .check_plan_actor(target, &request.id, origin)?;
@@ -481,6 +561,7 @@ impl Luma {
                 let p = if matches!(
                     request.action,
                     Action::ActivateWindow(_)
+                        | Action::Preview(_)
                         | Action::ConfirmSwitcher { .. }
                         | Action::OpenApplication(_)
                 ) {
@@ -526,6 +607,7 @@ impl Luma {
             let follows = if matches!(
                 request.action,
                 Action::ActivateWindow(_)
+                    | Action::Preview(_)
                     | Action::ConfirmSwitcher { .. }
                     | Action::OpenApplication(_)
             ) {
@@ -550,6 +632,36 @@ impl Luma {
         }
         if let Actor::NativeAccessibility { invocation, .. } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
+        }
+        if let Action::Preview(preview) = &request.action {
+            let applied = match preview {
+                Preview::Start { mode, .. } => self.start_switcher(mode, false, false),
+                Preview::Cycle { reverse, .. } => self.switcher_command(
+                    "switcher_cycle",
+                    &json!({
+                        "generation": self.switcher.generation, "reverse": reverse,
+                    }),
+                ),
+                Preview::Cancel { .. } => self.switcher_command(
+                    "switcher_cancel",
+                    &json!({
+                        "generation": self.switcher.generation,
+                    }),
+                ),
+            };
+            let state = if applied {
+                ActionState::Applied
+            } else {
+                ActionState::Failed
+            };
+            let id = request.id.clone();
+            self.shell_actions.results.push_back(ResultEntry {
+                request,
+                origin,
+                accepted: Instant::now(),
+                state,
+            });
+            return Ok((id, state, false));
         }
         self.cancel_dock_keyboard();
         self.cancel_pending_activation();

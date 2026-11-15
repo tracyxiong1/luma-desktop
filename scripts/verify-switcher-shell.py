@@ -140,11 +140,20 @@ def main():
                 y = dock['y'] + rectangle['y'] + rectangle['height']/2
                 ev('mousemove', round(x*scale), round(y*scale), 'click', button)
 
+            def preview_reply(kind):
+                def reply():
+                    last = diagnostic().get('preview_actions', {}).get('last') or {}
+                    return last if (last.get('event') == 'reply' and last.get('action', {}).get('type') == kind
+                        and last.get('status') == 'accepted' and last.get('consumed') is True
+                        and last.get('action_state') == 'applied') else None
+                result.setdefault('preview_replies', []).append(wait(reply, 'core consumed '+kind))
+
             def start(mode):
                 assert not switcher()['active']
                 click('apps' if mode=='applications' else 'windows')
                 wait(lambda: switcher()['active'] and switcher()['mode']==mode, 'mouse starts '+mode)
                 wait(synced_ui, 'Shell shows '+mode)
+                preview_reply('start_switcher')
                 return switcher()
 
             def choose(predicate):
@@ -156,12 +165,14 @@ def main():
                     previous = current['selected']
                     click('next')
                     wait(lambda: switcher()['selected']!=previous, 'mouse advances candidate')
+                    preview_reply('cycle_switcher')
                     current = switcher()
                 raise AssertionError('Requested candidate was not in the switcher')
 
             def cancel():
                 click('cancel')
                 wait(lambda: not switcher()['active'], 'mouse cancels selection')
+                preview_reply('cancel_switcher')
                 if shell()['visible']:
                     wait(synced_ui, 'normal Dock returns')
 
@@ -172,6 +183,13 @@ def main():
                 assert legacy['status'] == 'rejected' and legacy['reason'] == 'shell_action_required', legacy
                 assert switcher()['active'] and active() == before
                 result.setdefault('legacy_confirm_rejections', []).append(legacy)
+                for command in ('switcher_start','switcher_cycle','switcher_select','switcher_cancel','cancel_switcher_input'):
+                    preview = switcher()
+                    rejected = control.request(command, generation=preview['generation'],
+                                               entry=preview['selected'], mode='applications', reverse=False)
+                    assert rejected['status']=='rejected' and rejected['reason']=='shell_action_required', rejected
+                    assert switcher()==preview and active()==before
+                    result.setdefault('legacy_preview_rejections', []).append(rejected)
                 click('confirm')
                 wait(lambda: not switcher()['active'] and active()==selected['window'], 'mouse confirms actual window focus')
                 wait(lambda: (last := diagnostic().get('dock_actions', {}).get('last', {}))
@@ -271,18 +289,20 @@ def main():
             control.request('activate', window=note()['id'])
             control.request('fullscreen', window=note()['id'])
             wait(lambda: note()['fullscreen'] and note()['active'] and not shell()['visible'], 'fullscreen hides ordinary Dock')
-            # This starts through the core because the inactive Dock is intentionally
-            # hidden in fullscreen. Selection, confirmation and cancellation use the mouse.
-            assert control.request('switcher_start', mode='applications')['status']=='accepted'
+            # The hidden fullscreen Dock cannot be clicked. A real held Super
+            # prefix opens the preview; its buttons receive real pointer input.
+            ev('keydown', 'Super_L', 'key', 'Tab')
             wait(lambda: shell()['visible'] and switcher()['active'], 'active switcher presented over fullscreen')
             wait(synced_ui, 'fullscreen Shell preview')
             shot = capture_dock('fullscreen.png')
             cancel()
+            ev('keyup', 'Super_L')
             assert note()['active'] and note()['fullscreen'] and not shell()['visible']
-            control.request('switcher_start', mode='applications')
+            ev('keydown', 'Super_L', 'key', 'Tab')
             wait(lambda: switcher()['active'], 'second fullscreen preview')
             choose(lambda entry: entry['application']==application)
             chosen = confirm()
+            ev('keyup', 'Super_L')
             target_index = 0 if chosen['window']==window(0)['id'] else 1
             input_to(target_index)
             wait(lambda: window(target_index)['visible'] and chosen['window'] in control.request('metrics')['presented_windows'],
@@ -292,7 +312,7 @@ def main():
             presented = control.request('metrics')['presented_windows']
             control.request('unfullscreen', window=note()['id'])
             record('fullscreen shows only the active switcher; mouse cancel and confirm preserve window state',
-                   screenshot=shot, switched_screenshot=switched_shot, start='authenticated core setup',
+                   screenshot=shot, switched_screenshot=switched_shot, start='actual held Super+Tab',
                    target=window(target_index), native_keyboard=client()['keyboard'], presented=presented)
 
             for scale in (2, 1.5):

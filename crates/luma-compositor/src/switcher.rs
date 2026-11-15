@@ -66,6 +66,7 @@ impl Luma {
         if !self.remote_input.allows_input()
             || !matches!(mode, "applications" | "windows")
             || self.shell_pid.is_none()
+            || self.switcher.generation == u64::MAX
             || !self.switcher_pointer_ready()
         {
             return false;
@@ -164,7 +165,7 @@ impl Luma {
         entries.truncate(MAX_ENTRIES);
         self.switcher = Switcher {
             active: true,
-            generation: self.switcher.generation.wrapping_add(1),
+            generation: self.switcher.generation + 1,
             mode: if mode == "applications" {
                 "applications"
             } else {

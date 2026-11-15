@@ -19,7 +19,7 @@ import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string
 from popup_authority import PopupAuthority
-from switcher_actions import SwitcherConfirmations
+from switcher_actions import PreviewActions, SwitcherConfirmations
 from window_actions import WindowActions
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
@@ -264,6 +264,7 @@ class Desktop(QObject):
         self._dock_actions = DockActions()
         self._window_actions = WindowActions(self._dock_actions)
         self._switcher_confirmations = SwitcherConfirmations(self._dock_actions)
+        self._preview_actions = PreviewActions(self._dock_actions)
         self._launch_actions = LaunchActions(self._dock_actions)
         self.revision = -1
         self.sequence = 0
@@ -535,6 +536,14 @@ class Desktop(QObject):
                     self.record_state()
                 elif command == 'launch_action':
                     self.launch_core_reply(message)
+                elif command == 'preview_action':
+                    try:
+                        self._preview_actions.reply(message.get('id'), message)
+                    except ActionError as error:
+                        self._preview_actions.reject(error)
+                        self.socket.abort()
+                        return
+                    self.record_state()
                 elif command == 'shell_action':
                     try:
                         self._dock_actions.reply(message.get('id'), message)
@@ -584,6 +593,7 @@ class Desktop(QObject):
                     consumed=self._dock_entry_consumed, rejected=self._dock_entry_rejected,
                     last=self._dock_entry_last),
                 dock_actions=self._dock_actions.snapshot(),
+                preview_actions=self._preview_actions.snapshot(),
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot())
@@ -594,6 +604,7 @@ class Desktop(QObject):
         self.stop_dock_entry_observation()
         self._popups.cancel_all()
         self._dock_actions.disconnect()
+        self._preview_actions.disconnect()
         self._window_actions.disconnect()
         self._launch_actions.disconnect()
         self._connected = False
@@ -1013,15 +1024,52 @@ class Desktop(QObject):
         if self._connected:
             self.command("activate", window=window_id)
 
-    @Slot(str)
-    def startSwitcher(self, mode):
-        if self.ready and mode in ('applications', 'windows'):
-            self.command('switcher_start', mode=mode, reverse=False)
+    @Slot(str, str, bool, str, result=str)
+    def beginSwitcherPreview(self, operation, mode, reverse, receipt):
+        try:
+            if not self.ready:
+                raise ActionError('shell_unavailable')
+            return self._preview_actions.begin(self.switcher, operation, mode, reverse, receipt)
+        except ActionError as error:
+            self._preview_actions.reject(error)
+            self.record_state()
+            return ''
 
-    @Slot('qulonglong', bool)
-    def cycleSwitcher(self, generation, reverse):
-        if self.ready:
-            self.command('switcher_cycle', generation=generation, reverse=reverse)
+    @Slot(str)
+    def cancelSwitcherPreview(self, handle):
+        self._preview_actions.cancel(handle)
+
+    def send_preview_action(self, action):
+        if not self.ready or self.socket.state() != QLocalSocket.ConnectedState:
+            raise ActionError('shell_unavailable')
+        self.sequence += 1
+        request = dict(action.message(), id=self.sequence)
+        self._preview_actions.submitted(self.sequence, action)
+        self.pending[self.sequence] = 'preview_action'
+        encoded = (json.dumps(request) + '\n').encode()
+        if self.socket.write(encoded) != len(encoded):
+            self.socket.abort()
+            raise ActionError('action_transport_failed')
+        self.record_state()
+        return True
+
+    @Slot(str, str, result=bool)
+    def completeSwitcherPreview(self, handle, receipt):
+        try:
+            return self.send_preview_action(self._preview_actions.finish(handle, self.switcher, receipt))
+        except ActionError as error:
+            self._preview_actions.reject(error)
+            self.record_state()
+            return False
+
+    @Slot(str, str, bool, result=bool)
+    def switcherPreviewAccessible(self, operation, mode, reverse):
+        try:
+            return self.send_preview_action(self._preview_actions.accessible(self.switcher, operation, mode, reverse))
+        except ActionError as error:
+            self._preview_actions.reject(error)
+            self.record_state()
+            return False
 
     @Slot(str, result=str)
     def beginSwitcherConfirmation(self, receipt):
@@ -1052,11 +1100,6 @@ class Desktop(QObject):
         except ActionError as error:
             self.reject_dock_action(error)
             return False
-
-    @Slot('qulonglong')
-    def cancelSwitcher(self, generation):
-        if self.ready:
-            self.command('switcher_cancel', generation=generation)
 
     @Slot('QVariantMap')
     def recordSwitcherUi(self, layout):

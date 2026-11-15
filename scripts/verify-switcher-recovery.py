@@ -51,7 +51,7 @@ def source_hashes():
              ROOT/'scripts/env.sh', ROOT/'scripts/application_model.py', ROOT/'scripts/application_process.py',
              ROOT/'scripts/application_service.py', ROOT/'scripts/desktop_catalog.py',
              ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/capture.py',
-             ROOT/'shell/main.py', ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
+             *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
              ROOT/'dependencies/smithay/source.json',
              *sorted((ROOT/'dependencies/smithay').glob('*.patch')),
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
@@ -231,8 +231,19 @@ def main():
                model_budget=MODEL_BUDGET, one_candidate_bytes=one_candidate)
 
         current_check = 'rejected no-candidate preview retains connection, focus and text'
-        reply = control.request('switcher_start', mode='applications')
-        assert reply['status']=='rejected', reply
+        # Exercise the actual Shell actor. The removed legacy endpoint would
+        # reject even without a budget problem and cannot establish this check.
+        diagnostic = read_json(run/'shell-state.json')
+        shell_window = next(w for w in state()['windows'] if w['role']=='shell' and w['mapped'])
+        button = diagnostic['switcher_ui']['buttons']['apps']
+        scale = state()['outputs'][0]['scale']
+        ev('mousemove', round((shell_window['x']+button['x']+button['width']/2)*scale),
+           round((shell_window['y']+button['y']+button['height']/2)*scale), 'click', 1)
+        def failed_preview():
+            value = read_json(run/'shell-state.json').get('preview_actions',{}).get('last') or {}
+            return value if value.get('event')=='reply' and value.get('action',{}).get('type')=='start_switcher' else None
+        reply = wait(failed_preview, 'actual accepted Shell intention fails its preview budget')
+        assert reply['status']=='accepted' and reply['consumed'] is True and reply['action_state']=='failed', reply
         rejected = state()
         assert not rejected['switcher']['active'] and active()==origin and client()==before_client
         assert rejected['shell_connected'] and read_json(run/'session.json')['shell_pid']==session['shell_pid']
@@ -243,7 +254,7 @@ def main():
         text += '-still-editable'
         wait(lambda: client().get('text')==text and client().get('focused'), 'real input after rejected preview')
         subscriber_ping(12)
-        record('switcher_start rejects explicitly without subscriber EOF or changes to the original editor',
+        record('actual Shell start consumes input but fails budget without subscriber EOF or editor changes',
                reply=reply, origin=origin, before=before_client, after=client(), final_metrics=wait(quiescent, 'keys drained'))
         result['budget_wire_messages'] = subscriber.messages
         subscriber.close(); subscriber = None
@@ -373,9 +384,7 @@ def main():
     finally:
         if session and held:
             try:
-                if control:
-                    control.request('cancel_switcher_input')
-                ev('keyup', 'Super_L')
+                ev('key', 'Escape', 'keyup', 'Super_L')
             except Exception:
                 pass
         if subscriber:

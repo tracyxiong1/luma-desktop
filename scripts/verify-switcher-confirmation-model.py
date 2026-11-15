@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shell'))
 from actions import ActionError, DockActions
-from switcher_actions import SwitcherConfirmations
+from switcher_actions import PreviewActions, SwitcherConfirmations
 
 
 class ConfirmationTests(unittest.TestCase):
@@ -55,6 +55,62 @@ class ConfirmationTests(unittest.TestCase):
         action = self.actions.accessible(self.state)
         self.assertEqual(action.message()['actor'], 'native_accessibility')
         self.assertEqual(action.message()['invocation'], '1')
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.registration = DockActions()
+        self.registration.register('core', '7', True)
+        self.now = 0
+        self.actions = PreviewActions(self.registration, clock=lambda: self.now)
+        self.state = dict(active=False, generation=0, selected=None, entries=[])
+
+    def test_first_start_retains_zero_previous_generation_and_original_pair(self):
+        handle = self.actions.begin(self.state, 'start', 'applications', False, '17')
+        action = self.actions.finish(handle, self.state, '18')
+        self.assertEqual(action.message()['action'], dict(type='start_switcher',
+            previous_generation='0', mode='applications'))
+        self.assertEqual(action.message()['trigger'], dict(press='17', release='18'))
+
+    def test_inactive_newer_round_cannot_relabel_delayed_start(self):
+        handle = self.actions.begin(self.state, 'start', 'windows', False, '17')
+        self.state['generation'] = 1
+        with self.assertRaisesRegex(ActionError, 'switcher_selection_changed'):
+            self.actions.finish(handle, self.state, '18')
+        self.assertEqual(len(self.actions.presses), 0)
+
+    def activate(self):
+        self.state.update(active=True, generation=9007199254740993, selected=3,
+                          entries=[dict(id=3, window=4), dict(id=5, window=6)])
+
+    def test_cycle_binds_original_selected_entry(self):
+        self.activate()
+        handle = self.actions.begin(self.state, 'cycle', '', True, '17')
+        self.state['selected'] = 5
+        with self.assertRaisesRegex(ActionError, 'switcher_selection_changed'):
+            self.actions.finish(handle, self.state, '18')
+
+    def test_cancel_follows_same_round_even_if_selected_entry_changes(self):
+        self.activate()
+        handle = self.actions.begin(self.state, 'cancel', '', False, '17')
+        self.state['selected'] = 5
+        action = self.actions.finish(handle, self.state, '18')
+        self.assertEqual(action.message()['action'], dict(type='cancel_switcher', generation='9007199254740993'))
+
+    def test_expired_gesture_has_no_accessibility_fallback(self):
+        handle = self.actions.begin(self.state, 'start', 'applications', False, '17')
+        self.now = 31
+        with self.assertRaisesRegex(ActionError, 'press_unavailable'):
+            self.actions.finish(handle, self.state, '18')
+        self.assertEqual(self.registration.invocation, 0)
+
+    def test_explicit_accessibility_shares_monotonic_registration_counter(self):
+        self.registration.accessible('1')
+        action = self.actions.accessible(self.state, 'start', 'applications', False)
+        self.assertEqual(action.message()['invocation'], '2')
+        self.registration.register('new', '8', True)
+        with self.assertRaisesRegex(ActionError, 'shell_generation_mismatch'):
+            self.actions.submitted(3, action)
 
 
 if __name__ == '__main__':
