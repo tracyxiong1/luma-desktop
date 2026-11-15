@@ -1328,7 +1328,7 @@ class ApplicationService:
                     try:
                         if control is None:
                             control = ControlClient(self.runtime)
-                        self.core_state = self.model.update(control)
+                        self.core_state = self.model.update(control, metadata_request=self.worker_request)
                         if self.worker_control is not None:
                             self.adopt_owned()
                             self.bind_windows()

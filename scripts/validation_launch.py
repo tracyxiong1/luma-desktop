@@ -1,0 +1,82 @@
+"""Launch validation clients through the ordinary Shell and application worker."""
+import json
+import os
+from pathlib import Path
+import signal
+
+from application_model import install_fixture_entry, process_start
+from validation import wait
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class LaunchedFixture:
+    def __init__(self,run,launch,fifo):
+        self.run,self.launch,self.pid=run,launch,launch['pid']
+        assert process_start(self.pid)==launch['start_ticks']
+        self.pidfd=os.pidfd_open(self.pid)
+        def opened():
+            try:return (os.open(fifo,os.O_WRONLY|os.O_NONBLOCK),)
+            except OSError:return None
+        descriptor=wait(opened,'worker-launched fixture stdin ready')[0]
+        self.stdin=os.fdopen(descriptor,'wb',buffering=0)
+
+    def status(self):
+        state=json.loads((self.run/'application-service-state.json').read_text())
+        return next(item for item in state['launches']if item['instance']==self.launch['instance'])
+
+    def poll(self):
+        return self.status()['exit_code']
+
+    def wait(self,timeout=10):
+        found=wait(lambda:((code,)if(code:=self.poll())is not None else None),'worker observes original fixture exit',timeout)
+        return found[0]
+
+    def terminate(self):
+        try:signal.pidfd_send_signal(self.pidfd,signal.SIGTERM)
+        except ProcessLookupError:pass
+
+    def close(self):
+        self.stdin.close();os.close(self.pidfd)
+
+    def wait_for_claims(self,control):
+        def claimed():
+            current=control.state()['state']
+            windows=[w for w in current['windows']if w['pid']==self.pid and w['mapped']and w['role']=='application']
+            groups=[a for a in current['applications']if a['desktop_id']==self.launch['desktop_id']and a['instance']==self.launch['instance']and a['identity_source']=='session_launch']
+            return groups[0]if windows and len(groups)==1 and all(w['application']==groups[0]['id']for w in windows)else None
+        return wait(claimed,'actual worker claims all original fixture windows')
+
+
+def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,app_ids,environment=None):
+    fifo=run/(desktop_id+'.stdin')
+    os.mkfifo(fifo,0o600)
+    command=['/usr/bin/env',*[key+'='+str(value)for key,value in(environment or{}).items()],
+        '/usr/bin/python3',str(ROOT/'tests/clients/stdin_fixture.py'),str(fifo),*map(str,argv)]
+    install_fixture_entry(run/'data',desktop_id,name,command,visible=True,app_ids=app_ids)
+    def diagnostic():
+        path=run/'shell-state.json'
+        return json.loads(path.read_text())if path.exists()else{}
+    wait(lambda:diagnostic().get('application_service_ready'),'application service ready for fixture')
+    def ready():
+        root=next((w for w in control.state()['state']['windows']if w['role']=='shell'and w['mapped']and w['buffer']),None)
+        button=diagnostic().get('switcher_ui',{}).get('buttons',{}).get('launcher')
+        return(root,button)if root and button and button['visible']and button['enabled']else None
+    root,button=wait(ready,'presented actual Launcher button')
+    if session.get('remote')is None:
+        send_input('windowfocus','--sync',session['host_window'])
+        wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual native host focus')
+    scale=control.state()['state']['outputs'][0]['scale']
+    send_input('mousemove',round((root['x']+button['x']+button['width']/2)*scale),
+        round((root['y']+button['y']+button['height']/2)*scale),'click',1)
+    wait(lambda:diagnostic().get('catalog_popup_visible'),'actual Launcher opens')
+    send_input('key','ctrl+a');send_input('type','--clearmodifiers',name)
+    wait(lambda:len(diagnostic().get('filtered_catalog',[]))==1 and diagnostic()['filtered_catalog'][0]['desktop_id']==desktop_id,'actual fixture search result')
+    send_input('key','Return')
+    def launched():
+        current=json.loads((run/'application-service-state.json').read_text())
+        return next((entry for entry in current['launches']if entry['desktop_id']==desktop_id and entry.get('pid')and entry['state']=='running'),None)
+    launch=wait(launched,'actual application worker launches fixture')
+    fixture=LaunchedFixture(run,launch,fifo)
+    fixture.wait_for_claims(control)
+    return fixture

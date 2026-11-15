@@ -371,7 +371,11 @@ impl Control {
                             reply["status"] = json!("accepted");
                         }
                         "bind_application" => {
-                            if let Some(window) =
+                            if let Err(reason) =
+                                state.authorize_launch_worker(peer.id, peer.pid, &request)
+                            {
+                                reply["reason"] = json!(reason);
+                            } else if let Some(window) =
                                 self.model["windows"].as_array().and_then(|windows| {
                                     windows.iter().find(|w| w["id"] == request["window"])
                                 })
@@ -386,11 +390,18 @@ impl Control {
                             }
                         }
                         "unbind_application" => {
-                            if request["window"]
-                                .as_u64()
-                                .is_some_and(|id| state.applications.unbind(id))
+                            if let Err(reason) =
+                                state.authorize_launch_worker(peer.id, peer.pid, &request)
                             {
+                                reply["reason"] = json!(reason);
+                            } else if let Some(id) = request["window"].as_u64() {
+                                // A hint change can already have invalidated
+                                // this claim during model refresh. Worker
+                                // cleanup is idempotent even in that order.
+                                state.applications.unbind(id);
                                 reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_window");
                             }
                         }
                         "metrics" => {

@@ -12,7 +12,7 @@ import time
 import traceback
 
 from capture import capture
-from application_model import SessionApplications, install_fixture_entry
+from application_model import install_fixture_entry
 from control_client import ControlClient
 from qt_runtime import prepare
 from validation import wait
@@ -37,7 +37,7 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/desktop_catalog.py',
                ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
-    process = fixture = session = remote = None
+    process = session = remote = fixture_pid = None
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
@@ -56,15 +56,15 @@ def main():
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
             LUMA_MODAL_LOG=str(run / 'modal.json')), 'luma')
-        with (run / 'fixture.log').open('wb') as log:
-            fixture = subprocess.Popen([str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/modal_probe.py')],
-                env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+        command_dir=run/'fixture-commands';command_dir.mkdir()
         fixture_id = 'org.luma.ModalProbe.desktop'
-        fixture_argv = [str(ROOT/'.local/venv/bin/python'),str(ROOT/'tests/clients/modal_probe.py')]
-        install_fixture_entry(run/'data',fixture_id,'Window State Probe',fixture_argv,app_ids=['org.luma.ModalProbe'])
-        model = SessionApplications(data_home=run/'data')
-        model.track(fixture,fixture_id,'withdrawal','Window State Probe',['org.luma.ModalProbe'])
-        model.save(run/'fixture-launch.json')
+        pin_keys=('LD_LIBRARY_PATH','LUMA_QT_GUI_LIBRARY','LUMA_QT_GUI_LIBRARY_SHA256',
+            'LUMA_QT_XDG_SHELL_PLUGIN','LUMA_QT_XDG_SHELL_PLUGIN_SHA256','QT_QPA_PLATFORM',
+            'QT_WAYLAND_DISABLE_WINDOWDECORATION','QT_IM_MODULE','LUMA_MODAL_LOG')
+        fixture_argv=['/usr/bin/env',*[key+'='+environment[key]for key in pin_keys if key in environment],
+            'LUMA_MODAL_COMMAND_DIR='+str(command_dir),str(ROOT/'.local/venv/bin/python'),str(ROOT/'tests/clients/modal_probe.py')]
+        install_fixture_entry(run/'data',fixture_id,'Window State Probe',fixture_argv,
+            app_ids=['org.luma.ModalProbe'],visible=True)
         input_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
         def ev(*args):
             with (run/'input.jsonl').open('a') as log:
@@ -80,8 +80,9 @@ def main():
         def command(op, **values):
             nonlocal sequence
             sequence += 1
-            fixture.stdin.write((json.dumps(dict(op=op, sequence=sequence, **values)) + '\n').encode())
-            fixture.stdin.flush()
+            temporary=command_dir/'command.tmp'
+            temporary.write_text(json.dumps(dict(op=op,sequence=sequence,**values))+'\n')
+            temporary.replace(command_dir/'command.json')
             wait(lambda: client()['sequence'] == sequence, 'fixture command ' + op)
         def record(name, **details):
             result['checks'].append(dict(name=name, passed=True, **details))
@@ -91,11 +92,12 @@ def main():
                 remote = RemoteInput(session, run, control)
                 result['remote_handshake'], result['remote_active'] = remote.handshake, remote.active
             def windows():
-                model.update(control)
                 return control.state()['state']['windows']
             def window(name):
-                return next((w for w in windows() if w['title'] == 'Luma Modal ' + name
-                             and w['buffer'] and w['buffer']['width']), None)
+                current=control.state()['state']
+                claimed={a['id']for a in current['applications']if a['desktop_id']==fixture_id and a['identity_source']=='session_launch'}
+                return next((w for w in current['windows'] if w['title'] == 'Luma Modal ' + name
+                             and w['buffer'] and w['buffer']['width']and w['application']in claimed), None)
             def active(name):
                 return (w := window(name)) and w['active']
             def activate(name, target=None):
@@ -178,9 +180,26 @@ def main():
                 keys = ('id','pid','window_generation','mapped','minimized','maximized','fullscreen',
                         'layout_pending','x','y','width','height')
                 return {str(w['id']):{key:w[key] for key in keys} for w in windows()
-                        if w['pid']==fixture.pid}
+                        if w['pid']==fixture_pid}
 
-            wait(lambda: window('parent'), 'parent mapped')
+            wait(lambda: diagnostic().get('application_service_ready'), 'application service ready')
+            if not remote:
+                ev('windowfocus','--sync',session['host_window'])
+                wait(lambda: control.request('metrics')['native_host_keys']['focused'],'actual host focus before launch')
+            root=next(w for w in windows()if w['role']=='shell'and w['mapped'])
+            launcher=diagnostic()['switcher_ui']['buttons']['launcher']
+            ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),
+               round(root['y']+launcher['y']+launcher['height']/2),'click',1)
+            wait(lambda:diagnostic().get('catalog_popup_visible'),'actual application directory opens')
+            wait(lambda:any(entry['desktop_id']==fixture_id for entry in diagnostic().get('application_catalog',[])), 'fixture catalog entry after actual directory refresh')
+            ev('key','ctrl+a');ev('type','--clearmodifiers','Window State Probe')
+            wait(lambda: len(diagnostic().get('filtered_catalog',[]))==1 and diagnostic()['filtered_catalog'][0]['desktop_id']==fixture_id,'actual fixture search')
+            ev('key','Return')
+            parent=wait(lambda: window('parent'), 'worker-launched parent mapped and claimed')
+            fixture_pid=parent['pid']
+            launch=wait(lambda:next((item for item in json.loads((run/'application-service-state.json').read_text())['launches']
+                if item['desktop_id']==fixture_id and item.get('pid')==fixture_pid),None),'actual worker launch identity')
+            result['fixture_launch']=launch
             other = create('other', size=[500,300])
             parent = window('parent')
             assert parent['parent'] is None and other['parent'] is None
@@ -333,9 +352,6 @@ def main():
                     result['remote_terminal'] = remote.close(control)
             except Exception as error:
                 result.update(passed=False,remote_cleanup_error=repr(error))
-        if fixture and fixture.poll() is None:
-            fixture.terminate()
-            fixture.wait(timeout=5)
         if process:
             if process.poll() is None:
                 os.kill(session['session_pid'] if session else process.pid,signal.SIGTERM)
@@ -345,7 +361,7 @@ def main():
             result['supervisor_exit'] = process.returncode
         if session:
             owned = [value for key,value in session.items() if key.endswith('_pid') and type(value)is int]
-            owned += session.get('remote_pids',[])+([fixture.pid] if fixture else [])
+            owned += session.get('remote_pids',[])+([fixture_pid] if fixture_pid else [])
             result['cleanup'] = process.returncode==0 and not Path(session['runtime']).exists() and all(not Path('/proc',str(pid)).exists() for pid in owned)
             if session['remote']:
                 with socket.socket() as probe:

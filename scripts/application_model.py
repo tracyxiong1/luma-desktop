@@ -76,7 +76,15 @@ class SessionApplications:
         temporary.write_text(json.dumps([asdict(r) for r in self.records], indent=2) + '\n')
         temporary.replace(destination)
 
-    def update(self, control):
+    def update(self, control, *, metadata_request=None):
+        # Snapshot reads and worker mutations use separate connections. Core
+        # checks the original registered peer/PID/generation, not its bearer ID.
+        send=metadata_request or control.request
+        def mutate(command, **values):
+            reply=send(command,**values)
+            if reply.get('status')!='accepted':
+                raise RuntimeError('Application metadata rejected: '+str(reply.get('reason','unknown')))
+            return reply
         state = control.state()['state']
         if 'applications' not in state:
             raise RuntimeError('Application model unsupported by this compositor build')
@@ -90,7 +98,7 @@ class SessionApplications:
             matches = {r for r in live if r.pid == window['pid'] and window['app_id'] in r.app_ids}
             if len(matches) != 1:
                 if window['id'] in self.owned:
-                    control.request('unbind_application', window=window['id'])
+                    mutate('unbind_application', window=window['id'])
                     self.owned.discard(window['id'])
                 continue
             record = matches.pop()
@@ -99,7 +107,7 @@ class SessionApplications:
                     application.get('desktop_id'), application.get('instance'), application.get('name')) == (
                     record.desktop_id, record.instance, record.name):
                 continue
-            reply = control.request('bind_application', window=window['id'], pid=window['pid'],
+            reply = mutate('bind_application', window=window['id'], pid=window['pid'],
                 app_id=window['app_id'], backend=window['backend'], desktop_id=record.desktop_id,
                 instance=record.instance, name=record.name)
             if reply['status'] == 'accepted':

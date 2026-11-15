@@ -19,8 +19,14 @@ class Probe(QObject):
         self.windows = {}
         self.sequence = 0
         self.destination = Path(os.environ['LUMA_MODAL_LOG'])
-        self.notifier = QSocketNotifier(0, QSocketNotifier.Read)
-        self.notifier.activated.connect(self.command)
+        self.command_directory = os.environ.get('LUMA_MODAL_COMMAND_DIR')
+        if self.command_directory:
+            self.command_timer = QTimer(self)
+            self.command_timer.timeout.connect(self.poll_command)
+            self.command_timer.start(20)
+        else:
+            self.notifier = QSocketNotifier(0, QSocketNotifier.Read)
+            self.notifier.activated.connect(self.command)
         app.installEventFilter(self)
         self.create('parent', None, False, [600, 400])
 
@@ -72,6 +78,16 @@ class Probe(QObject):
             app.quit()
             return
         request = json.loads(line)
+        self.execute(request)
+
+    def poll_command(self):
+        path = Path(self.command_directory)/'command.json'
+        if path.exists():
+            request = json.loads(path.read_text())
+            if request['sequence'] > self.sequence:
+                self.execute(request)
+
+    def execute(self, request):
         name = request.get('name')
         if request['op'] == 'create':
             self.create(name, request.get('parent'), request.get('modal', False), request.get('size', [320, 180]))

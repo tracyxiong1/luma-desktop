@@ -247,9 +247,13 @@ def main():
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
         if session:
             try:
+                with ControlClient(session['runtime']) as observer:
+                    (run / 'failure-core.json').write_text(json.dumps(observer.state(), indent=2) + '\n')
+                    (run / 'failure-metrics.json').write_text(json.dumps(observer.request('metrics'), indent=2) + '\n')
+                (run / 'failure-shell.json').write_bytes((run / 'shell-state.json').read_bytes())
                 capture(session['display'], session['xauthority'], run / 'failure.png', session['host_window'])
-            except Exception:
-                pass
+            except Exception as observation_error:
+                result['failure_observation_error'] = repr(observation_error)
     finally:
         if remote and remote.socket:
             try:

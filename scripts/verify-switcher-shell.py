@@ -9,7 +9,7 @@ import subprocess
 import time
 import traceback
 
-from application_model import SessionApplications, install_fixture_entry
+from validation_launch import launch_fifo_fixture
 from capture import capture
 from control_client import ControlClient
 from validation import wait
@@ -37,6 +37,7 @@ def main():
                ROOT/'scripts/capture.py', ROOT/'scripts/validation.py',
                ROOT/'remote/gateway.py', ROOT/'remote/input_state.py', ROOT/'remote/viewer.js',
                ROOT/'tests/clients/modal_protocol.c', ROOT/'tests/clients/gtk_probe.py',
+               ROOT/'scripts/validation_launch.py',ROOT/'tests/clients/stdin_fixture.py',
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
                *sorted((ROOT/'dependencies/smithay').glob('*.patch'))]
     result = dict(scope='real Qt Quick switcher mouse controls, native focus, software output',
@@ -77,9 +78,6 @@ def main():
                            LUMA_MODAL_PROTOCOL_LOG=str(run/'protocol.json'))
         for key in ('DISPLAY', 'XAUTHORITY', 'LUMA_CONTROL_TOKEN'):
             environment.pop(key, None)
-        with (run/'protocol.log').open('wb') as log:
-            fixture = subprocess.Popen([str(binary)], env=environment, stdin=subprocess.PIPE,
-                                       stdout=log, stderr=log, start_new_session=True)
         sequence = 0
 
         def ev(*args):
@@ -241,15 +239,16 @@ def main():
                 assert all(abs(actual-expected)<=8 for actual, expected in zip(color, (232,237,244))), color
                 return dict(path=name, sha256=sha(run/name), dock_background=color)
 
+            fixture=launch_fifo_fixture(control,session,run,ev,desktop_id='org.luma.SwitcherProbe.desktop',
+                name='Switcher Probe',argv=[binary],app_ids=['org.luma.ModalProtocol'],
+                environment={'LUMA_MODAL_PROTOCOL_LOG':str(run/'protocol.json')})
+            result['fixture_launch']=fixture.launch
             wait(lambda: note() and shell() and window(0) and ui(), 'clients and Shell UI ready')
             wait(lambda: any(w['pid']==session['gtk_pid'] and w['mapped'] for w in state()['windows']), 'GTK mapped')
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
             fixture_command('create 1 -1 0')
             wait(lambda: window(1) and window(1)['mapped'], 'second protocol root')
-            install_fixture_entry(run/'data', 'org.luma.SwitcherProbe.desktop', 'Switcher Probe', [binary])
-            model = SessionApplications(data_home=run/'data')
-            model.track(fixture, 'org.luma.SwitcherProbe.desktop', 'shell-verification', 'Switcher Probe', ['org.luma.ModalProtocol'])
-            model.update(control)
+            fixture.wait_for_claims(control)
             wait(lambda: window(0)['application']==window(1)['application'], 'two roots registered as one application')
             application = window(0)['application']
             focus_notes()
@@ -400,8 +399,9 @@ def main():
     finally:
         if fixture:
             if fixture.poll() is None:
-                os.killpg(fixture.pid, signal.SIGTERM)
+                fixture.terminate()
             fixture.wait(timeout=10)
+            fixture.close()
         current = json.loads((run/'session.json').read_text()) if session else None
         if process:
             if process.poll() is None:
