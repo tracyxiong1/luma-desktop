@@ -446,6 +446,15 @@ def main():
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",
             notes_command,
             visible=True, app_ids=["org.luma.Probe"])
+        settings_command = ['/usr/bin/env', *[
+            key + '=' + qt_base_environment[key]
+            for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
+                        'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
+            if key in qt_base_environment
+        ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
+            str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
+        install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
+            settings_command, visible=True, app_ids=["org.luma.Settings"])
         demo = None
         if args.with_demo:
             demo_env = dict(qt_env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Use the real Launcher and native settings controls to configure a private output."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import time
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--default-output-limit', action='store_true')
+    args = parser.parse_args()
+    if args.remote_input and args.default_output_limit:
+        parser.error('remote sessions reserve their own output size')
+    run = ROOT/'.local/verification'/f'display-settings-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    sources = [Path(__file__), *sorted((ROOT/'settings').glob('*.*')),
+        *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
+        *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
+        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
+        'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
+        'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
+    digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    result = dict(scope='actual native display settings and remote read-only behavior', gpu_validation=False,
+        input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
+        source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
+    process = session = remote = app_pid = None
+    try:
+        flags = ['--with-remote'] if args.remote_input else ([] if args.default_output_limit else ['--max-output-size','3200x2400'])
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        def ready():
+            if process.poll() is not None: raise RuntimeError(process.communicate())
+            return (run/'session.json').exists()
+        wait(ready,'private session starts',40)
+        session = json.loads((run/'session.json').read_text())
+        result['compositor_build'] = session['compositor_build']
+        result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
+        result['qt_build'] = session['qt_build']
+        assert result['running_core_sha256'] == result['compositor_build']['sha256']
+        def ev(*values):
+            with (run/'input.jsonl').open('a') as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),args=values))+'\n')
+            if remote:remote.input(*values)
+            else:subprocess.run(['xdotool',*map(str,values)],check=True,capture_output=True,
+                env=dict(os.environ,DISPLAY=session['display'],XAUTHORITY=session['xauthority']))
+        def shell():
+            path=run/'shell-state.json'
+            return json.loads(path.read_text())if path.exists()else{}
+        def settings():
+            path=run/'display-settings.json'
+            return json.loads(path.read_text())if path.exists()else{}
+        def record(name,**values):
+            result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
+        with ControlClient(session['runtime']) as control:
+            if args.remote_input:
+                remote=RemoteInput(session,run,control)
+                result['remote_handshake'],result['remote_active']=remote.handshake,remote.active
+            else:
+                ev('windowfocus','--sync',session['host_window'])
+                wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
+            def state():return control.state()['state']
+            wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
+            root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+            launcher=shell()['switcher_ui']['buttons']['launcher']
+            ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
+            wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')
+            ev('key','ctrl+a');ev('type','--clearmodifiers','System Settings')
+            wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['desktop_id']=='org.luma.Settings.desktop','settings is a real application catalog entry')
+            ev('key','Return')
+            def app():return next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None)
+            original=wait(app,'real settings window')
+            app_pid=original['pid'];result['original_window']=original
+            def claimed():
+                current=state();window=next(w for w in current['windows']if w['id']==original['id'])
+                return next((a for a in current['applications']if a['id']==window['application']and a['desktop_id']=='org.luma.Settings.desktop'and a['identity_source']=='session_launch'),None)
+            result['application']=wait(claimed,'real worker claims settings')
+            wait(lambda:settings().get('model',{}).get('ready')and settings().get('ui',{}).get('apply'),'actual settings state and controls')
+            record('actual Launcher launches worker-owned native settings with the real output')
+            def click(name):
+                for _ in range(16):
+                    wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
+                    diagnostic=settings();box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
+                    if name=='close' or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
+                    direction=5 if box['y']+box['height']>diagnostic['ui']['window_height']else 4
+                    scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((w['x']+viewport['x']+viewport['width']/2)*scale),round((w['y']+viewport['y']+viewport['height']/2)*scale),'click','--repeat',3,direction)
+                    time.sleep(.08)
+                else:raise AssertionError('settings control never scrolled into view: '+name)
+                scale=state()['outputs'][0]['scale']
+                result.setdefault('clicks',[]).append(dict(control=name,box=box,
+                    window=w,scrolling=diagnostic['ui']['scrolling'],content_y=diagnostic['ui']['content_y']))
+                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
+                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+            def number(name,value):
+                click(name);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
+                wait(lambda:settings()['model']['draft'][name]==value,'user edits '+name)
+            if args.remote_input:
+                assert settings()['model']['remote']and not settings()['model']['can_edit']and not settings()['ui']['apply']['enabled']
+                before=state()['outputs'][0]['configuration_id']
+                click('apply');assert state()['outputs'][0]['configuration_id']==before
+                record('remote settings show actual output and keep browser-owned configuration controls disabled')
+                remote.configure_output(1120,720,1.25)
+                wait(lambda:settings()['model']['output']['width']==1120 and settings()['model']['output']['scale']==1.25,'remote actual display change reaches settings')
+                record('browser-authorized output changes update the open read-only settings window')
+                assert not settings()['events']
+            else:
+                before=state()['outputs'][0]['configuration_id']
+                number('width',1120);click('reset')
+                wait(lambda:not settings()['model']['dirty']and settings()['model']['draft']['width']==1280,'reset discards unapplied edits')
+                assert state()['outputs'][0]['configuration_id']==before
+                record('editing and Reset leave the actual display unchanged')
+                number('width',1119)
+                assert settings()['model']['error'] and not settings()['model']['can_apply']
+                click('apply');assert state()['outputs'][0]['configuration_id']==before
+                assert not settings()['events']
+                click('reset');wait(lambda:not settings()['model']['dirty'],'reset invalid draft')
+                record('unsupported pixel steps explain the error and send no display mutation')
+                cases = ([(800,520,1.5),(1024,720,1.0),(640,480,1.25),(1280,800,1.0)]
+                    if args.default_output_limit else [(1120,720,1.25),(1280,800,2.0),(960,640,1.5),(1280,800,1.0)])
+                for width,height,scale in cases:
+                    # Choose scale with a real ComboBox, then edit logical dimensions.
+                    click('scale');ev('key','Home')
+                    for _ in range([1.0,1.25,1.5,2.0].index(scale)):ev('key','Down')
+                    ev('key','Return')
+                    wait(lambda:settings()['model']['draft']['scale']==scale,'user selects actual scale')
+                    number('width',width);number('height',height)
+                    serial=state()['outputs'][0]['configuration_id'];click('apply')
+                    wait(lambda:settings()['model']['message']=='Display settings applied.'and not settings()['model']['busy'],'display and actual layouts finish')
+                    current=state();output=current['outputs'][0]
+                    assert output['configuration_id']>serial and output['width']==width and output['height']==height and output['scale']==scale
+                    assert app()['id']==original['id']and app()['pid']==app_pid
+                    assert not any(w['layout_pending']for w in current['windows']if w['mapped'])
+                    wait(lambda:app()['width']<=width and app()['height']<=output['work_area']['height'],
+                         'settings fits the actual current work area')
+                    wait(lambda:app()['buffer']['width']==round(app()['width']*scale),'settings has actual native scaled buffers')
+                    record('real settings apply resizes output, commits layouts and retains the original window',output=output)
+                events=settings()['events']
+                assert len([e for e in events if e['event']=='queued'])==4
+                assert len([e for e in events if e['event']=='reply'and e['reply']['status']=='accepted'])==4
+                record('each real Apply produces exactly one accepted native output request')
+            capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
+            result['final_settings']=settings()
+            # Standard client close, then actual application worker observes exit.
+            click('close')
+            wait(lambda:not any(w['pid']==app_pid for w in state()['windows']),'real settings close removes its window')
+            wait(lambda:any(item['desktop_id']=='org.luma.Settings.desktop'and item.get('pid')==app_pid and item.get('exit_code')==0 for item in json.loads((run/'application-service-state.json').read_text())['launches']),'worker observes original settings exit0')
+            record('standard settings Close exits its original worker-owned process normally')
+            note=next(w for w in state()['windows']if w['title']=='Luma Notes')
+            activate_window_menu(control,run,note['id'],ev)
+            scale=state()['outputs'][0]['scale']
+            ev('mousemove',round((note['x']+100)*scale),round((note['y']+180)*scale),'click',1,'type','--clearmodifiers','settings-survived')
+            wait(lambda:(run/'input.txt').read_text()=='settings-survived','original Notes still accepts input')
+            record('original editor still accepts real input after display changes and settings exit')
+            if remote:result['remote_terminal']=remote.close(control)
+            result['passed']=True
+    except BaseException as error:
+        result.update(passed=False,error=str(error),traceback=traceback.format_exc())
+        if session:
+            try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
+            except Exception as observation_error:result['observation_error']=repr(observation_error)
+    finally:
+        if remote and remote.socket:
+            with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
+        if process:
+            if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
+            stdout,stderr=process.communicate(timeout=20);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr);result['supervisor_exit']=process.returncode
+        if session:
+            pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])
+            port=True
+            if session.get('remote'):
+                with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
+            n=session['display'][1:].split('.')[0]
+            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
+            result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
+        result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
+        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
+        run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(run,flush=True)
+    return 0 if result['passed']else 1
+
+
+if __name__=='__main__':raise SystemExit(main())
