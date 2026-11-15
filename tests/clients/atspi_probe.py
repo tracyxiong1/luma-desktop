@@ -96,6 +96,11 @@ class Probe:
                 value['actions'] = self.call(self.service, path, 'org.a11y.atspi.Action', 'GetActions')[0]
             if 'org.a11y.atspi.Text' in value['interfaces']:
                 value['text'] = self.call(self.service, path, 'org.a11y.atspi.Text', 'GetText', '(ii)', [0, -1])[0]
+            if 'org.a11y.atspi.Value' in value['interfaces']:
+                value['value'] = {name: self.call(self.service, path,
+                    'org.freedesktop.DBus.Properties', 'Get', '(ss)',
+                    ['org.a11y.atspi.Value', name])[0]
+                    for name in ('CurrentValue', 'MinimumValue', 'MaximumValue', 'MinimumIncrement')}
             if 'org.a11y.atspi.Component' in value['interfaces']:
                 value['rect'] = self.call(self.service, path, 'org.a11y.atspi.Component',
                                           'GetExtents', '(u)', [0])[0]
@@ -141,6 +146,10 @@ class Probe:
             if index is None:
                 raise ValueError('Accessible object exposes no Press action')
             return self.call(self.service, path, 'org.a11y.atspi.Action', 'DoAction', '(i)', [index])[0]
+        if command == 'set_value':
+            return self.call(self.service, request['path'], 'org.freedesktop.DBus.Properties',
+                'Set', '(ssv)', ['org.a11y.atspi.Value', 'CurrentValue',
+                                GLib.Variant('d', float(request['value']))])
         if command == 'set_text':
             return self.call(self.service, request['path'], 'org.a11y.atspi.EditableText',
                              'SetTextContents', '(s)', [request['text']])[0]

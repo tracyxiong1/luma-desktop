@@ -33,6 +33,30 @@ ApplicationWindow {
             width: item.width, height: item.height,
             enabled: item.enabled, focused: focused === item}
     }
+    function revealFocusedControl() {
+        const flick = page.contentItem
+        if (!flick || !flick.contentItem) return
+        const controls = [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton]
+        const control = controls.find(candidate => {
+            let item = window.activeFocusItem
+            while (item && item !== candidate) item = item.parent
+            return item === candidate
+        })
+        if (!control) return
+        const point = control.mapToItem(flick.contentItem, 0, 0)
+        let top = flick.contentY
+        if (point.y < top + 8) top = point.y - 8
+        else if (point.y + control.height > top + flick.height - 8)
+            top = point.y + control.height + 8 - flick.height
+        top = Math.max(flick.originY, Math.min(top,
+            flick.originY + Math.max(0, flick.contentHeight - flick.height)))
+        if (Math.abs(top - flick.contentY) > 0.5) {
+            flick.cancelFlick()
+            flick.contentY = top
+        }
+    }
+    onActiveFocusItemChanged: Qt.callLater(revealFocusedControl)
+    onHeightChanged: Qt.callLater(revealFocusedControl)
     function record() {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
@@ -141,7 +165,10 @@ ApplicationWindow {
                         enabled: window.displayState.can_edit
                         Component.onCompleted: displays.watchEditor(contentItem)
                         Accessible.name: "Desktop width"
-                        onValueModified: displays.edit(value, window.displayState.draft.height, window.displayState.draft.scale)
+                        onValueChanged: {
+                            if (value !== window.displayState.draft.width)
+                                displays.edit(value, window.displayState.draft.height, window.displayState.draft.scale)
+                        }
                     }
                     Label { text: "Desktop height" }
                     SpinBox {
@@ -152,7 +179,10 @@ ApplicationWindow {
                         enabled: window.displayState.can_edit
                         Component.onCompleted: displays.watchEditor(contentItem)
                         Accessible.name: "Desktop height"
-                        onValueModified: displays.edit(window.displayState.draft.width, value, window.displayState.draft.scale)
+                        onValueChanged: {
+                            if (value !== window.displayState.draft.height)
+                                displays.edit(window.displayState.draft.width, value, window.displayState.draft.scale)
+                        }
                     }
                     Label { text: "Scale" }
                     ComboBox {
@@ -162,6 +192,7 @@ ApplicationWindow {
                         currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
                         enabled: window.displayState.can_edit
                         Accessible.name: "Display scale"
+                        Accessible.onPressAction: if (enabled) popup.open()
                         onActivated: displays.edit(window.displayState.draft.width, window.displayState.draft.height, window.displayState.supported_scales[index])
                     }
                 }

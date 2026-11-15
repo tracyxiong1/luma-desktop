@@ -198,6 +198,10 @@ class Displays(QObject):
     @Slot(int, int, float)
     def edit(self, width, height, scale):
         if not self.model['can_edit'] or scale not in self.model['supported_scales']:
+            # AT-SPI Value setters can reach a disabled Qt control. Reassert
+            # the authoritative draft so a rejected edit cannot leave its
+            # displayed value different from the actual read-only state.
+            self.publish()
             return
         maximum = self.output['max_physical_size']
         width = max(640, min(width, min(3200, int(maximum[0] / scale)) // 4 * 4))
