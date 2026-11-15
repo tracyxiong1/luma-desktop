@@ -11,6 +11,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
@@ -53,8 +54,8 @@ try:
             return next((w for w in windows() if w['title'] == title and w['buffer'] and w['width'] > 0), None)
 
         def activate(w):
-            assert control.request('activate', window=w['id'])['status'] == 'accepted'
-            wait(lambda: any(v['id'] == w['id'] and v['active'] for v in windows()), 'keyboard focus')
+            action = activate_window(control, run, w['id'], ev)
+            result.setdefault('dock_input', []).append(action)
 
         def copy_selection():
             generation = control.request('metrics')['clipboard_generation']
@@ -161,7 +162,12 @@ try:
             record('X11 interactive move and resize', before=[start[k] for k in ['x','y','width','height']],
                    after=[resized[k] for k in ['x','y','width','height']])
             click_widget('x11', 'Luma X11 Probe', 'dialog_button')
-            dialog = wait(lambda: window('Luma X11 Probe Dialog'), 'X11 transient')
+            # Mapping precedes asynchronous client-owner proof. Require the
+            # actual trusted relationship and focus, rather than assuming the
+            # first buffered snapshot is already the completed transaction.
+            dialog = wait(lambda: (w if (w := window('Luma X11 Probe Dialog'))
+                          and w['parent'] == x11['id'] and w['active'] else None),
+                          'X11 transient ownership and actual focus')
             assert dialog['parent'] == x11['id'] and dialog['active']
             ev('type', '--clearmodifiers', 'x11-dialog')
             wait(lambda: client_state('x11').get('dialog_text') == 'x11-dialog', 'X11 transient input')

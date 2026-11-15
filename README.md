@@ -280,3 +280,5 @@ cargo clippy --locked --all-targets -- -D warnings
 [帧观测结果](docs/verification/2026-11-06-m0-frames.md)只报告 CPU 墙钟时间，不替代 GPU/物理呈现验收。
 测量支持 `--profile release --seconds 8`；[debug/release 对照](docs/verification/2026-11-06-m0-build-profiles.md)
 包含四轮 1×/2× 动画数据和两个构建的实际 smoke 检查，尚未证明达到性能预算。
+
+[旧控制入口退役后的兼容回归](docs/verification/2026-11-16-m1-compat-dock-migration.md)：当前 `verify-compat.py`、`verify-ime.py`、`verify-xwayland-lifecycle.py` 已改为实际 Dock 输入；兼容9项、启用输入法兼容9项、原生输入法14项、故障隔离2项通过。溢出项的键盘路线已验，指针拖动失败仍待定位，其他历史验证器仍需迁移。

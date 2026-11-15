@@ -10,6 +10,7 @@ import time
 
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 base = ROOT / '.local/verification' / f"xwayland-lifecycle-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -36,8 +37,11 @@ try:
                     signal.pidfd_send_signal(pidfd, signal.SIGKILL)
                     wait(lambda: control.state()['state']['xwayland_display'] is None, 'XWayland disconnect observed')
                     assert not any(w['backend'] == 'x11' for w in control.state()['state']['windows'])
-                    assert control.request('activate', window=qt['id'])['status'] == 'accepted'
                     env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+                    def ev(*values):
+                        subprocess.run(['xdotool', *map(str, values)], env=env, check=True, capture_output=True)
+                    ev('windowfocus', '--sync', session['host_window'])
+                    result.setdefault('dock_input', []).append(activate_window(control, run, qt['id'], ev))
                     subprocess.run(['xdotool', 'search', '--name', '^Luma Desktop$', 'windowfocus', '--sync',
                                     'mousemove', str(qt['x'] + 90), str(qt['y'] + 180), 'click', '1',
                                     'type', '--clearmodifiers', 'native-survives-X11-crash'], env=env, check=True, capture_output=True)

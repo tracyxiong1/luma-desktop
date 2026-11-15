@@ -11,6 +11,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 registry_probe = ROOT / '.local/registry-probe'
@@ -54,8 +55,7 @@ try:
 
         def activate(kind):
             w = wait(lambda: window(kind), kind + ' window')
-            assert control.request('activate', window=w['id'])['status'] == 'accepted'
-            wait(lambda: window(kind)['active'], kind + ' focus')
+            result.setdefault('dock_input', []).append(activate_window(control, run, w['id'], ev))
             if kind == 'gtk':
                 rect = json.loads((run / 'gtk-geometry.json').read_text())['entry']
                 x = w['x'] - w['geometry_offset']['x'] + rect[0] + rect[2] // 2
