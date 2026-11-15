@@ -79,6 +79,11 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 构建依赖由脚本解包到项目目录。当前 XWayland 构建禁用 glamor/GLX/DRI3，
 只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
 
+启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
+编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
+启动时使用 `--max-output-size 3200x2400`。远程会话的设置页只读，尺寸仍通过浏览器显示选项调整。
+目前不保存跨会话偏好，不代表物理显示器模式管理。详见[显示设置与真实验证](docs/verification/2026-11-16-m1-display-settings.md)。
+
 原生中文输入可使用本会话独立的 Fcitx：
 
 ```bash
