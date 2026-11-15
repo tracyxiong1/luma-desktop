@@ -19,6 +19,7 @@ import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string
 from popup_authority import PopupAuthority
+from switcher_actions import SwitcherConfirmations
 from window_actions import WindowActions
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
@@ -262,6 +263,7 @@ class Desktop(QObject):
         self._retiring = False
         self._dock_actions = DockActions()
         self._window_actions = WindowActions(self._dock_actions)
+        self._switcher_confirmations = SwitcherConfirmations(self._dock_actions)
         self._launch_actions = LaunchActions(self._dock_actions)
         self.revision = -1
         self.sequence = 0
@@ -1021,10 +1023,35 @@ class Desktop(QObject):
         if self.ready:
             self.command('switcher_cycle', generation=generation, reverse=reverse)
 
-    @Slot('qulonglong')
-    def confirmSwitcher(self, generation):
-        if self.ready:
-            self.command('switcher_confirm', generation=generation)
+    @Slot(str, result=str)
+    def beginSwitcherConfirmation(self, receipt):
+        try:
+            if not self.ready:
+                raise ActionError('shell_unavailable')
+            return self._switcher_confirmations.begin(self.switcher, receipt)
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return ''
+
+    @Slot(str)
+    def cancelSwitcherConfirmation(self, handle):
+        self._switcher_confirmations.cancel(handle)
+
+    @Slot(str, str, result=bool)
+    def completeSwitcherConfirmation(self, handle, receipt):
+        try:
+            return self.send_dock_action(self._switcher_confirmations.finish(handle, self.switcher, receipt))
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return False
+
+    @Slot(result=bool)
+    def confirmSwitcherAccessible(self):
+        try:
+            return self.send_dock_action(self._switcher_confirmations.accessible(self.switcher))
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return False
 
     @Slot('qulonglong')
     def cancelSwitcher(self, generation):

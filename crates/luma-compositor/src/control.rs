@@ -439,14 +439,11 @@ impl Control {
                                 reply["reason"] = json!("no_activatable_window");
                             }
                         }
+                        "switcher_confirm" => {
+                            reply["reason"] = json!("shell_action_required");
+                        }
                         "switcher_start" | "switcher_cycle" | "switcher_select"
-                        | "switcher_confirm" | "switcher_cancel" => {
-                            if command == "switcher_confirm"
-                                && state.switcher.active
-                                && request["generation"].as_u64() == Some(state.switcher.generation)
-                            {
-                                state.note_control_focus_choice();
-                            }
+                        | "switcher_cancel" => {
                             if state.switcher_command(command, &request) {
                                 reply["status"] = json!("accepted");
                             } else {

@@ -25,7 +25,12 @@ def main():
     run = ROOT/'.local/verification'/f'switcher-shell-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     build = ROOT/'.local'/('build-'+run.name)
     build.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/Shell.qml',
+    sources = [Path(__file__), ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py')),
+               ROOT/'Cargo.toml', ROOT/'Cargo.lock', ROOT/'protocols/luma-shell-input-v1.xml',
+               ROOT/'dependencies/smithay/source.json', ROOT/'dependencies/winit/source.json',
+               ROOT/'scripts/qt_runtime.py', ROOT/'scripts/env.sh', ROOT/'scripts/run-session.sh',
+               ROOT/'scripts/application_journal.py', ROOT/'scripts/x11_client_identity.py',
+               ROOT/'scripts/display_lease.py', ROOT/'scripts/remote_exporter.py',
                ROOT/'scripts/run-session.py', ROOT/'scripts/application_model.py',
                ROOT/'scripts/application_service.py', ROOT/'scripts/application_process.py',
                ROOT/'scripts/desktop_catalog.py', ROOT/'scripts/control_client.py',
@@ -52,7 +57,7 @@ def main():
                         str(ROOT/'tests/clients/modal_protocol.c'), str(build/'xdg-shell.c'),
                         str(build/'xdg-dialog.c'), '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
         result['client_sha256'] = sha(binary)
-        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-ime', '--with-remote',
+        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-ime', '--max-output-size', '3200x2400',
                    '--output-dir', str(run)]
         result['session_command'] = command
         process = subprocess.Popen(command, env=dict(os.environ, WAYLAND_DEBUG='client'),
@@ -162,8 +167,17 @@ def main():
 
             def confirm():
                 selected = next(e for e in switcher()['entries'] if e['id']==switcher()['selected'])
+                before = active()
+                legacy = control.request('switcher_confirm', generation=switcher()['generation'])
+                assert legacy['status'] == 'rejected' and legacy['reason'] == 'shell_action_required', legacy
+                assert switcher()['active'] and active() == before
+                result.setdefault('legacy_confirm_rejections', []).append(legacy)
                 click('confirm')
                 wait(lambda: not switcher()['active'] and active()==selected['window'], 'mouse confirms actual window focus')
+                wait(lambda: (last := diagnostic().get('dock_actions', {}).get('last', {}))
+                     and last.get('event') == 'reply' and last.get('status') == 'accepted'
+                     and last.get('consumed') is True, 'core consumed confirmation gesture')
+                result.setdefault('confirmation_replies', []).append(diagnostic()['dock_actions']['last'])
                 wait(synced_ui, 'Dock restored after confirmation')
                 return selected
 
@@ -317,9 +331,12 @@ def main():
             dock, scale = shell(), state()['outputs'][0]['scale']
             ev('mousemove', round((dock['x']+(left+right)/2)*scale), round((dock['y']+row['y']+row['height']/2)*scale), 'click', 3)
             wait(lambda: shell()['popup_count']>0, 'original Dock window menu')
+            # onOpened selects row 0; Down chooses the second mapped root.
+            menu_target = next(a for a in state()['applications'] if a['id'] == application)['mapped_window_ids'][1]
             ev('key', 'Down', 'Return')
             wait(lambda: shell()['popup_count']==0, 'Dock item selected')
-            input_to(0)
+            input_to(0 if menu_target == window(0)['id'] else 1)
+            assert active() == menu_target
             assert not control.request('metrics')['pointer_grabbed']
             record('original Launcher search and Dock native window-menu selection work after nonactivating Shell clicks')
             result['final_state'] = state()

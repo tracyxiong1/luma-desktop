@@ -1078,10 +1078,30 @@ ApplicationWindow {
                     highlighted: true
                     Accessible.name: "Activate selected switcher item"
                     Accessible.description: shellWindow.selectedEntry.name || ""
-                    onClicked: {
-                        if (pressedSelection === shellWindow.switcherState.selected)
-                            desktop.confirmSwitcher(pressedGeneration)
+                    property string confirmationHandle: ""
+                    function cancelConfirmation() {
+                        if (confirmationHandle.length)
+                            desktop.cancelSwitcherConfirmation(confirmationHandle)
+                        confirmationHandle = ""
                     }
+                    Accessible.onPressAction: {
+                        cancelConfirmation()
+                        desktop.confirmSwitcherAccessible()
+                    }
+                    onPressed: {
+                        cancelConfirmation()
+                        confirmationHandle = desktop.beginSwitcherConfirmation(desktop.captureInput())
+                    }
+                    onClicked: {
+                        const handle = confirmationHandle
+                        confirmationHandle = ""
+                        if (handle.length)
+                            desktop.completeSwitcherConfirmation(handle, desktop.captureInput())
+                    }
+                    onCanceled: cancelConfirmation()
+                    onVisibleChanged: if (!visible) cancelConfirmation()
+                    onEnabledChanged: if (!enabled) cancelConfirmation()
+                    Component.onDestruction: cancelConfirmation()
                 }
                 SwitcherButton {
                     id: switchCancel

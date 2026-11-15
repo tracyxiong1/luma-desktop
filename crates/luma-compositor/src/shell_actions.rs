@@ -49,6 +49,11 @@ enum Actor {
 enum Action {
     ActivateApplication(u64),
     ActivateWindow(u64),
+    ConfirmSwitcher {
+        generation: u64,
+        entry: u64,
+        window: u64,
+    },
     OpenApplication(crate::launch_intents::LaunchTarget),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +134,14 @@ impl Request {
             Some("activate_window") => {
                 fields(&value["action"], &["type", "window"])?;
                 Action::ActivateWindow(decimal(&value["action"]["window"])?)
+            }
+            Some("confirm_switcher") => {
+                fields(&value["action"], &["type", "generation", "entry", "window"])?;
+                Action::ConfirmSwitcher {
+                    generation: decimal(&value["action"]["generation"])?,
+                    entry: decimal(&value["action"]["entry"])?,
+                    window: decimal(&value["action"]["window"])?,
+                }
             }
             Some("open_application") => Action::OpenApplication(
                 crate::launch_intents::LaunchTarget::parse(&value["action"])?,
@@ -410,6 +423,25 @@ impl Luma {
         if let Some(state) = self.shell_actions.replay(&request, origin)? {
             return Ok((request.id, state, true));
         }
+        if let Action::ConfirmSwitcher {
+            generation,
+            entry,
+            window,
+        } = &request.action
+        {
+            self.control_model();
+            if !self.switcher.active
+                || self.switcher.generation != *generation
+                || self.switcher.selected != Some(*entry)
+                || !self
+                    .switcher
+                    .entries
+                    .iter()
+                    .any(|e| e.id == *entry && e.window == *window)
+            {
+                return Err("switcher_selection_changed");
+            }
+        }
         let target = match &request.action {
             Action::OpenApplication(target) => {
                 self.launch_intents
@@ -421,6 +453,7 @@ impl Luma {
                 let id = match action {
                     Action::ActivateApplication(id) => self.applications.activation_target(*id),
                     Action::ActivateWindow(id) => Some(*id),
+                    Action::ConfirmSwitcher { window, .. } => Some(*window),
                     _ => unreachable!(),
                 }
                 .ok_or("target_unavailable")?;
@@ -447,7 +480,9 @@ impl Luma {
             } => {
                 let p = if matches!(
                     request.action,
-                    Action::ActivateWindow(_) | Action::OpenApplication(_)
+                    Action::ActivateWindow(_)
+                        | Action::ConfirmSwitcher { .. }
+                        | Action::OpenApplication(_)
                 ) {
                     self.shell_input
                         .inspect_window_pair(press, release, origin, &self.seat)?
@@ -490,7 +525,9 @@ impl Luma {
         let (order, started) = if let Some(permit) = &permit {
             let follows = if matches!(
                 request.action,
-                Action::ActivateWindow(_) | Action::OpenApplication(_)
+                Action::ActivateWindow(_)
+                    | Action::ConfirmSwitcher { .. }
+                    | Action::OpenApplication(_)
             ) {
                 self.shell_actions.window_input_follows(permit.press_order)
             } else {
@@ -542,6 +579,10 @@ impl Luma {
             choice: self.launch_intents.choice,
             launch_id,
         };
+        if matches!(request.action, Action::ConfirmSwitcher { .. }) {
+            self.cancel_switcher_input();
+            self.discard_pending_ime_keys();
+        }
         let id = request.id.clone();
         self.shell_actions.results.push_back(ResultEntry {
             request,
