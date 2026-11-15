@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise native Qt modal relations through real Wayland and XTest input."""
+import argparse
 import hashlib
 import json
 import os
@@ -14,17 +15,30 @@ from capture import capture
 from control_client import ControlClient
 from qt_runtime import prepare
 from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true', help='drive the same modal matrix through an actual authenticated RFB lease')
+    args = parser.parse_args()
     run = ROOT / '.local/verification' / f"modal-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope': 'Qt 6.11.3 xdg-dialog parent-scoped modality; software winit',
-              'gpu_validation': False, 'checks': []}
-    process = fixture = session = None
+              'gpu_validation': False, 'input_mode': 'RFB' if args.remote_input else 'native XTEST', 'checks': []}
+    sources = [*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
+               ROOT/'tests/clients/modal_probe.py', ROOT/'scripts/validation_dock.py',
+               ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
+               ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/qt_runtime.py',
+               ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh',
+               ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
+    result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
+    process = fixture = session = remote = None
     try:
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-remote',
+        flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
                                     '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
         def ready():
@@ -34,6 +48,8 @@ def main():
         wait(ready, 'session startup', 40)
         session = json.loads((run / 'session.json').read_text())
         result['compositor_build'] = session['compositor_build']
+        result['running_core_sha256'] = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
+        assert result['running_core_sha256'] == session['compositor_build']['sha256']
         environment, result['qt_build'] = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
@@ -43,7 +59,12 @@ def main():
                 env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
         input_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
         def ev(*args):
-            subprocess.run(['xdotool', *map(str, args)], env=input_env, check=True, capture_output=True)
+            with (run/'input.jsonl').open('a') as log:
+                log.write(json.dumps(dict(time_ns=time.monotonic_ns(), args=args))+'\n')
+            if remote:
+                remote.input(*args)
+            else:
+                subprocess.run(['xdotool', *map(str, args)], env=input_env, check=True, capture_output=True)
         def client():
             path = run / 'modal.json'
             return json.loads(path.read_text()) if path.exists() else {'sequence': 0, 'windows': {}}
@@ -58,6 +79,9 @@ def main():
             result['checks'].append(dict(name=name, passed=True, **details))
             print(name, flush=True)
         with ControlClient(session['runtime']) as control:
+            if args.remote_input:
+                remote = RemoteInput(session, run, control)
+                result['remote_handshake'], result['remote_active'] = remote.handshake, remote.active
             def windows():
                 return control.state()['state']['windows']
             def window(name):
@@ -66,8 +90,9 @@ def main():
             def active(name):
                 return (w := window(name)) and w['active']
             def activate(name, target=None):
-                response = control.request('activate', window=window(name)['id'])
-                assert response['status'] == 'accepted'
+                action = activate_window_menu(control, run, window(name)['id'], ev,
+                    expected_window_id=window(target or name)['id'])
+                result.setdefault('window_menu_input', []).append(action)
                 wait(lambda: active(target or name), 'activate ' + (target or name))
             def widget(name, kind, scale=1, click=True):
                 w = window(name)
@@ -88,13 +113,16 @@ def main():
                 wait(lambda: not window(name), 'destroyed ' + name)
 
             wait(lambda: window('parent'), 'parent mapped')
+            if not remote:
+                ev('windowfocus', '--sync', session['host_window'])
             original_parent = window('parent')
             command('minimize', name='parent')
             wait(lambda: window('parent')['minimized'] and not window('parent')['active'], 'Qt Widgets minimize request')
             activate('parent')
             assert window('parent')['id'] == original_parent['id'] and window('parent')['visible']
             record('Qt Widgets client minimize request restores the same mapped window')
-            ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+            if not remote:
+                ev('windowfocus', '--sync', session['host_window'])
             activate('parent')
             floating = [window('parent')[k] for k in ['x','y','width','height']]
             for mode_name, flag, expected in [('maximize','maximized',[0,0,1280,680]),('fullscreen','fullscreen',[0,0,1280,800])]:
@@ -181,7 +209,7 @@ def main():
             record('hidden modal stops blocking and remapped modal restores the relation')
 
             for scale in (1.5, 2):
-                configuration = control.request('configure_output', width=1280, height=800, scale=scale)
+                configuration = remote.configure_output(1280,800,scale) if remote else control.request('configure_output', width=1280, height=800, scale=scale)
                 assert configuration['status'] == 'accepted'
                 wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], 'output scale')
                 activate('parent')
@@ -208,7 +236,7 @@ def main():
             fixture.wait(timeout=5)
             wait(lambda: not any(w['pid'] == fixture.pid for w in windows()), 'crashed client windows removed')
             note = wait(lambda: next((w for w in windows() if w['title'] == 'Luma Notes'), None), 'surviving app')
-            assert control.request('activate', window=note['id'])['status'] == 'accepted'
+            result.setdefault('window_menu_input', []).append(activate_window_menu(control, run, note['id'], ev))
             ev('mousemove', (note['x'] + 100) * 2, (note['y'] + 180) * 2, 'click', 1)
             ev('type', '--clearmodifiers', 'survived')
             wait(lambda: (run / 'input.txt').read_text() == 'survived', 'surviving app input')
@@ -223,6 +251,12 @@ def main():
             except Exception:
                 pass
     finally:
+        if remote and remote.socket:
+            try:
+                with ControlClient(session['runtime']) as cleanup_control:
+                    result['remote_terminal'] = remote.close(cleanup_control)
+            except Exception as error:
+                result.update(passed=False, remote_cleanup_error=str(error))
         if fixture and fixture.poll() is None:
             fixture.terminate()
             fixture.wait(timeout=5)
@@ -230,16 +264,21 @@ def main():
             if process.poll() is None:
                 os.kill(session['session_pid'] if session else process.pid, signal.SIGTERM)
             process.communicate(timeout=20)
+            result['supervisor_exit'] = process.returncode
         if session:
             owned = [session['session_pid'], session['compositor_pid'], session['shell_pid'],
                      session['demo_pid'], *session['remote_pids'], *([fixture.pid] if fixture else [])]
-            with socket.socket() as probe:
-                port_closed = probe.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
+            port_closed = None
+            if session['remote']:
+                with socket.socket() as probe:
+                    port_closed = probe.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
+            result['remote_port_closed'] = port_closed
             result['cleanup'] = (not Path(session['runtime']).exists() and not (run / 'remote-url').exists()
-                                 and port_closed and all(not Path(f'/proc/{pid}').exists() for pid in owned))
+                                 and port_closed is not False and all(not Path(f'/proc/{pid}').exists() for pid in owned))
             result['passed'] = result.get('passed', False) and result['cleanup']
-        result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in
-            [*sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')), Path(__file__), ROOT / 'tests/clients/modal_probe.py']}
+        result['sources_unchanged'] = all(hashlib.sha256(p.read_bytes()).hexdigest()==result['source_sha256'][str(p.relative_to(ROOT))]
+                                          for p in sources)
+        result['passed'] = result.get('passed', False) and result['sources_unchanged']
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         print(run, flush=True)

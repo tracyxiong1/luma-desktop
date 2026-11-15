@@ -101,3 +101,65 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
          'single real Dock click activates the original window')
     return dict(window=window_id, x=x, y=y, clicks=1, drags=drags,
                 method='pointer', input='native XTEST')
+
+
+def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None):
+    """Select the exact live window in the actual keyboard-driven Dock menu.
+
+    The selected root can legitimately resolve to its modal descendant; callers
+    supply that expected focus identity rather than replacing the selected root.
+    """
+    def ui():
+        return json.loads((run/'shell-state.json').read_text())['switcher_ui']
+
+    state = control.state()['state']
+    target = next(w for w in state['windows'] if w['id']==window_id)
+    application = target['application']
+    expected = window_id if expected_window_id is None else expected_window_id
+    row = wait(lambda: next((r for r in ui()['dock_buttons'] if r['application']==application), None),
+               'original application Dock entry')
+    key = row['key']
+    send_input('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+    wait(lambda: ui().get('root_focused'), 'actual keyboard enters Dock')
+    visited = []
+    for _ in range(128):
+        view = ui()
+        if view['dock_focus']==key:
+            break
+        previous = view['dock_focus']
+        visited.append(previous)
+        send_input('key', 'Right')
+        wait(lambda: ui()['dock_focus']!=previous, 'actual keyboard advances Dock focus')
+    else:
+        raise AssertionError('Original application is not reachable in the Dock')
+    send_input('key', 'Down')
+
+    def menu():
+        return next((m for m in ui().get('window_menus',[])
+                     if m['application']==application and m['visible'] and m['opening']), None)
+    opened = wait(menu, 'actual original window menu opens')
+    opening = opened['opening']
+    assert any(item['window']==str(window_id) for item in opened['items']), 'Original target missing from menu'
+    selected = []
+    for _ in range(len(opened['items'])+1):
+        current = wait(menu, 'original menu remains open')
+        assert current['opening']==opening, 'Original menu opening changed'
+        focused = next((item for item in current['items'] if item['focused']), None)
+        if not focused:
+            wait(lambda: any(item['focused'] for item in menu()['items']), 'menu item receives actual focus')
+            continue
+        selected.append(focused['window'])
+        if focused['window']==str(window_id):
+            send_input('key', 'Return')
+            wait(lambda: menu() is None and any(w['id']==expected and w['active']
+                 for w in control.state()['state']['windows']), 'original menu selection resolves expected focus')
+            diagnostic = json.loads((run/'shell-state.json').read_text())
+            return dict(window=window_id, expected_focus=expected, application=application,
+                        opening=opening, dock_visited=visited, menu_visited=selected,
+                        method='Dock keyboard Super+F6/Right/Down/Return',
+                        window_action=diagnostic.get('window_actions',{}).get('last'))
+        previous = focused['window']
+        send_input('key', 'Down')
+        wait(lambda: any(item['focused'] and item['window']!=previous for item in menu()['items']),
+             'actual keyboard advances window selection')
+    raise AssertionError('Exact original window was not reachable in its menu')

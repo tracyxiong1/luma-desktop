@@ -88,11 +88,16 @@ ApplicationWindow {
     }
     function recordSwitcherUi() {
         const dockButtons = []
+        const windowMenus = []
         for (let i = 0; i < dockRepeater.count; ++i) {
             const item = dockRepeater.itemAt(i)
-            if (item) dockButtons.push({application: item.applicationInfo.application_id,
-                window_count: item.applicationInfo.window_count,
-                geometry: buttonGeometry(item, !switcherState.active)})
+            if (item) {
+                dockButtons.push({application: item.applicationInfo.application_id,
+                    key: item.activationButton.dockKey,
+                    window_count: item.applicationInfo.window_count,
+                    geometry: buttonGeometry(item, !switcherState.active)})
+                windowMenus.push(item.menuSnapshot())
+            }
         }
         const controls = dockControls().map(control => {
             const geometry = buttonGeometry(control, true)
@@ -106,7 +111,7 @@ ApplicationWindow {
             generation: switcherState.generation, selected: switcherState.selected,
             name: selectedEntry.name || "", position: selectedIndex + 1,
             count: switcherState.entries.length, truncated: switcherState.truncated,
-            scopeText: switcherScope.text, dock_buttons: dockButtons,
+            scopeText: switcherScope.text, dock_buttons: dockButtons, window_menus: windowMenus,
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_controls: controls,
@@ -689,6 +694,18 @@ ApplicationWindow {
                             property alias chooserButton: windowChooser
                             height: 54
                             width: 120
+                            function menuSnapshot() {
+                                const items = []
+                                for (let i = 0; i < windowItems.count; ++i) {
+                                    const item = windowItems.itemAt(i)
+                                    if (item) items.push({window: item.windowTarget,
+                                        focused: item.activeFocus, index: i})
+                                }
+                                return {application: applicationInfo.application_id,
+                                    visible: windowsMenu.visible, opening: windowsMenu.openingKey,
+                                    current_index: windowList.currentIndex, items: items,
+                                    error: windowsMenu.actionError}
+                            }
                             DockButton {
                                 id: applicationButton
                                 dockKey: "application:" + applicationInfo.id
@@ -886,6 +903,7 @@ ApplicationWindow {
                                         else if (bottom > windowFlick.contentY + windowFlick.height)
                                             windowFlick.contentY = bottom - windowFlick.height
                                     }
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 function handleKey(event) {
                                     if (event.key === Qt.Key_Escape) {
@@ -924,6 +942,7 @@ ApplicationWindow {
                                     openingKey = ""
                                     pendingAction = ""
                                 }
+                                onClosed: shellWindow.recordSwitcherUi()
                                 Connections {
                                     target: desktop
                                     function onWindowActionFinished(actionId, accepted, reason) {
