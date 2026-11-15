@@ -24,7 +24,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'window-state-toolkits-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml',
+    sources = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/WorkspaceMenu.qml',
                ROOT/'shell/Probe.qml', ROOT/'tests/clients/gtk_probe.py', ROOT/'tests/clients/chromium.html',
                *[ROOT/'scripts'/name for name in ('validation_dock.py', 'validation_remote.py',
                  'verify-remote-input-integration.py', 'control_client.py', 'validation.py', 'capture.py',

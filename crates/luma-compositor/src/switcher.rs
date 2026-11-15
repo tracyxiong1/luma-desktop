@@ -286,6 +286,9 @@ impl Luma {
         self.cancel_switcher_input();
         self.discard_pending_ime_keys();
         if let Some(window) = target {
+            if let Some(workspace) = self.window_workspace(&window) {
+                self.select_workspace(workspace);
+            }
             self.activate(&window);
             true
         } else {

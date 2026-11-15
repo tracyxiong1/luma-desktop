@@ -29,6 +29,7 @@ mod window_layout;
 mod window_owners;
 mod window_state;
 mod winit;
+mod workspaces;
 mod x11_layout;
 mod xwayland;
 

@@ -115,6 +115,7 @@ struct Process {
     handle: u64,
 }
 struct Instance {
+    workspace: Option<u64>,
     name: String,
     desktop: String,
     fingerprint: String,
@@ -127,6 +128,7 @@ struct Instance {
     status: String,
 }
 struct Launch {
+    workspace: u64,
     target: LaunchTarget,
     instance: u64,
     action: String,
@@ -265,15 +267,21 @@ impl LaunchIntents {
         origin: InputOrigin,
         started: Instant,
         order: u64,
+        workspace: u64,
     ) -> u64 {
         self.note_choice();
         let id = self.next_launch;
         self.next_launch += 1;
         let plan = self.plans.get_mut(&target.plan).expect("validated plan");
         plan.accepted = Some(id);
+        self.instances
+            .get_mut(&plan.instance_generation)
+            .expect("validated instance")
+            .workspace = Some(workspace);
         self.launches.insert(
             id,
             Launch {
+                workspace,
                 target,
                 instance: plan.instance_generation,
                 action,
@@ -406,7 +414,7 @@ impl LaunchIntents {
             let l=&self.launches[&id];
             json!({"launch_id":id.to_string(),"plan_id":l.target.plan,"action_id":l.action,
                 "instance_generation":l.instance.to_string(),"worker_generation":l.target.worker.to_string(),
-                "foreground_state":l.foreground,"focus_choice_generation":l.choice.to_string(),
+                "foreground_state":l.foreground,"workspace":l.workspace.to_string(),"focus_choice_generation":l.choice.to_string(),
                 "source":l.origin.source,"shell_generation":l.origin.shell.generation.to_string(),
                 "execution_state":self.instances.get(&l.instance).map(|i|i.status.as_str())})
         }).collect();
@@ -460,6 +468,26 @@ impl Luma {
     }
     /// Called before any root/transient automatic first-map activation. Unknown
     /// post-startup windows map in the background until the worker proves identity.
+    pub(crate) fn launch_workspace(&self, w: &Window) -> Option<u64> {
+        let instance = self.launch_window_instance(w)?;
+        self.launch_intents
+            .instances
+            .get(&instance)
+            .and_then(|instance| instance.workspace)
+            .filter(|id| self.workspaces.contains(*id))
+    }
+    pub(crate) fn retarget_launch_workspace(&mut self, old: u64, new: u64) {
+        for instance in self.launch_intents.instances.values_mut() {
+            if instance.workspace == Some(old) {
+                instance.workspace = Some(new);
+            }
+        }
+        for launch in self.launch_intents.launches.values_mut() {
+            if launch.workspace == old {
+                launch.workspace = new;
+            }
+        }
+    }
     pub(crate) fn launch_first_map(
         &mut self,
         w: &Window,
@@ -695,6 +723,7 @@ impl Luma {
                         self.launch_intents.instances.insert(
                             id,
                             Instance {
+                                workspace: None,
                                 name: name.clone(),
                                 desktop,
                                 fingerprint: String::new(),
@@ -941,7 +970,8 @@ impl Luma {
                 {
                     return Err("launch_window_conflict");
                 }
-                self.launch_intents.windows.insert(w, id);
+                self.launch_intents.windows.insert(w.clone(), id);
+                self.bind_launch_workspace(&w);
                 self.promote_launch_instance(id);
                 Ok(json!({"bound":true,"window":window.to_string()}))
             }
@@ -1056,6 +1086,7 @@ mod tests {
         l.instances.insert(
             1,
             Instance {
+                workspace: None,
                 name: target.instance.clone(),
                 desktop: target.desktop.clone(),
                 fingerprint: "b".repeat(64),
@@ -1092,7 +1123,14 @@ mod tests {
     fn accepted_execution_survives_foreground_retirement() {
         let (mut l, target) = ledger();
         l.check_target(&target).unwrap();
-        l.accept(target.clone(), "c".repeat(32), origin(1), Instant::now(), 0);
+        l.accept(
+            target.clone(),
+            "c".repeat(32),
+            origin(1),
+            Instant::now(),
+            0,
+            1,
+        );
         l.revoke_foreground();
         assert_eq!(l.plans[&target.plan].accepted, Some(1));
         assert_eq!(l.launches[&1].foreground, "revoked");
@@ -1103,7 +1141,7 @@ mod tests {
     #[test]
     fn foreground_is_consumed_once_even_for_two_windows() {
         let (mut l, target) = ledger();
-        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0);
+        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0, 1);
         assert!(l.consume_foreground(1, Some(origin(1))));
         assert!(!l.consume_foreground(1, Some(origin(1))));
     }
@@ -1111,7 +1149,7 @@ mod tests {
     fn claimed_restore_remains_revocable_until_activation_applies() {
         let (mut l, target) = ledger();
         let action = "c".repeat(32);
-        l.accept(target, action.clone(), origin(1), Instant::now(), 0);
+        l.accept(target, action.clone(), origin(1), Instant::now(), 0, 1);
         let a = crate::shell_actions::ActivationAuthority {
             origin: origin(1),
             action_id: action,
@@ -1136,6 +1174,7 @@ mod tests {
             origin(1),
             Instant::now() - HOST_TTL,
             0,
+            1,
         );
         l.revoke_foreground();
         assert_eq!(
@@ -1147,7 +1186,7 @@ mod tests {
     #[test]
     fn later_choice_fences_launch_without_a_new_host_event() {
         let (mut l, target) = ledger();
-        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0);
+        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0, 1);
         let before = l.choice;
         l.note_choice();
         assert_eq!(l.choice, before + 1);
@@ -1156,7 +1195,7 @@ mod tests {
     #[test]
     fn old_origin_or_timeout_cannot_be_rebased() {
         let (mut l, target) = ledger();
-        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0);
+        l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0, 1);
         assert!(!l.consume_foreground(1, Some(origin(2))));
         assert!(!l.consume_foreground(1, Some(origin(1))));
         let (mut l, target) = ledger();
@@ -1166,13 +1205,21 @@ mod tests {
             origin(1),
             Instant::now() - HOST_TTL,
             0,
+            1,
         );
         assert!(!l.consume_foreground(1, Some(origin(1))));
     }
     #[test]
     fn worker_eof_preserves_execution_and_sticky_process_classification() {
         let (mut l, target) = ledger();
-        l.accept(target.clone(), "c".repeat(32), origin(1), Instant::now(), 0);
+        l.accept(
+            target.clone(),
+            "c".repeat(32),
+            origin(1),
+            Instant::now(),
+            0,
+            1,
+        );
         l.peer_closed(8);
         assert!(l.worker.is_some());
         l.peer_closed(7);
@@ -1218,7 +1265,14 @@ mod tests {
         l.choice = u64::MAX;
         assert_eq!(l.check_target(&target), Err("launch_capacity"));
         l.choice = 0;
-        l.accept(target.clone(), "c".repeat(32), origin(1), Instant::now(), 0);
+        l.accept(
+            target.clone(),
+            "c".repeat(32),
+            origin(1),
+            Instant::now(),
+            0,
+            1,
+        );
         assert_eq!(l.check_target(&target), Err("launch_plan_accepted"));
     }
     #[test]

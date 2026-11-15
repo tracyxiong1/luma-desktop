@@ -57,6 +57,12 @@ impl SystemKeys {
         })
     }
 
+    pub(crate) fn claim_workspace_boundary(&mut self) {
+        self.consumed.extend(self.physical.iter().copied());
+        self.prefix.clear();
+        self.passthrough = false;
+        self.gesture = self.physical.iter().any(|key| prefix_modifier(*key));
+    }
     pub fn reset(&mut self) {
         self.physical.clear();
         self.consumed.clear();
@@ -130,6 +136,9 @@ impl Luma {
         if self.system_keys.consumed.contains(&event.code) {
             if !pressed {
                 self.system_keys.consumed.remove(&event.code);
+                if !prefix_down {
+                    self.system_keys.gesture = false;
+                }
             }
             return true;
         }
@@ -238,6 +247,38 @@ impl Luma {
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
             self.enter_dock_keyboard(event);
+            return true;
+        }
+        if pressed
+            && logo_down
+            && !self.system_keys.prefix.is_empty()
+            && matches!(event.code.raw(), 113 | 114)
+            && self.switcher_pointer_ready()
+            && self
+                .system_keys
+                .physical
+                .iter()
+                .all(|key| prefix_modifier(*key) || *key == event.code)
+            && self
+                .shell_input
+                .fresh_key_press(event, self.capture_shell_input_origin())
+            && self.system_keys.prefix.iter().all(|prefix| {
+                self.shell_input
+                    .fresh_key_press(*prefix, self.capture_shell_input_origin())
+            })
+        {
+            let destination = self.workspaces.neighbor(event.code.raw() == 113);
+            self.system_keys.prefix.clear();
+            self.system_keys.gesture = true;
+            self.system_keys.consumed.insert(event.code);
+            self.note_input_focus_choice(event.gesture);
+            if reverse {
+                if let Some(window) = self.active_window.clone().filter(|w| !self.is_shell(w)) {
+                    self.move_window_workspace(&window, destination);
+                }
+            } else {
+                self.select_workspace(destination);
+            }
             return true;
         }
         if pressed

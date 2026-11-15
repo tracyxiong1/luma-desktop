@@ -71,6 +71,20 @@ impl Luma {
         for window in constrained {
             self.configure_window_layout(&window);
         }
+        // Release a pending frame once for hidden desktops so clients can
+        // commit output configures without a continuously rendered background.
+        for window in self
+            .space
+            .elements()
+            .filter(|w| !self.on_current_workspace(w))
+        {
+            window.send_frame(
+                &output,
+                self.start_time.elapsed(),
+                Some(std::time::Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+        }
         self.layout_shell();
         self.space.refresh();
         self.needs_redraw = true;

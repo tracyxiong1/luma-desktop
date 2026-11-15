@@ -9,7 +9,7 @@ use smithay::{
 use crate::Luma;
 
 impl Luma {
-    fn window_group_root(&self, window: &Window) -> Window {
+    pub(crate) fn window_group_root(&self, window: &Window) -> Window {
         let mut root = window.clone();
         let mut visited = vec![root.clone()];
         while let Some(parent) = self.window_parents.get(&root) {
@@ -22,7 +22,7 @@ impl Luma {
         root
     }
 
-    fn window_group(&self, window: &Window) -> Vec<Window> {
+    pub(crate) fn window_group(&self, window: &Window) -> Vec<Window> {
         let root = self.window_group_root(window);
         let mut group: Vec<_> = self
             .window_ids

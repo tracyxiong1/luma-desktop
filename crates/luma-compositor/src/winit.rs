@@ -234,7 +234,7 @@ pub fn init_winit(
                         .collect();
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        if state.foreground_fullscreen().is_some() {
+                        {
                             let scale = output.current_scale().fractional_scale();
                             let origin = state.space.output_geometry(&output).unwrap().loc;
                             let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
@@ -260,27 +260,13 @@ pub fn init_winit(
                                     &mut framebuffer,
                                     0,
                                     &elements,
-                                    [0.0, 0.0, 0.0, 1.0],
+                                    if state.foreground_fullscreen().is_some() {
+                                        [0.0, 0.0, 0.0, 1.0]
+                                    } else {
+                                        [0.1, 0.1, 0.1, 1.0]
+                                    },
                                 )
                                 .unwrap();
-                        } else {
-                            smithay::desktop::space::render_output::<
-                                _,
-                                WaylandSurfaceRenderElement<GlesRenderer>,
-                                _,
-                                _,
-                            >(
-                                &output,
-                                renderer,
-                                &mut framebuffer,
-                                1.0,
-                                0,
-                                [&state.space],
-                                &[],
-                                &mut damage_tracker,
-                                [0.1, 0.1, 0.1, 1.0],
-                            )
-                            .unwrap();
                         }
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());

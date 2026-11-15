@@ -1,0 +1,360 @@
+//! Session-wide desktops for the current single-output backend. Window identity,
+//! buffers and geometry survive switching; rendering and seat focus are separate.
+use crate::Luma;
+use serde_json::{json, Value};
+use smithay::desktop::Window;
+use std::collections::{HashMap, HashSet};
+
+pub const MAX_WORKSPACES: usize = 16;
+
+pub struct Workspaces {
+    pub active: u64,
+    pub revision: u64,
+    ids: Vec<u64>,
+    next: u64,
+    members: HashMap<u64, u64>,
+    focused: HashMap<u64, u64>,
+    pending_owner: HashSet<u64>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceOperation {
+    Create,
+    Switch(u64),
+    Close(u64),
+    Move { window: u64, workspace: u64 },
+}
+impl Default for Workspaces {
+    fn default() -> Self {
+        Self {
+            active: 1,
+            revision: 1,
+            ids: vec![1],
+            next: 2,
+            members: HashMap::new(),
+            focused: HashMap::new(),
+            pending_owner: HashSet::new(),
+        }
+    }
+}
+impl Workspaces {
+    fn bump(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+    pub fn contains(&self, id: u64) -> bool {
+        self.ids.contains(&id)
+    }
+    pub fn window(&self, id: u64) -> Option<u64> {
+        self.members.get(&id).copied()
+    }
+    pub fn assign(&mut self, window: u64, workspace: u64) {
+        if self.contains(workspace) && self.window(window) != Some(workspace) {
+            self.members.insert(window, workspace);
+            self.bump();
+            self.focused.retain(|_, w| *w != window);
+        }
+    }
+    pub fn forget(&mut self, window: u64) {
+        self.pending_owner.remove(&window);
+        if self.members.remove(&window).is_some() {
+            self.bump();
+        }
+        self.focused.retain(|_, w| *w != window);
+    }
+    pub fn focus(&mut self, window: u64) {
+        if self.window(window) == Some(self.active) {
+            self.focused.insert(self.active, window);
+        }
+    }
+    pub fn neighbor(&self, reverse: bool) -> u64 {
+        let at = self.ids.iter().position(|id| *id == self.active).unwrap();
+        self.ids[(at + if reverse { self.ids.len() - 1 } else { 1 }) % self.ids.len()]
+    }
+    pub(crate) fn check(
+        &self,
+        revision: u64,
+        operation: &WorkspaceOperation,
+    ) -> Result<(), &'static str> {
+        if revision != self.revision || self.revision == u64::MAX {
+            return Err("workspace_changed");
+        }
+        match operation {
+            WorkspaceOperation::Create
+                if self.ids.len() >= MAX_WORKSPACES || self.next == u64::MAX =>
+            {
+                Err("workspace_capacity")
+            }
+            WorkspaceOperation::Switch(id) | WorkspaceOperation::Close(id)
+                if !self.contains(*id) =>
+            {
+                Err("workspace_unavailable")
+            }
+            WorkspaceOperation::Close(_) if self.ids.len() <= 1 => Err("last_workspace"),
+            WorkspaceOperation::Move { window, workspace }
+                if !self.contains(*workspace) || self.window(*window).is_none() =>
+            {
+                Err("workspace_target_unavailable")
+            }
+            _ => Ok(()),
+        }
+    }
+    pub fn create(&mut self) -> Option<u64> {
+        if self.ids.len() >= MAX_WORKSPACES || self.next == u64::MAX || self.revision == u64::MAX {
+            return None;
+        }
+        let id = self.next;
+        self.next += 1;
+        self.ids.push(id);
+        self.bump();
+        Some(id)
+    }
+    pub fn select(&mut self, id: u64) -> bool {
+        if !self.contains(id) || self.revision == u64::MAX {
+            return false;
+        }
+        if self.active != id {
+            self.active = id;
+            self.bump();
+        }
+        true
+    }
+    pub fn close(&mut self, id: u64) -> Option<u64> {
+        let index = self.ids.iter().position(|x| *x == id)?;
+        if self.ids.len() == 1 || self.revision == u64::MAX {
+            return None;
+        }
+        let successor = self.ids[if index == 0 { 1 } else { index - 1 }];
+        self.ids.remove(index);
+        for desktop in self.members.values_mut() {
+            if *desktop == id {
+                *desktop = successor;
+            }
+        }
+        self.focused.remove(&id);
+        if self.active == id {
+            self.active = successor;
+        }
+        self.bump();
+        Some(successor)
+    }
+    pub fn model(&self) -> Value {
+        json!({"policy":"single-output-global", "active":self.active.to_string(),
+            "revision":self.revision.to_string(), "limit":MAX_WORKSPACES,
+            "last_window":self.focused.get(&self.active).map(u64::to_string),
+            "entries":self.ids.iter().map(|id|json!({"id":id.to_string(),"name":format!("Desktop {id}"),"active":*id==self.active})).collect::<Vec<_>>()})
+    }
+}
+
+impl Luma {
+    pub(crate) fn window_workspace(&self, window: &Window) -> Option<u64> {
+        self.window_ids
+            .get(window)
+            .and_then(|id| self.workspaces.window(*id))
+    }
+    pub(crate) fn on_current_workspace(&self, window: &Window) -> bool {
+        self.is_shell(window)
+            || self
+                .window_workspace(window)
+                .is_none_or(|id| id == self.workspaces.active)
+    }
+    fn active_client_workspace(&self, window: &Window) -> Option<u64> {
+        self.active_window
+            .as_ref()
+            .filter(|active| {
+                self.on_current_workspace(active)
+                    && self.window_group_root(active) != self.window_group_root(window)
+                    && self.launch_same_client(active, window)
+            })
+            .and_then(|active| self.window_workspace(active))
+    }
+    pub(crate) fn assign_window_workspace(&mut self, window: &Window, parent: Option<&Window>) {
+        if self.is_shell(window) {
+            return;
+        }
+        let Some(id) = self.window_ids.get(window).copied() else {
+            return;
+        };
+        // A new independent root of the currently active client follows that
+        // client's desktop. A dormant accepted launch still uses its retained
+        // instance home; existing window membership always takes precedence.
+        let active_client_workspace = self.active_client_workspace(window);
+        if parent.is_none()
+            && self.workspaces.window(id).is_none()
+            && active_client_workspace.is_none()
+            && self.launch_window_instance(window).is_none()
+        {
+            self.workspaces.pending_owner.insert(id);
+        }
+        let destination = parent
+            .and_then(|parent| self.window_workspace(parent))
+            .or_else(|| self.workspaces.window(id))
+            .or(active_client_workspace)
+            .or_else(|| self.launch_workspace(window))
+            .unwrap_or(self.workspaces.active);
+        let group = self.window_group(window);
+        if group.is_empty() {
+            self.workspaces.assign(id, destination);
+        }
+        for member in group {
+            if let Some(member) = self.window_ids.get(&member).copied() {
+                self.workspaces.assign(member, destination);
+            }
+        }
+    }
+    pub(crate) fn claim_window_workspace(&mut self, window: &Window) {
+        for member in self.window_group(window) {
+            if let Some(id) = self.window_ids.get(&member) {
+                self.workspaces.pending_owner.remove(id);
+            }
+        }
+    }
+    pub(crate) fn bind_launch_workspace(&mut self, window: &Window) {
+        let root = self.window_group_root(window);
+        let Some(id) = self.window_ids.get(&root).copied() else {
+            return;
+        };
+        if !self.workspaces.pending_owner.remove(&id) {
+            return;
+        }
+        // X11 ownership can arrive after first map. Apply the same verified
+        // active-client policy here, while retaining the accepted launch home
+        // for a dormant application. Explicit user placement removed pending.
+        let Some(desktop) = self
+            .active_client_workspace(window)
+            .or_else(|| self.launch_workspace(window))
+        else {
+            return;
+        };
+        let group = self.window_group(&root);
+        let had_focus = self
+            .active_window
+            .as_ref()
+            .is_some_and(|active| group.contains(active));
+        for member in group {
+            if let Some(id) = self.window_ids.get(&member).copied() {
+                self.workspaces.assign(id, desktop);
+            }
+        }
+        if had_focus && !self.on_current_workspace(window) {
+            self.workspace_scene_boundary();
+            self.restore_workspace_focus();
+        }
+        self.needs_redraw = true;
+    }
+    pub(crate) fn workspace_scene_boundary(&mut self) {
+        self.cancel_pending_activation();
+        self.cancel_switcher_input();
+        self.cancel_dock_keyboard();
+        self.shell_popup_focus = None;
+        self.remote_return_target = None;
+        self.shell_input.revoke();
+        self.system_keys.claim_workspace_boundary();
+        let windows: Vec<_> = self.space.elements().cloned().collect();
+        for window in windows {
+            self.cancel_window_interactions(&window);
+        }
+        self.drain_dock_keyboard_seat(self.start_time.elapsed().as_millis() as u32);
+        self.needs_redraw = true;
+    }
+    pub(crate) fn restore_workspace_focus(&mut self) {
+        let saved = self
+            .workspaces
+            .focused
+            .get(&self.workspaces.active)
+            .copied()
+            .and_then(|id| {
+                self.window_ids
+                    .iter()
+                    .find(|(_, n)| **n == id)
+                    .map(|(w, _)| w.clone())
+            })
+            .filter(|w| self.popup_return_target_valid(w));
+        self.focus_next_window(saved);
+        self.refresh_modal_pointer();
+        self.layout_shell();
+    }
+    pub(crate) fn select_workspace(&mut self, id: u64) -> bool {
+        if id == self.workspaces.active {
+            return self.workspaces.contains(id);
+        }
+        if !self.workspaces.select(id) {
+            return false;
+        }
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus();
+        true
+    }
+    pub(crate) fn move_window_workspace(&mut self, window: &Window, id: u64) -> bool {
+        if !self.workspaces.contains(id)
+            || self.is_shell(window)
+            || !self.mapped_windows.contains(window)
+            || window
+                .x11_surface()
+                .is_some_and(|w| w.is_override_redirect())
+        {
+            return false;
+        }
+        self.claim_window_workspace(window);
+        let group = self.window_group(window);
+        for member in &group {
+            if let Some(window_id) = self.window_ids.get(member).copied() {
+                self.workspaces.assign(window_id, id);
+            }
+        }
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus();
+        true
+    }
+    pub(crate) fn close_workspace(&mut self, id: u64) -> bool {
+        let Some(successor) = self.workspaces.close(id) else {
+            return false;
+        };
+        self.retarget_launch_workspace(id, successor);
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn closing_moves_members_without_reusing_desktop_ids() {
+        let mut spaces = Workspaces::default();
+        let two = spaces.create().unwrap();
+        let three = spaces.create().unwrap();
+        spaces.assign(10, two);
+        spaces.assign(11, two);
+        spaces.select(two);
+        spaces.focus(10);
+        assert_eq!(spaces.close(two), Some(1));
+        assert_eq!(spaces.active, 1);
+        assert_eq!(spaces.window(10), Some(1));
+        assert_eq!(spaces.window(11), Some(1));
+        assert_eq!(spaces.create(), Some(4));
+        assert!(spaces.contains(three));
+        assert!(!spaces.contains(two));
+        assert_eq!(spaces.close(two), None);
+    }
+    #[test]
+    fn active_membership_bounds_focus_and_capacity() {
+        let mut spaces = Workspaces::default();
+        spaces.assign(10, 1);
+        spaces.focus(10);
+        let other = spaces.create().unwrap();
+        spaces.assign(10, other);
+        assert!(!spaces.focused.contains_key(&1));
+        spaces.focus(10);
+        assert!(spaces.focused.is_empty());
+        spaces.select(other);
+        spaces.focus(10);
+        spaces.forget(10);
+        assert!(spaces.focused.is_empty());
+        while spaces.create().is_some() {}
+        assert_eq!(spaces.ids.len(), MAX_WORKSPACES);
+        spaces.revision = u64::MAX;
+        assert!(!spaces.select(1));
+        assert_eq!(spaces.close(other), None);
+        assert_eq!(Workspaces::default().close(1), None);
+    }
+}

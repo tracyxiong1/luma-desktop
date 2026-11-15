@@ -1,0 +1,58 @@
+"""Workspace commands retain the original revision, target and input pair."""
+from dataclasses import replace
+import uuid
+from actions import ActionError, canonical_u64, PENDING_LIMIT, U64_MAX
+from switcher_actions import PreviewActions, PreviewAction
+
+
+def operation(state, command, destination, window):
+    revision = state.get('revision')
+    if not canonical_u64(revision):raise ActionError('workspace_unavailable')
+    ids = {entry['id'] for entry in state.get('entries', [])}
+    spec = dict(type='workspace', revision=revision, operation=command)
+    if command in ('switch','close','move'):
+        if destination not in ids:raise ActionError('workspace_unavailable')
+        spec['workspace'] = destination
+    elif command != 'create':raise ActionError('unsupported_workspace_operation')
+    if command == 'move':
+        if not canonical_u64(window):raise ActionError('target_unavailable')
+        spec['window'] = window
+    return tuple(spec.items())
+
+
+class WorkspaceActions(PreviewActions):
+    def begin(self, state, command, destination, window, receipt):
+        self.ready()
+        spec = operation(state, command, destination, window)
+        if not canonical_u64(receipt):raise ActionError('receipt_unavailable')
+        if len(self.presses) >= PENDING_LIMIT:raise ActionError('action_capacity')
+        handle = uuid.uuid4().hex
+        self.presses[handle] = PreviewAction(handle,self.registration.epoch,self.registration.generation,
+            spec,'input',self.clock(),press=receipt)
+        return handle
+
+    def finish(self, handle, state, receipt):
+        self.ready()
+        action=self.presses.pop(handle,None)
+        if action is None:raise ActionError('press_unavailable')
+        spec=dict(action.operation)
+        if action.operation != operation(state,spec['operation'],spec.get('workspace',''),spec.get('window','')):
+            raise ActionError('workspace_changed')
+        if (action.epoch,action.shell_generation)!=(self.registration.epoch,self.registration.generation):
+            raise ActionError('shell_generation_mismatch')
+        if not canonical_u64(receipt):raise ActionError('receipt_unavailable')
+        return replace(action,release=receipt)
+
+    def accessible(self,state,command,destination,window):
+        self.ready()
+        spec=operation(state,command,destination,window)
+        if not self.registration.native_accessibility:raise ActionError('native_accessibility_unavailable')
+        if self.registration.invocation==U64_MAX:raise ActionError('invocation_exhausted')
+        self.registration.invocation+=1
+        return PreviewAction(uuid.uuid4().hex,self.registration.epoch,self.registration.generation,
+            spec,'native_accessibility',self.clock(),invocation=str(self.registration.invocation))
+
+    def reply(self, request_id, message):
+        action=self.inflight.get(request_id)
+        super().reply(request_id,message)
+        return action

@@ -116,6 +116,12 @@ impl Luma {
                     .window_under(pointer.current_location())
                     .is_some_and(|(window, _)| self.is_shell(window));
                 if button_state == ButtonState::Pressed && !shell_target {
+                    if let Some((window, _)) = self
+                        .window_under(pointer.current_location())
+                        .map(|(w, p)| (w.clone(), p))
+                    {
+                        self.claim_window_workspace(&window);
+                    }
                     self.note_host_pointer_focus_choice();
                 }
                 if button_state == ButtonState::Pressed

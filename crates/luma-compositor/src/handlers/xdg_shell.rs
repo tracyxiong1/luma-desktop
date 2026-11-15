@@ -155,9 +155,11 @@ impl XdgShellHandler for Luma {
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
                 .cloned();
-            let Some(window) = window
-                .filter(|w| self.mapped_windows.contains(w) && !self.window_is_constrained(w))
-            else {
+            let Some(window) = window.filter(|w| {
+                self.mapped_windows.contains(w)
+                    && self.on_current_workspace(w)
+                    && !self.window_is_constrained(w)
+            }) else {
                 return;
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
@@ -197,9 +199,11 @@ impl XdgShellHandler for Luma {
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
                 .cloned();
-            let Some(window) = window
-                .filter(|w| self.mapped_windows.contains(w) && !self.window_is_constrained(w))
-            else {
+            let Some(window) = window.filter(|w| {
+                self.mapped_windows.contains(w)
+                    && self.on_current_workspace(w)
+                    && !self.window_is_constrained(w)
+            }) else {
                 return;
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
@@ -248,6 +252,12 @@ impl XdgShellHandler for Luma {
         let Some(root_window) = root_window else {
             return;
         };
+        if !self.on_current_workspace(&root_window) {
+            if let PopupKind::Xdg(popup) = &kind {
+                popup.send_popup_done();
+            }
+            return;
+        }
         let Some(root) = KeyboardFocus::for_window(&root_window) else {
             return;
         };

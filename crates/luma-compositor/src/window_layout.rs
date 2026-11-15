@@ -222,6 +222,7 @@ impl Luma {
     pub fn foreground_fullscreen(&self) -> Option<Window> {
         let mut top = self.space.elements().rfind(|w| {
             !self.is_shell(w)
+                && self.on_current_workspace(w)
                 && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                 && self.mapped_windows.contains(*w)
         })?;
@@ -239,7 +240,8 @@ impl Luma {
     }
 
     pub fn window_is_presented(&self, window: &Window) -> bool {
-        self.mapped_windows.contains(window)
+        self.on_current_workspace(window)
+            && self.mapped_windows.contains(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)
             && self.foreground_fullscreen().is_none_or(|full| {
@@ -250,16 +252,10 @@ impl Luma {
     }
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
-        let Some(fullscreen) = self.foreground_fullscreen() else {
-            return self.space.element_under(pos);
-        };
         self.space
             .elements()
             .rev()
-            .filter(|w| {
-                self.is_window_descendant(w, &fullscreen)
-                    || ((self.switcher.active || self.dock_keyboard_active()) && self.is_shell(w))
-            })
+            .filter(|w| self.window_is_presented(w))
             .find_map(|w| {
                 let location = self.space.element_location(w)? - w.geometry().loc;
                 if self.space.element_bbox(w)?.to_f64().contains(pos)

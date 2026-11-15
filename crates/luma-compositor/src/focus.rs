@@ -194,6 +194,7 @@ impl Luma {
         window.alive()
             && self.window_ids.contains_key(window)
             && self.mapped_windows.contains(window)
+            && self.on_current_workspace(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)
             && !self.minimized_windows.contains_key(window)
@@ -382,6 +383,7 @@ impl Luma {
         }
         if let Some(window) = self.active_window.as_ref().filter(|w| !self.is_shell(w)) {
             if let Some(id) = self.window_ids.get(window) {
+                self.workspaces.focus(*id);
                 self.applications.activated(*id);
             }
         }
@@ -497,7 +499,9 @@ impl Luma {
     pub fn remove_window(&mut self, window: &Window) {
         self.window_owners.remove(window);
         self.withdraw_window(window);
-        self.window_ids.remove(window);
+        if let Some(id) = self.window_ids.remove(window) {
+            self.workspaces.forget(id);
+        }
         self.unmapped_windows.remove(window);
     }
 
@@ -562,12 +566,17 @@ impl Luma {
 
     pub fn focus_next_window(&mut self, parent: Option<Window>) {
         let next = parent
-            .filter(|p| self.mapped_windows.contains(p) && self.space.element_location(p).is_some())
+            .filter(|p| {
+                self.mapped_windows.contains(p)
+                    && self.on_current_workspace(p)
+                    && self.space.element_location(p).is_some()
+            })
             .or_else(|| {
                 self.space
                     .elements()
                     .rfind(|w| {
                         self.mapped_windows.contains(*w)
+                            && self.on_current_workspace(w)
                             && !self.is_shell(w)
                             && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                     })

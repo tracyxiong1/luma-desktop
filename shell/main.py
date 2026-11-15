@@ -21,6 +21,7 @@ from actions import ActionError, DockActions, U64_MAX, identity_string
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations
 from window_actions import WindowActions
+from workspace_actions import WorkspaceActions
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 
@@ -65,6 +66,11 @@ class WindowModel(QAbstractListModel):
             elif self.rows[row] != window:
                 self.rows[row] = window
                 self.dataChanged.emit(self.index(row), self.index(row), [self.WindowRole, self.TargetRole])
+
+
+class WorkspaceModel(WindowModel):
+    def roleNames(self):
+        return {self.WindowRole: b"workspaceInfo", self.TargetRole: b"workspaceTarget"}
 
 
 class ApplicationModel(WindowModel):
@@ -246,6 +252,7 @@ class Desktop(QObject):
     rootFocusChanged = Signal()
     dockRootEntered = Signal()
     windowActionFinished = Signal(str, bool, str)
+    workspaceActionFinished = Signal(str, bool, str)
     launchActionFinished = Signal(str, bool, str)
 
     def __init__(self):
@@ -265,6 +272,8 @@ class Desktop(QObject):
         self._window_actions = WindowActions(self._dock_actions)
         self._switcher_confirmations = SwitcherConfirmations(self._dock_actions)
         self._preview_actions = PreviewActions(self._dock_actions)
+        self._workspace_actions = WorkspaceActions(self._dock_actions)
+        self._workspaces_model = WorkspaceModel(self)
         self._launch_actions = LaunchActions(self._dock_actions)
         self.revision = -1
         self.sequence = 0
@@ -542,9 +551,14 @@ class Desktop(QObject):
                     self.record_state()
                 elif command == 'launch_action':
                     self.launch_core_reply(message)
-                elif command == 'preview_action':
+                elif command in ('preview_action','workspace_action'):
                     try:
-                        self._preview_actions.reply(message.get('id'), message)
+                        if command == 'workspace_action':
+                            action = self._workspace_actions.reply(message.get('id'), message)
+                            if action:
+                                self.workspaceActionFinished.emit(action.action_id,
+                                    message.get('status')=='accepted' and message.get('consumed')is True and message.get('action_state')=='applied',message.get('reason')or'')
+                        else:self._preview_actions.reply(message.get('id'), message)
                     except ActionError as error:
                         self._preview_actions.reject(error)
                         self.socket.abort()
@@ -600,6 +614,7 @@ class Desktop(QObject):
                     last=self._dock_entry_last),
                 dock_actions=self._dock_actions.snapshot(),
                 preview_actions=self._preview_actions.snapshot(),
+                workspace_actions=self._workspace_actions.snapshot(),
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot())
@@ -611,6 +626,8 @@ class Desktop(QObject):
         self._popups.cancel_all()
         self._dock_actions.disconnect()
         self._preview_actions.disconnect()
+        self._workspace_actions.disconnect()
+        self._workspaces_model.update([])
         self._window_actions.disconnect()
         self._launch_actions.disconnect()
         self._connected = False
@@ -1013,6 +1030,7 @@ class Desktop(QObject):
         self.record_state()
 
     def update_applications(self, state):
+        self._workspaces_model.update([dict(row,id=int(row['id'])) for row in state.get('workspaces',{}).get('entries',[])])
         windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}
         rows, used = [], set()
         # Preserve the button when a previously unregistered window acquires a
@@ -1059,6 +1077,41 @@ class Desktop(QObject):
         for identity in list(self._window_models):
             if identity not in used:
                 self._window_models.pop(identity).deleteLater()
+
+    @Property(QObject, constant=True)
+    def workspaceEntries(self):return self._workspaces_model
+
+    @Property('QVariantMap', notify=changed)
+    def workspaces(self):
+        return (self.last_snapshot or {}).get('state',{}).get('workspaces',{})
+
+    @Slot(str,str,str,str,result=str)
+    def beginWorkspaceAction(self, operation, destination, window, receipt):
+        try:return self._workspace_actions.begin(self.workspaces,operation,destination,window,receipt)
+        except ActionError as error:self._workspace_actions.reject(error);self.record_state();return ''
+
+    @Slot(str)
+    def cancelWorkspaceAction(self, handle):self._workspace_actions.cancel(handle)
+
+    def send_workspace_action(self, action):
+        if not self._registered:raise ActionError('shell_unavailable')
+        self.sequence+=1
+        request=dict(action.message(),id=self.sequence)
+        self._workspace_actions.submitted(self.sequence,action)
+        self.pending[self.sequence]='workspace_action'
+        encoded=(json.dumps(request)+'\n').encode()
+        if self.socket.write(encoded)!=len(encoded):self.socket.abort();raise ActionError('action_transport_failed')
+        self.record_state();return action.action_id
+
+    @Slot(str,str,result=str)
+    def completeWorkspaceAction(self, handle, receipt):
+        try:return self.send_workspace_action(self._workspace_actions.finish(handle,self.workspaces,receipt))
+        except ActionError as error:self._workspace_actions.reject(error);self.record_state();return ''
+
+    @Slot(str,str,str,result=str)
+    def workspaceAccessible(self, operation, destination, window):
+        try:return self.send_workspace_action(self._workspace_actions.accessible(self.workspaces,operation,destination,window))
+        except ActionError as error:self._workspace_actions.reject(error);self.record_state();return ''
 
     @Slot(str, str, bool, str, result=str)
     def beginSwitcherPreview(self, operation, mode, reverse, receipt):

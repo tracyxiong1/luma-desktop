@@ -52,7 +52,7 @@ mod tests {
         l.check_target(&target).unwrap();
         let action = v["action_id"].as_str().unwrap().to_owned();
         let now = Instant::now();
-        let id = l.accept(target, action.clone(), origin(), now, 0);
+        let id = l.accept(target, action.clone(), origin(), now, 0, 1);
         (
             id,
             ActivationAuthority {
@@ -118,6 +118,7 @@ mod tests {
                 true
             );
             assert!(l.plans.is_empty() && l.launches.is_empty());
+            assert_eq!(l.instances[&1].workspace, Some(1));
             assert_eq!(l.instances.len(), 1);
             assert_eq!(l.instances[&1].claim, Some(1));
             assert!(!l.activation_valid(&a));
@@ -560,6 +561,7 @@ impl LaunchIntents {
             self.instances.insert(
                 instance_generation,
                 Instance {
+                    workspace: None,
                     name: target.instance.clone(),
                     desktop: target.desktop.clone(),
                     fingerprint: fingerprint.clone(),

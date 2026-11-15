@@ -62,6 +62,10 @@ enum Action {
     },
     OpenApplication(crate::launch_intents::LaunchTarget),
     Preview(Preview),
+    Workspace {
+        revision: u64,
+        operation: crate::workspaces::WorkspaceOperation,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowOperation {
@@ -178,6 +182,40 @@ impl Request {
             _ => return Err("unsupported_actor"),
         };
         let action = match value["action"]["type"].as_str() {
+            Some("workspace") => {
+                use crate::workspaces::WorkspaceOperation;
+                let action = &value["action"];
+                let operation = match action["operation"].as_str() {
+                    Some("create") => {
+                        fields(action, &["type", "revision", "operation"])?;
+                        WorkspaceOperation::Create
+                    }
+                    Some("switch") | Some("close") => {
+                        fields(action, &["type", "revision", "operation", "workspace"])?;
+                        let id = decimal(&action["workspace"])?;
+                        if action["operation"] == "switch" {
+                            WorkspaceOperation::Switch(id)
+                        } else {
+                            WorkspaceOperation::Close(id)
+                        }
+                    }
+                    Some("move") => {
+                        fields(
+                            action,
+                            &["type", "revision", "operation", "workspace", "window"],
+                        )?;
+                        WorkspaceOperation::Move {
+                            window: decimal(&action["window"])?,
+                            workspace: decimal(&action["workspace"])?,
+                        }
+                    }
+                    _ => return Err("unsupported_workspace_operation"),
+                };
+                Action::Workspace {
+                    revision: decimal(&action["revision"])?,
+                    operation,
+                }
+            }
             Some("activate_application") => {
                 fields(&value["action"], &["type", "application"])?;
                 Action::ActivateApplication(decimal(&value["action"]["application"])?)
@@ -566,8 +604,33 @@ impl Luma {
                 return Err("switcher_selection_changed");
             }
         }
+        if let Action::Workspace {
+            revision,
+            operation,
+        } = &request.action
+        {
+            self.workspaces.check(*revision, operation)?;
+        }
         let target = match &request.action {
             Action::Preview(_) => None,
+            Action::Workspace {
+                operation: crate::workspaces::WorkspaceOperation::Move { window, .. },
+                ..
+            } => {
+                let target = self
+                    .window_ids
+                    .iter()
+                    .find(|(_, id)| **id == *window)
+                    .map(|(w, _)| w.clone())
+                    .filter(|w| {
+                        self.mapped_windows.contains(w)
+                            && !self.is_shell(w)
+                            && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
+                    })
+                    .ok_or("target_unavailable")?;
+                Some(target)
+            }
+            Action::Workspace { .. } => None,
             Action::OpenApplication(target) => {
                 self.launch_intents
                     .check_plan_actor(target, &request.id, origin)?;
@@ -611,6 +674,7 @@ impl Luma {
                         | Action::Preview(_)
                         | Action::ConfirmSwitcher { .. }
                         | Action::OpenApplication(_)
+                        | Action::Workspace { .. }
                 ) {
                     self.shell_input
                         .inspect_window_pair(press, release, origin, &self.seat)?
@@ -658,6 +722,7 @@ impl Luma {
                     | Action::Preview(_)
                     | Action::ConfirmSwitcher { .. }
                     | Action::OpenApplication(_)
+                    | Action::Workspace { .. }
             ) {
                 self.shell_actions.window_input_follows(permit.press_order)
             } else {
@@ -680,6 +745,35 @@ impl Luma {
         }
         if let Actor::NativeAccessibility { invocation, .. } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
+        }
+        if let Action::Workspace { operation, .. } = &request.action {
+            use crate::workspaces::WorkspaceOperation;
+            self.note_control_focus_choice();
+            let applied = match *operation {
+                WorkspaceOperation::Create => self
+                    .workspaces
+                    .create()
+                    .is_some_and(|id| self.select_workspace(id)),
+                WorkspaceOperation::Switch(id) => self.select_workspace(id),
+                WorkspaceOperation::Close(id) => self.close_workspace(id),
+                WorkspaceOperation::Move { workspace, .. } => self.move_window_workspace(
+                    target.as_ref().expect("validated workspace target"),
+                    workspace,
+                ),
+            };
+            let state = if applied {
+                ActionState::Applied
+            } else {
+                ActionState::Failed
+            };
+            let id = request.id.clone();
+            self.shell_actions.results.push_back(ResultEntry {
+                request,
+                origin,
+                accepted: Instant::now(),
+                state,
+            });
+            return Ok((id, state, false));
         }
         if let Action::Preview(preview) = &request.action {
             let applied = match preview {
@@ -755,6 +849,7 @@ impl Luma {
                 origin,
                 started,
                 order,
+                self.workspaces.active,
             ))
         } else {
             self.launch_intents.note_choice();
@@ -804,6 +899,20 @@ mod tests {
     fn request() -> Value {
         json!({"command":"shell_action", "id":1, "epoch":"a", "action_id":"00000000000000000000000000000001", "shell_generation":"1", "actor":"input", "trigger":{"press":"9007199254740993", "release":"18446744073709551615"}, "action":{"type":"activate_window", "window":"1"}})
     }
+    #[test]
+    fn workspace_intent_binds_revision_and_exact_target_fields() {
+        let mut value = request();
+        value["action"] = json!({"type":"workspace","revision":"1","operation":"move","workspace":"2","window":"3"});
+        assert!(Request::parse(&value).is_ok());
+        value["action"]["revision"] = json!("01");
+        assert!(Request::parse(&value).is_err());
+        value["action"]["revision"] = json!("1");
+        value["action"]["operation"] = json!("switch");
+        assert!(Request::parse(&value).is_err()); // switch cannot hide a window target
+        value["action"].as_object_mut().unwrap().remove("window");
+        assert!(Request::parse(&value).is_ok());
+    }
+
     #[test]
     fn window_state_has_a_closed_operation_set_and_original_popup_actor_rules() {
         let mut value = request();

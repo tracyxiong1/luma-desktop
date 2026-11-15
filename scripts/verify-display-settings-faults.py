@@ -70,7 +70,7 @@ def main():
     prepared = run.with_name(run.name+'-source')
     private, gate = prepare_private(prepared)
     sources = [Path(__file__), private/'main.py', private/'Displays.qml', *sorted((ROOT/'settings').glob('*.*')),
-        *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
+        *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/Probe.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
         'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',

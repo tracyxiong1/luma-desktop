@@ -602,6 +602,20 @@ impl Luma {
         {
             return ActionState::Failed;
         }
+        if authority.is_some() {
+            self.claim_window_workspace(window);
+        }
+        if !self.on_current_workspace(window) {
+            if authority.is_none() {
+                return ActionState::Failed;
+            }
+            if let Some(desktop) = self.window_workspace(window) {
+                if !self.workspaces.select(desktop) {
+                    return ActionState::Failed;
+                }
+                self.workspace_scene_boundary();
+            }
+        }
         self.shell_popup_focus = None;
         self.cancel_dock_keyboard();
         self.restore_minimized(window);
@@ -743,6 +757,7 @@ impl Luma {
                 "minimized":self.minimized_windows.contains_key(window),
                 "restoring":self.restoring_windows.contains_key(window),
                 "visible":self.window_is_presented(window),
+                "workspace":self.window_workspace(window).map(|id|id.to_string()),
                 "maximized":self.window_is_maximized(window),
                 "maximized_horizontal": self.window_is_maximized(window) || self.x11_applied_layout(window).0.0,
                 "maximized_vertical": self.window_is_maximized(window) || self.x11_applied_layout(window).0.1,
@@ -776,7 +791,20 @@ impl Luma {
                 )
             })
             .collect();
-        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut workspace_model = self.workspaces.model();
+        if workspace_model["last_window"]
+            .as_str()
+            .and_then(|id| id.parse::<u64>().ok())
+            .is_some_and(|id| {
+                !self
+                    .window_ids
+                    .iter()
+                    .any(|(window, n)| *n == id && self.popup_return_target_valid(window))
+            })
+        {
+            workspace_model["last_window"] = Value::Null;
+        }
+        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "launch_intents":self.launch_intents.snapshot(),
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),

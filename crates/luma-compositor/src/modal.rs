@@ -121,6 +121,7 @@ impl Luma {
                 });
             }
         }
+        self.assign_window_workspace(window, parent.as_ref());
         parent
     }
 

@@ -18,7 +18,7 @@ ApplicationWindow {
     }
     readonly property var selectedEntry: selectedIndex >= 0 ? switcherState.entries[selectedIndex] : ({})
     function dockControls() {
-        const controls = [launcherButton, switchApps, switchWindows]
+        const controls = [launcherButton, switchApps, switchWindows, workspaceButton]
         for (let i = 0; i < dockRepeater.count; ++i) {
             const item = dockRepeater.itemAt(i)
             if (item) controls.push(item.activationButton, item.chooserButton)
@@ -113,13 +113,18 @@ ApplicationWindow {
             count: switcherState.entries.length, truncated: switcherState.truncated,
             scopeText: switcherScope.text, dock_buttons: dockButtons, window_menus: windowMenus,
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
+            workspace_menu: {visible: workspaceMenu.visible,
+                native_focused: desktop.windowMenuFocused(workspaceMenu),
+                focused_action: workspaceMenu.focusedAction, focused_visible: workspaceMenu.focusedVisible,
+                actions: workspaceMenu.actionSnapshot(shellWindow.contentItem),
+                pending: workspaceMenu.pendingAction, error: workspaceMenu.actionError},
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_controls: controls,
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
             dock_scroll: {position: dockApplications.contentX,
                 content_width: dockApplications.contentWidth, viewport_width: dockApplications.width,
                 dragging: dockApplications.dragging, moving: dockApplications.moving},
-            buttons: {launcher: buttonGeometry(launcherButton, true),
+            buttons: {desktops: buttonGeometry(workspaceButton, true), launcher: buttonGeometry(launcherButton, true),
                 apps: buttonGeometry(switchApps, !switcherState.active),
                 windows: buttonGeometry(switchWindows, !switcherState.active),
                 previous: buttonGeometry(switchPrevious, switcherState.active),
@@ -669,6 +674,32 @@ ApplicationWindow {
                     onVisibleChanged: if (!visible) windowsGesture.cancel()
                     onEnabledChanged: if (!enabled) windowsGesture.cancel()
                     Component.onDestruction: windowsGesture.cancel()
+                }
+            }
+            DockButton {
+                id: workspaceButton
+                dockKey: "desktops"
+                Layout.preferredWidth: 36
+                Layout.preferredHeight: 54
+                text: "D" + (desktop.workspaces.active || "1")
+                font.pixelSize: 12
+                Accessible.name: "Desktops"
+                PopupPress { id: workspacePopupPress }
+                function cancelPopupPress() { workspacePopupPress.cancel() }
+                onPressed: workspacePopupPress.begin()
+                onClicked: workspaceMenu.openPair(workspacePopupPress.take(), desktop.capturePopupInput())
+                Accessible.onPressAction: { cancelPopupPress(); workspaceMenu.openAccessible() }
+                onCanceled: cancelPopupPress()
+                onVisibleChanged: if (!visible) cancelPopupPress()
+                onEnabledChanged: if (!enabled) cancelPopupPress()
+                onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
+                Component.onDestruction: cancelPopupPress()
+                WorkspaceMenu {
+                    id: workspaceMenu
+                    bridge: desktop
+                    onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                    parent: workspaceButton
+                    x: 0; y: -height - 8
                 }
             }
             Flickable {

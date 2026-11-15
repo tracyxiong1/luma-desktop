@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Real desktops: keyboard Shell actions, culling, input and cross-space activation."""
+import argparse, hashlib, importlib.util, json, os, signal, socket, subprocess, time, traceback
+from pathlib import Path
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+from application_model import install_fixture_entry
+from desktop_catalog import read_entry
+ROOT=Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('_a11y',ROOT/'scripts/verify-shell-accessibility.py')
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');args=parser.parse_args()
+    if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
+    run=ROOT/'.local/verification'/f'workspaces-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    sources=[Path(__file__),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
+        *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
+        *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
+    digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    process=session=remote=actor=None
+    try:
+        env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
+        for k in ['DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE']:env.pop(k,None)
+        flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
+        if args.toolkits:flags.extend(['--with-gtk','--with-chromium','--with-x11'])
+        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        def ready():
+            if process.poll()is not None:raise RuntimeError(process.communicate())
+            return(run/'session.json').exists()
+        wait(ready,'private workspace session starts',40);session=json.loads((run/'session.json').read_text())
+        result['compositor_build']=session['compositor_build'];result['qt_build']=session['qt_build'];result['running_core_sha256']=digest(Path('/proc',str(session['compositor_pid']),'exe'))
+        def read(name):
+            p=run/name
+            return json.loads(p.read_text())if p.exists()else{}
+        def ev(*values):
+            with(run/'input.jsonl').open('a')as f:f.write(json.dumps(dict(time_ns=time.monotonic_ns(),args=values))+'\n')
+            if remote:remote.input(*values)
+            else:subprocess.run(['xdotool',*map(str,values)],env=dict(os.environ,DISPLAY=session['display'],XAUTHORITY=session['xauthority']),check=True,capture_output=True)
+        def record(name,**extra):result['checks'].append(dict(name=name,passed=True,**extra));print(name,flush=True)
+        with ControlClient(session['runtime'])as control:
+            def state():return control.state()['state']
+            def spaces():return state()['workspaces']
+            def window(id):return next(w for w in state()['windows']if w['id']==id)
+            def snapshot(name):result['snapshots'].append(dict(label=name,state=state(),shell=read('shell-state.json'),ime=read('qt-ime.json')))
+            if args.remote_input:
+                remote=RemoteInput(session,run,control);result['remote_active']=remote.active
+            else:ev('windowfocus','--sync',session['host_window'])
+            wait(lambda:read('shell-state.json').get('application_service_ready'),'actual Shell directory ready')
+            actor=module.Accessibility(session,run);result['atspi_registration']=wait(lambda:actor.request('locate'),'actual Shell accessibility bus')
+            def dock(key):
+                previous=read('shell-state.json').get('dock_entry',{}).get('consumed',0)
+                ev('keydown','Super_L','key','F6','keyup','Super_L')
+                wait(lambda:read('shell-state.json').get('dock_entry',{}).get('consumed',0)>previous and read('shell-state.json').get('switcher_ui',{}).get('root_focused')and read('shell-state.json')['switcher_ui'].get('dock_focus')=='launcher','original fresh Dock entry consumed and Launcher focus installed')
+                for _ in range(40):
+                    if read('shell-state.json')['switcher_ui']['dock_focus']==key:return
+                    ev('key','Right');time.sleep(.04)
+                raise AssertionError('Dock key not found: '+key)
+            def launch(name):
+                dock('launcher');ev('key','space');actor.node('Search applications','text',focused=True)
+                ev('key','ctrl+a');ev('type','--clearmodifiers',name)
+                wait(lambda:len(read('shell-state.json').get('filtered_catalog',[]))==1,'actual Launcher unique result')
+                ev('key','Return')
+            def fixture_entry(identity,name,source,env,arguments=()):
+                argv=read_entry('org.luma.Settings.desktop',run/'data/applications/org.luma.Settings.desktop',os.environ).argv(os.environ)
+                argv[argv.index(str(ROOT/'settings/main.py'))]=str(ROOT/'tests/clients'/source)
+                argv.extend(arguments)
+                for key,value in env.items():argv.insert(1,key+'='+str(value))
+                install_fixture_entry(run/'data',identity,name,argv,visible=True,app_ids=['org.luma.LauncherProbe'if source=='launcher_probe.py'else'org.luma.ModalProbe'])
+            def action_reply(operation):
+                reply=wait(lambda:(value if (value:=read('shell-state.json').get('workspace_actions',{}).get('last',{})).get('event')=='reply'and value.get('action',{}).get('operation')==operation else None),'original workspace action reply')
+                assert reply['status']=='accepted'and reply['consumed']is True and reply['action_state']=='applied',reply
+                result.setdefault('accepted_actions',[]).append(reply)
+            def menu(at_limit=False):
+                dock('desktops')
+                if args.pointer:
+                    root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+                    box=read('shell-state.json')['switcher_ui']['buttons']['desktops'];scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((root['x']+box['x']+box['width']/2)*scale),round((root['y']+box['y']+box['height']/2)*scale),'click',1)
+                else:ev('key','space')
+                wait(lambda:read('shell-state.json')['switcher_ui']['workspace_menu']['native_focused'],'actual desktop popup keyboard focus')
+                if not at_limit:actor.node('New Desktop','push button',focused=True)
+            def choose(name):
+                if args.atspi_actions:
+                    node=actor.node(name,'push button')
+                    assert 'enabled'in node['states']
+                    result['last_at_action']=node
+                    assert actor.request('press',path=node['path'])is True
+                    return
+                if args.pointer:
+                    item=wait(lambda:next((item for item in read('shell-state.json')['switcher_ui']['workspace_menu'].get('actions',[])if item['name']==name and item['visible']and item['enabled']),None),'actual visible workspace pointer target')
+                    root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped']);box=item['geometry'];scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((root['x']+box['x']+box['width']/2)*scale),round((root['y']+box['y']+box['height']/2)*scale),'click',1)
+                    return
+                for _ in range(48):
+                    ui=read('shell-state.json')['switcher_ui']['workspace_menu']
+                    if ui.get('focused_action')==name:
+                        wait(lambda:read('shell-state.json')['switcher_ui']['workspace_menu'].get('focused_visible'),'focused desktop control is fully visible')
+                        node=actor.node(name,'push button',focused=True)
+                        assert 'enabled'in node['states'];ev('key','space');return
+                    ev('key','Tab');time.sleep(.06)
+                raise AssertionError('Desktop action not keyboard reachable: '+name)
+            note=next(w for w in state()['windows']if w['title']=='Luma Notes');nid=note['id'];result['original_note']=note
+            activate_window_menu(control,run,nid,ev)
+            ev('type','--clearmodifiers','desktop-one');wait(lambda:(run/'input.txt').read_text()=='desktop-one','original Notes input')
+            if args.hidden_output:
+                ev('key','F11')
+                wait(lambda:window(nid)['fullscreen']and not window(nid)['layout_pending'],'original Qt Quick Notes commits fullscreen')
+            assert spaces()['active']=='1'and window(nid)['workspace']=='1'
+            if args.toolkits:
+                titles={'qt':'Luma Notes','gtk':'Luma GTK Probe','chromium':'Luma Chromium Probe','x11':'Luma X11 Probe'}
+                targets=wait(lambda:(found if all(found.values())else None)if (found:={kind:next((w for w in state()['windows']if w['title']==title and w['mapped']and w['buffer']),None)for kind,title in titles.items()})else None,'four real toolkit roots')
+                result['toolkit_originals']=targets
+                def text(kind,identity,value):
+                    w=wait(lambda:(w if (w:=window(identity))['active']else None),'actual original toolkit focus')
+                    if kind in ('qt','chromium'):x,y=w['x']+120,w['y']+(180 if kind=='qt'else 150)
+                    else:
+                        entry=read(kind+'-geometry.json')['entry']
+                        x=w['x']-w['geometry_offset']['x']+entry[0]+entry[2]/2
+                        y=w['y']-w['geometry_offset']['y']+entry[1]+entry[3]/2
+                    ev('mousemove',round(x),round(y),'click',1,'key','ctrl+a');ev('type','--clearmodifiers',value)
+                    if kind=='qt':wait(lambda:(run/'input.txt').read_text()==value,'actual Qt text')
+                    elif kind=='chromium':wait(lambda:window(identity)['title']=='Luma Chromium | '+value,'actual Chromium text')
+                    else:wait(lambda:read(kind+'-state.json').get('text')==value,'actual GTK or X11 text')
+                for desktop,(kind,original)in enumerate(targets.items(),2):
+                    identity=original['id'];activate_window_menu(control,run,identity,ev);text(kind,identity,kind+'-source')
+                    menu();choose('New Desktop');wait(lambda:spaces()['active']==str(desktop),'new toolkit destination');action_reply('create')
+                    assert not window(identity)['visible']and window(identity)['workspace']=='1'
+                    activate_window_menu(control,run,identity,ev)
+                    menu();choose('Send current window to Desktop '+str(desktop));action_reply('move')
+                    wait(lambda:window(identity)['workspace']==str(desktop)and not window(identity)['visible'],'actual toolkit root moved to hidden desktop')
+                    activate_window_menu(control,run,identity,ev);wait(lambda:spaces()['active']==str(desktop),'actual Dock enters original toolkit desktop')
+                    text(kind,identity,kind+'-destination')
+                    record(kind+' original root moves through Shell and cross-desktop Dock preserves actual editor input')
+                    activate_window_menu(control,run,identity,ev,operation='minimize');wait(lambda:window(identity)['minimized'],'actual toolkit minimize')
+                    ev('keydown','Super_L','key','Left','keyup','Super_L');wait(lambda:spaces()['active']=='1','source desktop after minimize')
+                    activate_window_menu(control,run,identity,ev)
+                    wait(lambda:spaces()['active']==str(desktop)and not window(identity)['minimized']and window(identity)['active'],'actual cross-desktop minimized restoration')
+                    text(kind,identity,kind+'-restored');record(kind+' minimized original restores across desktops with live input')
+                    if kind in ('gtk','x11'):
+                        w=window(identity);box=read(kind+'-geometry.json')['dialog_button']
+                        ev('mousemove',round(w['x']-w['geometry_offset']['x']+box[0]+box[2]/2),round(w['y']-w['geometry_offset']['y']+box[1]+box[3]/2),'click',1)
+                        child=wait(lambda:next((w for w in state()['windows']if w['title']==original['title']+' Dialog'and w['mapped']and w['active']),None),'actual toolkit modal child')
+                        wait(lambda:window(child['id'])['workspace']==str(desktop),'actual modal inherits moved root desktop')
+                        ev('type','--clearmodifiers',kind+'-modal');wait(lambda:read(kind+'-state.json').get('dialog_text')==kind+'-modal','actual toolkit modal text')
+                        ev('keydown','Super_L','keydown','shift','key','Left','keyup','shift','keyup','Super_L')
+                        wait(lambda:all(window(i)['workspace']=='1'for i in (identity,child['id'])),'whole toolkit modal tree follows deepest active child')
+                        activate_window_menu(control,run,identity,ev,expected_window_id=child['id'])
+                        ev('type','--clearmodifiers','--','-moved');wait(lambda:read(kind+'-state.json').get('dialog_text')==kind+'-modal-moved','moved original toolkit modal input')
+                        ev('key','Escape');wait(lambda:not read(kind+'-state.json').get('dialog_open'),'actual modal closes normally')
+                        ev('keydown','Super_L','key','Right','keyup','Super_L');wait(lambda:spaces()['active']==str(desktop),'return to empty toolkit destination')
+                        record(kind+' real modal inherits moved desktop and complete tree moves without losing input')
+                    menu();choose('Close current Desktop');action_reply('close')
+                    wait(lambda:spaces()['active']=='1'and window(identity)['workspace']=='1','toolkit desktop closes preserving original root')
+                    activate_window_menu(control,run,identity,ev);text(kind,identity,kind+'-final')
+                    assert window(identity)['pid']==original['pid']
+                    record(kind+' close and migration retain original process, window and actual input')
+                snapshot('toolkits-final');capture(session['display'],session['xauthority'],run/'toolkits.png',session['host_window'])
+                result['passed']=True
+            elif args.capacity:
+                for desktop_id in range(2,17):
+                    menu();choose('New Desktop')
+                    wait(lambda:spaces()['active']==str(desktop_id),'actual repeated desktop creation')
+                    action_reply('create')
+                assert len(spaces()['entries'])==16
+                menu(at_limit=True)
+                disabled=actor.node('New Desktop','push button')
+                assert 'enabled'not in disabled['states']
+                before=read('shell-state.json')['workspace_actions']['last']
+                assert actor.request('press',path=disabled['path'])is True
+                time.sleep(.15)
+                assert read('shell-state.json')['workspace_actions']['last']==before and len(spaces()['entries'])==16
+                ev('key','Escape')
+                record('actual sixteen-desktop limit disables creation and ignores disabled native AT Press')
+                activate_window_menu(control,run,nid,ev)
+                wait(lambda:spaces()['active']=='1','actual off-space activation returns to original note')
+                menu(at_limit=True);choose('Send current window to Desktop 16')
+                wait(lambda:window(nid)['workspace']=='16'and spaces()['active']=='1','actual long-menu keyboard move reaches final desktop')
+                action_reply('move')
+                ev('keydown','Super_L','key','Left','keyup','Super_L')
+                wait(lambda:spaces()['active']=='16'and window(nid)['active'],'wrap-around shortcut activates last desktop')
+                ev('type','--clearmodifiers','--','-capacity')
+                wait(lambda:(run/'input.txt').read_text()=='desktop-one-capacity','original note input at last desktop')
+                record('long workspace menu scrolls the focused destination into view and preserves original editor')
+                menu(at_limit=True);choose('Close current Desktop')
+                wait(lambda:len(spaces()['entries'])==15 and window(nid)['workspace']=='15','closing final desktop preserves its window on neighbor')
+                action_reply('close')
+                snapshot('capacity-final');capture(session['display'],session['xauthority'],run/'capacity.png',session['host_window'])
+                record('last desktop close remains keyboard-reachable after scrolling sixteen entries')
+                result['passed']=True
+            else:
+                menu();choose('New Desktop')
+                wait(lambda:spaces()['active']=='2','real Shell creates second desktop');action_reply('create')
+                assert window(nid)['mapped']and not window(nid)['visible']and window(nid)['workspace']=='1'
+                if args.atspi_actions:
+                    original=result['last_at_action'];before_action=read('shell-state.json')['workspace_actions']['last'];before_space=spaces()
+                    wait(lambda:not read('shell-state.json')['switcher_ui']['workspace_menu']['visible'],'original action popup actually closes')
+                    result['hidden_at_reply']=actor.request('press',path=original['path'])
+                    time.sleep(.15)
+                    assert spaces()==before_space and read('shell-state.json')['workspace_actions']['last']==before_action
+                    record('cached hidden desktop action is ignored without a new request or workspace mutation')
+                snapshot('empty-second');capture(session['display'],session['xauthority'],run/'empty-second.png',session['host_window'])
+                pixels=json.loads(subprocess.check_output(['/usr/bin/python3','-c',
+                    'from PIL import Image;import sys,json;im=Image.open(sys.argv[1]);print(json.dumps(im.crop(tuple(map(int,sys.argv[2:]))).getcolors()))',
+                    str(run/'empty-second.png'),str(note['x']+50),str(note['y']+90),str(note['x']+150),str(note['y']+150)],text=True))
+                assert pixels==[[6000,[26,26,26]]],pixels
+                result['empty_desktop_crop']=pixels
+                ev('mousemove',note['x']+100,note['y']+180,'click',1)
+                ev('type','--clearmodifiers','hidden-must-not-type');time.sleep(.15);assert(run/'input.txt').read_text()=='desktop-one'
+                record('real Shell creates a desktop while preserving and isolating original Notes')
+                dock('launcher');ev('key','space');actor.node('Search applications','text',focused=True)
+                ev('type','--clearmodifiers','System Settings');wait(lambda:len(read('shell-state.json').get('filtered_catalog',[]))==1,'actual Launcher search');ev('key','Return')
+                settings=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']),None),'real Settings on second desktop');sid=settings['id'];result['original_settings']=settings
+                wait(lambda:window(sid)['workspace']=='2'and window(sid)['active'],'new root assigned and focused on current desktop')
+                record('real Launcher app receives the current desktop without moving the hidden app')
+                if args.hidden_output:
+                    for width,height,scale in [(1120,720,1.25),(1280,800,1.0)]:
+                        request=remote.configure_output(width,height,scale)if remote else control.request('configure_output',width=width,height=height,scale=scale)
+                        assert request['status']=='accepted'
+                        wait(lambda:state()['outputs'][0]['configuration_id']==request['configuration_id']and not window(nid)['layout_pending'],'hidden fullscreen Qt Quick commits actual output reconfiguration',12)
+                        assert spaces()['active']=='2'and not window(nid)['visible']and window(nid)['fullscreen']
+                        assert window(nid)['width']==width and window(nid)['height']==height
+                        snapshot('hidden-output-'+str(request['configuration_id']))
+                    record('hidden fullscreen Qt Quick commits actual resize and fractional scale without blocking current desktop')
+                ev('keydown','Super_L','key','Tab','keyup','Super_L')
+                wait(lambda:spaces()['active']=='1'and window(nid)['active'],'actual global app switcher activates an original window on another desktop')
+                ev('type','--clearmodifiers','--','-switcher')
+                wait(lambda:(run/'input.txt').read_text()=='desktop-one-switcher','actual input after cross-desktop switcher confirmation')
+                record('actual application switcher crosses desktops and restores original input')
+                ev('keydown','Super_L','key','Right','keyup','Super_L')
+                wait(lambda:spaces()['active']=='2'and window(sid)['active'],'actual right shortcut restores second desktop')
+                ev('keydown','Super_L','key','Left','keyup','Super_L')
+                wait(lambda:spaces()['active']=='1'and window(nid)['active'],'actual shortcut restores first desktop focus')
+                ev('type','--clearmodifiers','--','-back');wait(lambda:(run/'input.txt').read_text()=='desktop-one-switcher-back','restored real editor input')
+                assert not window(sid)['visible']and window(sid)['mapped'];record('workspace shortcut restores original editor and excludes other desktop input')
+                ev('keydown','Super_L','keydown','shift','key','Right','keyup','shift','keyup','Super_L')
+                wait(lambda:window(nid)['workspace']=='2','actual shortcut moves original window')
+                assert spaces()['active']=='1'and not window(nid)['visible'];record('move shortcut retains original window and leaves source desktop active')
+                activate_window_menu(control,run,nid,ev)
+                wait(lambda:spaces()['active']=='2'and window(nid)['active'],'actual Dock activation switches to original off-desktop window')
+                ev('type','--clearmodifiers','--','-dock');wait(lambda:(run/'input.txt').read_text()=='desktop-one-switcher-back-dock','cross-space Dock input')
+                record('actual Dock activation enters the target desktop with original window and contents')
+                menu();choose('Send current window to Desktop 1')
+                wait(lambda:window(nid)['workspace']=='1'and spaces()['active']=='2','actual Shell moves fixed window without following it')
+                action_reply('move');assert not window(nid)['visible']and window(sid)['active'];record('actual Shell move preserves target identity and restores remaining source window')
+                menu();choose('Close current Desktop')
+                wait(lambda:spaces()['active']=='1'and len(spaces()['entries'])==1,'actual Shell closes second desktop')
+                action_reply('close');assert window(nid)['workspace']==window(sid)['workspace']=='1'
+                assert window(nid)['pid']==note['pid']and window(sid)['pid']==settings['pid'];record('closing a desktop migrates original windows without losing identity')
+                delayed=run/'delayed-client';delayed.mkdir()
+                fixture_entry('org.luma.WorkspaceDelay.desktop','Workspace Delayed Probe','launcher_probe.py',
+                    {'LUMA_APPLICATION_STATE_DIR':delayed},['--no-window'])
+                launch('Workspace Delayed Probe')
+                wait(lambda:(delayed/'probe.json').exists(),'actual accepted process runs with no window')
+                delay_state=lambda:json.loads((delayed/'probe.json').read_text())
+                assert delay_state()['windows']==[];result['delayed_pid']=delay_state()['pid']
+                menu();choose('New Desktop');wait(lambda:spaces()['active']=='3','closed desktop identifier is never reused');action_reply('create')
+                record('created desktop IDs are monotonic across close and recreate')
+                (delayed/'command.json').write_text(json.dumps(dict(sequence=1,command='show')))
+                late=wait(lambda:next((w for w in state()['windows']if w['pid']==result['delayed_pid']and w['mapped']),None),'original accepted process creates a real late window')
+                wait(lambda:window(late['id'])['workspace']=='1','late window remains on original accepted launch desktop')
+                assert spaces()['active']=='3'and not window(late['id'])['visible']and not window(late['id'])['active']
+                snapshot('late-original-workspace');record('accepted no-window launch maps later onto its original desktop without stealing current input')
+                menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','final close restores remaining desktop');action_reply('close')
+                activate_window_menu(control,run,late['id'],ev);ev('type','--clearmodifiers','late-live')
+                wait(lambda:delay_state()['windows'][0]['text']=='late-live','original late app accepts input after actual Dock activation')
+                menu();choose('New Desktop');wait(lambda:spaces()['active']=='4','target desktop for active application root creation')
+                activate_window_menu(control,run,late['id'],ev)
+                ev('keydown','Super_L','keydown','shift','key','Right','keyup','shift','keyup','Super_L')
+                wait(lambda:window(late['id'])['workspace']=='4','existing application root moves away from its launch desktop')
+                activate_window_menu(control,run,late['id'],ev)
+                wait(lambda:spaces()['active']=='4'and window(late['id'])['active'],'original moved application has real focus')
+                ev('key','ctrl+n')
+                additional=wait(lambda:next((w for w in state()['windows']if w['pid']==result['delayed_pid']and w['id']!=late['id']and w['mapped']),None),'actual active application creates a new independent root')
+                wait(lambda:window(additional['id'])['workspace']=='4','new active-app root follows the active desktop instead of old launch home')
+                activate_window_menu(control,run,additional['id'],ev);ev('type','--clearmodifiers','new-root-live')
+                wait(lambda:delay_state()['windows'][1]['text']=='new-root-live','actual independent root input on moved application desktop')
+                menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','multi-root application desktop closes')
+                assert all(window(id)['workspace']=='1'for id in [late['id'],additional['id']])
+                activate_window_menu(control,run,additional['id'],ev)
+                record('new root of an active moved application follows that desktop and survives multi-root migration')
+                ev('key','ctrl+q');wait(lambda:not any(w['pid']==result['delayed_pid']for w in state()['windows']),'late app exits normally')
+                record('late original application remains usable and exits without losing workspace identity')
+                modal_commands=run/'modal-commands';modal_commands.mkdir()
+                fixture_entry('org.luma.WorkspaceModal.desktop','Workspace Modal Probe','modal_probe.py',
+                    {'LUMA_MODAL_LOG':run/'modal.json','LUMA_MODAL_COMMAND_DIR':modal_commands})
+                launch('Workspace Modal Probe')
+                parent=wait(lambda:next((w for w in state()['windows']if w['title']=='Luma Modal parent'and w['mapped']),None),'real worker-owned modal root')
+                result['modal_pid']=parent['pid'];parent_id=parent['id'];sequence=0
+                def command(**values):
+                    nonlocal sequence
+                    sequence+=1
+                    (modal_commands/'command.json').write_text(json.dumps(dict(sequence=sequence,**values)))
+                    if values['op']!='quit':wait(lambda:read('modal.json').get('sequence')==sequence,'actual Qt fixture processes original command')
+                def modal(name):return next((w for w in state()['windows']if w['title']=='Luma Modal '+name and w['mapped']),None)
+                command(op='create',name='child',parent='parent',modal=True)
+                child=wait(lambda:modal('child'),'actual child modal window')
+                command(op='create',name='grandchild',parent='child',modal=True)
+                grand=wait(lambda:modal('grandchild'),'actual grandchild modal window')
+                wait(lambda:window(grand['id'])['active'],'real deepest modal focus')
+                command(op='layout',name='parent',mode='fullscreen')
+                wait(lambda:window(parent_id)['fullscreen']and not window(parent_id)['layout_pending'],'original modal root commits actual fullscreen buffer')
+                group=[parent_id,child['id'],grand['id']]
+                assert all(window(id)['workspace']=='1'for id in group)
+                menu();choose('New Desktop');wait(lambda:spaces()['active']=='5','separate target desktop for modal tree')
+                activate_window_menu(control,run,parent_id,ev,expected_window_id=grand['id'])
+                wait(lambda:spaces()['active']=='1'and window(grand['id'])['active'],'actual Dock activation resolves original modal tree')
+                ev('keydown','Super_L','keydown','shift','key','Right','keyup','shift','keyup','Super_L')
+                wait(lambda:all(window(id)['workspace']=='5'for id in group),'entire original modal group moves together')
+                assert spaces()['active']=='1'and all(not window(id)['visible']for id in group)and window(parent_id)['fullscreen']and window(sid)['visible']
+                record('moving deepest modal preserves fullscreen root and complete modal tree without covering source desktop')
+                command(op='create',name='background-child',parent='parent',modal=False)
+                background=wait(lambda:modal('background-child'),'actual late transient of background root')
+                wait(lambda:window(background['id'])['workspace']=='5','new background transient inherits its actual root desktop')
+                assert not window(background['id'])['visible']and not window(background['id'])['active']
+                record('new transient of a background parent inherits that desktop without taking current focus')
+                activate_window_menu(control,run,parent_id,ev,expected_window_id=grand['id'])
+                wait(lambda:spaces()['active']=='5'and window(grand['id'])['active'],'cross-desktop activation restores deepest modal focus')
+                ev('type','--clearmodifiers','modal-live');wait(lambda:read('modal.json')['windows']['grandchild']['text']=='modal-live','original modal editor input')
+                menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','closing desktop containing live modal tree');action_reply('close')
+                assert all(window(id)['workspace']=='1'and window(id)['pid']==result['modal_pid']for id in group+[background['id']])
+                activate_window_menu(control,run,parent_id,ev,expected_window_id=grand['id'])
+                assert read('modal.json')['windows']['grandchild']['text']=='modal-live'
+                command(op='quit');wait(lambda:not any(w['pid']==result['modal_pid']for w in state()['windows']),'original modal app quits and retires actual windows')
+                record('closing a workspace preserves all modal IDs, blocking relation and editor contents')
+                closed=run/'closed-source-client';closed.mkdir()
+                fixture_entry('org.luma.WorkspaceClosed.desktop','Workspace Closed Source Probe','launcher_probe.py',
+                    {'LUMA_APPLICATION_STATE_DIR':closed},['--no-window'])
+                menu();choose('New Desktop');wait(lambda:spaces()['active']=='6','actual source desktop for unmapped application')
+                launch('Workspace Closed Source Probe')
+                wait(lambda:(closed/'probe.json').exists(),'actual no-window process before source desktop closes')
+                closed_state=lambda:json.loads((closed/'probe.json').read_text())
+                assert not closed_state()['windows'];result['closed_source_pid']=closed_state()['pid']
+                menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','source desktop closes before first window');action_reply('close')
+                (closed/'command.json').write_text(json.dumps(dict(sequence=1,command='show')))
+                migrated=wait(lambda:next((w for w in state()['windows']if w['pid']==result['closed_source_pid']and w['mapped']),None),'accepted process maps after its original desktop closes')
+                wait(lambda:window(migrated['id'])['workspace']=='1','unmapped instance follows the closed desktop migration')
+                assert not window(migrated['id'])['active']
+                activate_window_menu(control,run,migrated['id'],ev);ev('type','--clearmodifiers','closed-source-live')
+                wait(lambda:closed_state()['windows'][0]['text']=='closed-source-live','migrated original instance accepts user input')
+                ev('key','ctrl+q');wait(lambda:not any(w['pid']==result['closed_source_pid']for w in state()['windows']),'closed-source instance exits normally')
+                record('closing a desktop also migrates accepted applications whose first window has not yet mapped')
+                before=spaces()
+                rejected=control.request('workspace',operation='create')
+                assert rejected['status']=='rejected'and spaces()==before
+                record('ordinary control has no legacy workspace mutation endpoint')
+                snapshot('final');capture(session['display'],session['xauthority'],run/'workspaces.png',session['host_window'])
+                assert result['running_core_sha256']==session['compositor_build']['sha256']
+                result['passed']=True
+    except BaseException as error:
+        result.update(passed=False,error=str(error),traceback=traceback.format_exc())
+        if session:
+            result['failure_shell']=read('shell-state.json')
+            try:
+                with ControlClient(session['runtime'])as observation:result['failure_state']=observation.state()['state']
+            except Exception as e:result['failure_state_error']=str(e)
+        if actor:
+            try:result['failure_nodes']=actor.snapshot()
+            except Exception as e:result['failure_atspi_error']=str(e)
+        if session:
+            try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
+            except Exception as e:result['observation_error']=str(e)
+    finally:
+        if actor:actor.close();result['atspi_exit']=actor.process.returncode
+        if remote and remote.socket:
+            with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
+        if process:
+            if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
+            out,err=process.communicate(timeout=20);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(out+err);result['supervisor_exit']=process.returncode
+        if session:
+            ids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
+            if result.get('original_settings'):ids.append(result['original_settings']['pid'])
+            ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid']if key in result)
+            n=session['display'][1:].split('.')[0];port=True
+            if session.get('remote'):
+                with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
+            result['cleanup']=process.returncode==0 and all(not Path('/proc',str(pid)).exists()for pid in ids)and not Path(session['runtime']).exists()and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()and port and (actor is None or result['atspi_exit']==0)
+            result['checks'].append(dict(name='owned workspace session, display, actor and ports cleanup',passed=result['cleanup']))
+        result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
+        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
+        run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n');print(run,flush=True)
+    return 0 if result['passed']else 1
+
+if __name__=='__main__':raise SystemExit(main())
