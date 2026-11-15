@@ -1,0 +1,64 @@
+--- a/src/xwayland/xwm/fence.rs
++++ b/src/xwayland/xwm/fence.rs
+@@ -1066,6 +1066,61 @@
+ 
+     #[test]
+     #[ignore = "requires an explicitly supplied private Xvfb"]
++    fn real_initial_create_map_same_xid_replacement() {
++        let fixture = Fixture::new();
++        fixture.connection.change_window_attributes(fixture.root,
++            &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT))
++            .unwrap().check().unwrap();
++        let (source, mut handle) = fixture.source();
++        fixture.foreign_wakes(8);
++        until(|| source.shared.events_prepared.load(Ordering::Acquire) >= EVENT_CAPACITY + 1);
++        let target = fixture.client_window();
++        fixture.client.map_window(target).unwrap().check().unwrap();
++        fixture.client.destroy_window(target).unwrap().check().unwrap();
++        fixture.client.create_window(x11rb::COPY_DEPTH_FROM_PARENT, target, fixture.root,
++            31, 47, 73, 89, 0, WindowClass::INPUT_OUTPUT, x11rb::COPY_FROM_PARENT,
++            &CreateWindowAux::default()).unwrap().check().unwrap();
++        fixture.client.map_window(target).unwrap().check().unwrap();
++        let _cancel = handle.try_enqueue(801, Instant::now() + Duration::from_secs(3)).unwrap();
++        let mut installed = std::collections::HashMap::new();
++        let (mut creates, mut maps, mut destroys) = (0, 0, 0);
++        loop {
++            match next(&source) {
++                SourceItem::Event { identity, prepared, .. } if identity.window == Some(target) => {
++                    let event = prepared.expect("replacement remains alive, real queries must succeed");
++                    let admitted = event.birth.admit(&mut installed);
++                    match identity.kind {
++                        "CreateNotify" => {
++                            creates += 1;
++                            assert_eq!(admitted, creates == 2, "old Create cannot install replacement metadata");
++                            let geometry = event.geometry.unwrap();
++                            assert_eq!((geometry.width, geometry.height), (73, 89));
++                            println!("REAL_CREATE index={creates} admitted={admitted} geometry={geometry:?}");
++                        }
++                        "MapRequest" => {
++                            maps += 1;
++                            assert_eq!(admitted, maps == 2, "old Map cannot address replacement birth");
++                            println!("REAL_MAP index={maps} admitted={admitted}");
++                        }
++                        "DestroyNotify" => { destroys += 1; assert!(!admitted); }
++                        _ => {}
++                    }
++                }
++                SourceItem::Fence { ticket, result, .. } => {
++                    assert_eq!(ticket.outcome(result, Instant::now()), Ok(()));
++                    break;
++                }
++                _ => {}
++            }
++        }
++        assert_eq!((creates, maps, destroys), (2, 2, 1));
++        assert_eq!(installed.len(), 1);
++        drop(source);
++        assert_eq!(handle.shared.internal_tickets.load(Ordering::Acquire), 0);
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly supplied private Xvfb"]
+     fn real_fifo_roundtrip_destroy_precedes_marker_and_foreign_wakes_cannot_complete() {
+         let fixture = Fixture::new();
+         let target = fixture.client_window();
