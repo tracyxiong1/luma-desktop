@@ -156,6 +156,27 @@ def main():
         def active():
             return next((w['id'] for w in state()['windows'] if w['active']), None)
 
+        def activate_notes():
+            def current_dock():
+                diagnostic = read_json(run/'shell-state.json')
+                current = state()
+                shell_window = next((w for w in current['windows'] if w['role']=='shell' and w['mapped']), None)
+                ui = diagnostic.get('switcher_ui', {})
+                if not shell_window or not any(w['pid']==shell_window['pid'] and w['role']=='shell'
+                        for w in diagnostic.get('state',{}).get('windows',[])):
+                    return None
+                button = next((r['geometry'] for r in ui.get('dock_buttons',[])
+                               if r['application']==note()['application']), None)
+                return (shell_window, ui, button) if button and button['visible'] and button['enabled'] else None
+            shell_window, ui, button = wait(current_dock, 'current real Dock Notes button')
+            area = ui['dock_area']
+            left, right = max(button['x'],area['x']), min(button['x']+button['width'],area['x']+area['width'])
+            assert right-left > 8
+            scale = state()['outputs'][0]['scale']
+            ev('mousemove', round((shell_window['x']+(left+right)/2)*scale),
+               round((shell_window['y']+button['y']+button['height']/2)*scale), 'click', 1)
+            wait(lambda: note()['active'] and client().get('focused'), 'actual Dock activates original Notes')
+
         def fixture_windows(process):
             return [w for w in state()['windows'] if w['pid']==process.pid and w['mapped'] and w['buffer']]
 
@@ -198,7 +219,7 @@ def main():
         wait(lambda: note() and state()['shell_connected'] and any(w['role']=='shell' and w['mapped']
              and w['buffer'] for w in state()['windows']), 'Notes and registered Shell')
         ev('windowfocus', '--sync', session['host_window'])
-        assert control.request('activate', window=note()['id'])['status']=='accepted'
+        activate_notes()
         wait(lambda: note()['active'] and client().get('focused'), 'real Notes editor focus')
         text = 'budget-rejection-keeps-text'
         ev('type', '--clearmodifiers', text)
@@ -264,7 +285,7 @@ def main():
         stop_fixture(long_fixture)
         wait(lambda: not any(w['pid']==long_fixture.pid for w in state()['windows']), 'long-title roots withdrawn')
         small_fixture = launch_fixture(2, 'recovery-roots')
-        control.request('activate', window=origin)
+        activate_notes()
         wait(lambda: note()['active'] and client().get('focused') and client().get('text')==text,
              'original editor before Shell replacement')
         before_client = client()
@@ -352,7 +373,7 @@ def main():
         ev('key', 'a')
         wait(lambda: sum(w['presses'] for w in read_json(run/'recovery-roots.json')['windows'])==before_keys+1,
              'fresh target receives actual native key')
-        control.request('activate', window=origin)
+        activate_notes()
         wait(lambda: note()['active'] and client().get('focused'), 'original editor remains available')
         ev('type', '--clearmodifiers', '--', '-after-restart')
         text += '-after-restart'

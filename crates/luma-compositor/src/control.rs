@@ -20,6 +20,24 @@ use smithay::{
 use crate::{focus::KeyboardFocus, Luma};
 use smithay::wayland::input_method::InputMethodSeat;
 
+/// These mutation RPCs carried no original input authority. Standard client
+/// protocols and the registered Shell action API are separate paths.
+pub(crate) const RETIRED_MUTATIONS: &[&str] = &[
+    "activate",
+    "activate_application",
+    "minimize",
+    "maximize",
+    "unmaximize",
+    "fullscreen",
+    "unfullscreen",
+    "switcher_start",
+    "switcher_cycle",
+    "switcher_select",
+    "switcher_confirm",
+    "switcher_cancel",
+    "cancel_switcher_input",
+];
+
 const MAX_MESSAGE: usize = 8192;
 const MAX_QUEUE: usize = 65536;
 // Reserve room for the snapshot envelope and one bounded command reply.
@@ -229,25 +247,10 @@ impl Control {
                     }
                 } else if request["epoch"].as_str() != Some(&self.epoch) {
                     reply["reason"] = json!("stale_epoch");
+                } else if RETIRED_MUTATIONS.contains(&command) {
+                    reply["reason"] = json!("shell_action_required");
                 } else if !state.remote_input.allows_input()
-                    && matches!(
-                        command,
-                        "activate"
-                            | "minimize"
-                            | "maximize"
-                            | "unmaximize"
-                            | "fullscreen"
-                            | "unfullscreen"
-                            | "activate_application"
-                            | "switcher_start"
-                            | "switcher_cycle"
-                            | "switcher_select"
-                            | "switcher_confirm"
-                            | "switcher_cancel"
-                            | "cancel_switcher_input"
-                            | "set_scale"
-                            | "configure_output"
-                    )
+                    && matches!(command, "set_scale" | "configure_output")
                 {
                     reply["reason"] = json!("remote_input_not_active");
                 } else if let Err(reason) = remote_authorization {
@@ -367,36 +370,6 @@ impl Control {
                             peer.input_method = true;
                             reply["status"] = json!("accepted");
                         }
-                        "activate" | "minimize" | "maximize" | "unmaximize" | "fullscreen"
-                        | "unfullscreen" => {
-                            if let Some(window) = state
-                                .window_ids
-                                .iter()
-                                .find(|(_, id)| Some(**id) == request["window"].as_u64())
-                                .map(|(window, _)| window.clone())
-                            {
-                                if state.mapped_windows.contains(&window) {
-                                    if command == "activate" {
-                                        state.note_control_focus_choice();
-                                        state.activate(&window);
-                                        reply["status"] = json!("accepted");
-                                    } else if if command == "minimize" {
-                                        state.request_minimize_window(&window)
-                                    } else {
-                                        state.set_window_layout(&window, command)
-                                    } {
-                                        reply["status"] = json!("accepted");
-                                    } else {
-                                        reply["reason"] =
-                                            json!("unsupported_window_role_or_backend");
-                                    }
-                                } else {
-                                    reply["reason"] = json!("unmapped_window");
-                                }
-                            } else {
-                                reply["reason"] = json!("unknown_window");
-                            }
-                        }
                         "bind_application" => {
                             if let Some(window) =
                                 self.model["windows"].as_array().and_then(|windows| {
@@ -419,30 +392,6 @@ impl Control {
                             {
                                 reply["status"] = json!("accepted");
                             }
-                        }
-                        "activate_application" => {
-                            let target = request["application"]
-                                .as_u64()
-                                .and_then(|id| state.applications.activation_target(id))
-                                .and_then(|id| {
-                                    state.window_ids.iter().find(|(_, value)| **value == id)
-                                })
-                                .map(|(window, _)| window.clone());
-                            if let Some(window) = target {
-                                state.note_control_focus_choice();
-                                state.activate(&window);
-                                reply["status"] = json!("accepted");
-                            } else {
-                                reply["reason"] = json!("no_activatable_window");
-                            }
-                        }
-                        "switcher_start"
-                        | "switcher_cycle"
-                        | "switcher_select"
-                        | "switcher_confirm"
-                        | "switcher_cancel"
-                        | "cancel_switcher_input" => {
-                            reply["reason"] = json!("shell_action_required");
                         }
                         "metrics" => {
                             reply["status"] = json!("accepted");

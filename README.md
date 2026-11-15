@@ -172,8 +172,7 @@ scripts/bootstrap-video.sh
 原生 Wayland 与受管 X11 窗口可最小化后从 Dock 还原；Notes 标题栏右侧的减号可直接操作。
 [验证记录](docs/verification/2026-11-06-m1-minimize.md)覆盖内容/矩形保留、父子窗口、Shell 重启和 2× 输出变化；
 X11 恢复等待实际 buffer，支持 GTK 自身 deiconify；隐藏期间退出/崩溃会清理条目。
-跨工作区和动画尚未实现。运行 `python3 scripts/verify-minimize.py` 或
-`python3 scripts/verify-modal-gtk.py --backend x11` 可复现，[X11 验证记录](docs/verification/2026-11-06-m1-minimize-x11.md)包含故障检查。
+跨工作区和动画尚未实现；[X11 历史验证](docs/verification/2026-11-06-m1-minimize-x11.md)记录了当时的故障检查。
 
 原生 Wayland 与受管 X11 窗口支持填满和全屏。Notes 的 **Fill** 填满 Dock 上方工作区，**Back** 恢复原矩形；
 **Full / F11** 进入全屏，**Exit / F11** 返回进入前的状态。Qt Widgets/GTK 的对应请求也已验证。
@@ -182,7 +181,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 与 [X11 验证](docs/verification/2026-11-06-m1-window-layout-x11.md)。真实多屏和完整状态矩阵尚未验收。
 
 私有快照新增 `applications`，每个窗口的 `application` 指向其归属。会话启动记录按 desktop-file ID 和实例登记，
-未登记顶层窗口保留独立分组；`lumactl.py <会话目录> activate-application <应用ID>` 激活该实例最近使用的窗口。
+未登记顶层窗口保留独立分组；从 Dock 主按钮激活该实例最近使用的窗口，数量按钮或右键菜单选择具体窗口。
 [应用身份验证](docs/verification/2026-11-06-m1-applications.md)覆盖真实 Chrome、两个 Chromium 配置和多窗恢复。
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。
@@ -232,11 +231,14 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 ```bash
 /usr/bin/python3 scripts/lumactl.py <会话目录> snapshot
 /usr/bin/python3 scripts/lumactl.py <会话目录> set-scale 1.5
-/usr/bin/python3 scripts/lumactl.py <会话目录> minimize <窗口ID>
-/usr/bin/python3 scripts/lumactl.py <会话目录> activate <窗口ID>
+/usr/bin/python3 scripts/lumactl.py <会话目录> metrics
 /usr/bin/python3 scripts/sessionctl.py <会话目录> restart-shell
 /usr/bin/python3 scripts/sessionctl.py <会话目录> stop
 ```
+
+窗口动作使用 Dock、窗口菜单和应用标题栏控件；诊断 CLI 只保留 snapshot、metrics 和输出比例操作。普通 control 的激活、最小化、填满/全屏及旧切换器命令现返回 shell_action_required，不能从无原输入的旧请求改变窗口。原生客户端自己的标准 Wayland/X11 请求继续受各自窗口策略处理。
+
+当前原生切换器和恢复检查已改用真实 Dock/F11、客户端最小化请求，入口为 scripts/verify-switcher-shell.py、scripts/verify-switcher-recovery.py。其他历史验证器中仍有旧 control 准备步骤，迁移前不计为当前构建通过；历史原结果保持。范围见[旧窗口命令退役验证](docs/verification/2026-11-16-m1-legacy-window-control.md)。
 
 ```bash
 /usr/bin/python3 scripts/verify-smoke.py

@@ -457,6 +457,7 @@ impl ShellInput {
             "popup_authority": self.popup_authority.snapshot(),
             "dock_entry": self.dock_entries.snapshot(),
             "enforced_commands": ["shell_action"],
+            "retired_commands": crate::control::RETIRED_MUTATIONS,
             "gesture_records": self.gestures.record_count(), "held_gestures": self.gestures.held_count(),
             "gesture_exhausted": self.gestures.exhausted(), "host_ttl_ms": HOST_TTL.as_millis(),
             "feeds": self.feeds.len(), "pending_receipts": self.receipts.len(),

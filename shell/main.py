@@ -1014,16 +1014,6 @@ class Desktop(QObject):
             if identity not in used:
                 self._window_models.pop(identity).deleteLater()
 
-    @Slot(int)
-    def activateApplication(self, application_id):
-        if self._connected:
-            self.command("activate_application", application=application_id)
-
-    @Slot(int)
-    def activate(self, window_id):
-        if self._connected:
-            self.command("activate", window=window_id)
-
     @Slot(str, str, bool, str, result=str)
     def beginSwitcherPreview(self, operation, mode, reverse, receipt):
         try:

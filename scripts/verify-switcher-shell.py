@@ -140,6 +140,18 @@ def main():
                 y = dock['y'] + rectangle['y'] + rectangle['height']/2
                 ev('mousemove', round(x*scale), round(y*scale), 'click', button)
 
+            def focus_notes():
+                view = wait(synced_ui, 'actual Dock before Notes activation')
+                button = next(row['geometry'] for row in view['dock_buttons']
+                              if row['application'] == note()['application'])
+                area = view['dock_area']
+                left, right = max(button['x'], area['x']), min(button['x']+button['width'], area['x']+area['width'])
+                assert button['visible'] and button['enabled'] and right-left > 8
+                dock, scale = shell(), state()['outputs'][0]['scale']
+                ev('mousemove', round((dock['x']+(left+right)/2)*scale),
+                   round((dock['y']+button['y']+button['height']/2)*scale), 'click', 1)
+                wait(lambda: note()['active'] and json.loads((run/'qt-ime.json').read_text())['focused'], 'real Dock activates Notes')
+
             def preview_reply(kind):
                 def reply():
                     last = diagnostic().get('preview_actions', {}).get('last') or {}
@@ -190,6 +202,16 @@ def main():
                     assert rejected['status']=='rejected' and rejected['reason']=='shell_action_required', rejected
                     assert switcher()==preview and active()==before
                     result.setdefault('legacy_preview_rejections', []).append(rejected)
+                for command in ('activate','activate_application','minimize','maximize','unmaximize','fullscreen','unfullscreen'):
+                    target_before = next(w for w in state()['windows'] if w['id']==selected['window'])
+                    preview_before = switcher()
+                    denied = control.request(command, window=selected['window'], application=selected['application'])
+                    assert denied['status']=='rejected' and denied['reason']=='shell_action_required', denied
+                    target_after = next(w for w in state()['windows'] if w['id']==selected['window'])
+                    for field in ('active','minimized','maximized','fullscreen','x','y','width','height'):
+                        assert target_after[field] == target_before[field], (command, field)
+                    assert switcher()==preview_before
+                    result.setdefault('legacy_window_rejections', []).append(denied)
                 click('confirm')
                 wait(lambda: not switcher()['active'] and active()==selected['window'], 'mouse confirms actual window focus')
                 wait(lambda: (last := diagnostic().get('dock_actions', {}).get('last', {}))
@@ -230,7 +252,7 @@ def main():
             model.update(control)
             wait(lambda: window(0)['application']==window(1)['application'], 'two roots registered as one application')
             application = window(0)['application']
-            control.request('activate', window=note()['id'])
+            focus_notes()
             wait(lambda: note()['active'] and json.loads((run/'qt-ime.json').read_text())['focused'], 'Notes editor focus')
             origin = active()
             initial = start('applications')
@@ -265,7 +287,7 @@ def main():
             record('application and same-application window modes confirm real native input targets')
 
             minimized = 1-current_index
-            control.request('minimize', window=window(minimized)['id'])
+            fixture_command('minimize '+str(minimized))
             wait(lambda: window(minimized)['minimized'], 'target minimized')
             start('windows')
             chosen = choose(lambda entry: entry['window']==window(minimized)['id'])
@@ -286,8 +308,8 @@ def main():
             cancel()
             record('commands from a canceled generation cannot alter a new visible round', old=old['generation'], new=new['generation'])
 
-            control.request('activate', window=note()['id'])
-            control.request('fullscreen', window=note()['id'])
+            focus_notes()
+            ev('key', 'F11')
             wait(lambda: note()['fullscreen'] and note()['active'] and not shell()['visible'], 'fullscreen hides ordinary Dock')
             # The hidden fullscreen Dock cannot be clicked. A real held Super
             # prefix opens the preview; its buttons receive real pointer input.
@@ -310,10 +332,13 @@ def main():
             assert note()['fullscreen'] and not note()['active'] and shell()['visible']
             switched_shot = capture_dock('fullscreen-switched.png')
             presented = control.request('metrics')['presented_windows']
-            control.request('unfullscreen', window=note()['id'])
+            target_before_exit, keyboard_before_exit = window(target_index), client()['keyboard']
+            focus_notes()
+            ev('key', 'F11')
+            wait(lambda: not note()['fullscreen'], 'real Notes F11 leaves fullscreen')
             record('fullscreen shows only the active switcher; mouse cancel and confirm preserve window state',
                    screenshot=shot, switched_screenshot=switched_shot, start='actual held Super+Tab',
-                   target=window(target_index), native_keyboard=client()['keyboard'], presented=presented)
+                   target=target_before_exit, native_keyboard=keyboard_before_exit, presented=presented)
 
             for scale in (2, 1.5):
                 response = control.request('configure_output', width=640, height=480, scale=scale)
