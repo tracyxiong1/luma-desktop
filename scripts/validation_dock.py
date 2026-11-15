@@ -1,10 +1,11 @@
 """Activate an unambiguous application through actual native Dock input."""
 import json
+import time
 
 from validation import wait
 
 
-def activate_window(control, run, window_id, send_input):
+def activate_window(control, run, window_id, send_input, *, overflow='drag'):
     """Use observed Dock geometry or keyboard navigation for the original target.
 
     This helper never submits an activation RPC. Multiple roots need a real
@@ -36,8 +37,38 @@ def activate_window(control, run, window_id, send_input):
         return dict(shell=shell, button=button, area=area, scale=scale, ui=ui,
                     left=left, right=right)
 
+    assert overflow in ('drag', 'keyboard')
     view = wait(ready, 'current unambiguous Dock application button')
-    if view['right'] - view['left'] <= 16:
+    drags = []
+    if overflow == 'drag':
+        for _ in range(12):
+            if view['right'] - view['left'] > 16:
+                break
+            shell, area, scale = (view[k] for k in ('shell', 'area', 'scale'))
+            direction = -1 if view['button']['x'] >= area['x'] + area['width'] else 1
+            x = round((shell['x'] + area['x'] + area['width'] / 2) * scale)
+            y = round((shell['y'] + area['y'] + area['height'] / 2) * scale)
+            distance = min(130, area['width'] / 3) * scale
+            before = view['ui']['dock_scroll']['position']
+            send_input('mousemove', x, y, 'mousedown', 1)
+            try:
+                time.sleep(.1)
+                # Continue beyond the threshold and grab handoff. Two isolated
+                # motion events can end before Flickable moves its content.
+                for step in range(1, 13):
+                    send_input('mousemove', x + round(direction * distance * step / 12), y)
+                    time.sleep(.03)
+            finally:
+                send_input('mouseup', 1)
+            view = wait(lambda: (v if (v := ready())
+                        and not v['ui']['dock_scroll']['moving'] else None), 'Dock drag settles')
+            after = view['ui']['dock_scroll']['position']
+            assert abs(after - before) > 1, 'Actual Dock pointer drag did not move content'
+            drags.append(dict(start=[x, y], direction=direction, motions=12,
+                              position_before=before, position_after=after))
+        else:
+            raise AssertionError('Original target not exposed by real Dock dragging')
+    elif view['right'] - view['left'] <= 16:
         # Use the existing visible keyboard route for overflow, without poking
         # contentX or manufacturing a Shell receipt. Pointer dragging is a
         # separate interaction and is not claimed by this check.
@@ -68,4 +99,5 @@ def activate_window(control, run, window_id, send_input):
     wait(lambda: any(w['id'] == window_id and w['active']
                      for w in control.state()['state']['windows']),
          'single real Dock click activates the original window')
-    return dict(window=window_id, x=x, y=y, clicks=1, method='pointer', input='native XTEST')
+    return dict(window=window_id, x=x, y=y, clicks=1, drags=drags,
+                method='pointer', input='native XTEST')

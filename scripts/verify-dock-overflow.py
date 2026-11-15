@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Real pointer access to clipped Dock applications at three output scales."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    run = ROOT / '.local/verification' / f'dock-overflow-native-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    sources = [Path(__file__), ROOT/'scripts/validation_dock.py', ROOT/'scripts/control_client.py',
+               ROOT/'scripts/validation.py', ROOT/'scripts/capture.py', ROOT/'shell/Shell.qml',
+               *sorted((ROOT/'shell').glob('*.py')), ROOT/'scripts/run-session.py',
+               ROOT/'scripts/run-session.sh', ROOT/'scripts/application_service.py',
+               ROOT/'scripts/application_model.py', ROOT/'scripts/desktop_catalog.py',
+               ROOT/'tests/clients/gtk_probe.py', ROOT/'tests/clients/chromium.html',
+               *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    result = dict(scope='native XTEST pointer Dock overflow; Qt/GTK/Chromium/XWayland software output',
+                  gpu_validation=False, checks=[], actions=[],
+                  source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
+    process = session = None
+    try:
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk',
+            '--with-chromium', '--with-x11', '--max-output-size', '3200x2400', '--output-dir', str(run)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        def ready():
+            if process.poll() is not None:
+                raise RuntimeError(process.communicate())
+            return (run/'session.json').exists()
+        wait(ready, 'private session startup', 40)
+        session = json.loads((run/'session.json').read_text())
+        result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
+        result['running_core_sha256'] = digest(Path('/proc', str(session['compositor_pid']), 'exe'))
+        assert result['running_core_sha256'] == session['compositor_build']['sha256']
+        env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+        def ev(*args):
+            with (run/'input.jsonl').open('a') as log:
+                log.write(json.dumps(dict(time_ns=time.monotonic_ns(), args=args))+'\n')
+            subprocess.run(['xdotool', *map(str, args)], env=env, check=True, capture_output=True, timeout=5)
+        with ControlClient(session['runtime']) as control:
+            def state():
+                return control.state()['state']
+            def window(identity):
+                return next((w for w in state()['windows'] if w['id'] == identity), None)
+            wait(lambda: len([w for w in state()['windows'] if w['role']=='application' and w['buffer']])==4,
+                 'four independent application roots')
+            def dock_targets():
+                path = run/'shell-state.json'
+                if not path.exists():
+                    return None
+                rows = json.loads(path.read_text()).get('switcher_ui',{}).get('dock_buttons',[])
+                roots = {w['application']: w for w in state()['windows']
+                         if w['role']=='application' and not w['parent']}
+                if len(rows)<4 or any(row['application'] not in roots for row in rows):
+                    return None
+                # Application startup order can change. Exercise the actual
+                # first and last entries, not an assumed Chromium index.
+                targets = []
+                for row in [rows[-1], rows[0]]:
+                    w = roots[row['application']]
+                    kind = {'Luma Notes':'qt', 'Luma GTK Probe':'gtk', 'Luma X11 Probe':'x11',
+                            'Luma Chromium Probe':'chromium'}[w['title']]
+                    targets.append((w['id'], kind))
+                return targets
+            targets = wait(dock_targets, 'current first and last Dock application identities')
+            ev('windowfocus', '--sync', session['host_window'])
+            for scale in (1, 1.5, 2):
+                reply = control.request('configure_output', width=1280, height=800, scale=scale)
+                assert reply['status']=='accepted', reply
+                wait(lambda: state()['outputs'][0]['configuration_id']==reply['configuration_id'], 'output applied')
+                wait(lambda: (shell := next(w for w in state()['windows'] if w['role']=='shell'))['buffer']['width']
+                     == round(shell['width']*scale), 'native Shell buffer scale')
+                for identity, kind in targets:
+                    action = activate_window(control, run, identity, ev, overflow='drag')
+                    assert action['method']=='pointer' and action['clicks']==1
+                    result['actions'].append(dict(scale=scale, kind=kind, **action))
+                    w = window(identity)
+                    if kind in ('chromium','qt'):
+                        x, y = w['x']+120, w['y']+(150 if kind=='chromium' else 180)
+                    else:
+                        rect = json.loads((run/f'{kind}-geometry.json').read_text())['entry']
+                        x = w['x']-w['geometry_offset']['x']+rect[0]+rect[2]/2
+                        y = w['y']-w['geometry_offset']['y']+rect[1]+rect[3]/2
+                    text = f'overflow-{kind}-{scale}'
+                    ev('mousemove', round(x*scale), round(y*scale), 'click', 1, 'key', 'ctrl+a')
+                    ev('type', '--clearmodifiers', text)
+                    if kind=='chromium':
+                        wait(lambda: window(identity)['title']=='Luma Chromium | '+text, 'original Chromium receives actual keys')
+                    elif kind=='qt':
+                        wait(lambda: (run/'input.txt').read_text()==text, 'original Qt editor receives actual keys')
+                    else:
+                        wait(lambda: json.loads((run/f'{kind}-state.json').read_text())['text']==text,
+                             'original GTK/X11 editor receives actual keys')
+                    result['checks'].append(dict(name=f'{kind} pointer Dock activation and text', scale=scale, passed=True))
+                    capture(session['display'], session['xauthority'], run/f'{kind}-{scale}x.png')
+            assert any(a['drags'] for a in result['actions']), 'No overflow drag was exercised'
+            result['passed'] = True
+    except Exception as error:
+        result.update(passed=False, error=str(error), traceback=traceback.format_exc())
+    finally:
+        if process:
+            if process.poll() is None and session:
+                subprocess.run(['python3', str(ROOT/'scripts/sessionctl.py'), str(run), 'stop'], check=True, capture_output=True)
+            elif process.poll() is None:
+                process.terminate()
+            stdout, stderr = process.communicate(timeout=20)
+            run.mkdir(parents=True, exist_ok=True)
+            (run/'launcher.log').write_bytes(stdout+stderr)
+            result['supervisor_exit'] = process.returncode
+        result['sources_unchanged'] = all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))] for p in sources)
+        if session:
+            result['cleanup'] = process.returncode==0 and not Path(session['runtime']).exists()
+            for display in [session['display'], session['xwayland_display']]:
+                number = display[1:].split('.')[0]
+                result['cleanup'] &= not Path('/tmp/.X11-unix/X'+number).exists() and not Path('/tmp/.X'+number+'-lock').exists()
+            result['checks'].append(dict(name='owned runtime, display paths and supervisor cleanup', passed=result['cleanup']))
+        result['passed'] = result.get('passed',False) and result.get('cleanup',False) and result['sources_unchanged']
+        run.mkdir(parents=True, exist_ok=True)
+        (run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+        print(run,flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

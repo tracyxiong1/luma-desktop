@@ -282,3 +282,5 @@ cargo clippy --locked --all-targets -- -D warnings
 包含四轮 1×/2× 动画数据和两个构建的实际 smoke 检查，尚未证明达到性能预算。
 
 [旧控制入口退役后的兼容回归](docs/verification/2026-11-16-m1-compat-dock-migration.md)：当前 `verify-compat.py`、`verify-ime.py`、`verify-xwayland-lifecycle.py` 已改为实际 Dock 输入；兼容9项、启用输入法兼容9项、原生输入法14项、故障隔离2项通过。溢出项的键盘路线已验，指针拖动失败仍待定位，其他历史验证器仍需迁移。
+
+[Dock溢出指针访问](docs/verification/2026-11-16-m1-dock-overflow-pointer.md)：运行 `/usr/bin/python3 scripts/verify-dock-overflow.py` 检查1×/1.5×/2×下实际两端应用拖动、单击和键入。公共准备helper默认使用连续原生拖动，前轮两次离散移动不足的对照单独记录；不宣称完整设备或远程手势验收。
