@@ -112,12 +112,13 @@
       <arg name="receipt_lo" type="uint"/>
     </event>
     <event name="dock_entry" since="4">
-      <description summary="one new trusted Dock borrow before its actual enter">
+      <description summary="one new trusted Shell-root borrow before its actual enter">
         Sent on the bound keyboard feed immediately before the matching
         wl_keyboard.enter, with its exact serial and root surface. The nonzero
         Shell and entry generations identify the original accepted borrow in
         this protocol connection, not a receipt or application activation grant.
-        Match and consume once at that native enter. Never read a latest entry
+        The root may be the Dock or menu bar; its exact resource distinguishes
+        the entry. Match and consume once at that native enter. Never read a latest entry
         to fill an old focus notification. NULL is a destroyed proxy: discard.
         A repeated shortcut within a valid existing borrow sends no new entry.
         Only version 4 feeds receive these events; older clients are unchanged.
@@ -130,7 +131,7 @@
       <arg name="entry_generation_lo" type="uint"/>
     </event>
     <event name="dock_entry_revoked" since="4">
-      <description summary="retire exactly this original Dock borrow">
+      <description summary="retire exactly this original Shell-root borrow">
         Sent when the original borrow or input source is cancelled, including
         retirement without a subsequent keyboard leave. Retire its pending or
         active native notices permanently before dispatching later input. Native

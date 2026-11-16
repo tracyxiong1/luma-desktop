@@ -66,7 +66,7 @@ class RemoteInput:
         names = {'ctrl':0xffe3, 'Control_L':0xffe3, 'shift':0xffe1, 'Shift_L':0xffe1,
                  'alt':0xffe9, 'Super_L':0xffeb, 'Return':0xff0d, 'Escape':0xff1b,
                  'BackSpace':0xff08, 'Tab':0xff09, 'Right':0xff53, 'Left':0xff51,
-                 'Down':0xff54, 'Up':0xff52, 'End':0xff57, 'space':0x20, 'F6':0xffc3, 'F11':0xffc8}
+                 'Down':0xff54, 'Up':0xff52, 'End':0xff57, 'space':0x20, 'F2':0xffbf, 'F6':0xffc3, 'F11':0xffc8}
         if name in names:
             return names[name]
         assert len(name)==1 and ord(name)<128, 'Unsupported validation key '+name

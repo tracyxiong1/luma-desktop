@@ -12,7 +12,30 @@ use smithay::{
 
 const MAX_POPUPS: usize = 64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShellEntryTarget {
+    Dock,
+    MenuBar,
+}
+
+impl ShellEntryTarget {
+    fn matches(self, state: &Luma, window: &Window) -> bool {
+        match self {
+            Self::Dock => state.is_dock(window),
+            Self::MenuBar => state.is_menu_bar(window),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dock => "dock",
+            Self::MenuBar => "menu_bar",
+        }
+    }
+}
+
 struct DockFocus {
+    kind: ShellEntryTarget,
     origin: InputOrigin,
     shell: Window,
     surface: WlSurface,
@@ -63,7 +86,7 @@ impl Luma {
         self.capture_shell_input_origin() == Some(saved.origin)
             && self.focus_choice_order() == saved.order
             && saved.surface.alive()
-            && self.is_dock(&saved.shell)
+            && saved.kind.matches(self, &saved.shell)
             && self.mapped_windows.contains(&saved.shell)
             && saved
                 .shell
@@ -86,6 +109,7 @@ impl Luma {
             .filter(|s| self.dock_context_valid(s));
         serde_json::json!({
             "active": saved.is_some(),
+            "panel": saved.map(|s| s.kind.name()),
             "generation": self.dock_keyboard.generation.to_string(),
             "shell_window": saved.and_then(|s| self.window_ids.get(&s.shell)),
             "return_window": saved.and_then(|s| s.target.as_ref()).and_then(|w| self.window_ids.get(w)),
@@ -147,7 +171,7 @@ impl Luma {
             .filter(|saved| {
                 self.shell_identity.current() == Some(saved.origin.shell)
                     && saved.surface.alive()
-                    && self.is_dock(&saved.shell)
+                    && saved.kind.matches(self, &saved.shell)
             })
             .and_then(|saved| saved.target.clone())
     }
@@ -175,12 +199,12 @@ impl Luma {
 
     /// The caller has validated and claimed the complete fresh Super prefix.
     /// Do not borrow focus through somebody else's popup or interactive grab.
-    pub(crate) fn dock_entry_ready(&self) -> bool {
+    pub(crate) fn dock_entry_ready(&self, kind: ShellEntryTarget) -> bool {
         self.remote_input.allows_input()
             && !self.switcher.active
             && self.dock_seat_ready()
             && self.space.elements().any(|w| {
-                self.is_dock(w)
+                kind.matches(self, w)
                     && self.mapped_windows.contains(w)
                     && self.space.element_location(w).is_some()
                     && self.window_has_buffer(w)
@@ -188,11 +212,12 @@ impl Luma {
             && self.dock_keyboard.generation < u64::MAX
     }
 
-    pub(crate) fn enter_dock_keyboard(&mut self, event: KeyEvent) {
+    pub(crate) fn enter_dock_keyboard(&mut self, event: KeyEvent, kind: ShellEntryTarget) {
         let keyboard = self.seat.get_keyboard().unwrap();
         let focused = keyboard.current_focus();
         if self.dock_keyboard.current.as_ref().is_some_and(|s| {
-            self.dock_context_valid(s)
+            s.kind == kind
+                && self.dock_context_valid(s)
                 && focused.as_ref().is_some_and(|f| f.surface() == &s.surface)
         }) {
             // Already there: keep the user's local navigation and generation.
@@ -207,7 +232,7 @@ impl Luma {
             .space
             .elements()
             .find(|w| {
-                self.is_dock(w)
+                kind.matches(self, w)
                     && self.mapped_windows.contains(w)
                     && self.space.element_location(w).is_some()
                     && self.window_has_buffer(w)
@@ -215,10 +240,22 @@ impl Luma {
             .cloned()
             .unwrap();
         let surface = shell.wl_surface().unwrap().into_owned();
-        let target = focused
+        let original_target = self
+            .dock_keyboard
+            .current
             .as_ref()
-            .and_then(|f| self.window_for_keyboard_focus(f))
-            .filter(|w| self.popup_return_target_valid(w));
+            .filter(|saved| {
+                self.dock_context_valid(saved)
+                    && focused.as_ref().is_some_and(|f| saved.contains(f))
+            })
+            .and_then(|saved| saved.target.clone());
+        let target = original_target.or_else(|| {
+            focused
+                .as_ref()
+                .and_then(|f| self.window_for_keyboard_focus(f))
+                .filter(|w| self.popup_return_target_valid(w))
+        });
+        self.cancel_dock_keyboard();
         self.discard_pending_ime_keys();
         self.note_input_focus_choice(event.gesture);
         self.shell_popup_focus = None;
@@ -230,6 +267,7 @@ impl Luma {
         }
         self.dock_keyboard.generation += 1; // readiness checked exhaustion
         self.dock_keyboard.current = Some(DockFocus {
+            kind,
             origin: event.origin.unwrap(),
             shell: shell.clone(),
             surface: surface.clone(),

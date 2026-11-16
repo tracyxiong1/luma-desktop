@@ -44,3 +44,9 @@ C ABI 包括 `luma_input_install`、`luma_input_begin_notify`、`luma_input_end_
 第九补丁增加项目内属性 `_q_waylandPopupPosition`，值为原生父窗口内容坐标系中的 `QPoint`。存在有效值时，保留实际控件的合法 anchor_rect，采用左上锚点和右下 gravity，并用 xdg_positioner.offset 表达目标左上角与锚点的距离。没有该属性时沿用上游布局。输出边界约束仍由合成器处理。
 
 Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上、原生 opening 绑定前设置该属性；复用窗口时重新设置或移除。位置属性不提供 Shell 身份、输入 receipt、popup context 或焦点权限，原 transient parent 和输入窗口匹配检查保持。顶部栏指针菜单和 Dock 键盘菜单分别保留各自父窗口。实际候选构建与运行结论由后续菜单验证记录给出。
+
+第十补丁将原生入口观察器扩展为最多8组准确QWindow/receiver登记，供Dock与菜单栏分别使用。沿用v4的原root surface、enter serial、feed和generation字段及既有C ABI名称，协议描述明确root可为Dock或菜单栏。通知保存观察器的单调登记代次；消费仍检查原root/receiver、实际focusWindow、surface、平台对象和feed。
+
+同一root/receiver重复登记保持幂等，同root更换receiver或同receiver更换root均拒绝。销毁或注销一组只撤销其通知并断开其销毁钩子；未匹配的pending metadata清空，防止旧enter附着到新观察器。bridge故障/退出仍清除全部。该实现只验收单seat，不能将8组根登记容量解释成多seat支持。
+
+菜单栏由独立receiver消费原生通知，再发panelRootEntered选择首控件。Super+F2由Core的完整fresh Super前缀直接选择可信菜单栏，Super+F6继续选择Dock；快照仅记录typed panel，不触发入口焦点。实际键盘、全屏、Shell替换与独立offscreen生命周期的验证范围分别记录。

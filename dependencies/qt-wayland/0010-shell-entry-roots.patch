@@ -1,0 +1,170 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -391,7 +391,7 @@
+ bool inputBridgeReady() { return onGuiThread() && handler && !bridgeFault.load(); }
+ // Dock initialization is carried by one exact native enter, never by a focus snapshot.
+ struct DockNotice {
+-    quint64 handle = 0, shell = 0, entry = 0;
++    quint64 handle = 0, shell = 0, entry = 0, observer = 0;
+     uint32_t serial = 0;
+     wl_keyboard *keyboard = nullptr;
+     std::weak_ptr<const char> feed;
+@@ -403,9 +403,13 @@
+ };
+ static std::map<quint64, DockNotice> dockNotices;
+ static quint64 nextDockNotice = 0, dockObserverGeneration = 0;
+-static QPointer<QWindow> dockRoot;
+-static QPointer<QObject> dockReceiver;
+-static QMetaObject::Connection dockRootDestroyed, dockReceiverDestroyed;
++struct DockObserver {
++    QPointer<QWindow> root;
++    QPointer<QObject> receiver;
++    QMetaObject::Connection rootDestroyed, receiverDestroyed;
++};
++static std::map<quint64, DockObserver> dockObservers;
++static constexpr size_t MAX_SHELL_ENTRY_ROOTS = 8;
+ static QJsonArray dockTrace;
+ static quint64 dockCreated = 0, dockConsumed = 0, dockRetired = 0, dockRejected = 0;
+ static void dockCount(quint64 &value) { if (value != std::numeric_limits<quint64>::max()) ++value; }
+@@ -435,12 +439,27 @@
+     while (!dockNotices.empty()) retireDockNotice(dockNotices.begin()->first, reason);
+     for (auto &[device, k] : keyboards) k->dockPending = {};
+ }
++static void removeDockObserver(quint64 generation)
++{
++    auto found = dockObservers.find(generation);
++    if (found == dockObservers.end()) return;
++    for (auto it = dockNotices.begin(); it != dockNotices.end();) {
++        const auto handle = it->first;
++        const bool belongs = it->second.observer == generation;
++        ++it;
++        if (belongs) retireDockNotice(handle, "observer_removed");
++    }
++    // Unmatched metadata is not an entry. With the supported single seat,
++    // removing a root must not allow an old pending enter to bind a new observer.
++    for (auto &[device, k] : keyboards) k->dockPending = {};
++    QObject::disconnect(found->second.rootDestroyed);
++    QObject::disconnect(found->second.receiverDestroyed);
++    dockObservers.erase(found);
++}
+ static void clearDockObserver()
+ {
+     clearDockNotices("observer_removed");
+-    QObject::disconnect(dockRootDestroyed); QObject::disconnect(dockReceiverDestroyed);
+-    dockRootDestroyed = {}; dockReceiverDestroyed = {};
+-    dockRoot = nullptr; dockReceiver = nullptr;
++    while (!dockObservers.empty()) removeDockObserver(dockObservers.begin()->first);
+ }
+ static void dockNativeInput(QWaylandDisplay *display)
+ {
+@@ -483,15 +502,19 @@
+     const auto pending = std::exchange(k.dockPending, {});
+     retireDockNotice(k.dockNotice, "next_enter");
+     k.dockFocus = window ? window->waylandSurface() : nullptr;
++    auto observer = dockObservers.end();
++    if (window) for (auto it = dockObservers.begin(); it != dockObservers.end(); ++it) {
++        if (it->second.root == window->window() && it->second.receiver) { observer = it; break; }
++    }
+     const bool exact = inputBridgeReady() && pending.present && pending.shell && pending.entry
+         && pending.surface && pending.serial == serial && pending.surface == k.dockFocus
+-        && window && dockRoot && dockReceiver && window->window() == dockRoot
++        && window && observer != dockObservers.end()
+         && k.identity && dockNotices.size() < 64 && nextDockNotice != std::numeric_limits<quint64>::max();
+     quint64 handle = 0;
+     if (exact) {
+         handle = ++nextDockNotice;
+-        dockNotices.emplace(handle, DockNotice{handle, pending.shell, pending.entry, serial,
+-            device, k.identity, dockRoot, pending.surface, dockReceiver, window, false});
++        dockNotices.emplace(handle, DockNotice{handle, pending.shell, pending.entry, observer->first, serial,
++            device, k.identity, observer->second.root, pending.surface, observer->second.receiver, window, false});
+         k.dockNotice = handle; dockCount(dockCreated);
+     } else if (pending.present) dockCount(dockRejected);
+     dockRecord({{"stage", "enter"}, {"notice", QString::number(handle)}, {"matched", exact},
+@@ -503,8 +526,10 @@
+ static bool liveDockNotice(const DockNotice &n)
+ {
+     auto k = keyboards.find(n.keyboard);
++    const auto observer = dockObservers.find(n.observer);
+     return inputBridgeReady() && n.root && n.surface && n.receiver
+-        && n.root == dockRoot && n.receiver == dockReceiver && n.root->handle() == n.platform
++        && observer != dockObservers.end() && n.root == observer->second.root
++        && n.receiver == observer->second.receiver && n.root->handle() == n.platform
+         && k != keyboards.end() && k->second->dockNotice == n.handle
+         && k->second->identity && n.feed.lock() == k->second->identity
+         && k->second->dockFocus == n.surface && n.root->isVisible()
+@@ -544,21 +569,30 @@
+     auto *root = qobject_cast<QWindow *>(rootObject);
+     if (!root || root->thread() != QThread::currentThread() || receiver->thread() != QThread::currentThread()
+         || receiver->metaObject()->indexOfMethod("nativeDockEntry(qulonglong)") < 0) return false;
+-    if (dockRoot || dockReceiver) return dockRoot == root && dockReceiver == receiver;
+-    if (dockObserverGeneration == std::numeric_limits<quint64>::max()) return false;
++    for (const auto &[generation, observer] : dockObservers) {
++        if (observer.root == root || observer.receiver == receiver)
++            return observer.root == root && observer.receiver == receiver;
++    }
++    if (dockObservers.size() >= MAX_SHELL_ENTRY_ROOTS
++            || dockObserverGeneration == std::numeric_limits<quint64>::max()) return false;
+     const auto generation = ++dockObserverGeneration;
+-    dockRoot = root; dockReceiver = receiver;
+-    const auto destroyed = [generation] { if (dockObserverGeneration == generation) clearDockObserver(); };
+-    dockRootDestroyed = QObject::connect(root, &QObject::destroyed, QCoreApplication::instance(), destroyed);
+-    dockReceiverDestroyed = QObject::connect(receiver, &QObject::destroyed, QCoreApplication::instance(), destroyed);
++    DockObserver observer;
++    observer.root = root; observer.receiver = receiver;
++    const auto destroyed = [generation] { removeDockObserver(generation); };
++    observer.rootDestroyed = QObject::connect(root, &QObject::destroyed, QCoreApplication::instance(), destroyed);
++    observer.receiverDestroyed = QObject::connect(receiver, &QObject::destroyed, QCoreApplication::instance(), destroyed);
++    dockObservers.emplace(generation, observer);
+     return true;
+ }
+ static bool unobserveDockEntry(QObject *receiver)
+ {
+     if (!onGuiThread()) return false;
+-    if (!dockReceiver && !dockRoot) return true;
+-    if (!receiver || receiver != dockReceiver) return false;
+-    clearDockObserver(); return true;
++    if (dockObservers.empty()) return true;
++    if (!receiver) return false;
++    for (const auto &[generation, observer] : dockObservers) {
++        if (observer.receiver == receiver) { removeDockObserver(generation); return true; }
++    }
++    return false;
+ }
+ static bool consumeDockEntry(QObject *rootObject, quint64 handle, quint64 *shell, quint64 *entry)
+ {
+@@ -580,7 +614,7 @@
+ {
+     return {{"live", int(dockNotices.size())}, {"limit", 64}, {"created", QString::number(dockCreated)},
+         {"consumed", QString::number(dockConsumed)}, {"retired", QString::number(dockRetired)},
+-        {"rejected", QString::number(dockRejected)}, {"observer", bool(dockRoot && dockReceiver)}, {"trace", dockTrace}};
++        {"rejected", QString::number(dockRejected)}, {"observer", !dockObservers.empty()}, {"observers", int(dockObservers.size())}, {"trace", dockTrace}};
+ }
+ 
+ LumaInputReceipt currentInput() {
+--- a/src/plugins/platforms/wayland/luma-shell-input-v1.xml
++++ b/src/plugins/platforms/wayland/luma-shell-input-v1.xml
+@@ -112,12 +112,13 @@
+       <arg name="receipt_lo" type="uint"/>
+     </event>
+     <event name="dock_entry" since="4">
+-      <description summary="one new trusted Dock borrow before its actual enter">
++      <description summary="one new trusted Shell-root borrow before its actual enter">
+         Sent on the bound keyboard feed immediately before the matching
+         wl_keyboard.enter, with its exact serial and root surface. The nonzero
+         Shell and entry generations identify the original accepted borrow in
+         this protocol connection, not a receipt or application activation grant.
+-        Match and consume once at that native enter. Never read a latest entry
++        The root may be the Dock or menu bar; its exact resource distinguishes
++        the entry. Match and consume once at that native enter. Never read a latest entry
+         to fill an old focus notification. NULL is a destroyed proxy: discard.
+         A repeated shortcut within a valid existing borrow sends no new entry.
+         Only version 4 feeds receive these events; older clients are unchanged.
+@@ -130,7 +131,7 @@
+       <arg name="entry_generation_lo" type="uint"/>
+     </event>
+     <event name="dock_entry_revoked" since="4">
+-      <description summary="retire exactly this original Dock borrow">
++      <description summary="retire exactly this original Shell-root borrow">
+         Sent when the original borrow or input source is cancelled, including
+         retirement without a subsequent keyboard leave. Retire its pending or
+         active native notices permanently before dispatching later input. Native

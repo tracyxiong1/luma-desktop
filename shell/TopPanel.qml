@@ -11,7 +11,7 @@ Window {
     width: bridge.outputWidth
     height: 28
     title: "Luma Menu Bar"
-    flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+    flags: Qt.FramelessWindowHint
     Component.onCompleted: bridge.bindPanelRoot(panel)
     color: theme.tokens.colors.header
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
@@ -25,14 +25,20 @@ Window {
             window: bridge.menuInfo.window, truncated: currentApp.truncated, clock: clockText, compact: width < 720,
             application_geometry: {x: app.x, width: currentApp.width},
             clock_geometry: {x: clock.x, width: timeLabel.width},
-            active: active, input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             menu: {visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
                 opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
                 focused_action: desktopMenu.focusedAction}})
     }
     onFrameSwapped: record()
-    Connections { target: bridge; function onChanged() { Qt.callLater(panel.record) } }
+    Connections {
+        target: bridge
+        function onChanged() { Qt.callLater(panel.record) }
+        function onPanelRootEntered(root) {
+            if (root === panel) desktopButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
     RowLayout {
         anchors.fill: parent
@@ -60,8 +66,13 @@ Window {
             onPressed: desktopPress.begin()
             onClicked: desktopMenu.openPair(desktopPress.take(), panel.bridge.capturePopupInput())
             onCanceled: desktopPress.cancel()
+            onActiveFocusChanged: { if (!activeFocus) desktopPress.cancel(); panel.record() }
+            Keys.onLeftPressed: desktopButton.forceActiveFocus(Qt.TabFocusReason)
+            Keys.onRightPressed: desktopButton.forceActiveFocus(Qt.TabFocusReason)
+            Keys.onTabPressed: desktopButton.forceActiveFocus(Qt.TabFocusReason)
+            Keys.onBacktabPressed: desktopButton.forceActiveFocus(Qt.BacktabFocusReason)
             Accessible.onPressAction: { desktopPress.cancel(); desktopMenu.openAccessible() }
-            background: Rectangle { radius: theme.tokens.radius.small; color: desktopButton.down ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
+            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus) ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
             WorkspaceMenu {
                 id: desktopMenu
                 bridge: panel.bridge

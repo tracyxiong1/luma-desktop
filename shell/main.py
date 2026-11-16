@@ -249,10 +249,90 @@ class ApplicationDirectory(QObject):
             instance=action.plan.instance, launch_id=launch_id)
 
 
+
+class PanelEntryReceiver(QObject):
+    """One exact panel root; notices are consumed only at its real native enter."""
+    def __init__(self, desktop, identity):
+        super().__init__(desktop)
+        self.desktop = desktop
+        self.identity = identity
+        self.observing = False
+        self.pending = []
+        self.last_generation = 0
+        self.consumed = 0
+        self.rejected = 0
+        self.last = None
+
+    def observe(self, root):
+        if not self.observing:
+            if not self.desktop._popups.bridge.observe_dock_entry(root, self):
+                raise RuntimeError('Cannot observe the pinned native panel entry bridge')
+            self.observing = True
+
+    def stop(self):
+        self.pending.clear()
+        if self.observing:
+            self.observing = False
+            self.desktop._popups.bridge.unobserve_dock_entry(self)
+
+    def reject(self, notice, reason):
+        self.rejected += 1
+        self.last = dict(event='rejected', notice=str(notice), reason=reason)
+        self.desktop.record_state()
+
+    @Slot('qulonglong')
+    def nativeDockEntry(self, notice):
+        desktop = self.desktop
+        if (type(notice) is not int or not 0 < notice <= U64_MAX
+                or not self.observing or desktop._retiring):
+            self.reject(notice, 'entry_observer_unavailable')
+            return
+        if not desktop._registered:
+            if notice not in self.pending:
+                if len(self.pending) >= 8:
+                    self.reject(notice, 'entry_pending_capacity')
+                    return
+                self.pending.append(notice)
+            self.last = dict(event='pending_registration', notice=str(notice))
+            desktop.record_state()
+            return
+        root = QGuiApplication.focusWindow()
+        if (not desktop.is_panel_root(root)
+                or root.property('_luma_panel_root_identity') != self.identity):
+            self.reject(notice, 'entry_root_not_focused')
+            return
+        original = desktop._popups.bridge.consume_dock_entry(root, notice)
+        if original is None:
+            self.reject(notice, 'entry_notice_unavailable')
+            return
+        shell_generation, generation = original
+        if shell_generation != desktop._dock_actions.generation or generation <= self.last_generation:
+            self.reject(notice, 'entry_generation_mismatch')
+            return
+        self.last_generation = generation
+        self.consumed += 1
+        self.last = dict(event='consumed', notice=str(notice),
+            shell_generation=shell_generation, entry_generation=str(generation))
+        desktop.focus_window_changed(root)
+        desktop.panelRootEntered.emit(root)
+        desktop.record_state()
+
+    def registered(self):
+        self.last_generation = 0
+        pending, self.pending = self.pending, []
+        for notice in pending:
+            self.nativeDockEntry(notice)
+
+    def snapshot(self):
+        return dict(observing=self.observing, pending=len(self.pending),
+                    consumed=self.consumed, rejected=self.rejected, last=self.last)
+
+
 class Desktop(QObject):
     changed = Signal()
     rootFocusChanged = Signal()
     dockRootEntered = Signal()
+    panelRootEntered = Signal(QObject)
     windowActionFinished = Signal(str, bool, str)
     workspaceActionFinished = Signal(str, bool, str)
     launchActionFinished = Signal(str, bool, str)
@@ -285,6 +365,7 @@ class Desktop(QObject):
         self._menu_window = None
         self._top_panel_ui = {}
         self._panel_root_identities = set()
+        self._panel_entry_receivers = {}
         self._root_window = None
         self._root_identity = None
         self._root_focused = False
@@ -349,6 +430,7 @@ class Desktop(QObject):
         QObject.connect(window, SIGNAL('destroyed(QObject*)'), self,
                         lambda _destroyed: self.root_window_destroyed(identity))
         self.observe_dock_entry()
+        self.observe_panel_entries()
         self.focus_window_changed(QGuiApplication.focusWindow())
 
     @Slot(QObject)
@@ -361,12 +443,31 @@ class Desktop(QObject):
         identity = secrets.token_hex(16)
         window.setProperty('_luma_panel_root_identity', identity)
         self._panel_root_identities.add(identity)
+        receiver = PanelEntryReceiver(self, identity)
+        self._panel_entry_receivers[identity] = receiver
+        receiver.observe(window)
         QObject.connect(window, SIGNAL('destroyed(QObject*)'), self,
-                        lambda _destroyed, key=identity: self._panel_root_identities.discard(key))
+                        lambda _destroyed, key=identity: self.panel_root_destroyed(key))
+
+    def panel_root_destroyed(self, identity):
+        self._panel_root_identities.discard(identity)
+        receiver = self._panel_entry_receivers.pop(identity, None)
+        if receiver is not None:
+            receiver.stop()
+            receiver.deleteLater()
+
+    def observe_panel_entries(self):
+        for window in QGuiApplication.allWindows():
+            if self.is_panel_root(window):
+                self._panel_entry_receivers[window.property('_luma_panel_root_identity')].observe(window)
 
     def is_panel_root(self, window):
         return (isinstance(window, QWindow) and shiboken6.isValid(window)
                 and window.property('_luma_panel_root_identity') in self._panel_root_identities)
+
+    @Slot(QObject, result=bool)
+    def panelRootFocused(self, window):
+        return self.is_panel_root(window) and QGuiApplication.focusWindow() == window
 
     @Property('QVariantMap', notify=changed)
     def dockGeometry(self):
@@ -397,6 +498,8 @@ class Desktop(QObject):
         self._dock_entry_observing = True
 
     def stop_dock_entry_observation(self):
+        for receiver in self._panel_entry_receivers.values():
+            receiver.stop()
         self._pending_dock_entry_notices.clear()
         if self._dock_entry_observing:
             self._dock_entry_observing = False
@@ -482,6 +585,9 @@ class Desktop(QObject):
             # Window.active may remain true across a transient focus change.
             # Refresh optional UI diagnostics at the actual focus-window edge.
             QMetaObject.invokeMethod(self._root_window, 'recordSwitcherUi', Qt.QueuedConnection)
+            for panel in QGuiApplication.allWindows():
+                if self.is_panel_root(panel):
+                    QMetaObject.invokeMethod(panel, 'record', Qt.QueuedConnection)
 
     @Property('QVariantMap', notify=changed)
     def switcher(self):
@@ -568,6 +674,7 @@ class Desktop(QObject):
                     # EOF detaches the previous observer. Reattach before the
                     # new registration can cause an early native notification.
                     self.observe_dock_entry()
+                    self.observe_panel_entries()
                     self.command("register_shell")
                 elif command == "register_shell" and message.get("status") == "accepted":
                     try:
@@ -582,6 +689,8 @@ class Desktop(QObject):
                     pending, self._pending_dock_entry_notices = self._pending_dock_entry_notices, []
                     for notice in pending:
                         self.nativeDockEntry(notice)
+                    for receiver in self._panel_entry_receivers.values():
+                        receiver.registered()
                     self.changed.emit()
                 elif command == 'window_action':
                     try:
@@ -663,6 +772,7 @@ class Desktop(QObject):
                 catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
                 shell_root_focused=self._root_focused,
+                panel_entries={identity: receiver.snapshot() for identity, receiver in self._panel_entry_receivers.items()},
                 dock_entry=dict(observing=self._dock_entry_observing,
                     pending=len(self._pending_dock_entry_notices),
                     consumed=self._dock_entry_consumed, rejected=self._dock_entry_rejected,

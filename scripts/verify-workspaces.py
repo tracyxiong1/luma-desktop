@@ -15,7 +15,8 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--menu-entry',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    if args.menu_entry:args.top_menu=True
     if args.shell_recovery and not args.toolkits:parser.error('Shell recovery uses the actual four-toolkit workspace scenario')
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
     if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
@@ -30,7 +31,7 @@ def main():
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,top_menu=args.top_menu,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,top_menu=args.top_menu,menu_entry=args.menu_entry,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
@@ -204,8 +205,21 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 def menu_ui(kind):
                     view=read('shell-state.json')
                     return view['top_panel']['menu']if kind=='bar'else view['switcher_ui']['top_menu']
+                def enter_bar():
+                    view=read('shell-state.json')
+                    previous=sum(value['consumed']for value in view['panel_entries'].values())
+                    dock_count=view['dock_entry']['consumed']
+                    ev('keydown','Super_L','key','F2','keyup','Super_L')
+                    wait(lambda:sum(value['consumed']for value in read('shell-state.json')['panel_entries'].values())>previous and read('shell-state.json')['top_panel']['native_focused']and read('shell-state.json')['top_panel']['desktop_focused'],'original native menu bar entry selects its first control')
+                    now=state();bar=next(w for w in now['windows']if w.get('shell_panel')=='menu_bar')
+                    assert now['dock_keyboard']['panel']=='menu_bar'and now['dock_keyboard']['shell_window']==bar['id']
+                    assert read('shell-state.json')['dock_entry']['consumed']==dock_count
+                    assert not read('shell-state.json')['shell_root_focused']
+                    result.setdefault('menu_bar_entries',[]).append(dict(state=now,view=read('shell-state.json')))
                 def open_top(kind):
-                    if kind=='bar':
+                    if kind=='bar'and args.menu_entry:
+                        enter_bar();ev('key','space')
+                    elif kind=='bar':
                         panel=wait(lambda:read('shell-state.json').get('top_panel',{}).get('desktop_button'),'actual bar desktop button')
                         scale=state()['outputs'][0]['scale']
                         ev('mousemove',round((panel['x']+panel['width']/2)*scale),round((panel['y']+panel['height']/2)*scale),'click',1)
@@ -228,11 +242,26 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                             ev('key','space');return
                         ev('key','Tab');time.sleep(.06)
                     raise AssertionError('actual top menu cannot reach '+name)
+                if args.menu_entry:
+                    enter_bar()
+                    before=read('shell-state.json');generation=state()['dock_keyboard']['generation']
+                    ev('keydown','Super_L','key','F2','keyup','Super_L')
+                    wait(lambda:not control.request('metrics')['system_keys']['physical_keys'],'repeated menu shortcut drains its real modifier prefix')
+                    assert state()['dock_keyboard']['generation']==generation
+                    assert read('shell-state.json')['panel_entries']==before['panel_entries']
+                    dock('launcher')
+                    assert state()['dock_keyboard']['panel']=='dock'and state()['dock_keyboard']['return_window']==nid
+                    enter_bar();assert state()['dock_keyboard']['return_window']==nid
+                    ev('key','Escape');wait(lambda:window(nid)['active'],'cross-root borrowed focus returns to original Notes')
+                    record('dedicated menu bar shortcut consumes its exact native entry; repeated entry and Dock-to-bar transition retain original return target')
                 first=open_top('bar')
                 ev('key','Escape')
+                if args.menu_entry:
+                    wait(lambda:not menu_ui('bar')['visible']and read('shell-state.json')['top_panel']['native_focused'],'first Escape returns from popup to actual bar root')
+                    ev('key','Escape')
                 wait(lambda:not menu_ui('bar')['visible']and window(nid)['active'],'bar popup dismissal restores original Notes focus')
                 ev('type','--clearmodifiers','--','-bar-cancel');wait(lambda:(run/'input.txt').read_text()=='desktop-one-bar-cancel','original Notes receives text after actual bar popup cancellation')
-                record('actual bar pointer pair opens its own native menu and Escape restores original application input')
+                record('actual '+('dedicated bar keyboard'if args.menu_entry else'bar pointer')+' pair opens its own native menu and Escape restores original application input')
                 open_top('bar');choose_top('bar','New Desktop')
                 wait(lambda:spaces()['active']=='2'and len(spaces()['entries'])==2,'actual bar menu creates Desktop 2');action_reply('create')
                 assert window(nid)['workspace']=='1'and not window(nid)['visible']
@@ -264,6 +293,29 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 ev('type','--clearmodifiers','--','-top-menu-final')
                 wait(lambda:(run/'input.txt').read_text()=='desktop-one-bar-cancel-top-menu-final','original Note retains actual text and receives input after both top menu paths')
                 record('actual bar and Dock-owned menu paths switch and close desktops while preserving original application input')
+                if args.menu_entry:
+                    ev('key','F11');wait(lambda:window(nid)['fullscreen']and not window(nid)['layout_pending'],'original Notes fullscreens before direct menu bar borrow')
+                    entered=open_top('bar')
+                    bar=next(w for w in state()['windows']if w.get('shell_panel')=='menu_bar')
+                    wait(lambda:bar['id']in control.request('metrics')['presented_windows'],'actual borrowed menu bar is presented above fullscreen')
+                    ev('key','Escape');wait(lambda:read('shell-state.json')['top_panel']['native_focused'],'fullscreen popup first Escape returns to exact bar')
+                    ev('key','Escape');wait(lambda:window(nid)['active']and window(nid)['fullscreen'],'second Escape restores original fullscreen application')
+                    result['fullscreen_menu_entry']=entered
+                    ev('type','--clearmodifiers','--','-fullscreen-menu')
+                    wait(lambda:(run/'input.txt').read_text().endswith('-top-menu-final-fullscreen-menu'),'original fullscreen Notes receives actual text after menu borrow')
+                    ev('key','F11');wait(lambda:not window(nid)['fullscreen']and not window(nid)['layout_pending'],'Notes exits fullscreen before actual Shell replacement')
+                    record('direct native menu bar entry opens over fullscreen and two Escapes restore original fullscreen editor input')
+                    old=read('session.json')['shell_pid'];old_bar=bar['id'];result.setdefault('replaced_shell_pids',[]).append(old)
+                    os.kill(old,signal.SIGKILL)
+                    new=wait(lambda:(pid if(pid:=read('session.json')['shell_pid'])!=old else None),'supervisor actually replaces original Shell process')
+                    wait(lambda:read('shell-state.json').get('application_service_ready')and any(w['pid']==new and w.get('shell_panel')=='menu_bar'and w['mapped']and w['buffer']for w in read('shell-state.json')['state']['windows'])and bool(read('shell-state.json')['panel_entries']),'new Shell exact panel root is mapped and registered')
+                    assert not any(w['id']==old_bar for w in state()['windows'])
+                    enter_bar();assert state()['dock_keyboard']['return_window']==nid
+                    ev('key','Escape');wait(lambda:window(nid)['active'],'new native menu bar entry returns to unchanged original Notes')
+                    ev('type','--clearmodifiers','--','-new-shell-menu')
+                    wait(lambda:(run/'input.txt').read_text()=='desktop-one-bar-cancel-top-menu-final-fullscreen-menu-new-shell-menu','original Notes content and actual input survive Shell replacement and new panel entry')
+                    result['menu_entry_replacement']=dict(old_pid=old,new_pid=new,old_bar=old_bar,window=window(nid),panel_entries=read('shell-state.json')['panel_entries'])
+                    record('actual Shell SIGKILL replacement creates new independent native root observer and preserves original application input')
                 snapshot('top-menu-final');capture(session['display'],session['xauthority'],run/'top-menu.png',session['host_window'])
                 result['passed']=True
             elif args.top_panel:
@@ -291,6 +343,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 wait(lambda:control.request('metrics')['pointer_window']==bar['id'],'actual interactive panel owns its visible pointer region')
                 before=control.request('metrics')['shell_input']['issued']
                 ev('click',1)
+                wait(lambda:control.request('metrics')['shell_input']['issued']>before,'actual bar pointer event reaches Core before receipt observation')
                 result['panel_pointer_probe']=dict(before=before,after=control.request('metrics')['shell_input']['issued'],
                     pointer_window=control.request('metrics')['pointer_window'],presented=control.request('metrics')['presented_windows'])
                 assert result['panel_pointer_probe']['after']>result['panel_pointer_probe']['before']and result['panel_pointer_probe']['pointer_window']==bar['id']

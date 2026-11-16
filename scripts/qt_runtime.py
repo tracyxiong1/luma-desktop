@@ -20,9 +20,10 @@ POPUP_PATCH = 'dependencies/qt-wayland/0006-shell-popup-authority.patch'
 CONTEXT_PATCH = 'dependencies/qt-wayland/0007-shell-popup-context.patch'
 DOCK_ENTRY_PATCH = 'dependencies/qt-wayland/0008-dock-keyboard-entry.patch'
 POSITION_PATCH = 'dependencies/qt-wayland/0009-explicit-popup-position.patch'
+ENTRY_ROOTS_PATCH = 'dependencies/qt-wayland/0010-shell-entry-roots.patch'
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
-BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH, SOURCE_LOCK, PROTOCOL,
+BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, SOURCE_LOCK, PROTOCOL,
                 'dependencies/qt-wayland/CMakeLists.txt', 'dependencies/qt-wayland/.cmake.conf',
                 'dependencies/qt-wayland-sources.sha256', 'dependencies/qt-build-packages.txt',
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
@@ -50,7 +51,7 @@ def source_lock():
     lock = json.loads((ROOT / SOURCE_LOCK).read_text())
     if lock['schema'] != 'luma.qt-wayland-source.v1' or lock['version'] != VERSION:
         raise ValueError('unsupported Qt source lock')
-    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH]:
+    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH]:
         raise ValueError('Qt patch order changed')
     for item in [*lock['patches'], lock['protocol']]:
         if file_info(ROOT / item['path']) != {key: item[key] for key in ('sha256', 'bytes')}:

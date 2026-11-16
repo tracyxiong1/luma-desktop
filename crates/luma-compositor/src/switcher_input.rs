@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use smithay::backend::input::{KeyState, Keycode};
 
-use crate::{ime_gate::KeyEvent, Luma};
+use crate::{dock_keyboard::ShellEntryTarget, ime_gate::KeyEvent, Luma};
 
 const PREFIX_LIMIT: usize = 32;
 
@@ -232,21 +232,28 @@ impl Luma {
         if pressed
             && logo_down
             && !self.system_keys.prefix.is_empty()
-            && event.code.raw() == 72 // Super+F6 (evdev KEY_F6 + XKB offset)
+            && matches!(event.code.raw(), 68 | 72) // Super+F2 menu bar / Super+F6 Dock
             && self.system_keys.physical.iter().all(|key| logo(*key) || *key == event.code)
             && self.shell_input.fresh_key_press(event, self.capture_shell_input_origin())
             && self.system_keys.prefix.iter().all(|prefix| {
                 logo(prefix.code)
                     && self.shell_input.fresh_key_press(*prefix, self.capture_shell_input_origin())
             })
-            && self.dock_entry_ready()
+            && self.dock_entry_ready(if event.code.raw() == 68 { ShellEntryTarget::MenuBar } else { ShellEntryTarget::Dock })
         {
             // Claim before set_focus: its synchronous callback cancels prefix
             // queues, and neither shortcut edge may enter XKB or the IME.
             self.system_keys.prefix.clear();
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
-            self.enter_dock_keyboard(event);
+            self.enter_dock_keyboard(
+                event,
+                if event.code.raw() == 68 {
+                    ShellEntryTarget::MenuBar
+                } else {
+                    ShellEntryTarget::Dock
+                },
+            );
             return true;
         }
         if pressed

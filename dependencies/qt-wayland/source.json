@@ -60,12 +60,17 @@
       "path": "dependencies/qt-wayland/0009-explicit-popup-position.patch",
       "sha256": "39b514c712a5efa75fb296b0e4fb55436fb6f83c0dcbd2d696c4adf4b80db45b",
       "bytes": 1207
+    },
+    {
+      "path": "dependencies/qt-wayland/0010-shell-entry-roots.patch",
+      "sha256": "2b624260e4a8ff9362cb5f18595994f24cdf61abbcd5f9623d22051b6f831d69",
+      "bytes": 9608
     }
   ],
   "protocol": {
     "path": "protocols/luma-shell-input-v1.xml",
-    "sha256": "be4245ee2e353d250396b1cf17c96242a6941a0b0bea42ebd357e29801ef514b",
-    "bytes": 9211
+    "sha256": "4f3731591510a3766eea645d7bfee7ebf447b15c91042e706cc738dc426cebe0",
+    "bytes": 9313
   },
   "patched_files": {
     "src/plugins/platforms/wayland/CMakeLists.txt": {
@@ -89,16 +94,16 @@
       "bytes": 67513
     },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
-      "sha256": "35a1b5737ff60be57e70f3aa6831283c3e8f5a349c55fe6788d8d2413bb9b670",
-      "bytes": 36492
+      "sha256": "2a63274a906f69362e84af84965b50e321ecc956fd5215b0d93ff7d213687ded",
+      "bytes": 38047
     },
     "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
       "sha256": "5566f419b9365f26e2e2312cbf387b995a11ddb901fbd52a723293988a87d727",
       "bytes": 3408
     },
     "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
-      "sha256": "be4245ee2e353d250396b1cf17c96242a6941a0b0bea42ebd357e29801ef514b",
-      "bytes": 9211
+      "sha256": "4f3731591510a3766eea645d7bfee7ebf447b15c91042e706cc738dc426cebe0",
+      "bytes": 9313
     },
     "src/gui/accessible/linux/qspiapplicationadaptor.cpp": {
       "sha256": "0c67cdbbc91561cdec56cfbe258e4a1831e6ef973f1e0f04cd5cadc4ee0807e5",
