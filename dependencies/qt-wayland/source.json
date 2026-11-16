@@ -55,6 +55,11 @@
       "path": "dependencies/qt-wayland/0008-dock-keyboard-entry.patch",
       "sha256": "2b331e90a00d914180f0b7e678f4251baa9979ba1025b5f092d58edbc5949daa",
       "bytes": 24633
+    },
+    {
+      "path": "dependencies/qt-wayland/0009-explicit-popup-position.patch",
+      "sha256": "39b514c712a5efa75fb296b0e4fb55436fb6f83c0dcbd2d696c4adf4b80db45b",
+      "bytes": 1207
     }
   ],
   "protocol": {
@@ -108,8 +113,8 @@
       "bytes": 17775
     },
     "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp": {
-      "sha256": "51dcfa73c0d276919c427cca29c265bd20ce5245a356cb8045c90a51f953efc0",
-      "bytes": 34685
+      "sha256": "9619bd6d603c9baa5a4c61f3758a617c96d7869b56de1ae4d149353cba64c661",
+      "bytes": 35320
     }
   },
   "vulkan_headers": {

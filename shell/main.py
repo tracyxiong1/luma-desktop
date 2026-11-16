@@ -284,6 +284,7 @@ class Desktop(QObject):
         self._switcher_ui = {}
         self._menu_window = None
         self._top_panel_ui = {}
+        self._panel_root_identities = set()
         self._root_window = None
         self._root_identity = None
         self._root_focused = False
@@ -349,6 +350,29 @@ class Desktop(QObject):
                         lambda _destroyed: self.root_window_destroyed(identity))
         self.observe_dock_entry()
         self.focus_window_changed(QGuiApplication.focusWindow())
+
+    @Slot(QObject)
+    def bindPanelRoot(self, window):
+        if not isinstance(window, QWindow) or not shiboken6.isValid(window):
+            return
+        identity = window.property('_luma_panel_root_identity')
+        if identity in self._panel_root_identities:
+            return
+        identity = secrets.token_hex(16)
+        window.setProperty('_luma_panel_root_identity', identity)
+        self._panel_root_identities.add(identity)
+        QObject.connect(window, SIGNAL('destroyed(QObject*)'), self,
+                        lambda _destroyed, key=identity: self._panel_root_identities.discard(key))
+
+    def is_panel_root(self, window):
+        return (isinstance(window, QWindow) and shiboken6.isValid(window)
+                and window.property('_luma_panel_root_identity') in self._panel_root_identities)
+
+    @Property('QVariantMap', notify=changed)
+    def dockGeometry(self):
+        windows = self.last_snapshot['state']['windows'] if self.last_snapshot else []
+        return next((dict(x=w['x'], y=w['y']) for w in windows
+                     if w.get('shell_panel') == 'dock' and w['mapped']), dict(x=0, y=0))
 
     def root_window_destroyed(self, identity):
         if identity != self._root_identity:
@@ -436,8 +460,9 @@ class Desktop(QObject):
         in_family = False
         current = window
         while self._root_identity is not None and current is not None and shiboken6.isValid(current):
-            if self.is_root_window(current):
-                self._root_window = current
+            if self.is_root_window(current) or self.is_panel_root(current):
+                if self.is_root_window(current):
+                    self._root_window = current
                 in_family = True
                 break
             parent = current.parent()

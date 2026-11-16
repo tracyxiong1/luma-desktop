@@ -15,7 +15,7 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
     if args.shell_recovery and not args.toolkits:parser.error('Shell recovery uses the actual four-toolkit workspace scenario')
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
     if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
@@ -30,7 +30,7 @@ def main():
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,top_menu=args.top_menu,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
@@ -184,7 +184,89 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 ev('key','F11')
                 wait(lambda:window(nid)['fullscreen']and not window(nid)['layout_pending'],'original Qt Quick Notes commits fullscreen')
             assert spaces()['active']=='1'and window(nid)['workspace']=='1'
-            if args.top_panel:
+            def narrow_output():
+                if remote:
+                    remote.configure_output(640,480,1.5)
+                else:
+                    launch('System Settings')
+                    settings_window=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None),'actual Settings launched for narrow output')
+                    result['original_settings']=settings_window
+                    wait(lambda:read('display-settings.json').get('model',{}).get('ready'),'actual display controls ready')
+                    def click_setting(key):
+                        ui=read('display-settings.json')['ui'];box=ui[key];w=next(w for w in state()['windows']if w['id']==settings_window['id'])
+                        ev('mousemove',round(w['x']+box['x']+box['width']/2),round(w['y']+box['y']+box['height']/2),'click',1)
+                    click_setting('scale');ev('key','Home','key','Down','key','Down','key','Return')
+                    for key,value in [('width',640),('height',480)]:
+                        click_setting(key);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
+                        wait(lambda:read('display-settings.json')['model']['draft'][key]==value,'actual original Settings draft '+key)
+                    click_setting('apply')
+            if args.top_menu:
+                def menu_ui(kind):
+                    view=read('shell-state.json')
+                    return view['top_panel']['menu']if kind=='bar'else view['switcher_ui']['top_menu']
+                def open_top(kind):
+                    if kind=='bar':
+                        panel=wait(lambda:read('shell-state.json').get('top_panel',{}).get('desktop_button'),'actual bar desktop button')
+                        scale=state()['outputs'][0]['scale']
+                        ev('mousemove',round((panel['x']+panel['width']/2)*scale),round((panel['y']+panel['height']/2)*scale),'click',1)
+                    else:
+                        dock('top-menus');ev('key','space')
+                    wait(lambda:menu_ui(kind)['visible']and menu_ui(kind)['native_focused']and menu_ui(kind)['opening'],'actual '+kind+' native popup is bound and focused')
+                    observed=dict(kind=kind,ui=menu_ui(kind),state=state(),authority=control.request('metrics')['shell_input']['popup_authority'])
+                    result.setdefault('top_menu_openings',[]).append(observed)
+                    root=next(w for w in observed['state']['windows']if w.get('shell_panel')==('dock'if kind=='dock'else'menu_bar'))
+                    box=observed['ui']['actions'][0]['geometry'];output=observed['state']['outputs'][0]
+                    assert 28<=root['y']+box['y']<150,(kind,root,box)
+                    assert 0<=root['x']+box['x']and root['x']+box['x']+box['width']<=output['width'],(kind,root,box)
+                    capture(session['display'],session['xauthority'],run/('top-menu-'+kind+'-'+str(len(result['top_menu_openings']))+'.png'),session['host_window'])
+                    return observed
+                def choose_top(kind,name):
+                    opening=menu_ui(kind)['opening']
+                    for _ in range(48):
+                        ui=menu_ui(kind);assert ui['opening']==opening
+                        if ui['focused_action']==name:
+                            ev('key','space');return
+                        ev('key','Tab');time.sleep(.06)
+                    raise AssertionError('actual top menu cannot reach '+name)
+                first=open_top('bar')
+                ev('key','Escape')
+                wait(lambda:not menu_ui('bar')['visible']and window(nid)['active'],'bar popup dismissal restores original Notes focus')
+                ev('type','--clearmodifiers','--','-bar-cancel');wait(lambda:(run/'input.txt').read_text()=='desktop-one-bar-cancel','original Notes receives text after actual bar popup cancellation')
+                record('actual bar pointer pair opens its own native menu and Escape restores original application input')
+                open_top('bar');choose_top('bar','New Desktop')
+                wait(lambda:spaces()['active']=='2'and len(spaces()['entries'])==2,'actual bar menu creates Desktop 2');action_reply('create')
+                assert window(nid)['workspace']=='1'and not window(nid)['visible']
+                record('actual bar popup action consumes its original input and creates a real desktop without moving Notes')
+                keyboard=open_top('dock')
+                dock_window=next(w for w in state()['windows']if w.get('shell_panel')=='dock')
+                assert state()['dock_keyboard']['shell_window']==dock_window['id']
+                assert next(item for item in read('shell-state.json')['switcher_ui']['dock_controls']if item['key']=='top-menus')['geometry']['width']<=58
+                box=keyboard['ui']['actions'][0]['geometry']
+                assert dock_window['y']+box['y']>=28 and dock_window['y']+box['y']<150
+                assert keyboard['ui']['opening']!=first['ui']['opening']
+                choose_top('dock','New Desktop')
+                wait(lambda:spaces()['active']=='3'and len(spaces()['entries'])==3,'actual Dock-owned keyboard top menu creates Desktop 3');action_reply('create')
+                record('actual Dock keyboard entry opens a separately bound top-positioned menu and applies its own input action')
+                activate_window_menu(control,run,nid,ev);wait(lambda:spaces()['active']=='1','original Note activated through actual Dock')
+                open_top('bar');choose_top('bar','Switch to Desktop 2')
+                wait(lambda:spaces()['active']=='2','actual bar menu switches to Desktop 2');action_reply('switch')
+                open_top('dock');choose_top('dock','Close current Desktop')
+                wait(lambda:len(spaces()['entries'])==2 and all(row['id']!='2'for row in spaces()['entries']),'actual keyboard menu closes original Desktop 2');action_reply('close')
+                narrow_output()
+                wait(lambda:state()['outputs'][0]['width']==640 and state()['outputs'][0]['scale']==1.5 and not any(w['layout_pending']for w in state()['windows']if w['mapped']),'actual narrow fractional output before top menu reuse')
+                activate_window_menu(control,run,nid,ev)
+                open_top('bar');choose_top('bar','Switch to Desktop 3')
+                wait(lambda:spaces()['active']=='3','actual narrow bar menu switches to Desktop 3');action_reply('switch')
+                open_top('dock');choose_top('dock','Switch to Desktop 1')
+                wait(lambda:spaces()['active']=='1','actual narrow keyboard menu returns to original desktop');action_reply('switch')
+                record('both original menu roots reopen at the top within a 640-wide 1.5-scale output and retain real desktop actions')
+                activate_window_menu(control,run,nid,ev)
+                ev('type','--clearmodifiers','--','-top-menu-final')
+                wait(lambda:(run/'input.txt').read_text()=='desktop-one-bar-cancel-top-menu-final','original Note retains actual text and receives input after both top menu paths')
+                record('actual bar and Dock-owned menu paths switch and close desktops while preserving original application input')
+                snapshot('top-menu-final');capture(session['display'],session['xauthority'],run/'top-menu.png',session['host_window'])
+                result['passed']=True
+            elif args.top_panel:
                 def panels():
                     now=state()
                     bar=next((w for w in now['windows']if w.get('shell_panel')=='menu_bar'and w['mapped']and w['buffer']),None)
@@ -206,15 +288,15 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 record('actual work-area fill leaves the bar and Dock uncovered and original editor usable')
                 wait(lambda:bar['id']in control.request('metrics')['presented_windows'],'actual top panel is presented before the pointer probe')
                 ev('mousemove',20,14)
-                wait(lambda:control.request('metrics')['pointer_window']is None,'actual visible panel region does not intercept pointer hit testing')
+                wait(lambda:control.request('metrics')['pointer_window']==bar['id'],'actual interactive panel owns its visible pointer region')
                 before=control.request('metrics')['shell_input']['issued']
                 ev('click',1)
                 result['panel_pointer_probe']=dict(before=before,after=control.request('metrics')['shell_input']['issued'],
                     pointer_window=control.request('metrics')['pointer_window'],presented=control.request('metrics')['presented_windows'])
-                assert result['panel_pointer_probe']['before']==result['panel_pointer_probe']['after']and result['panel_pointer_probe']['pointer_window']is None
+                assert result['panel_pointer_probe']['after']>result['panel_pointer_probe']['before']and result['panel_pointer_probe']['pointer_window']==bar['id']
                 activate_window_menu(control,run,nid,ev);ev('type','--clearmodifiers','--','-panel-click')
-                wait(lambda:(run/'input.txt').read_text()=='desktop-one-filled-panel-click','original Notes resumes after the actual passive bar region click')
-                record('actually presented passive bar has no pointer hit and creates no Shell input receipt')
+                wait(lambda:(run/'input.txt').read_text()=='desktop-one-filled-panel-click','original Notes resumes after the actual interactive bar background click')
+                record('actually presented interactive bar receives its own pointer input without performing a desktop action')
                 ev('key','F11');wait(lambda:window(nid)['fullscreen']and not window(nid)['layout_pending'],'actual Notes fullscreen commit')
                 wait(lambda:not window(bar['id'])['visible']and not window(dock_window['id'])['visible'],'existing fullscreen scene hides both actual Shell panels')
                 result['fullscreen_panels']=dict(bar=window(bar['id']),dock=window(dock_window['id']),note=window(nid))
@@ -234,21 +316,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 wait(lambda:window(test['id'])['title']=='Luma Menu Bar','ordinary original client changes its own real title')
                 assert window(test['id'])['role']=='application'and window(test['id'])['shell_panel']is None
                 record('ordinary process cannot obtain panel role or reserved placement by copying the trusted bar title')
-                if remote:
-                    remote.configure_output(640,480,1.5)
-                else:
-                    launch('System Settings')
-                    settings_window=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None),'actual Settings launched for narrow output')
-                    result['original_settings']=settings_window
-                    wait(lambda:read('display-settings.json').get('model',{}).get('ready'),'actual display controls ready')
-                    def click_setting(key):
-                        ui=read('display-settings.json')['ui'];box=ui[key];w=next(w for w in state()['windows']if w['id']==settings_window['id'])
-                        ev('mousemove',round(w['x']+box['x']+box['width']/2),round(w['y']+box['y']+box['height']/2),'click',1)
-                    click_setting('scale');ev('key','Home','key','Down','key','Down','key','Return')
-                    for key,value in [('width',640),('height',480)]:
-                        click_setting(key);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
-                        wait(lambda:read('display-settings.json')['model']['draft'][key]==value,'actual original Settings draft '+key)
-                    click_setting('apply')
+                narrow_output()
                 wait(lambda:state()['outputs'][0]['width']==640 and state()['outputs'][0]['scale']==1.5 and not any(w['layout_pending']for w in state()['windows']if w['mapped']),'real narrow fractional output layouts commit')
                 activate_window_menu(control,run,test['id'],ev)
                 wait(lambda:read('shell-state.json')['top_panel']['window']==str(test['id'])and read('shell-state.json')['top_panel']['truncated'],'actual long app name elides on narrow bar')

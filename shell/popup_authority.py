@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import secrets
 import time
 
-from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt
+from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt, QPointF
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQuick import QQuickItem
 import shiboken6
@@ -200,6 +200,12 @@ class PopupAuthority(QObject):
             if entry.bound:
                 self._cancel(entry)
             return
+        # Placement is independent of opening/input authority. Configure only
+        # this concrete, still hidden popup window, including on role reuse.
+        position = entry.popup.property('parentPosition')
+        explicit = entry.popup.property('explicitPosition') is True
+        window.setProperty('_q_waylandPopupPosition',
+                           position.toPoint() if explicit and isinstance(position, QPointF) else None)
         accepted = self.native.luma_popup_bind_window_v1(
             shiboken6.getCppPointer(entry.popup)[0], entry.handle,
             shiboken6.getCppPointer(window)[0])

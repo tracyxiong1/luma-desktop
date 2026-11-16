@@ -40,3 +40,7 @@ C ABI 包括 `luma_input_install`、`luma_input_begin_notify`、`luma_input_end_
 原生通知与外层 QInputEvent 的 receipt 隔离：DirectConnection 前保存并清零当前 descriptor，返回时仅在原 notify scope、对象、weak feed、时效及 bridge 均有效时恢复。Shell 登记 ACK 前仅有界保留原 handle，不能为晚到通知重签新入口。重复有效快捷键和普通 popup 返回没有新 entry，不重置局部选择。具体构建、实际 Native/Remote、嵌套与浏览器范围见[Dock 原生入口验证](../../docs/verification/2026-11-14-m1-dock-entry.md)。
 
 当前只验证单 seat。定时重复键为零；Popup.Window对应物理/显式NativeAT入口已有分项证据，Shortcut/Override完整矩阵、IME虚拟输入及任意辅助技术来源仍待验收。AT-SPI 按键复制和显式 Native AT Press 是不同路径，运行范围分别记录。输入trace上限为8192条，popup trace上限为1024条，notify 栈与 Qt WSI 队列没有新增硬上限。普通应用回归、异步队列夹具和实际凭据动作检查各自保留范围；GPU和物理呈现需独立验证。
+
+第九补丁增加项目内属性 `_q_waylandPopupPosition`，值为原生父窗口内容坐标系中的 `QPoint`。存在有效值时，保留实际控件的合法 anchor_rect，采用左上锚点和右下 gravity，并用 xdg_positioner.offset 表达目标左上角与锚点的距离。没有该属性时沿用上游布局。输出边界约束仍由合成器处理。
+
+Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上、原生 opening 绑定前设置该属性；复用窗口时重新设置或移除。位置属性不提供 Shell 身份、输入 receipt、popup context 或焦点权限，原 transient parent 和输入窗口匹配检查保持。顶部栏指针菜单和 Dock 键盘菜单分别保留各自父窗口。实际候选构建与运行结论由后续菜单验证记录给出。

@@ -1,0 +1,19 @@
+--- a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
++++ b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
+@@ -869,6 +869,16 @@
+                                 placementAnchor.y(),
+                                 placementAnchor.width(),
+                                 placementAnchor.height());
++    // An explicit parent-relative top-left keeps the real control anchor
++    // inside the parent surface. xdg_positioner.offset expresses the distance
++    // to a detached menu, rather than sending an out-of-bounds anchor_rect.
++    const QVariant popupPosition = m_window->window()->property("_q_waylandPopupPosition");
++    if (popupPosition.isValid() && popupPosition.canConvert<QPoint>()) {
++        anchor = Qt::TopEdge | Qt::LeftEdge;
++        gravity = Qt::BottomEdge | Qt::RightEdge;
++        const QPoint offset = popupPosition.toPoint() - placementAnchor.topLeft();
++        positioner->set_offset(offset.x(), offset.y());
++    }
+     positioner->set_anchor(anchorFromEdge(anchor));
+     positioner->set_gravity(gravityFromEdge(gravity));
+     positioner->set_size(windowGeometry.width(), windowGeometry.height());

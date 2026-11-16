@@ -5,6 +5,8 @@ import QtQuick.Layouts
 Popup {
     id: menu
     required property var bridge
+    property bool explicitPosition: false
+    property point parentPosition: Qt.point(0, 0)
     popupType: Popup.Window
     readonly property string title: "Desktops"
     width: 360
