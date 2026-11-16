@@ -206,6 +206,7 @@ Dock 的 **D1/D2…** 按钮打开工作区菜单，可创建、切换桌面，�
 **Super+←/→** 循环切换桌面，**Super+Shift+←/→** 移动活动窗口的完整模态树并留在原桌面。Dock 和应用切换器激活其他桌面的窗口时会进入目标桌面；全屏时可先按 Super+F6 进入 Dock。
 Qt/X11新窗口可用 `python3 scripts/verify-workspaces.py --x11-launch` 验证；附加 `--owner-binding-race` 检查绑定期间切换桌面，附加 `--owner-binding-transition close` 检查关闭源桌面。实际竞争与初始呈现边界见[X11绑定验证](docs/verification/2026-11-16-m1-workspace-x11-binding.md)。
 X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；再附加 `--owner-proof-admission` 可暂扣原owner证明提交。两者与 `--x11-launch --owner-binding-race` 一起使用，范围及实际菜单/未托管应用回归见[呈现准入验证](docs/verification/2026-11-16-m1-workspace-admission.md)。
+原生子进程准入可用 `python3 scripts/verify-workspaces.py --wayland-child-admission` 验证；附加 `--native-owner-admission` 暂扣原owner登记，附加 `--remote-input` 检查真实RFB。两级暂停、实际父子进程和独立原生应用范围见[原生连接准入](docs/verification/2026-11-16-m1-workspace-native-child.md)。
 当前策略为单输出上的全局工作区，窗口状态保留在当前会话中。真实 Qt/GTK/Chromium/XWayland 指定操作已验证；多屏、工作区持久化、总览和完整故障/输入矩阵仍待实现或验收。运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
 运行脚本新建的私有 Xvfb 会话已验证[窗口外松键后首次恢复](docs/verification/2026-11-06-m1-native-host-keys.md)；共享宿主、物理多键盘和 Orca 未验收，I06 保持部分失败。
