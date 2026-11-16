@@ -19,7 +19,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
 import shiboken6
 from input_receipts import ReceiptApplication
-from actions import ActionError, DockActions, U64_MAX, identity_string
+from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations
 from window_actions import WindowActions
@@ -333,6 +333,10 @@ class Desktop(QObject):
     rootFocusChanged = Signal()
     dockRootEntered = Signal()
     panelRootEntered = Signal(QObject)
+    popupPointerReleased = Signal(QObject, float, float, str)
+    popupPointerMoved = Signal(QObject, float, float, bool)
+    popupPointerHeaderPressed = Signal(QObject, int)
+    pointerMenuArmFinished = Signal(QObject, bool, str)
     windowActionFinished = Signal(str, bool, str)
     workspaceActionFinished = Signal(str, bool, str)
     launchActionFinished = Signal(str, bool, str)
@@ -366,6 +370,8 @@ class Desktop(QObject):
         self._top_panel_ui = {}
         self._panel_root_identities = set()
         self._panel_entry_receivers = {}
+        self._pointer_arms = {}
+        self._pointer_arm_last = None
         self._root_window = None
         self._root_identity = None
         self._root_focused = False
@@ -377,6 +383,9 @@ class Desktop(QObject):
         self._dock_entry_rejected = 0
         self._dock_entry_last = None
         self._popups = PopupAuthority(QGuiApplication.instance(), self)
+        self._popups.pointerReleased.connect(self.popupPointerReleased, Qt.DirectConnection)
+        self._popups.pointerMoved.connect(self.popupPointerMoved, Qt.DirectConnection)
+        self._popups.headerPressed.connect(self.popupPointerHeaderPressed, Qt.DirectConnection)
         self._popups.invalidated.connect(self._window_actions.cancel_opening)
         self._popups.invalidated.connect(self.launch_opening_invalidated)
         self._launch_owners = LaunchOwners(self)
@@ -443,6 +452,7 @@ class Desktop(QObject):
         identity = secrets.token_hex(16)
         window.setProperty('_luma_panel_root_identity', identity)
         self._panel_root_identities.add(identity)
+        window.installEventFilter(self._popups)
         receiver = PanelEntryReceiver(self, identity)
         self._panel_entry_receivers[identity] = receiver
         receiver.observe(window)
@@ -701,6 +711,17 @@ class Desktop(QObject):
                     for receiver in self._panel_entry_receivers.values():
                         receiver.registered()
                     self.changed.emit()
+                elif command == 'pointer_menu_arm':
+                    original = self._pointer_arms.pop(message.get('id'), None)
+                    self._pointer_arm_last = message
+                    if original is not None:
+                        popup, opening, action_id = original
+                        if (shiboken6.isValid(popup) and self._popups.menu_key(popup) == opening
+                                and message.get('action_id') == action_id):
+                            accepted = (message.get('status') == 'accepted' and message.get('consumed') is True
+                                        and message.get('action_state') == 'applied')
+                            self.pointerMenuArmFinished.emit(popup, accepted, message.get('reason') or '')
+                    self.record_state()
                 elif command == 'window_action':
                     try:
                         action = self._window_actions.reply(message.get('id'), message)
@@ -781,6 +802,7 @@ class Desktop(QObject):
                 catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
                 shell_root_focused=self._root_focused,
+                pointer_menu_arm=self._pointer_arm_last,
                 panel_entries={identity: receiver.snapshot() for identity, receiver in self._panel_entry_receivers.items()},
                 dock_entry=dict(observing=self._dock_entry_observing,
                     pending=len(self._pending_dock_entry_notices),
@@ -798,6 +820,7 @@ class Desktop(QObject):
     def disconnected(self):
         self.stop_dock_entry_observation()
         self._popups.cancel_all()
+        self._pointer_arms.clear()
         self._dock_actions.disconnect()
         self._preview_actions.disconnect()
         self._workspace_actions.disconnect()
@@ -837,6 +860,41 @@ class Desktop(QObject):
     @Slot(str)
     def releasePopupCapture(self, capture):
         self._popups.release(capture)
+
+    @Slot(str, result=int)
+    def popupCaptureTrigger(self, capture):
+        if not canonical_u64(capture): return 0
+        return self._popups.native.luma_popup_capture_trigger_v1(int(capture))
+
+    @Slot(QObject)
+    def releaseMenuButtonGrab(self, item):
+        from PySide6.QtQuick import QQuickItem
+        if isinstance(item, QQuickItem) and shiboken6.isValid(item):
+            item.ungrabMouse()
+
+    @Slot(QObject, QObject, result=bool)
+    def armPointerMenu(self, popup, item):
+        from PySide6.QtQuick import QQuickItem
+        receipt = self.captureInput()
+        entry = self._popups.menu_opening(popup)
+        if (not receipt or entry is None or not isinstance(item, QQuickItem)
+                or not shiboken6.isValid(item) or not self.is_panel_root(item.window())):
+            return False
+        context = self._popups.native.luma_popup_context_v1(shiboken6.getCppPointer(popup)[0], entry.handle)
+        if not context: return False
+        self.sequence += 1
+        action_id = secrets.token_hex(16)
+        request = dict(command='shell_action', id=self.sequence, epoch=self.epoch,
+            shell_generation=self._dock_actions.generation, action_id=action_id,
+            actor='pointer_menu_press', popup_context=str(context), trigger=dict(press=receipt),
+            action=dict(type='arm_pointer_menu'))
+        self.pending[self.sequence] = 'pointer_menu_arm'
+        self._pointer_arms[self.sequence] = (popup, self._popups.menu_key(popup), action_id)
+        encoded = (json.dumps(request)+'\n').encode()
+        if self.socket.write(encoded) != len(encoded):
+            self.socket.abort(); return False
+        item.ungrabMouse()
+        return True
 
     @Slot(QObject, int, str, str, result=bool)
     def beginPopupInput(self, popup, trigger, press, release):
@@ -985,6 +1043,18 @@ class Desktop(QObject):
                 raise ActionError('menu_owner_unavailable')
             context = self._popups.menu_context(owner)
             return self.send_window_action(self._window_actions.accessible(owner, context))
+        except ActionError as error:
+            self.reject_window_action(error)
+            return ''
+
+    @Slot(QObject, QObject, str, str, str, result=str)
+    def releasePointerWindow(self, popup, item, window, operation, receipt):
+        try:
+            if not receipt or self.captureInput() != receipt:
+                raise ActionError('original_release_scope_unavailable')
+            owner = self._popups.menu_owner(popup, item, window)
+            context = self._popups.menu_item_context(popup, item)
+            return self.send_window_action(self._window_actions.pointer_release(owner, context, receipt, operation))
         except ActionError as error:
             self.reject_window_action(error)
             return ''
@@ -1281,6 +1351,17 @@ class Desktop(QObject):
     def completeWorkspaceAction(self, handle, receipt):
         try:return self.send_workspace_action(self._workspace_actions.finish(handle,self.workspaces,receipt))
         except ActionError as error:self._workspace_actions.reject(error);self.record_state();return ''
+
+    @Slot(QObject, QObject, str, str, str, str, result=str)
+    def releasePointerWorkspace(self, popup, item, operation, destination, window, receipt):
+        try:
+            if not receipt or self.captureInput() != receipt:
+                raise ActionError('original_release_scope_unavailable')
+            context = self._popups.menu_item_context(popup, item)
+            return self.send_workspace_action(self._workspace_actions.pointer_release(
+                self.workspaces, operation, destination, window, context, receipt))
+        except ActionError as error:
+            self._workspace_actions.reject(error); self.record_state(); return ''
 
     @Slot(str,str,str,result=str)
     def workspaceAccessible(self, operation, destination, window):

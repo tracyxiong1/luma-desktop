@@ -55,6 +55,8 @@ class WindowAction:
             value['action'] = dict(type='set_window_state', window=self.owner.window, operation=self.operation)
         if self.actor == 'input':
             value['trigger'] = dict(press=self.press, release=self.release)
+        elif self.actor == 'pointer_menu_release':
+            value.update(popup_context=self.popup_context, trigger=dict(release=self.release))
         else:
             value.update(invocation=self.invocation, popup_context=self.popup_context)
         return value
@@ -145,6 +147,16 @@ class WindowActions:
         return WindowAction(uuid.uuid4().hex, self.registration.epoch,
             self.registration.generation, owner, 'native_accessibility', self.clock(),
             invocation=str(self.registration.invocation), popup_context=context, operation=operation)
+
+    def pointer_release(self, owner, context, receipt, operation):
+        self._ready(owner)
+        if operation not in OPERATIONS:
+            raise ActionError('unsupported_window_operation')
+        if not canonical_u64(context) or not canonical_u64(receipt):
+            raise ActionError('pointer_menu_release_unavailable')
+        return WindowAction(uuid.uuid4().hex, self.registration.epoch, self.registration.generation,
+                            owner, 'pointer_menu_release', self.clock(), release=receipt,
+                            popup_context=context, operation=operation)
 
     def submitted(self, request_id, action):
         self._ready(action.owner)

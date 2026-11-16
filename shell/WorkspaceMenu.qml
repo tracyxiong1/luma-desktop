@@ -8,6 +8,73 @@ Popup {
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
     popupType: Popup.Window
+    property var pointerHeaders: []
+    property int pressedHeaderIndex: -1
+    property bool closeOnHeaderRelease: false
+    property bool pointerGestureActive: false
+    property var lastPointerRelease: ({})
+    onPointerGestureActiveChanged: {
+        if (!pointerGestureActive && visible && !focusedItem) focusEntry()
+        diagnosticsChanged()
+    }
+    function openPointer(press) {
+        if (!bridge.beginPopupInput(menu, 6, press, "")) return false
+        closeOnHeaderRelease = false
+        pressedHeaderIndex = -1
+        pointerGestureActive = true
+        open()
+        return true
+    }
+    function releasePointerAt(x, y, receipt) {
+        if (!pointerGestureActive) return
+        pointerGestureActive = false
+        lastPointerRelease = {x: x, y: y, receipt: receipt, action: ""}
+        const target = receipt.length ? pointerItemAt(x, y) : null
+        if (target) {
+            lastPointerRelease = {x: x, y: y, receipt: receipt,
+                action: target.operation, window: target.windowTarget || ""}
+            target.pointerRelease(receipt)
+        } else {
+            let overHeader = false
+            for (let index = 0; index < pointerHeaders.length; ++index) {
+                const header = pointerHeaders[index]
+                const at = header.mapFromGlobal(x, y)
+                if (at.x >= 0 && at.y >= 0 && at.x < header.width && at.y < header.height) {
+                    overHeader = true
+                    if (closeOnHeaderRelease && index === pressedHeaderIndex) close()
+                    break
+                }
+            }
+            if (!overHeader) close()
+        }
+        closeOnHeaderRelease = false
+        diagnosticsChanged()
+    }
+    function pointerItemAt(x, y) {
+        const inside = menuScroll.mapFromGlobal(x, y)
+        if (inside.x < 0 || inside.y < 0
+                || inside.x >= menuScroll.width || inside.y >= menuScroll.height) {
+            return null
+        }
+        function visit(item) {
+            if (item.operation !== undefined && item.visible && item.enabled
+                    && typeof item.pointerRelease === "function") {
+                const at = item.mapFromGlobal(x, y)
+                if (at.x >= 0 && at.y >= 0 && at.x < item.width && at.y < item.height) return item
+            }
+            for (const child of item.children) {
+                const found = visit(child)
+                if (found) return found
+            }
+            return null
+        }
+        return visit(menu.contentItem)
+    }
+    function movePointerAt(x, y, held) {
+        if (!visible || pendingAction.length) return
+        const target = pointerItemAt(x, y)
+        if (target) target.forceActiveFocus(Qt.MouseFocusReason)
+    }
     property bool navigationEnabled: false
     property bool alternatePage: false
     property Component alternateContent: null
@@ -18,21 +85,29 @@ Popup {
         if (!navigationEnabled || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return false
         if (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right) return false
         event.accepted = true
+        pointerGestureActive = false
         if (!pendingAction.length) navigate(event.key === Qt.Key_Left ? -1 : 1)
         return true
     }
     function focusEntry() {
-        if (!visible) return
+        if (!visible || pendingAction.length) return
         if (alternatePage) {
             if (alternateLoader.item) alternateLoader.item.focusEntry()
         } else if (newDesktop.enabled) newDesktop.forceActiveFocus()
         else if (desktopRows.itemAt(0)) desktopRows.itemAt(0).focusEntry()
     }
-    onAlternatePageChanged: {
-        focusedItem = null
-        Qt.callLater(focusEntry)
-        diagnosticsChanged()
+    property int pageFocusGeneration: 0
+    property bool pageFocusPending: false
+    function preparePageFocus() {
+        const generation = ++pageFocusGeneration
+        pageFocusPending = visible && !pointerGestureActive
+        if (!pageFocusPending) return
+        Qt.callLater(function() {
+            if (generation === menu.pageFocusGeneration && menu.pageFocusPending
+                    && menu.visible && !menu.pointerGestureActive) menu.focusEntry()
+        })
     }
+    onAlternatePageChanged: { preparePageFocus(); diagnosticsChanged() }
     width: 360
     height: Math.min(480, bridge.outputHeight - 128)
     padding: theme.tokens.space.xl
@@ -77,9 +152,10 @@ Popup {
     onOpened: {
         openingRevision = bridge.workspaces.revision || ""
         pendingAction = ""; actionError = ""
-        focusEntry()
+        if (pointerGestureActive) focusedItem = null
+        else focusEntry()
     }
-    onClosed: openingRevision = ""
+    onClosed: { openingRevision = ""; pointerGestureActive = false }
     function revealFocus() {
         if (!visible || !focusedItem) return
         const flick = menuScroll.contentItem
@@ -101,6 +177,12 @@ Popup {
     background: Rectangle { radius: theme.tokens.radius.large; color: theme.tokens.colors.panel; border.color: theme.tokens.colors.border }
     Connections {
         target: menu.bridge
+        function onPointerMenuArmFinished(popup, accepted, reason) {
+            if (popup !== menu || accepted) return
+            menu.pointerGestureActive = false
+            menu.actionError = reason || "Pointer menu could not start."
+            if (reason === "pointer_menu_released_outside") menu.close()
+        }
         function onWorkspaceActionFinished(id, accepted, reason) {
             if (id !== menu.pendingAction) return
             menu.pendingAction = ""
@@ -117,6 +199,14 @@ Popup {
         Layout.fillWidth: true
         enabled: menu.currentOpening && !menu.pendingAction.length
         function cancel() { if (handle.length) menu.bridge.cancelWorkspaceAction(handle); handle = "" }
+        hoverEnabled: true
+        onHoveredChanged: if (hovered && menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
+        function pointerRelease(receipt) {
+            cancel()
+            menu.pendingAction = menu.bridge.releasePointerWorkspace(menu, desktopAction,
+                operation, destination, windowTarget, receipt)
+            if (!menu.pendingAction.length) menu.actionError = "Pointer selection is unavailable."
+        }
         onPressed: {
             cancel()
             handle = menu.bridge.beginWorkspaceAction(operation, destination, windowTarget, menu.bridge.captureInput())
@@ -139,7 +229,7 @@ Popup {
         onVisibleChanged: if (!visible) cancel()
         onEnabledChanged: if (!enabled) cancel()
         onActiveFocusChanged: {
-            if (activeFocus) menu.focusedItem = desktopAction
+            if (activeFocus) { menu.pageFocusPending = false; menu.focusedItem = desktopAction }
             else { if (menu.focusedItem === desktopAction) menu.focusedItem = null; cancel() }
         }
         onDestinationChanged: cancel()
@@ -156,6 +246,7 @@ Popup {
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: !menu.alternatePage
+                onVisibleChanged: if (visible) menu.preparePageFocus()
                 spacing: theme.tokens.space.md
                 Label { text: "Desktops"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
                 Label { text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"; font.pixelSize: theme.tokens.font.caption }
@@ -198,6 +289,7 @@ Popup {
                 id: alternateLoader
                 Layout.fillWidth: true
                 visible: menu.alternatePage
+                onVisibleChanged: if (visible) menu.preparePageFocus()
                 sourceComponent: menu.alternateContent
             }
         }

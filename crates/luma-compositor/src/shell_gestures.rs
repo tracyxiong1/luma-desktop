@@ -89,6 +89,7 @@ pub enum GestureStatus {
     Released,
     Cancelled,
     Spent,
+    MenuReserved,
 }
 
 /// Immutable when borrowed/returned to a caller. `Released` is host state: the
@@ -106,6 +107,10 @@ pub struct GestureRecord<O> {
 }
 
 impl<O: Copy> GestureRecord<O> {
+    pub fn released(self) -> bool {
+        self.release_order.is_some()
+    }
+
     pub fn started(self) -> Instant {
         self.started
     }
@@ -310,6 +315,16 @@ impl<O: Copy + Eq> GestureTracker<O> {
         current: Option<O>,
         now: Instant,
     ) -> Result<&GestureRecord<O>, GestureError> {
+        self.inspect_record(edge, current, now, false)
+    }
+
+    fn inspect_record(
+        &self,
+        edge: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+        menu_release: bool,
+    ) -> Result<&GestureRecord<O>, GestureError> {
         if self.exhausted {
             return Err(GestureError::Exhausted);
         }
@@ -334,6 +349,11 @@ impl<O: Copy + Eq> GestureTracker<O> {
         match record.status {
             GestureStatus::Cancelled => return Err(GestureError::Cancelled),
             GestureStatus::Spent => return Err(GestureError::Spent),
+            GestureStatus::MenuReserved if menu_release && edge.phase == EdgePhase::Release => {}
+            GestureStatus::MenuReserved => return Err(GestureError::Spent),
+            GestureStatus::Pressed | GestureStatus::Released if menu_release => {
+                return Err(GestureError::Spent)
+            }
             GestureStatus::Pressed | GestureStatus::Released => {}
         }
         if edge.kind != record.kind || edge.code != record.code || edge.origin != record.origin {
@@ -403,6 +423,74 @@ impl<O: Copy + Eq> GestureTracker<O> {
         now: Instant,
     ) -> Result<GestureRecord<O>, GestureError> {
         let id = self.inspect_held_press(press, current, now)?.id;
+        Ok(self.spend(id))
+    }
+
+    /// A pointer-menu opening consumes the original press for all ordinary
+    /// actors, retaining only a one-shot continuation for its real release.
+    /// A queued press may arrive after up: that can open a latched menu, but
+    /// the caller must separately require the release's actual popup surface.
+    pub fn reserve_menu_press(
+        &mut self,
+        press: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<GestureRecord<O>, GestureError> {
+        if press.kind != GestureKind::Button || press.code != FIRST_BUTTON_CODE {
+            return Err(GestureError::UnsupportedEdge);
+        }
+        let id = self.inspect_press(press, current, now)?.id;
+        let record = self.records.iter_mut().find(|r| r.id == id).unwrap();
+        record.status = GestureStatus::MenuReserved;
+        Ok(*record)
+    }
+
+    pub fn inspect_menu_release(
+        &self,
+        release: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<&GestureRecord<O>, GestureError> {
+        if release.phase != EdgePhase::Release
+            || release.kind != GestureKind::Button
+            || release.code != FIRST_BUTTON_CODE
+        {
+            return Err(GestureError::UnsupportedEdge);
+        }
+        self.inspect_record(release, current, now, true)
+    }
+
+    pub fn inspect_menu_pair(
+        &self,
+        press: GestureEdge<O>,
+        release: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<&GestureRecord<O>, GestureError> {
+        if press.phase != EdgePhase::Press
+            || press.id != release.id
+            || press.entry_order >= release.entry_order
+            || press.kind != release.kind
+            || press.code != release.code
+            || press.origin != release.origin
+        {
+            return Err(GestureError::PairMismatch);
+        }
+        let record = self.inspect_menu_release(release, current, now)?;
+        if press.entry_order != record.press_order {
+            return Err(GestureError::EdgeMismatch);
+        }
+        Ok(record)
+    }
+
+    pub fn consume_menu_release(
+        &mut self,
+        press: GestureEdge<O>,
+        release: GestureEdge<O>,
+        current: Option<O>,
+        now: Instant,
+    ) -> Result<GestureRecord<O>, GestureError> {
+        let id = self.inspect_menu_pair(press, release, current, now)?.id;
         Ok(self.spend(id))
     }
 
@@ -1023,5 +1111,86 @@ mod tests {
         assert_eq!(tracker.record_count(), 0);
         let down = key(&mut tracker, origin, MAX_KEY_CODE, true, now);
         assert!(tracker.inspect(down, origin, now).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod pointer_menu_tests {
+    use super::*;
+    fn edge(t: &mut GestureTracker<u64>, down: bool, now: Instant) -> GestureEdge<u64> {
+        t.observe(Some(1), GestureKind::Button, FIRST_BUTTON_CODE, down, now)
+            .unwrap()
+    }
+    #[test]
+    fn reserved_menu_release_is_one_shot_and_never_an_ordinary_pair() {
+        let mut t = GestureTracker::default();
+        let now = Instant::now();
+        let p = edge(&mut t, true, now);
+        t.reserve_menu_press(p, Some(1), now).unwrap();
+        assert_eq!(t.inspect(p, Some(1), now).unwrap_err(), GestureError::Spent);
+        let r = edge(&mut t, false, now);
+        assert_eq!(
+            t.inspect_pair(p, r, Some(1), now).unwrap_err(),
+            GestureError::Spent
+        );
+        t.consume_menu_release(p, r, Some(1), now).unwrap();
+        assert_eq!(
+            t.consume_menu_release(p, r, Some(1), now).unwrap_err(),
+            GestureError::Spent
+        );
+    }
+    #[test]
+    fn delayed_menu_press_keeps_only_its_original_release() {
+        let mut t = GestureTracker::default();
+        let now = Instant::now();
+        let p = edge(&mut t, true, now);
+        let r = edge(&mut t, false, now);
+        t.reserve_menu_press(p, Some(1), now).unwrap();
+        let other_p = edge(&mut t, true, now);
+        let other_r = edge(&mut t, false, now);
+        assert_eq!(
+            t.inspect_menu_pair(p, other_r, Some(1), now).unwrap_err(),
+            GestureError::PairMismatch
+        );
+        assert_eq!(
+            t.inspect_menu_pair(other_p, other_r, Some(1), now)
+                .unwrap_err(),
+            GestureError::Spent
+        );
+        t.consume_menu_release(p, r, Some(1), now).unwrap();
+    }
+    #[test]
+    fn old_held_openings_do_not_gain_menu_release_authority() {
+        let mut t = GestureTracker::default();
+        let now = Instant::now();
+        let p = edge(&mut t, true, now);
+        t.consume_held_press(p, Some(1), now).unwrap();
+        let r = edge(&mut t, false, now);
+        assert_eq!(
+            t.inspect_menu_release(r, Some(1), now).unwrap_err(),
+            GestureError::Spent
+        );
+    }
+    #[test]
+    fn reservation_rejects_source_change_cancel_and_expiry() {
+        let mut t = GestureTracker::default();
+        let now = Instant::now();
+        let p = edge(&mut t, true, now);
+        t.reserve_menu_press(p, Some(1), now).unwrap();
+        let r = edge(&mut t, false, now);
+        assert_eq!(
+            t.inspect_menu_release(r, Some(2), now).unwrap_err(),
+            GestureError::OriginMismatch
+        );
+        assert_eq!(
+            t.inspect_menu_release(r, Some(1), now + HOST_TTL)
+                .unwrap_err(),
+            GestureError::Expired
+        );
+        t.cancel_all();
+        assert_eq!(
+            t.inspect_menu_release(r, Some(1), now).unwrap_err(),
+            GestureError::Cancelled
+        );
     }
 }

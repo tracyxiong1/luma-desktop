@@ -58,10 +58,19 @@ struct Context {
     focus_order: u64,
 }
 const MAX_CONTEXTS: usize = 64;
+// Actual host observations only: cancellation may race the Shell's queued arm.
+// These are not receipts and can never authorize a menu action.
+struct PrimaryRelease {
+    edge: GestureEdge<InputOrigin>,
+    surface: Option<WlSurface>,
+    at: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct PopupAuthority {
     pending: VecDeque<Binding>,
     contexts: Vec<Context>,
+    primary_releases: VecDeque<PrimaryRelease>,
     last_context: u64,
     sealed: Vec<Weak<XdgPopup>>,
     native_high_water: Option<(InputOrigin, u64)>,
@@ -73,6 +82,22 @@ impl PopupAuthority {
     pub(super) fn revoke(&mut self) {
         self.pending.clear();
         self.contexts.clear();
+        self.primary_releases.clear();
+    }
+    fn released_outside(&self, binding: &Binding, press: GestureEdge<InputOrigin>) -> Option<bool> {
+        self.primary_releases
+            .iter()
+            .find(|r| {
+                press.id().is_some()
+                    && r.edge.id() == press.id()
+                    && r.edge.origin() == press.origin()
+                    && r.edge.entry_order() > press.entry_order()
+                    && r.at.elapsed() < HOST_TTL
+            })
+            .map(|r| {
+                r.surface.as_ref() != Some(&binding.parent)
+                    && r.surface.as_ref() != Some(binding.popup.wl_surface())
+            })
     }
     pub(super) fn snapshot(&self) -> Value {
         json!({"pending":self.pending.len(),"limit":MAX_BINDINGS,
@@ -81,6 +106,63 @@ impl PopupAuthority {
     }
 }
 impl Luma {
+    /// Record the physical hit before delivery; never retarget the release to
+    /// the application below an active popup grab. Return only a dismissal flag.
+    pub(crate) fn observe_menu_primary_release(
+        &mut self,
+        edge: GestureEdge<InputOrigin>,
+        surface: Option<WlSurface>,
+    ) -> bool {
+        if edge.phase() != EdgePhase::Release
+            || edge.kind() != GestureKind::Button
+            || edge.code() != 0x110
+            || edge.origin().is_none()
+        {
+            return false;
+        }
+        let now = Instant::now();
+        let current = self
+            .popup_grab
+            .as_ref()
+            .filter(|g| !g.has_ended())
+            .and_then(|g| g.current_grab())
+            .map(|focus| focus.surface().clone());
+        let input = &mut self.shell_input;
+        let authority = &mut input.popup_authority;
+        authority
+            .primary_releases
+            .retain(|r| r.edge.origin() == edge.origin() && r.at.elapsed() < HOST_TTL);
+        if authority.primary_releases.len() >= MAX_RECEIPTS {
+            authority.primary_releases.pop_front();
+        }
+        authority.primary_releases.push_back(PrimaryRelease {
+            edge,
+            surface,
+            at: now,
+        });
+        authority.contexts.iter().any(|context| {
+            let binding = &context.binding;
+            let Trigger::Input {
+                kind: 6,
+                press,
+                release: 0,
+            } = binding.trigger
+            else {
+                return false;
+            };
+            current.as_ref() == Some(binding.popup.wl_surface())
+                && binding.role_alive()
+                && Some(binding.origin) == edge.origin()
+                && input
+                    .receipts
+                    .iter()
+                    .find(|r| r.id == press)
+                    .is_some_and(|r| {
+                        r.gesture.id() == edge.id()
+                            && authority.released_outside(binding, r.gesture) == Some(true)
+                    })
+        })
+    }
     // Per-client lifetime, independent of later PID reuse or registration EOF.
     pub(crate) fn mark_shell_clients(&self) {
         let Some(pid) = self.shell_pid else {
@@ -454,6 +536,25 @@ impl Luma {
                             .consume_press(p.gesture, Some(origin), now)
                             .map_err(gesture_reason)?;
                     }
+                    (6, InputKind::Button, 0x110)
+                        if release == 0
+                            && binding.manager.upgrade().is_ok_and(|m| m.version() >= 5) =>
+                    {
+                        let released = input
+                            .gestures
+                            .inspect_press(p.gesture, Some(origin), now)
+                            .map_err(gesture_reason)?
+                            .released();
+                        match input.popup_authority.released_outside(&binding, p.gesture) {
+                            Some(true) => return Err("pointer_menu_released_outside"),
+                            None if released => return Err("pointer_release_unavailable"),
+                            _ => {}
+                        }
+                        input
+                            .gestures
+                            .reserve_menu_press(p.gesture, Some(origin), now)
+                            .map_err(gesture_reason)?;
+                    }
                     (5, InputKind::Button, 0x110) if release == 0 => {
                         input
                             .gestures
@@ -562,6 +663,145 @@ impl Luma {
             return Err("popup_root_unavailable");
         }
         Ok(())
+    }
+
+    pub(crate) fn arm_pointer_menu(
+        &mut self,
+        id: u64,
+        press: u64,
+        origin: InputOrigin,
+    ) -> Result<(), &'static str> {
+        self.validate_popup_context(id, origin)?;
+        self.shell_input.prune(Some(origin), &self.seat);
+        let context = self
+            .shell_input
+            .popup_authority
+            .contexts
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("popup_context_unavailable")?;
+        if !context
+            .binding
+            .manager
+            .upgrade()
+            .is_ok_and(|m| m.version() >= 5)
+        {
+            return Err("pointer_menu_required");
+        }
+        let receipt = self
+            .shell_input
+            .receipts
+            .iter()
+            .find(|r| r.id == press)
+            .ok_or("receipt_unavailable")?;
+        if receipt.origin != origin
+            || receipt.surface != context.binding.parent
+            || receipt.event.kind != InputKind::Button
+            || receipt.event.code != 0x110
+            || receipt.event.state != 1
+            || receipt.gesture.entry_order() <= self.focus_choice_order()
+            || receipt.gesture.entry_order() <= self.window_menu_cancel_order()
+        {
+            return Err("pointer_menu_press_mismatch");
+        }
+        let released = self
+            .shell_input
+            .gestures
+            .inspect_press(receipt.gesture, Some(origin), Instant::now())
+            .map_err(gesture_reason)?
+            .released();
+        match self
+            .shell_input
+            .popup_authority
+            .released_outside(&context.binding, receipt.gesture)
+        {
+            Some(true) => return Err("pointer_menu_released_outside"),
+            None if released => return Err("pointer_release_unavailable"),
+            _ => {}
+        }
+        self.shell_input
+            .gestures
+            .reserve_menu_press(receipt.gesture, Some(origin), Instant::now())
+            .map_err(gesture_reason)?;
+        // Validation and reservation happened in this one exclusive dispatch.
+        let context = self
+            .shell_input
+            .popup_authority
+            .contexts
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap();
+        context.binding.trigger = Trigger::Input {
+            kind: 6,
+            press,
+            release: 0,
+        };
+        Ok(())
+    }
+
+    pub(crate) fn inspect_pointer_menu_release(
+        &mut self,
+        id: u64,
+        release: u64,
+        origin: InputOrigin,
+    ) -> Result<GesturePermit, &'static str> {
+        self.validate_popup_context(id, origin)?;
+        self.shell_input.prune(Some(origin), &self.seat);
+        let context = self
+            .shell_input
+            .popup_authority
+            .contexts
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("popup_context_unavailable")?;
+        let press_id = match context.binding.trigger {
+            Trigger::Input {
+                kind: 6,
+                press,
+                release: 0,
+            } => press,
+            _ => return Err("pointer_menu_required"),
+        };
+        let press = self
+            .shell_input
+            .receipts
+            .iter()
+            .find(|r| r.id == press_id)
+            .ok_or("receipt_unavailable")?;
+        let release = self
+            .shell_input
+            .receipts
+            .iter()
+            .find(|r| r.id == release)
+            .ok_or("receipt_unavailable")?;
+        if press.feed != release.feed
+            || press.origin != origin
+            || release.origin != origin
+            || press.surface != context.binding.parent
+            || release.surface != *context.binding.popup.wl_surface()
+            || press.event.kind != InputKind::Button
+            || release.event.kind != InputKind::Button
+            || press.event.code != 0x110
+            || release.event.code != 0x110
+            || press.event.state != 1
+            || release.event.state != 0
+        {
+            return Err("pointer_menu_release_mismatch");
+        }
+        let record = self
+            .shell_input
+            .gestures
+            .inspect_menu_pair(press.gesture, release.gesture, Some(origin), Instant::now())
+            .map_err(gesture_reason)?;
+        Ok(GesturePermit {
+            surface: release.surface.clone(),
+            press: press.gesture,
+            release: release.gesture,
+            order: release.gesture.entry_order(),
+            press_order: press.gesture.entry_order(),
+            started: record.started(),
+            menu_release: true,
+        })
     }
 
     pub(crate) fn validate_launch_popup_surface(

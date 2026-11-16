@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import secrets
 import time
 
-from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt, QPointF
+from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt, QPointF, QEvent
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQuick import QQuickItem
 import shiboken6
@@ -22,6 +22,7 @@ PRIMARY_PAIR = 2
 SPACE_PAIR = 3
 SECONDARY_PAIR = 4
 PRIMARY_HOLD = 5
+POINTER_MENU = 6
 PAIR_TRIGGERS = (PRIMARY_PAIR, SPACE_PAIR, SECONDARY_PAIR)
 LIMIT = 128
 TTL = 30.0
@@ -44,6 +45,9 @@ class Opening:
 
 class PopupAuthority(QObject):
     invalidated = Signal(str, str)
+    pointerReleased = Signal(QObject, float, float, str)
+    pointerMoved = Signal(QObject, float, float, bool)
+    headerPressed = Signal(QObject, int)
 
     def __init__(self, application, parent):
         super().__init__(parent)
@@ -54,6 +58,7 @@ class PopupAuthority(QObject):
         self.popups = {}
         self.captures = {}
         self.last = None
+        self.pointer_press_last = None
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self.prune)
@@ -214,6 +219,7 @@ class PopupAuthority(QObject):
             self.reject('window_binding_rejected')
             return
         entry.bound = True
+        window.installEventFilter(self)
         self.last = dict(event='window_bound', opening=str(entry.handle),
                          generation=str(entry.generation))
 
@@ -253,7 +259,7 @@ class PopupAuthority(QObject):
         if valid and trigger == 0:
             trigger = self.native.luma_popup_capture_trigger_v1(first)
         valid = valid and (trigger in PAIR_TRIGGERS and second != 0
-                          or trigger in (KEY_PRESS, PRIMARY_HOLD) and second == 0)
+                          or trigger in (KEY_PRESS, PRIMARY_HOLD, POINTER_MENU) and second == 0)
         if not valid:
             self.release(press); self.release(release)
             return self.reject('trigger_unavailable')
@@ -298,6 +304,70 @@ class PopupAuthority(QObject):
         # exact QWindow proves that keyboard enter reached the original popup.
         return (window is not None and shiboken6.isValid(window)
                 and QGuiApplication.focusWindow() == window)
+
+    def menu_item_context(self, popup, item):
+        entry = self.menu_opening(popup)
+        if (entry is None or not isinstance(item, QQuickItem) or not shiboken6.isValid(item)
+                or not item.isVisible() or not item.isEnabled()):
+            return ''
+        content = popup.property('contentItem')
+        if not isinstance(content, QQuickItem) or not shiboken6.isValid(content):
+            return ''
+        window = content.window()
+        if (window is None or item.window() != window or window.type() != Qt.Popup
+                or QGuiApplication.focusWindow() != window):
+            return ''
+        ancestor = item
+        while ancestor is not None and ancestor != content:
+            ancestor = ancestor.parentItem()
+        if ancestor is None:
+            return ''
+        context = self.native.luma_popup_context_v1(shiboken6.getCppPointer(popup)[0], entry.handle)
+        return str(context) if context else ''
+
+    def eventFilter(self, window, event):
+        if (event.type() not in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease) or not event.spontaneous()
+                or not isinstance(window, QWindow)
+                or (event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) and event.button() != Qt.LeftButton)):
+            return False
+        for entry in list(self.popups.values()):
+            popup = entry.popup
+            if (not shiboken6.isValid(popup) or not popup.property('visible')
+                    or not popup.property('navigationEnabled')):
+                continue
+            item = popup.property('parent')
+            root = item.window() if isinstance(item, QQuickItem) and shiboken6.isValid(item) else None
+            content = popup.property('contentItem')
+            native = content.window() if isinstance(content, QQuickItem) and shiboken6.isValid(content) else None
+            if window != root and window != native:
+                continue
+            # The signal is synchronous inside the original ReceiptApplication
+            # notify scope. The public action slots recapture and compare it.
+            position = event.globalPosition()
+            if event.type() == QEvent.MouseButtonPress:
+                receipt = self.bridge.capture()
+                self.pointer_press_last = dict(receipt=receipt, root=window == root, native=window == native,
+                    x=position.x(), y=position.y(), opening=str(entry.handle))
+                if not receipt:
+                    continue
+                headers = popup.property('pointerHeaders')
+                if hasattr(headers, 'toVariant'): headers = headers.toVariant()
+                self.pointer_press_last['headers'] = [type(header).__name__ for header in (headers or [])]
+                for index, header in enumerate(headers or []):
+                    if not isinstance(header, QQuickItem) or not shiboken6.isValid(header): continue
+                    at = header.mapFromGlobal(position)
+                    if (header.isVisible() and header.isEnabled() and header.window() == root
+                            and 0 <= at.x() < header.width() and 0 <= at.y() < header.height()):
+                        if popup.property('pendingAction'): return True
+                        self.headerPressed.emit(popup, index)
+                        # This is navigation/arming at the exact real header
+                        # press, not a synthetic clicked/action callback.
+                        return bool(popup.property('pointerGestureActive'))
+            elif event.type() == QEvent.MouseMove:
+                self.pointerMoved.emit(popup, position.x(), position.y(), bool(event.buttons() & Qt.LeftButton))
+            elif popup.property('pointerGestureActive'):
+                self.pointerReleased.emit(popup, position.x(), position.y(), self.bridge.capture())
+        return False
 
     def menu_owner(self, popup, item, target):
         entry = self.menu_opening(popup)
@@ -359,4 +429,4 @@ class PopupAuthority(QObject):
     def snapshot(self):
         return dict(watched=len(self.popups), captures=len(self.captures),
                     openings=sum(bool(entry.handle) for entry in self.popups.values()),
-                    bound_windows=sum(entry.bound for entry in self.popups.values()), last=self.last)
+                    bound_windows=sum(entry.bound for entry in self.popups.values()), last=self.last, pointer_press_last=self.pointer_press_last)

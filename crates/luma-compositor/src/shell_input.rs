@@ -192,6 +192,7 @@ pub(crate) struct GesturePermit {
     pub order: u64,
     pub press_order: u64,
     pub started: Instant,
+    menu_release: bool,
 }
 
 #[derive(Default)]
@@ -296,6 +297,10 @@ impl ShellInput {
         let Some(gesture) = delivery.gesture.filter(|edge| {
             self.gestures
                 .inspect(*edge, current, Instant::now())
+                .or_else(|_| {
+                    self.gestures
+                        .inspect_menu_release(*edge, current, Instant::now())
+                })
                 .is_ok()
                 && edge.origin() == Some(origin)
                 && edge.code() == delivery.event.code
@@ -436,6 +441,7 @@ impl ShellInput {
             order: release.gesture.entry_order(),
             press_order: press.gesture.entry_order(),
             started: record.started(),
+            menu_release: false,
         })
     }
 
@@ -444,9 +450,18 @@ impl ShellInput {
         permit: GesturePermit,
         current: InputOrigin,
     ) -> Result<(), &'static str> {
-        self.gestures
-            .consume_pair(permit.press, permit.release, Some(current), Instant::now())
-            .map_err(gesture_reason)?;
+        if permit.menu_release {
+            self.gestures.consume_menu_release(
+                permit.press,
+                permit.release,
+                Some(current),
+                Instant::now(),
+            )
+        } else {
+            self.gestures
+                .consume_pair(permit.press, permit.release, Some(current), Instant::now())
+        }
+        .map_err(gesture_reason)?;
         Ok(())
     }
 
@@ -488,7 +503,7 @@ fn gesture_reason(error: GestureError) -> &'static str {
 }
 
 pub fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaShellInputManagerV1, _>(4, ());
+    display.create_global::<Luma, LumaShellInputManagerV1, _>(5, ());
 }
 
 impl Luma {

@@ -4,7 +4,7 @@
     Copyright 2026 Luma Desktop contributors
     SPDX-License-Identifier: MIT
   </copyright>
-  <interface name="luma_shell_input_manager_v1" version="4">
+  <interface name="luma_shell_input_manager_v1" version="5">
     <description summary="private input receipts for the registered Luma Shell">
       This private protocol associates an immutable receipt with one actual
       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
@@ -44,6 +44,7 @@
       <entry name="space_pair" value="3"/>
       <entry name="secondary_button_pair" value="4"/>
       <entry name="primary_button_hold" value="5"/>
+      <entry name="primary_menu_press" value="6" since="5"/>
     </enum>
     <request name="bind_popup" since="2">
       <description summary="bind original input to this exact popup role">
@@ -51,6 +52,10 @@
         authority: the compositor revalidates and consumes at the actual grab.
         The grab serial must match the original press. Press/hold require a zero
         release; pair triggers require both receipts from one actual gesture.
+        Version 5 primary_menu_press consumes the original primary press for
+        ordinary actors and reserves one exact release continuation. A queued
+        original press can open after host up, but a menu action additionally
+        requires its original release actually delivered to this exact popup.
         Objects, original input and Shell registration must remain valid. A
         destroyed/recreated role never inherits a binding, even on one surface.
       </description>
@@ -92,7 +97,7 @@
       <arg name="context_lo" type="uint"/>
     </event>
   </interface>
-  <interface name="luma_shell_keyboard_v1" version="4">
+  <interface name="luma_shell_keyboard_v1" version="5">
     <request name="destroy" type="destructor"/>
     <event name="input">
       <description summary="receipt immediately preceding the matching keyboard key">

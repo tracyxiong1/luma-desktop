@@ -1,0 +1,222 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumapopup.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumapopup.cpp
+@@ -55,13 +55,14 @@
+     QWaylandDisplay *const display;
+     const std::weak_ptr<const char> manager;
+     const quint64 id;
++    const bool pointerMenu; // Routing hint only; Core owns the original gesture.
+     ::xdg_popup *const role;
+     quint64 context = 0;
+     QMetaObject::Connection popupDestroyed, windowDestroyed, surfaceDestroyed, hidden;
+     BoundRole(Opening &o, QWaylandWindow *native, ::xdg_popup *r,
+               std::weak_ptr<const char> lifetime)
+         : popup(o.popup), window(o.window), surface(native->waylandSurface()),
+-          display(native->display()), manager(std::move(lifetime)), id(o.id), role(r),
++          display(native->display()), manager(std::move(lifetime)), id(o.id), pointerMenu(o.trigger == 6), role(r),
+           popupDestroyed(std::exchange(o.popupDestroyed, {})),
+           windowDestroyed(std::exchange(o.windowDestroyed, {})) {}
+     ~BoundRole() {
+@@ -131,7 +132,7 @@
+ bool validTrigger(uint32_t trigger, const LumaInputReceipt &press, const LumaInputReceipt &release) {
+     if (!live(press) || press.state != 1) return false;
+     if (trigger == 1) return press.keyboard && !release.value;
+-    if (trigger == 5) return !press.keyboard && press.code == 0x110 && !release.value;
++    if (trigger == 5 || trigger == 6) return !press.keyboard && press.code == 0x110 && !release.value;
+     if (trigger < 2 || trigger > 4 || !live(release) || release.state != 0) return false;
+     // Same exact feed owner, not a pointer that may have been reused.
+     const bool sameFeed = !press.feed.owner_before(release.feed) && !release.feed.owner_before(press.feed);
+@@ -159,6 +160,26 @@
+          {"press_serial", int(press.serial)}, {"generation", QString::number(generation)}, {"invocation", QString::number(invocation)}});
+     return id;
+ }
++}
++
++bool menuRootPair(const QWindow *root, const QWindow *popup)
++{
++    if (!ready() || !root || !popup) return false;
++    for (const auto &[id, r] : boundRoles) {
++        if (r->context && liveRole(*r) && r->window == popup
++                && r->window->transientParent() == root
++                && r->popup->property("navigationEnabled").toBool()
++                && r->popup->property("visible").toBool())
++            return true;
++    }
++    return false;
++}
++
++bool pointerMenuPhysicalTarget(QWaylandWindow *window, QWaylandWindow *grab)
++{
++    if (!ready() || !window || !grab) return false;
++    return menuRootPair(window->window(), grab->window())
++        || menuRootPair(grab->window(), window->window());
+ }
+ 
+ bool installPopupBridge() {
+--- a/src/plugins/platforms/wayland/qwaylandlumainput_p.h
++++ b/src/plugins/platforms/wayland/qwaylandlumainput_p.h
+@@ -33,6 +33,8 @@
+ Q_WAYLANDCLIENT_EXPORT void retirePopupRole(::xdg_popup *, const char *reason);
+ bool sendPopupBinding(QWaylandInputDevice *, ::xdg_popup *, uint32_t trigger,
+                       quint64 press, quint64 release, quint64 generation, quint64 invocation);
++bool menuRootPair(const QWindow *root, const QWindow *popup);
++bool pointerMenuPhysicalTarget(QWaylandWindow *window, QWaylandWindow *grab);
+ bool installPopupBridge();
+ void clearPopupContexts();
+ void removePopupBridge();
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -785,7 +785,7 @@
+     mParent->mTime = time;
+ 
+     QWaylandWindow *grab = QWaylandWindow::mouseGrab();
+-    if (grab && grab != window) {
++    if (grab && grab != window && !LumaInput::pointerMenuPhysicalTarget(window, grab)) {
+         // We can't know the true position since we're getting events for another surface,
+         // so we just set it outside of the window boundaries.
+         pos = QPointF(-1, -1);
+@@ -872,7 +872,7 @@
+ 
+     QPointF pos = mSurfacePos;
+     QPointF global = mGlobalPos;
+-    if (grab && grab != focusWindow()) {
++    if (grab && grab != focusWindow() && !LumaInput::pointerMenuPhysicalTarget(window, grab)) {
+         pos = QPointF(-1, -1);
+         global = grab->mapToGlobalF(pos);
+ 
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -26,6 +26,7 @@
+ QT_BEGIN_NAMESPACE
+ extern "C" bool luma_atspi_install_key_copy_factory_v1(QKeyEvent *(*)(QObject *, const QKeyEvent *));
+ extern "C" bool luma_atspi_remove_key_copy_factory_v1(QKeyEvent *(*)(QObject *, const QKeyEvent *));
++extern "C" bool luma_install_menu_root_mouse_v1(bool (*)(const QWindow *, const QWindow *, const QMouseEvent *));
+ namespace QtWaylandClient::LumaInput {
+ using Wsi = QWindowSystemInterfacePrivate;
+ struct Pending {
+@@ -145,7 +146,7 @@
+     if (!enabled() || managers.count(d)) return;
+     auto manager = std::make_unique<Manager>(); manager->id = id; manager->display = d;
+     manager->object = static_cast<luma_shell_input_manager_v1 *>(wl_registry_bind(
+-        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(4))));
++        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(5))));
+     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(manager->object), nullptr);
+     luma_shell_input_manager_v1_add_listener(manager->object, &managerListener, manager.get());
+     for (auto &[device, k] : keyboards) if (k->display == d) bind(*k, *manager);
+@@ -243,6 +244,7 @@
+                       quint64 press, quint64 release, quint64 generation, quint64 invocation) {
+     if (!seat || !popup || !popupProtocolAvailable(seat->display())) return false;
+     auto *manager = managers.find(seat->display())->second->object;
++    if (trigger == 6 && wl_proxy_get_version(reinterpret_cast<wl_proxy *>(manager)) < 5) return false;
+     if (invocation)
+         luma_shell_input_manager_v1_bind_accessible_popup(manager, popup, seat->wl_seat(), uint32_t(generation >> 32), uint32_t(generation), uint32_t(invocation >> 32), uint32_t(invocation));
+     else
+@@ -387,6 +389,22 @@
+         return QWindowSystemEventHandler::sendEvent(e);
+     }
+ };
++// Called at QtGui's original forwardToPopup site, before cloning. Keep the
++// actual physical root event at that root; never copy a receipt to a popup.
++static bool preserveMenuRootMouse(const QWindow *root, const QWindow *popup, const QMouseEvent *event)
++{
++    const auto *f = nativeFrame;
++    if (!inputBridgeReady() || !f || f->claimed || !f->receipt || f->window != root
++            || f->input.window != root || f->input.value != f->receipt
++            || f->input.keyboard || f->input.code != 0x110 || f->input.feed.expired()
++            || f->baseDepth != notifications.size() || f->type != event->type()
++            || f->timestamp != event->timestamp() || event->button() != Qt::LeftButton
++            || (event->type() != QEvent::MouseButtonPress && event->type() != QEvent::MouseButtonRelease))
++        return false;
++    auto *platform = dynamic_cast<QWaylandWindow *>(root->handle());
++    return platform && platform->waylandSurface() == f->input.surface && menuRootPair(root, popup);
++}
++
+ static std::unique_ptr<Handler> handler;
+ bool inputBridgeReady() { return onGuiThread() && handler && !bridgeFault.load(); }
+ // Dock initialization is carried by one exact native enter, never by a focus snapshot.
+@@ -637,6 +655,7 @@
+ Q_DECL_EXPORT bool luma_input_install() {
+     if (!enabled() || !QCoreApplication::instance() || !QThread::isMainThread() || Wsi::eventHandler || handler || bridgeFault.load()) return false;
+     if (!luma_atspi_install_key_copy_factory_v1(copyAtspiKey)) return false;
++    if (!luma_install_menu_root_mouse_v1(preserveMenuRootMouse)) return false;
+     guiThread.store(QThread::currentThread(), std::memory_order_release);
+     handler = std::make_unique<Handler>(); Wsi::installWindowSystemEventHandler(handler.get());
+     return Wsi::eventHandler == handler.get() && installPopupBridge();
+--- a/src/plugins/platforms/wayland/luma-shell-input-v1.xml
++++ b/src/plugins/platforms/wayland/luma-shell-input-v1.xml
+@@ -4,7 +4,7 @@
+     Copyright 2026 Luma Desktop contributors
+     SPDX-License-Identifier: MIT
+   </copyright>
+-  <interface name="luma_shell_input_manager_v1" version="4">
++  <interface name="luma_shell_input_manager_v1" version="5">
+     <description summary="private input receipts for the registered Luma Shell">
+       This private protocol associates an immutable receipt with one actual
+       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
+@@ -44,6 +44,7 @@
+       <entry name="space_pair" value="3"/>
+       <entry name="secondary_button_pair" value="4"/>
+       <entry name="primary_button_hold" value="5"/>
++      <entry name="primary_menu_press" value="6" since="5"/>
+     </enum>
+     <request name="bind_popup" since="2">
+       <description summary="bind original input to this exact popup role">
+@@ -51,6 +52,10 @@
+         authority: the compositor revalidates and consumes at the actual grab.
+         The grab serial must match the original press. Press/hold require a zero
+         release; pair triggers require both receipts from one actual gesture.
++        Version 5 primary_menu_press consumes the original primary press for
++        ordinary actors and reserves one exact release continuation. A queued
++        original press can open after host up, but a menu action additionally
++        requires its original release actually delivered to this exact popup.
+         Objects, original input and Shell registration must remain valid. A
+         destroyed/recreated role never inherits a binding, even on one surface.
+       </description>
+@@ -92,7 +97,7 @@
+       <arg name="context_lo" type="uint"/>
+     </event>
+   </interface>
+-  <interface name="luma_shell_keyboard_v1" version="4">
++  <interface name="luma_shell_keyboard_v1" version="5">
+     <request name="destroy" type="destructor"/>
+     <event name="input">
+       <description summary="receipt immediately preceding the matching keyboard key">
+--- a/src/gui/kernel/qwindow.cpp
++++ b/src/gui/kernel/qwindow.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+ 
+ #include "qwindow.h"
++#include <QtCore/qthread.h>
+ 
+ #include <qpa/qplatformwindow.h>
+ #include <qpa/qplatformintegration.h>
+@@ -2492,6 +2493,18 @@
+     Returns the popup window that has consumed \a event, if any.
+     \a activePopupOnPress is the window that we have observed previously handling the press.
+ */
++// Optional project bridge: only the exact admitted native frame can keep a
++// physical menu-root press at that root. All other popup forwarding is stock.
++using LumaMenuRootMouse = bool (*)(const QWindow *, const QWindow *, const QMouseEvent *);
++static LumaMenuRootMouse lumaMenuRootMouse = nullptr;
++extern "C" Q_DECL_EXPORT bool luma_install_menu_root_mouse_v1(LumaMenuRootMouse callback)
++{
++    if (!QCoreApplication::instance() || !QThread::isMainThread() || !callback || lumaMenuRootMouse)
++        return false;
++    lumaMenuRootMouse = callback;
++    return true;
++}
++
+ const QWindow *QWindowPrivate::forwardToPopup(QEvent *event, const QWindow */*activePopupOnPress*/)
+ {
+     Q_Q(const QWindow);
+@@ -2501,6 +2514,10 @@
+     if (QWindow *popupWindow = QGuiApplicationPrivate::activePopupWindow()) {
+         if (q == popupWindow)
+             return nullptr; // avoid infinite recursion: we're already handling it
++        if (lumaMenuRootMouse
++                && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)
++                && lumaMenuRootMouse(q, popupWindow, static_cast<QMouseEvent *>(event)))
++            return nullptr;
+         if (event->isPointerEvent()) {
+             // detach eventPoints before modifying them
+             QScopedPointer<QPointerEvent> pointerEvent(static_cast<QPointerEvent *>(event)->clone());

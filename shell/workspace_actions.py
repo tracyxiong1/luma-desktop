@@ -52,6 +52,14 @@ class WorkspaceActions(PreviewActions):
         return PreviewAction(uuid.uuid4().hex,self.registration.epoch,self.registration.generation,
             spec,'native_accessibility',self.clock(),invocation=str(self.registration.invocation))
 
+    def pointer_release(self, state, command, destination, window, context, receipt):
+        self.ready()
+        spec = operation(state, command, destination, window)
+        if not canonical_u64(context) or not canonical_u64(receipt):
+            raise ActionError('pointer_menu_release_unavailable')
+        return PreviewAction(uuid.uuid4().hex, self.registration.epoch, self.registration.generation,
+            spec, 'pointer_menu_release', self.clock(), release=receipt, popup_context=context)
+
     def reply(self, request_id, message):
         action=self.inflight.get(request_id)
         super().reply(request_id,message)

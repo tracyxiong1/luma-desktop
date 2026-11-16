@@ -13,11 +13,12 @@ ColumnLayout {
     function focusEntry() {
         const first = actions.itemAt(0)
         if (first && first.enabled) first.forceActiveFocus(Qt.TabFocusReason)
-        else unavailable.forceActiveFocus(Qt.TabFocusReason)
+        else if (!targetInfo.available) unavailable.forceActiveFocus(Qt.TabFocusReason)
     }
     onWindowTargetChanged: refresh()
     onTargetInfoChanged: {
-        if (!targetInfo.available && menu.visible && menu.alternatePage) Qt.callLater(focusEntry)
+        if (!targetInfo.available && menu.visible && menu.alternatePage) unavailable.forceActiveFocus(Qt.TabFocusReason)
+        else if (menu.pageFocusPending && menu.alternatePage && !menu.pointerGestureActive) focusEntry()
     }
     Component.onCompleted: refresh()
     Connections { target: content.bridge; function onChanged() { content.refresh() } }
@@ -37,7 +38,7 @@ ColumnLayout {
         text: content.targetInfo.available ? content.targetInfo.window.title : "No selected window"
         Accessible.name: text
         onActiveFocusChanged: {
-            if (activeFocus) content.menu.focusedItem = unavailable
+            if (activeFocus) { content.menu.pageFocusPending = false; content.menu.focusedItem = unavailable }
             else if (content.menu.focusedItem === unavailable) content.menu.focusedItem = null
         }
         Keys.priority: Keys.BeforeItem
@@ -76,6 +77,14 @@ ColumnLayout {
                 if (handle.length) content.bridge.cancelWindowActivation(handle)
                 handle = ""
             }
+            hoverEnabled: true
+            onHoveredChanged: if (hovered && content.menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
+            function pointerRelease(receipt) {
+                cancel()
+                content.menu.pendingAction = content.bridge.releasePointerWindow(content.menu,
+                    action, windowTarget, operation, receipt)
+                if (!content.menu.pendingAction.length) content.menu.actionError = "Pointer selection is unavailable."
+            }
             onPressed: {
                 cancel()
                 handle = content.bridge.beginWindowState(content.menu, action, windowTarget,
@@ -103,7 +112,7 @@ ColumnLayout {
             onEnabledChanged: if (!enabled) cancel()
             onWindowTargetChanged: cancel()
             onActiveFocusChanged: {
-                if (activeFocus) content.menu.focusedItem = action
+                if (activeFocus) { content.menu.pageFocusPending = false; content.menu.focusedItem = action }
                 else { if (content.menu.focusedItem === action) content.menu.focusedItem = null; cancel() }
             }
             Component.onDestruction: cancel()

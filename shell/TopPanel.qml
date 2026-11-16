@@ -29,6 +29,20 @@ Window {
         }
         record()
     }
+    function pressMenu(index, button, trigger) {
+        const same = selectedMenu === index
+        prepareMenu(index)
+        if (desktopMenu.visible) {
+            desktopMenu.closeOnHeaderRelease = same && !desktopMenu.pointerGestureActive
+            desktopMenu.pressedHeaderIndex = index
+            if (bridge.armPointerMenu(desktopMenu, button)) desktopMenu.pointerGestureActive = true
+            return
+        }
+        trigger.begin()
+        if (bridge.popupCaptureTrigger(trigger.handle) === 2) {
+            if (desktopMenu.openPointer(trigger.take())) bridge.releaseMenuButtonGrab(button)
+        }
+    }
     function prepareMenu(index) {
         selectedMenu = index
         desktopMenu.alternatePage = index === 1
@@ -44,7 +58,7 @@ Window {
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus, selected_menu: selectedMenu === 0 ? "desktops" : "window", input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
-            menu: {page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
+            menu: {pointer_gesture: desktopMenu.pointerGestureActive, pointer_release: desktopMenu.lastPointerRelease, page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
                 opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
                 focused_action: desktopMenu.focusedAction}})
     }
@@ -52,6 +66,29 @@ Window {
     Connections {
         target: bridge
         function onChanged() { Qt.callLater(panel.record) }
+        function onPopupPointerHeaderPressed(popup, index) {
+            if (popup !== desktopMenu) return
+            panel.pressMenu(index, index === 0 ? desktopButton : windowButton, null)
+        }
+        function onPopupPointerMoved(popup, x, y, held) {
+            if (popup !== desktopMenu || !desktopMenu.visible || desktopMenu.pendingAction.length) return
+            const point = panel.contentItem.mapFromGlobal(x, y)
+            const buttons = [desktopButton, windowButton]
+            for (let index = 0; index < buttons.length; ++index) {
+                const button = buttons[index]
+                const origin = button.mapToItem(panel.contentItem, 0, 0)
+                if (point.x >= origin.x && point.y >= origin.y
+                        && point.x < origin.x + button.width && point.y < origin.y + button.height) {
+                    panel.selectedMenu = index
+                    desktopMenu.alternatePage = index === 1
+                    return
+                }
+            }
+            desktopMenu.movePointerAt(x, y, held)
+        }
+        function onPopupPointerReleased(popup, x, y, receipt) {
+            if (popup === desktopMenu) desktopMenu.releasePointerAt(x, y, receipt)
+        }
         function onPanelRootEntered(root) {
             if (root === panel) { panel.selectedMenu = 0; desktopButton.forceActiveFocus(Qt.TabFocusReason) }
         }
@@ -78,10 +115,17 @@ Window {
             text: "Desktops"
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
+            hoverEnabled: true
+            onHoveredChanged: {
+                if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
+                    panel.selectedMenu = 0
+                    desktopMenu.alternatePage = false
+                }
+            }
             Accessible.name: "Desktops menu"
             PopupTrigger { id: desktopPress; bridge: panel.bridge }
-            onPressed: { panel.prepareMenu(0); desktopPress.begin() }
-            onClicked: desktopMenu.openPair(desktopPress.take(), panel.bridge.capturePopupInput())
+            onPressed: panel.pressMenu(0, desktopButton, desktopPress)
+            onClicked: { if (!desktopMenu.visible) desktopMenu.openPair(desktopPress.take(), panel.bridge.capturePopupInput()); else desktopPress.cancel() }
             onCanceled: desktopPress.cancel()
             onActiveFocusChanged: { if (!activeFocus) desktopPress.cancel(); panel.record() }
             Keys.onLeftPressed: panel.selectMenu(-1)
@@ -95,6 +139,7 @@ Window {
                 id: desktopMenu
                 bridge: panel.bridge
                 property string originalWindow: ""
+                pointerHeaders: [desktopButton, windowButton]
                 navigationEnabled: true
                 onNavigate: direction => panel.selectMenu(direction)
                 alternateContent: Component {
@@ -113,10 +158,17 @@ Window {
             text: "Window"
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
+            hoverEnabled: true
+            onHoveredChanged: {
+                if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
+                    panel.selectedMenu = 1
+                    desktopMenu.alternatePage = true
+                }
+            }
             Accessible.name: "Window menu"
             PopupTrigger { id: windowPress; bridge: panel.bridge }
-            onPressed: { panel.prepareMenu(1); windowPress.begin() }
-            onClicked: desktopMenu.openPair(windowPress.take(), panel.bridge.capturePopupInput())
+            onPressed: panel.pressMenu(1, windowButton, windowPress)
+            onClicked: { if (!desktopMenu.visible) desktopMenu.openPair(windowPress.take(), panel.bridge.capturePopupInput()); else windowPress.cancel() }
             onCanceled: windowPress.cancel()
             onActiveFocusChanged: { if (!activeFocus) windowPress.cancel(); panel.record() }
             Keys.onLeftPressed: panel.selectMenu(-1)

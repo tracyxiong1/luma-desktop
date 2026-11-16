@@ -37,6 +37,14 @@ impl ActionState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Actor {
+    PointerMenuPress {
+        popup_context: u64,
+        press: u64,
+    },
+    PointerMenuRelease {
+        popup_context: u64,
+        release: u64,
+    },
     Input {
         press: u64,
         release: u64,
@@ -49,6 +57,7 @@ enum Actor {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
+    ArmPointerMenu,
     ActivateApplication(u64),
     ActivateWindow(u64),
     SetWindowState {
@@ -173,6 +182,20 @@ impl Request {
                     popup_context: value.get("popup_context").map(decimal).transpose()?,
                 }
             }
+            Some("pointer_menu_press") if value.get("invocation").is_none() => {
+                fields(&value["trigger"], &["press"])?;
+                Actor::PointerMenuPress {
+                    popup_context: decimal(&value["popup_context"])?,
+                    press: decimal(&value["trigger"]["press"])?,
+                }
+            }
+            Some("pointer_menu_release") if value.get("invocation").is_none() => {
+                fields(&value["trigger"], &["release"])?;
+                Actor::PointerMenuRelease {
+                    popup_context: decimal(&value["popup_context"])?,
+                    release: decimal(&value["trigger"]["release"])?,
+                }
+            }
             Some("native_accessibility") if value.get("trigger").is_none() => {
                 Actor::NativeAccessibility {
                     invocation: decimal(&value["invocation"])?,
@@ -182,6 +205,10 @@ impl Request {
             _ => return Err("unsupported_actor"),
         };
         let action = match value["action"]["type"].as_str() {
+            Some("arm_pointer_menu") => {
+                fields(&value["action"], &["type"])?;
+                Action::ArmPointerMenu
+            }
             Some("workspace") => {
                 use crate::workspaces::WorkspaceOperation;
                 let action = &value["action"];
@@ -281,6 +308,21 @@ impl Request {
             ),
             _ => return Err("unsupported_action"),
         };
+        if matches!(actor, Actor::PointerMenuPress { .. })
+            != matches!(action, Action::ArmPointerMenu)
+        {
+            return Err("unsupported_action");
+        }
+        if matches!(actor, Actor::PointerMenuRelease { .. })
+            && !matches!(
+                action,
+                Action::ActivateWindow(_)
+                    | Action::SetWindowState { .. }
+                    | Action::Workspace { .. }
+            )
+        {
+            return Err("unsupported_action");
+        }
         if let Actor::NativeAccessibility { popup_context, .. } = actor {
             if !matches!(action, Action::OpenApplication(_))
                 && matches!(
@@ -559,6 +601,25 @@ impl Luma {
         if let Some(state) = self.shell_actions.replay(&request, origin)? {
             return Ok((request.id, state, true));
         }
+        if let (
+            Action::ArmPointerMenu,
+            Actor::PointerMenuPress {
+                popup_context,
+                press,
+            },
+        ) = (&request.action, &request.actor)
+        {
+            self.shell_actions.reserve_room()?;
+            self.arm_pointer_menu(*popup_context, *press, origin)?;
+            let id = request.id.clone();
+            self.shell_actions.results.push_back(ResultEntry {
+                request,
+                origin,
+                accepted: Instant::now(),
+                state: ActionState::Applied,
+            });
+            return Ok((id, ActionState::Applied, false));
+        }
         if let Action::ConfirmSwitcher {
             generation,
             entry,
@@ -630,7 +691,7 @@ impl Luma {
                     .ok_or("target_unavailable")?;
                 Some(target)
             }
-            Action::Workspace { .. } => None,
+            Action::Workspace { .. } | Action::ArmPointerMenu => None,
             Action::OpenApplication(target) => {
                 self.launch_intents
                     .check_plan_actor(target, &request.id, origin)?;
@@ -662,6 +723,11 @@ impl Luma {
             }
         };
         let permit = match request.actor {
+            Actor::PointerMenuPress { .. } => return Err("unsupported_action"),
+            Actor::PointerMenuRelease {
+                popup_context,
+                release,
+            } => Some(self.inspect_pointer_menu_release(popup_context, release, origin)?),
             Actor::Input {
                 press,
                 release,
@@ -1087,5 +1153,68 @@ mod tests {
         // An unrelated older choice cannot move the barrier backwards.
         actions.note_focus_choice(press.entry_order());
         assert_eq!(actions.focus_order, input.last_order());
+    }
+}
+
+#[cfg(test)]
+mod pointer_menu_request_tests {
+    use super::*;
+    fn packet(actor: &str, action: Value, trigger: Value) -> Value {
+        json!({"command":"shell_action", "id":1, "epoch":"a",
+            "action_id":"00000000000000000000000000000001", "shell_generation":"1",
+            "actor":actor, "popup_context":"3", "trigger":trigger, "action":action})
+    }
+    #[test]
+    fn pointer_menu_actors_have_disjoint_operations_and_exact_edges() {
+        let arm = packet(
+            "pointer_menu_press",
+            json!({"type":"arm_pointer_menu"}),
+            json!({"press":"1"}),
+        );
+        assert!(Request::parse(&arm).is_ok());
+        let release = packet(
+            "pointer_menu_release",
+            json!({"type":"set_window_state","window":"4","operation":"maximize"}),
+            json!({"release":"2"}),
+        );
+        assert!(Request::parse(&release).is_ok());
+        let mut bad = arm.clone();
+        bad["action"] = release["action"].clone();
+        assert!(Request::parse(&bad).is_err());
+        let mut bad = release.clone();
+        bad["action"] = arm["action"].clone();
+        assert!(Request::parse(&bad).is_err());
+        let mut bad = release.clone();
+        bad["action"] = json!({"type":"activate_application","application":"4"});
+        assert!(Request::parse(&bad).is_err());
+        let mut bad = arm;
+        bad["trigger"]["release"] = json!("2");
+        assert!(Request::parse(&bad).is_err());
+        let mut bad = release;
+        bad["trigger"]["press"] = json!("1");
+        assert!(Request::parse(&bad).is_err());
+    }
+    #[test]
+    fn pointer_menu_actor_never_uses_native_at_or_missing_context_fallback() {
+        let release = packet(
+            "pointer_menu_release",
+            json!({"type":"workspace","revision":"1","operation":"create"}),
+            json!({"release":"2"}),
+        );
+        assert!(Request::parse(&release).is_ok());
+        let mut bad = release.clone();
+        bad.as_object_mut().unwrap().remove("popup_context");
+        assert!(Request::parse(&bad).is_err());
+        let mut bad = release;
+        bad["invocation"] = json!("1");
+        assert!(Request::parse(&bad).is_err());
+        let mut bad = packet(
+            "native_accessibility",
+            json!({"type":"arm_pointer_menu"}),
+            Value::Null,
+        );
+        bad.as_object_mut().unwrap().remove("trigger");
+        bad["invocation"] = json!("1");
+        assert!(Request::parse(&bad).is_err());
     }
 }

@@ -205,6 +205,14 @@ impl Luma {
                     );
                 };
 
+                let dismiss_menu = if button_state == ButtonState::Released && button == 0x110 {
+                    let physical = self
+                        .surface_under(pointer.current_location())
+                        .map(|(focus, _)| focus.0);
+                    gesture.is_some_and(|edge| self.observe_menu_primary_release(edge, physical))
+                } else {
+                    false
+                };
                 self.with_shell_input_delivery(
                     crate::shell_input::InputDelivery {
                         origin,
@@ -230,6 +238,12 @@ impl Luma {
                     },
                 );
                 pointer.frame(self);
+                if dismiss_menu {
+                    if let Some(grab) = self.popup_grab.as_mut() {
+                        grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+                    }
+                    self.cleanup_popup_grab();
+                }
                 self.refresh_modal_pointer();
             }
             InputEvent::PointerAxis { event, .. } => {
