@@ -618,6 +618,15 @@ class Desktop(QObject):
                     window=str(window['id']) if window else '',
                     desktop=state.get('workspaces', {}).get('active', '1'))
 
+    @Slot(str, result='QVariantMap')
+    def menuWindowInfo(self, target):
+        # Read-only presentation state; the item's original target and native
+        # input still determine its action. Never choose a replacement window.
+        windows = self.last_snapshot['state']['windows'] if self.last_snapshot else []
+        return next((dict(window=w, available=w['mapped']) for w in windows
+                     if str(w['id']) == target and w['role'] == 'application'),
+                    dict(available=False))
+
     @Slot('QVariantMap')
     def recordTopPanel(self, value):
         if value != self._top_panel_ui:

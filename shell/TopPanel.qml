@@ -18,6 +18,22 @@ Window {
     function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm") }
     onWidthChanged: refreshClock()
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
+    property int selectedMenu: 0
+    function selectMenu(direction) {
+        selectedMenu = (selectedMenu + direction + 2) % 2
+        if (desktopMenu.visible) {
+            desktopMenu.alternatePage = selectedMenu === 1
+        } else {
+            const button = selectedMenu === 0 ? desktopButton : windowButton
+            button.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+        }
+        record()
+    }
+    function prepareMenu(index) {
+        selectedMenu = index
+        desktopMenu.alternatePage = index === 1
+        if (!desktopMenu.visible) desktopMenu.originalWindow = bridge.menuInfo.window
+    }
     function record() {
         const app = currentApp.mapToItem(panel.contentItem, 0, 0)
         const clock = timeLabel.mapToItem(panel.contentItem, 0, 0)
@@ -25,9 +41,10 @@ Window {
             window: bridge.menuInfo.window, truncated: currentApp.truncated, clock: clockText, compact: width < 720,
             application_geometry: {x: app.x, width: currentApp.width},
             clock_geometry: {x: clock.x, width: timeLabel.width},
-            active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus, selected_menu: selectedMenu === 0 ? "desktops" : "window", input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
-            menu: {visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
+            window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
+            menu: {page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
                 opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
                 focused_action: desktopMenu.focusedAction}})
     }
@@ -36,7 +53,7 @@ Window {
         target: bridge
         function onChanged() { Qt.callLater(panel.record) }
         function onPanelRootEntered(root) {
-            if (root === panel) desktopButton.forceActiveFocus(Qt.TabFocusReason)
+            if (root === panel) { panel.selectedMenu = 0; desktopButton.forceActiveFocus(Qt.TabFocusReason) }
         }
     }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
@@ -63,25 +80,55 @@ Window {
             Layout.maximumHeight: panel.height
             Accessible.name: "Desktops menu"
             PopupTrigger { id: desktopPress; bridge: panel.bridge }
-            onPressed: desktopPress.begin()
+            onPressed: { panel.prepareMenu(0); desktopPress.begin() }
             onClicked: desktopMenu.openPair(desktopPress.take(), panel.bridge.capturePopupInput())
             onCanceled: desktopPress.cancel()
             onActiveFocusChanged: { if (!activeFocus) desktopPress.cancel(); panel.record() }
-            Keys.onLeftPressed: desktopButton.forceActiveFocus(Qt.TabFocusReason)
-            Keys.onRightPressed: desktopButton.forceActiveFocus(Qt.TabFocusReason)
-            Keys.onTabPressed: desktopButton.forceActiveFocus(Qt.TabFocusReason)
-            Keys.onBacktabPressed: desktopButton.forceActiveFocus(Qt.BacktabFocusReason)
-            Accessible.onPressAction: { desktopPress.cancel(); desktopMenu.openAccessible() }
-            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus) ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            Keys.onDownPressed: event => { if (!event.isAutoRepeat) { panel.prepareMenu(0); desktopMenu.openKey() } }
+            Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0); desktopMenu.openAccessible() }
+            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus || (desktopMenu.visible && !desktopMenu.alternatePage)) ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
             WorkspaceMenu {
                 id: desktopMenu
                 bridge: panel.bridge
+                property string originalWindow: ""
+                navigationEnabled: true
+                onNavigate: direction => panel.selectMenu(direction)
+                alternateContent: Component {
+                    WindowMenuContent { bridge: panel.bridge; menu: desktopMenu; windowTarget: desktopMenu.originalWindow }
+                }
                 parent: desktopButton
                 explicitPosition: true
                 parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
-                    desktopButton.x + desktopButton.parent.x + desktopButton.width - width)), panel.height)
+                    windowButton.x + windowButton.parent.x + windowButton.width - width)), panel.height)
                 height: Math.min(480, panel.bridge.outputHeight - 48)
                 onDiagnosticsChanged: Qt.callLater(panel.record)
+            }
+        }
+        ToolButton {
+            id: windowButton
+            text: "Window"
+            Layout.fillHeight: true
+            Layout.maximumHeight: panel.height
+            Accessible.name: "Window menu"
+            PopupTrigger { id: windowPress; bridge: panel.bridge }
+            onPressed: { panel.prepareMenu(1); windowPress.begin() }
+            onClicked: desktopMenu.openPair(windowPress.take(), panel.bridge.capturePopupInput())
+            onCanceled: windowPress.cancel()
+            onActiveFocusChanged: { if (!activeFocus) windowPress.cancel(); panel.record() }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            Keys.onDownPressed: event => { if (!event.isAutoRepeat) { panel.prepareMenu(1); desktopMenu.openKey() } }
+            Accessible.onPressAction: { windowPress.cancel(); panel.prepareMenu(1); desktopMenu.openAccessible() }
+            background: Rectangle {
+                radius: theme.tokens.radius.small
+                color: (windowButton.down || windowButton.visualFocus || (desktopMenu.visible && desktopMenu.alternatePage))
+                    ? theme.tokens.colors.selection : windowButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
             }
         }
         Label {

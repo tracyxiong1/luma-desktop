@@ -1,0 +1,119 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ColumnLayout {
+    id: content
+    required property var bridge
+    required property var menu
+    required property string windowTarget
+    property var targetInfo: ({available: false})
+    spacing: theme.tokens.space.md
+    function refresh() { targetInfo = bridge.menuWindowInfo(windowTarget) }
+    function focusEntry() {
+        const first = actions.itemAt(0)
+        if (first && first.enabled) first.forceActiveFocus(Qt.TabFocusReason)
+        else unavailable.forceActiveFocus(Qt.TabFocusReason)
+    }
+    onWindowTargetChanged: refresh()
+    onTargetInfoChanged: {
+        if (!targetInfo.available && menu.visible && menu.alternatePage) Qt.callLater(focusEntry)
+    }
+    Component.onCompleted: refresh()
+    Connections { target: content.bridge; function onChanged() { content.refresh() } }
+    Connections {
+        target: content.bridge
+        function onWindowActionFinished(id, accepted, reason) {
+            if (id !== content.menu.pendingAction) return
+            content.menu.pendingAction = ""
+            content.menu.actionError = accepted ? "" : (reason || "Window action did not finish.")
+        }
+    }
+    Label { text: "Window"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
+    Label {
+        id: unavailable
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: content.targetInfo.available ? content.targetInfo.window.title : "No selected window"
+        Accessible.name: text
+        onActiveFocusChanged: {
+            if (activeFocus) content.menu.focusedItem = unavailable
+            else if (content.menu.focusedItem === unavailable) content.menu.focusedItem = null
+        }
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => { if (!content.menu.handleMenuKey(event)) event.accepted = false }
+    }
+    Repeater {
+        id: actions
+        model: [{operation: "activate", label: "Activate Window"},
+                {operation: "minimize", label: "Minimize"},
+                {operation: "maximize", label: "Fill"},
+                {operation: "unmaximize", label: "Restore from Fill"},
+                {operation: "fullscreen", label: "Full Screen"},
+                {operation: "unfullscreen", label: "Exit Full Screen"}]
+        Button {
+            id: action
+            required property var modelData
+            readonly property string operation: modelData.operation
+            readonly property string windowTarget: content.windowTarget
+            property string handle: ""
+            Layout.fillWidth: true
+            text: modelData.label
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: theme.tokens.radius.small
+                color: theme.tokens.colors.transparent
+                border.width: 2
+                border.color: theme.tokens.colors.focus
+                visible: action.activeFocus
+            }
+            Accessible.name: text
+            Accessible.description: "Apply to the window selected when this menu opened"
+            enabled: content.targetInfo.available && content.menu.visible
+                     && content.menu.alternatePage && !content.menu.pendingAction.length
+            function cancel() {
+                if (handle.length) content.bridge.cancelWindowActivation(handle)
+                handle = ""
+            }
+            onPressed: {
+                cancel()
+                handle = content.bridge.beginWindowState(content.menu, action, windowTarget,
+                                                        operation, content.bridge.captureInput())
+            }
+            onClicked: {
+                const original = handle
+                handle = ""
+                content.menu.pendingAction = original.length
+                    ? content.bridge.completeWindowState(content.menu, action, windowTarget,
+                                                         operation, original, content.bridge.captureInput()) : ""
+                if (!content.menu.pendingAction.length) content.menu.actionError = "Window changed. Please choose again."
+            }
+            Accessible.onPressAction: {
+                cancel()
+                if (!enabled || !visible) return
+                content.menu.pendingAction = content.bridge.stateWindowAccessible(content.menu,
+                    action, windowTarget, operation)
+                if (!content.menu.pendingAction.length) content.menu.actionError = "Window action is unavailable."
+            }
+            Keys.priority: Keys.BeforeItem
+            Keys.onPressed: event => { if (!content.menu.handleMenuKey(event)) event.accepted = false }
+            onCanceled: cancel()
+            onVisibleChanged: if (!visible) cancel()
+            onEnabledChanged: if (!enabled) cancel()
+            onWindowTargetChanged: cancel()
+            onActiveFocusChanged: {
+                if (activeFocus) content.menu.focusedItem = action
+                else { if (content.menu.focusedItem === action) content.menu.focusedItem = null; cancel() }
+            }
+            Component.onDestruction: cancel()
+        }
+    }
+    Label {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: content.menu.actionError
+        color: theme.tokens.colors.error
+        Accessible.role: Accessible.AlertMessage
+    }
+}

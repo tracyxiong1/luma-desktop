@@ -8,7 +8,31 @@ Popup {
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
     popupType: Popup.Window
-    readonly property string title: "Desktops"
+    property bool navigationEnabled: false
+    property bool alternatePage: false
+    property Component alternateContent: null
+    property string alternateTitle: "Window"
+    readonly property string title: alternatePage ? alternateTitle : "Desktops"
+    signal navigate(int direction)
+    function handleMenuKey(event) {
+        if (!navigationEnabled || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return false
+        if (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right) return false
+        event.accepted = true
+        if (!pendingAction.length) navigate(event.key === Qt.Key_Left ? -1 : 1)
+        return true
+    }
+    function focusEntry() {
+        if (!visible) return
+        if (alternatePage) {
+            if (alternateLoader.item) alternateLoader.item.focusEntry()
+        } else if (newDesktop.enabled) newDesktop.forceActiveFocus()
+        else if (desktopRows.itemAt(0)) desktopRows.itemAt(0).focusEntry()
+    }
+    onAlternatePageChanged: {
+        focusedItem = null
+        Qt.callLater(focusEntry)
+        diagnosticsChanged()
+    }
     width: 360
     height: Math.min(480, bridge.outputHeight - 128)
     padding: theme.tokens.space.xl
@@ -27,10 +51,10 @@ Popup {
         if (!visible) return []
         const result = []
         function visit(item) {
-            if (item.operation !== undefined) {
+            if (item.operation !== undefined && item.visible) {
                 const point = item.mapToItem(root, 0, 0)
                 const at = item.mapToItem(menuScroll, 0, 0)
-                result.push({name: item.Accessible.name || item.text, enabled: item.enabled,
+                result.push({name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled,
                     visible: at.y >= 0 && at.y + item.height <= menuScroll.availableHeight,
                     geometry: {x: point.x, y: point.y, width: item.width, height: item.height}})
             }
@@ -48,12 +72,12 @@ Popup {
     function openPair(press, release) {
         if (bridge.beginPopupInput(menu, 0, press, release)) open()
     }
+    function openKey() { if (bridge.beginPopupInput(menu, 1, bridge.capturePopupInput(), "")) open() }
     function openAccessible() { if (bridge.beginPopupAccessible(menu)) open() }
     onOpened: {
         openingRevision = bridge.workspaces.revision || ""
         pendingAction = ""; actionError = ""
-        if (newDesktop.enabled) newDesktop.forceActiveFocus()
-        else if (desktopRows.itemAt(0)) desktopRows.itemAt(0).focusEntry()
+        focusEntry()
     }
     onClosed: openingRevision = ""
     function revealFocus() {
@@ -109,6 +133,8 @@ Popup {
             menu.pendingAction = menu.bridge.workspaceAccessible(operation, destination, windowTarget)
             if (!menu.pendingAction.length) menu.actionError = "Desktop change is unavailable."
         }
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => { if (!menu.handleMenuKey(event)) event.accepted = false }
         onCanceled: cancel()
         onVisibleChanged: if (!visible) cancel()
         onEnabledChanged: if (!enabled) cancel()
@@ -126,43 +152,54 @@ Popup {
         contentWidth: availableWidth
         ColumnLayout {
             width: parent.width
-            spacing: theme.tokens.space.md
-            Label { text: "Desktops"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
-            Label { text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"; font.pixelSize: theme.tokens.font.caption }
-            DesktopAction {
-                id: newDesktop
-                text: "New Desktop"; operation: "create"
-                enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length < (menu.bridge.workspaces.limit || 16)
-            }
-            Repeater {
-                id: desktopRows
-                model: menu.bridge.workspaceEntries
-                ColumnLayout {
-                    required property var workspaceInfo
-                    required property string workspaceTarget
-                    Layout.fillWidth: true
-                    spacing: theme.tokens.space.xxs
-                    function focusEntry() { switchEntry.forceActiveFocus() }
-                    DesktopAction {
-                        id: switchEntry
-                        text: (workspaceInfo.active ? "✓  " : "") + workspaceInfo.name
-                        operation: "switch"; destination: workspaceTarget
-                        Accessible.name: "Switch to " + workspaceInfo.name
-                    }
-                    DesktopAction {
-                        text: "Send window here"; operation: "move"; destination: workspaceTarget
-                        windowTarget: menu.bridge.workspaces.last_window || ""
-                        enabled: menu.currentOpening && !menu.pendingAction.length && windowTarget.length > 0 && !workspaceInfo.active
-                        Accessible.name: "Send current window to " + workspaceInfo.name
+            spacing: theme.tokens.space.none
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !menu.alternatePage
+                spacing: theme.tokens.space.md
+                Label { text: "Desktops"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
+                Label { text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"; font.pixelSize: theme.tokens.font.caption }
+                DesktopAction {
+                    id: newDesktop
+                    text: "New Desktop"; operation: "create"
+                    enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length < (menu.bridge.workspaces.limit || 16)
+                }
+                Repeater {
+                    id: desktopRows
+                    model: menu.bridge.workspaceEntries
+                    ColumnLayout {
+                        required property var workspaceInfo
+                        required property string workspaceTarget
+                        Layout.fillWidth: true
+                        spacing: theme.tokens.space.xxs
+                        function focusEntry() { switchEntry.forceActiveFocus() }
+                        DesktopAction {
+                            id: switchEntry
+                            text: (workspaceInfo.active ? "✓  " : "") + workspaceInfo.name
+                            operation: "switch"; destination: workspaceTarget
+                            Accessible.name: "Switch to " + workspaceInfo.name
+                        }
+                        DesktopAction {
+                            text: "Send window here"; operation: "move"; destination: workspaceTarget
+                            windowTarget: menu.bridge.workspaces.last_window || ""
+                            enabled: menu.currentOpening && !menu.pendingAction.length && windowTarget.length > 0 && !workspaceInfo.active
+                            Accessible.name: "Send current window to " + workspaceInfo.name
+                        }
                     }
                 }
+                DesktopAction {
+                    text: "Close current Desktop"; operation: "close"
+                    destination: menu.bridge.workspaces.active || ""
+                    enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length > 1
+                }
+                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: menu.actionError; color: theme.tokens.colors.error; Accessible.role: Accessible.AlertMessage }
             }
-            DesktopAction {
-                text: "Close current Desktop"; operation: "close"
-                destination: menu.bridge.workspaces.active || ""
-                enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length > 1
+            Loader {
+                id: alternateLoader
+                Layout.fillWidth: true
+                visible: menu.alternatePage
+                sourceComponent: menu.alternateContent
             }
-            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: menu.actionError; color: theme.tokens.colors.error; Accessible.role: Accessible.AlertMessage }
         }
     }
 }
