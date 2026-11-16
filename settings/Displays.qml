@@ -10,7 +10,8 @@ ApplicationWindow {
     height: 600
     minimumWidth: 580
     minimumHeight: 360
-    color: "#f5f5f7"
+    color: theme.tokens.colors.window
+    property string section: "displays"
     readonly property var displayState: displays.model
     function fitToOutput() {
         if (!displayState.ready || visibility !== Window.Windowed) return
@@ -34,9 +35,9 @@ ApplicationWindow {
             enabled: item.enabled, focused: focused === item}
     }
     function revealFocusedControl() {
-        const flick = page.contentItem
+        const flick = (section === "appearance" ? appearancePage : page).contentItem
         if (!flick || !flick.contentItem) return
-        const controls = [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton]
+        const controls = section === "appearance" ? [lightAppearance, darkAppearance] : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton]
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -60,19 +61,19 @@ ApplicationWindow {
     function record() {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
-            close: box(closeButton), viewport: box(page), window_height: window.height,
+            close: box(closeButton), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(section === "appearance" ? appearancePage : page), window_height: window.height,
             scrolling: page.contentItem.moving, content_y: page.contentItem.contentY,
             native_focused: displays.windowFocused(window),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: record()
     header: ToolBar {
-        background: Rectangle { color: "#edeef2" }
+        background: Rectangle { color: theme.tokens.colors.header }
         RowLayout {
             anchors.fill: parent
             Item {
                 Layout.fillWidth: true; Layout.preferredHeight: 38
-                Label { anchors.centerIn: parent; text: "System Settings"; font.pixelSize: 13 }
+                Label { anchors.centerIn: parent; text: "System Settings"; font.pixelSize: theme.tokens.font.body }
                 DragHandler { onActiveChanged: if (active) window.startSystemMove() }
             }
             ToolButton { text: "−"; Accessible.name: "Minimize System Settings"; onClicked: window.showMinimized() }
@@ -81,60 +82,122 @@ ApplicationWindow {
     }
     RowLayout {
         anchors.fill: parent
-        spacing: 0
+        spacing: theme.tokens.space.none
         Rectangle {
             Layout.fillHeight: true
             Layout.preferredWidth: 160
-            color: "#e9eaf0"
+            color: theme.tokens.colors.sidebar
             ColumnLayout {
-                anchors { fill: parent; margins: 16 }
-                spacing: 16
-                Label { text: "System Settings"; font.pixelSize: 15; font.bold: true }
-                Rectangle {
+                anchors { fill: parent; margins: theme.tokens.space.section }
+                spacing: theme.tokens.space.section
+                Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
+                ToolButton {
                     Layout.fillWidth: true
-                    height: 38
-                    radius: 8
-                    color: "#d8def0"
-                    Row {
-                        anchors { verticalCenter: parent.verticalCenter; left: parent.left; leftMargin: 10 }
-                        spacing: 8
-                        Label { text: "▣"; color: "#3568d4"; font.pixelSize: 19 }
-                        Label { text: "Displays"; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-                    }
-                    Accessible.role: Accessible.ListItem
+                    text: "Displays"
                     Accessible.name: "Displays"
-                    Accessible.selected: true
+                    onClicked: window.section = "displays"
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "displays" ? theme.tokens.colors.selection : theme.tokens.colors.transparent }
+                }
+                ToolButton {
+                    id: appearanceNavigation
+                    Layout.fillWidth: true
+                    text: "Appearance"
+                    Accessible.name: "Appearance"
+                    onClicked: window.section = "appearance"
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "appearance" ? theme.tokens.colors.selection : theme.tokens.colors.transparent }
                 }
                 Item { Layout.fillHeight: true }
             }
         }
         ScrollView {
+            id: appearancePage
+            visible: window.section === "appearance"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                width: appearancePage.availableWidth
+                spacing: theme.tokens.space.panel
+                Item { Layout.preferredHeight: theme.tokens.space.xs }
+                Label { text: "Appearance"; font.pixelSize: theme.tokens.font.page; font.bold: true; Layout.leftMargin: theme.tokens.space.page }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
+                    wrapMode: Text.WordWrap
+                    text: "Choose the colors for your desktop."
+                    color: theme.tokens.colors.muted
+                }
+                Pane {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
+                    padding: theme.tokens.space.section
+                    background: Rectangle { radius: theme.tokens.radius.large; color: theme.tokens.colors.surface; border.color: theme.tokens.colors.border }
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: theme.tokens.space.panel
+                        RadioButton {
+                            id: lightAppearance
+                            text: "Light"
+                            Accessible.name: "Light appearance"
+                            checked: theme.scheme === "light"
+                            onClicked: theme.choose("light")
+                        }
+                        RadioButton {
+                            id: darkAppearance
+                            text: "Dark"
+                            Accessible.name: "Dark appearance"
+                            checked: theme.scheme === "dark"
+                            onClicked: theme.choose("dark")
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
+                    wrapMode: Text.WordWrap
+                    text: "Applies to Luma’s Dock, menus, Notes, and System Settings."
+                    color: theme.tokens.colors.muted
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
+                    visible: theme.error.length > 0
+                    text: theme.error
+                    wrapMode: Text.WordWrap
+                    color: theme.tokens.colors.error
+                    Accessible.role: Accessible.AlertMessage
+                }
+            }
+        }
+        ScrollView {
             id: page
+            visible: window.section === "displays"
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
             clip: true
             ColumnLayout {
                 width: page.availableWidth
-                spacing: 20
+                spacing: theme.tokens.space.panel
                 Item { Layout.preferredHeight: 4 }
-                Label { text: "Displays"; font.pixelSize: 26; font.bold: true; Layout.leftMargin: 24 }
+                Label { text: "Displays"; font.pixelSize: theme.tokens.font.page; font.bold: true; Layout.leftMargin: theme.tokens.space.page }
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 24; Layout.rightMargin: 24
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     implicitHeight: 148
-                    radius: 12
-                    color: "white"
-                    border.color: "#dedfe5"
+                    radius: theme.tokens.radius.large
+                    color: theme.tokens.colors.surface
+                    border.color: theme.tokens.colors.border
                     Column {
                         anchors.centerIn: parent
-                        spacing: 8
+                        spacing: theme.tokens.space.md
                         Rectangle {
-                            width: 114; height: 72; radius: 6
-                            color: "#dce7ff"; border { width: 4; color: "#697589" }
+                            width: 114; height: 72; radius: theme.tokens.radius.small
+                            color: theme.tokens.colors.illustration; border { width: 4; color: theme.tokens.colors.illustrationEdge }
                             anchors.horizontalCenter: parent.horizontalCenter
                             Rectangle {
-                                width: 48; height: 4; radius: 2; color: "#697589"
+                                width: 48; height: 4; radius: theme.tokens.radius.tiny; color: theme.tokens.colors.illustrationEdge
                                 anchors { top: parent.bottom; topMargin: 5; horizontalCenter: parent.horizontalCenter }
                             }
                         }
@@ -142,20 +205,20 @@ ApplicationWindow {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: window.displayState.ready ? window.displayState.output.width + " × " + window.displayState.output.height + " · "
                                 + Math.round(window.displayState.output.scale * 100) + "%" : "Connecting…"
-                            font.pixelSize: 14
+                            font.pixelSize: theme.tokens.font.control
                         }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: window.displayState.ready ? window.displayState.output.physical_width + " × " + window.displayState.output.physical_height + " rendered pixels" : ""
-                            color: "#626875"; font.pixelSize: 12
+                            color: theme.tokens.colors.muted; font.pixelSize: theme.tokens.font.small
                         }
                     }
                 }
                 GridLayout {
                     columns: 2
                     Layout.fillWidth: true
-                    Layout.leftMargin: 24; Layout.rightMargin: 24
-                    columnSpacing: 16; rowSpacing: 14
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
+                    columnSpacing: theme.tokens.space.section; rowSpacing: theme.tokens.space.control
                     Label { text: "Desktop width" }
                     SpinBox {
                         id: desktopWidth
@@ -198,23 +261,23 @@ ApplicationWindow {
                 }
                 Label {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 24; Layout.rightMargin: 24
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 12
-                    color: "#626875"
+                    font.pixelSize: theme.tokens.font.small
+                    color: theme.tokens.colors.muted
                     text: "Larger scale makes text and controls easier to read. Changes apply to this desktop session."
                 }
                 Label {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 24; Layout.rightMargin: 24
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
                     text: window.displayState.message
-                    color: window.displayState.error ? "#ae2d35" : "#4d586d"
+                    color: window.displayState.error ? theme.tokens.colors.error : theme.tokens.colors.muted
                     Accessible.role: Accessible.AlertMessage
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 24; Layout.rightMargin: 24
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }
                     BusyIndicator { running: window.displayState.busy; visible: running; implicitWidth: 28; implicitHeight: 28 }
                     Button {

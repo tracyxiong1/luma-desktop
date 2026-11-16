@@ -26,7 +26,7 @@ def main():
     if args.retired_instance_bind and (not args.wayland_child_admission or args.native_owner_admission):parser.error('retirement scheduling requires the original native child instance-bind gate')
     if args.retirement_backend=='x11'and not args.retired_instance_bind:parser.error('X11 retirement backend requires the retirement scenario')
     run=ROOT/'.local/verification'/f'workspaces-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources=[Path(__file__),ROOT/'scripts/bootstrap-compat.sh',ROOT/'dependencies/compat-packages.txt',ROOT/'dependencies/compat-packages.sha256',*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
+    sources=[Path(__file__),ROOT/'scripts/appearance.py',ROOT/'ui/tokens.json',ROOT/'scripts/bootstrap-compat.sh',ROOT/'dependencies/compat-packages.txt',ROOT/'dependencies/compat-packages.sha256',*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
@@ -380,8 +380,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                             wait(lambda:read(kind+'-state.json').get('dialog_text')==kind+'-modal-moved-recovered','original modal resumes input after actual Shell loss')
                             record(kind+' original modal relation and actual editor input survive Shell replacement')
                         ev('key','Escape');wait(lambda:not read(kind+'-state.json').get('dialog_open'),'actual modal closes normally')
-                        if args.shell_recovery:
-                            wait(lambda:not any(w['id']==child['id']and w['mapped']for w in state()['windows'])and window(identity)['active'],'Core finishes original modal unmap and restores original parent focus before next gesture')
+                        wait(lambda:not any(w['id']==child['id']and w['mapped']for w in state()['windows'])and window(identity)['active'],'Core finishes original modal unmap and restores original parent focus before next gesture')
                         ev('keydown','Super_L','key','Right','keyup','Super_L');wait(lambda:spaces()['active']==str(desktop),'return to empty toolkit destination')
                         record(kind+' real modal inherits moved desktop and complete tree moves without losing input')
                     menu();choose('Close current Desktop');action_reply('close')

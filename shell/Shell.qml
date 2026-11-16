@@ -8,7 +8,7 @@ ApplicationWindow {
     width: 520
     height: 88
     title: "Luma"
-    color: "transparent"
+    color: theme.tokens.colors.transparent
     readonly property var switcherState: desktop.switcher
     readonly property int selectedIndex: {
         for (let i = 0; i < switcherState.entries.length; ++i) {
@@ -140,20 +140,20 @@ ApplicationWindow {
 
     component DockFocusRing: Rectangle {
         anchors.fill: parent
-        anchors.margins: 1
-        z: 2
-        radius: 8
-        color: "transparent"
+        anchors.margins: theme.tokens.space.hairline
+        z: theme.tokens.layer.overlay
+        radius: theme.tokens.radius.medium
+        color: theme.tokens.colors.transparent
         border.width: 2
-        border.color: "#244fc5"
+        border.color: theme.tokens.colors.focus
         visible: desktop.rootFocused && parent.activeFocus
         Rectangle {
             anchors.fill: parent
-            anchors.margins: 2
-            radius: 6
-            color: "transparent"
+            anchors.margins: theme.tokens.space.xxs
+            radius: theme.tokens.radius.small
+            color: theme.tokens.colors.transparent
             border.width: 1
-            border.color: "white"
+            border.color: theme.tokens.colors.focusContrast
         }
     }
     component PopupPress: QtObject {
@@ -225,7 +225,7 @@ ApplicationWindow {
         Layout.preferredHeight: 54
         Layout.preferredWidth: 32
         focusPolicy: Qt.NoFocus
-        padding: 0
+        padding: theme.tokens.space.none
         property var pressedGeneration: 0
         property var pressedSelection: null
         onPressed: {
@@ -235,13 +235,13 @@ ApplicationWindow {
     }
     Rectangle {
         anchors.fill: parent
-        radius: 22
-        color: "#e8edf4"
-        border.color: "#c6d1e0"
+        radius: theme.tokens.radius.dock
+        color: theme.tokens.colors.dock
+        border.color: theme.tokens.colors.border
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 16
-            spacing: 16
+            anchors.margins: theme.tokens.space.section
+            spacing: theme.tokens.space.section
             DockButton {
                 id: launcherButton
                 dockKey: "launcher"
@@ -250,9 +250,9 @@ ApplicationWindow {
                 text: "L"
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
                 Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
-                font.pixelSize: 32
-                background: Rectangle { radius: 16; color: launcherButton.down ? "#364dba" : "#5067da" }
-                contentItem: Text { text: launcherButton.text; color: "white"; font: launcherButton.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                font.pixelSize: theme.tokens.font.brand
+                background: Rectangle { radius: theme.tokens.radius.panel; color: launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent }
+                contentItem: Text { text: launcherButton.text; color: theme.tokens.colors.onAccent; font: launcherButton.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 PopupPress { id: launcherPopupPress }
                 property bool pressedSwitcher: false
                 PreviewGesture { id: launcherCancelGesture; operation: "cancel" }
@@ -301,7 +301,7 @@ ApplicationWindow {
                     height: Math.min(484, desktop.outputHeight - 128)
                     x: 0
                     y: -height - 8
-                    padding: 16
+                    padding: theme.tokens.space.section
                     focus: true
                     property string openingKey: ""
                     property string pendingAction: ""
@@ -353,7 +353,7 @@ ApplicationWindow {
                         if (query !== undefined) applicationSearch.text = query
                         open()
                     }
-                    background: Rectangle { color: "#f4f6fa"; radius: 16; border.color: "#c6d1e0" }
+                    background: Rectangle { color: theme.tokens.colors.panel; radius: theme.tokens.radius.panel; border.color: theme.tokens.colors.border }
                     onOpened: {
                         pendingAction = ""
                         actionError = ""
@@ -380,21 +380,21 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         anchors.fill: parent
-                        spacing: 10
+                        spacing: theme.tokens.space.lg
                         RowLayout {
                             Layout.fillWidth: true
                             Label {
                                 text: applicationDirectory.title
                                 Layout.fillWidth: true
-                                font.pixelSize: 22
+                                font.pixelSize: theme.tokens.font.title
                                 font.bold: true
-                                color: "#1f2c42"
+                                color: theme.tokens.colors.text
                                 Accessible.ignored: true
                             }
                             ToolButton {
                                 id: directoryClose
                                 text: "×"
-                                font.pixelSize: 22
+                                font.pixelSize: theme.tokens.font.title
                                 Accessible.name: "Close applications"
                                 Accessible.description: "Return to the previous application"
                                 onClicked: applicationDirectory.close()
@@ -443,7 +443,7 @@ ApplicationWindow {
                             Layout.fillHeight: true
                             model: desktop.directory.model
                             clip: true
-                            spacing: 4
+                            spacing: theme.tokens.space.xs
                             currentIndex: count > 0 ? 0 : -1
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
@@ -591,26 +591,26 @@ ApplicationWindow {
                                 contentItem: RowLayout {
                                     ColumnLayout {
                                         Layout.fillWidth: true
-                                        spacing: 2
-                                        Label { text: catalogInfo.name; Layout.fillWidth: true; elide: Text.ElideRight; color: "#1f2c42"; font.pixelSize: 16; Accessible.ignored: true }
+                                        spacing: theme.tokens.space.xxs
+                                        Label { text: catalogInfo.name; Layout.fillWidth: true; elide: Text.ElideRight; color: theme.tokens.colors.text; font.pixelSize: theme.tokens.font.subtitle; Accessible.ignored: true }
                                         Label {
                                             text: applicationResult.detailText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
-                                            color: catalogInfo.state === "failed" ? "#ac2941" : "#506078"
-                                            font.pixelSize: 12
+                                            color: catalogInfo.state === "failed" ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                            font.pixelSize: theme.tokens.font.small
                                             Accessible.ignored: true
                                         }
                                     }
                                     Label {
                                         text: applicationResult.actionText
-                                        color: "#364dba"
-                                        font.pixelSize: 13
+                                        color: theme.tokens.colors.accentPressed
+                                        font.pixelSize: theme.tokens.font.body
                                         Accessible.ignored: true
                                     }
                                 }
                             }
-                            Label { anchors.centerIn: parent; visible: desktop.directory.count === 0; text: "No applications found"; color: "#506078"; Accessible.ignored: true }
+                            Label { anchors.centerIn: parent; visible: desktop.directory.count === 0; text: "No applications found"; color: theme.tokens.colors.muted; Accessible.ignored: true }
                         }
                         Label {
                             id: catalogStatus
@@ -619,8 +619,8 @@ ApplicationWindow {
                                 ? "No applications found" : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
                                 + (applicationDirectory.actionError.length ? ". " + applicationDirectory.actionError : "")
                             wrapMode: Text.Wrap
-                            color: desktop.directory.message ? "#ac2941" : "#506078"
-                            font.pixelSize: 12
+                            color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
+                            font.pixelSize: theme.tokens.font.small
                             Accessible.focusable: false
                             onTextChanged: {
                                 if (applicationDirectory.visible && text)
@@ -636,15 +636,15 @@ ApplicationWindow {
                 Layout.preferredWidth: 58
                 Layout.maximumWidth: 58
                 Layout.preferredHeight: 54
-                spacing: 4
+                spacing: theme.tokens.space.xs
                 DockButton {
                     id: switchApps
                     dockKey: "apps"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 25
                     text: "Apps"
-                    font.pixelSize: 11
-                    padding: 0
+                    font.pixelSize: theme.tokens.font.caption
+                    padding: theme.tokens.space.none
                     Accessible.name: "Switch applications"
                     Accessible.description: "Preview recently used applications"
                     PreviewGesture { id: appsGesture; operation: "start"; mode: "applications" }
@@ -662,8 +662,8 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 25
                     text: "Windows"
-                    font.pixelSize: 11
-                    padding: 0
+                    font.pixelSize: theme.tokens.font.caption
+                    padding: theme.tokens.space.none
                     Accessible.name: "Switch windows in current application"
                     Accessible.description: "Preview windows belonging to the active application"
                     PreviewGesture { id: windowsGesture; operation: "start"; mode: "windows" }
@@ -682,7 +682,7 @@ ApplicationWindow {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 54
                 text: "D" + (desktop.workspaces.active || "1")
-                font.pixelSize: 12
+                font.pixelSize: theme.tokens.font.small
                 Accessible.name: "Desktops"
                 PopupPress { id: workspacePopupPress }
                 function cancelPopupPress() { workspacePopupPress.cancel() }
@@ -713,7 +713,7 @@ ApplicationWindow {
                 Row {
                     id: apps
                     height: parent.height
-                    spacing: 8
+                    spacing: theme.tokens.space.md
                     Repeater {
                         id: dockRepeater
                         model: desktop.applications
@@ -875,11 +875,11 @@ ApplicationWindow {
                                 height: parent.height
                                 width: 28
                                 visible: applicationInfo.window_count > 1
-                                padding: 0
+                                padding: theme.tokens.space.none
                                 text: applicationInfo.window_count + "▾"
                                 contentItem: Label {
                                     text: windowChooser.text
-                                    font.pixelSize: 12
+                                    font.pixelSize: theme.tokens.font.small
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
@@ -903,7 +903,7 @@ ApplicationWindow {
                                 parent: applicationEntry
                                 popupType: Popup.Window
                                 width: 280
-                                padding: 8
+                                padding: theme.tokens.space.md
                                 x: 0
                                 y: -height - 8
                                 focus: true
@@ -1041,12 +1041,12 @@ ApplicationWindow {
                                     }
                                 }
                                 background: Rectangle {
-                                    color: "#f4f6fa"
-                                    radius: 10
-                                    border.color: "#c6d1e0"
+                                    color: theme.tokens.colors.panel
+                                    radius: theme.tokens.radius.control
+                                    border.color: theme.tokens.colors.border
                                 }
                                 contentItem: ColumnLayout {
-                                    spacing: 4
+                                    spacing: theme.tokens.space.xs
                                     Accessible.role: Accessible.PopupMenu
                                     Accessible.name: "Windows for " + applicationInfo.name
                                     Keys.priority: Keys.BeforeItem
@@ -1167,13 +1167,13 @@ ApplicationWindow {
                                             return item ? "Actions for " + (item.windowInfo.title || "Untitled window") : "Window actions"
                                         }
                                         elide: Text.ElideRight
-                                        font.pixelSize: 11
+                                        font.pixelSize: theme.tokens.font.caption
                                     }
                                     GridLayout {
                                         Layout.fillWidth: true
                                         columns: 2
-                                        columnSpacing: 4
-                                        rowSpacing: 4
+                                        columnSpacing: theme.tokens.space.xs
+                                        rowSpacing: theme.tokens.space.xs
                                         Repeater {
                                             id: windowStateItems
                                             model: [{operation: "minimize", label: "Minimize"},
@@ -1266,7 +1266,7 @@ ApplicationWindow {
                                         visible: windowsMenu.actionError.length > 0
                                         text: windowsMenu.actionError
                                         wrapMode: Text.Wrap
-                                        color: "#8c2633"
+                                        color: theme.tokens.colors.errorStrong
                                         Accessible.name: text
                                     }
                                 }
@@ -1279,17 +1279,17 @@ ApplicationWindow {
                 visible: shellWindow.switcherState.active
                 Layout.fillWidth: true
                 Layout.preferredHeight: 54
-                spacing: 6
+                spacing: theme.tokens.space.sm
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    spacing: 1
+                    spacing: theme.tokens.space.hairline
                     Label {
                         id: switcherScope
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        font.pixelSize: 11
-                        color: "#506078"
+                        font.pixelSize: theme.tokens.font.caption
+                        color: theme.tokens.colors.muted
                         text: (shellWindow.switcherState.mode === "windows" ? "Windows" : "Applications")
                             + " · " + (shellWindow.selectedIndex + 1) + " / " + shellWindow.switcherState.entries.length
                             + (shellWindow.switcherState.truncated ? " · Recent subset" : "")
@@ -1297,9 +1297,9 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        font.pixelSize: 16
+                        font.pixelSize: theme.tokens.font.subtitle
                         font.bold: true
-                        color: "#1f2c42"
+                        color: theme.tokens.colors.text
                         text: shellWindow.selectedEntry.name || "No window available"
                         Accessible.name: text
                         Accessible.description: switcherScope.text
@@ -1307,8 +1307,8 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        font.pixelSize: 11
-                        color: "#506078"
+                        font.pixelSize: theme.tokens.font.caption
+                        color: theme.tokens.colors.muted
                         text: shellWindow.selectedEntry.minimized ? "Minimized · restore on switch"
                             : shellWindow.switcherState.keyboard ? "Release Super to switch · Esc to cancel"
                             : "Enter to switch · Esc to cancel"
@@ -1317,7 +1317,7 @@ ApplicationWindow {
                 SwitcherButton {
                     id: switchPrevious
                     text: "‹"
-                    font.pixelSize: 22
+                    font.pixelSize: theme.tokens.font.title
                     enabled: shellWindow.switcherState.entries.length > 1
                     Accessible.name: "Previous switcher item"
                     PreviewGesture { id: previousGesture; operation: "cycle"; reverse: true }
@@ -1332,7 +1332,7 @@ ApplicationWindow {
                 SwitcherButton {
                     id: switchNext
                     text: "›"
-                    font.pixelSize: 22
+                    font.pixelSize: theme.tokens.font.title
                     enabled: shellWindow.switcherState.entries.length > 1
                     Accessible.name: "Next switcher item"
                     PreviewGesture { id: nextGesture; operation: "cycle" }
@@ -1348,7 +1348,7 @@ ApplicationWindow {
                     id: switchConfirm
                     Layout.preferredWidth: 58
                     text: "Switch"
-                    font.pixelSize: 12
+                    font.pixelSize: theme.tokens.font.small
                     enabled: shellWindow.selectedIndex >= 0
                     highlighted: true
                     Accessible.name: "Activate selected switcher item"
@@ -1381,7 +1381,7 @@ ApplicationWindow {
                 SwitcherButton {
                     id: switchCancel
                     text: "×"
-                    font.pixelSize: 20
+                    font.pixelSize: theme.tokens.font.heading
                     Accessible.name: "Cancel window switcher"
                     PreviewGesture { id: cancelGesture; operation: "cancel" }
                     Accessible.onPressAction: cancelGesture.accessible()

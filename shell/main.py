@@ -11,6 +11,8 @@ from qt_runtime import preload_python_gui
 
 preload_python_gui()
 
+from appearance import Appearance
+
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
@@ -1251,7 +1253,9 @@ def main():
         app.install_input_receipts()
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
+    appearance = Appearance(app)
     engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("theme", appearance)
     probe = Probe()
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop()

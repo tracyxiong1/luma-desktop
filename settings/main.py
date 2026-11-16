@@ -11,6 +11,8 @@ from qt_runtime import preload_python_gui
 
 preload_python_gui()
 
+from appearance import Appearance
+
 from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalSocket
@@ -291,7 +293,9 @@ def main():
     app.setDesktopFileName('org.luma.Settings')
     app.setApplicationDisplayName('System Settings')
     displays = Displays()
+    appearance = Appearance(app)
     engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("theme", appearance)
     engine.rootContext().setContextProperty('displays', displays)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():

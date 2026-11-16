@@ -9,7 +9,7 @@ Popup {
     readonly property string title: "Desktops"
     width: 360
     height: Math.min(480, bridge.outputHeight - 128)
-    padding: 12
+    padding: theme.tokens.space.xl
     focus: true
     readonly property var nativeMenuWindow: menuScroll.Window.window
     property Item focusedItem: null
@@ -72,7 +72,7 @@ Popup {
     }
     onFocusedItemChanged: { Qt.callLater(revealFocus); diagnosticsChanged() }
     onHeightChanged: Qt.callLater(revealFocus)
-    background: Rectangle { radius: 12; color: "#f4f6fa"; border.color: "#c6d1e0" }
+    background: Rectangle { radius: theme.tokens.radius.large; color: theme.tokens.colors.panel; border.color: theme.tokens.colors.border }
     Connections {
         target: menu.bridge
         function onWorkspaceActionFinished(id, accepted, reason) {
@@ -124,9 +124,9 @@ Popup {
         contentWidth: availableWidth
         ColumnLayout {
             width: parent.width
-            spacing: 8
-            Label { text: "Desktops"; font.pixelSize: 20; font.bold: true }
-            Label { text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"; font.pixelSize: 11 }
+            spacing: theme.tokens.space.md
+            Label { text: "Desktops"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
+            Label { text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"; font.pixelSize: theme.tokens.font.caption }
             DesktopAction {
                 id: newDesktop
                 text: "New Desktop"; operation: "create"
@@ -139,7 +139,7 @@ Popup {
                     required property var workspaceInfo
                     required property string workspaceTarget
                     Layout.fillWidth: true
-                    spacing: 2
+                    spacing: theme.tokens.space.xxs
                     function focusEntry() { switchEntry.forceActiveFocus() }
                     DesktopAction {
                         id: switchEntry
@@ -160,7 +160,7 @@ Popup {
                 destination: menu.bridge.workspaces.active || ""
                 enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length > 1
             }
-            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: menu.actionError; color: "#ac2941"; Accessible.role: Accessible.AlertMessage }
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: menu.actionError; color: theme.tokens.colors.error; Accessible.role: Accessible.AlertMessage }
         }
     }
 }

@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 360
     minimumHeight: 240
     title: "Luma Notes"
-    color: "#f8f6f2"
+    color: theme.tokens.colors.window
 
     property bool filledBeforeFullscreen: false
     function toggleFullscreen() {
@@ -25,15 +25,15 @@ ApplicationWindow {
     Shortcut { sequence: "F11"; onActivated: root.toggleFullscreen() }
     header: Rectangle {
         height: 48
-        color: "#ece8e0"
-        Text { anchors.centerIn: parent; text: "Notes"; color: "#272b33"; font.pixelSize: 16 }
+        color: theme.tokens.colors.header
+        Text { anchors.centerIn: parent; text: "Notes"; color: theme.tokens.colors.text; font.pixelSize: theme.tokens.font.subtitle }
         MouseArea { anchors.fill: parent; onPressed: root.startSystemMove() }
         ToolButton {
             anchors.right: fillButton.left
             width: 48
             height: parent.height
             text: root.visibility === Window.FullScreen ? "Exit" : "Full"
-            font.pixelSize: 12
+            font.pixelSize: theme.tokens.font.small
             Accessible.name: root.visibility === Window.FullScreen ? "Exit fullscreen" : "Fullscreen Notes"
             onClicked: root.toggleFullscreen()
         }
@@ -43,7 +43,7 @@ ApplicationWindow {
             width: 48
             height: parent.height
             text: root.visibility === Window.Maximized ? "Back" : "Fill"
-            font.pixelSize: 12
+            font.pixelSize: theme.tokens.font.small
             Accessible.name: root.visibility === Window.Maximized ? "Restore Notes size" : "Fill work area"
             enabled: root.visibility !== Window.FullScreen
             onClicked: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
@@ -60,10 +60,10 @@ ApplicationWindow {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 12
-        Label { text: "A place to think."; font.pixelSize: 28; color: "#252b34" }
-        Label { text: "Write something, and make it yours."; color: "#626977" }
+        anchors.margins: theme.tokens.space.page
+        spacing: theme.tokens.space.xl
+        Label { text: "A place to think."; font.pixelSize: theme.tokens.font.hero; color: theme.tokens.colors.text }
+        Label { text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
         ScrollView {
             focus: true
             Layout.fillWidth: true
@@ -74,7 +74,7 @@ ApplicationWindow {
                 focus: true
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
-                font.pixelSize: 18
+                font.pixelSize: theme.tokens.font.editor
                 wrapMode: TextEdit.Wrap
                 onTextChanged: probe.record(text)
                 onPreeditTextChanged: probe.preedit(preeditText)

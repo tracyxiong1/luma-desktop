@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Exercise live Luma light/dark tokens through actual Settings, native pixels and input."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import time
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--with-ime', action='store_true')
+    args = parser.parse_args()
+    run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
+        *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
+        *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
+        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
+        'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
+        'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
+    digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
+        with_ime=args.with_ime, input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
+        source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
+    process = session = remote = app_pid = None
+    try:
+        flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
+        if args.with_ime:flags.append('--with-ime')
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        def ready():
+            if process.poll() is not None: raise RuntimeError(process.communicate())
+            return (run/'session.json').exists()
+        wait(ready,'private session starts',40)
+        session = json.loads((run/'session.json').read_text())
+        result['compositor_build'] = session['compositor_build']
+        result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
+        result['qt_build'] = session['qt_build']
+        assert result['running_core_sha256'] == result['compositor_build']['sha256']
+        def ev(*values):
+            with (run/'input.jsonl').open('a') as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),args=values))+'\n')
+            if remote:remote.input(*values)
+            else:subprocess.run(['xdotool',*map(str,values)],check=True,capture_output=True,
+                env=dict(os.environ,DISPLAY=session['display'],XAUTHORITY=session['xauthority']))
+        def shell():
+            path=run/'shell-state.json'
+            return json.loads(path.read_text())if path.exists()else{}
+        def settings():
+            path=run/'display-settings.json'
+            return json.loads(path.read_text())if path.exists()else{}
+        def record(name,**values):
+            result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
+        with ControlClient(session['runtime']) as control:
+            if args.remote_input:
+                remote=RemoteInput(session,run,control)
+                result['remote_handshake'],result['remote_active']=remote.handshake,remote.active
+            else:
+                ev('windowfocus','--sync',session['host_window'])
+                wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
+            def state():return control.state()['state']
+            wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
+            root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+            launcher=shell()['switcher_ui']['buttons']['launcher']
+            ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
+            wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')
+            ev('key','ctrl+a');ev('type','--clearmodifiers','System Settings')
+            wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['desktop_id']=='org.luma.Settings.desktop','settings is a real application catalog entry')
+            ev('key','Return')
+            def app():return next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None)
+            original=wait(app,'real settings window')
+            app_pid=original['pid'];result['original_window']=original
+            def claimed():
+                current=state();window=next(w for w in current['windows']if w['id']==original['id'])
+                return next((a for a in current['applications']if a['id']==window['application']and a['desktop_id']=='org.luma.Settings.desktop'and a['identity_source']=='session_launch'),None)
+            result['application']=wait(claimed,'real worker claims settings')
+            wait(lambda:settings().get('model',{}).get('ready')and settings().get('ui',{}).get('apply'),'actual settings state and controls')
+            record('actual Launcher launches worker-owned native settings with the real output')
+            def click(name):
+                for _ in range(16):
+                    wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
+                    diagnostic=settings();box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
+                    if name in ('close','appearance') or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
+                    direction=5 if box['y']+box['height']>diagnostic['ui']['window_height']else 4
+                    scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((w['x']+viewport['x']+viewport['width']/2)*scale),round((w['y']+viewport['y']+viewport['height']/2)*scale),'click','--repeat',3,direction)
+                    time.sleep(.08)
+                else:raise AssertionError('settings control never scrolled into view: '+name)
+                scale=state()['outputs'][0]['scale']
+                result.setdefault('clicks',[]).append(dict(control=name,box=box,
+                    window=w,scrolling=diagnostic['ui']['scrolling'],content_y=diagnostic['ui']['content_y']))
+                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
+                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+            tokens=json.loads((ROOT/'ui/tokens.json').read_text())
+            token_sha=digest(ROOT/'ui/tokens.json')
+            note=next(w for w in state()['windows']if w['title']=='Luma Notes')
+            result['original_note']=note
+            activate_window_menu(control,run,note['id'],ev)
+            ev('mousemove',note['x']+100,note['y']+180,'click',1,'type','--clearmodifiers','appearance-original')
+            expected_note='appearance-original'
+            wait(lambda:(run/'input.txt').read_text()==expected_note,'original Notes receives actual baseline input')
+            activate_window_menu(control,run,original['id'],ev)
+            click('appearance');wait(lambda:settings()['ui']['section']=='appearance','actual Appearance navigation')
+            def theme_states(scheme):
+                states=[]
+                for pid in (json.loads((run/'session.json').read_text())['shell_pid'],session['demo_pid'],app_pid):
+                    path=run/'appearance'/f'{pid}.json'
+                    if not path.exists():return None
+                    value=json.loads(path.read_text())
+                    if value['scheme']!=scheme or value['error']or value['token_sha256']!=token_sha:return None
+                    assert value['palette']['Window']==tokens['colors'][scheme]['window']
+                    assert value['palette']['Text']==tokens['colors'][scheme]['text']
+                    states.append(value)
+                return states
+            def pixels(label,points,scheme):
+                time.sleep(.15)
+                shot=capture(session['display'],session['xauthority'],run/(label+'.png'),session['host_window'])
+                scale=state()['outputs'][0]['scale']
+                values={}
+                for name,(x,y,role)in points.items():
+                    actual=shot.getpixel((round(x*scale),round(y*scale)))[:3]
+                    expected=tuple(bytes.fromhex(tokens['colors'][scheme][role].lstrip('#')))
+                    values[name]=dict(point=[x,y],role=role,actual=actual,expected=expected)
+                result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,values=values))
+                assert all(tuple(item['actual'])==tuple(item['expected'])for item in values.values()),values
+            for index,scheme in enumerate(('dark','light','dark')):
+                click(scheme)
+                applied=wait(lambda:theme_states(scheme),'all three actual processes apply the same token source and selected palette')
+                result.setdefault('applied_themes',[]).append(applied)
+                w=app();box=settings()['ui']['light']
+                pixels(f'{index}-settings-'+scheme,dict(window=(w['x']+170,w['y']+80,'window'),
+                    sidebar=(w['x']+8,w['y']+100,'sidebar'),card=(w['x']+box['x']-8,w['y']+box['y']+box['height']/2,'surface')),scheme)
+                activate_window_menu(control,run,note['id'],ev)
+                current=next(w for w in state()['windows']if w['id']==note['id'])
+                root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+                pixels(f'{index}-notes-dock-'+scheme,dict(window=(current['x']+10,current['y']+70,'window'),
+                    header=(current['x']+40,current['y']+20,'header'),editor=(current['x']+40,current['y']+240,'surface'),
+                    dock=(root['x']+8,root['y']+root['height']/2,'dock')),scheme)
+                assert (run/'input.txt').read_text()==expected_note
+                ev('type','--clearmodifiers','--','-'+scheme);expected_note+='-'+scheme
+                wait(lambda:(run/'input.txt').read_text()==expected_note,'same original Notes retains and appends actual text across live appearance change')
+                record('actual '+scheme+' selection updates three processes, native surfaces and editor without replacing windows')
+                activate_window_menu(control,run,original['id'],ev)
+            # Open the real desktop menu in dark mode and sample its native popup.
+            root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+            desktop_button=shell()['switcher_ui']['buttons']['desktops']
+            ev('mousemove',round(root['x']+desktop_button['x']+desktop_button['width']/2),round(root['y']+desktop_button['y']+desktop_button['height']/2),'click',1)
+            wait(lambda:shell()['switcher_ui']['workspace_menu']['native_focused'],'actual dark workspace popup receives native focus')
+            first=shell()['switcher_ui']['workspace_menu']['actions'][0]['geometry']
+            pixels('dark-workspace-popup',dict(popup=(root['x']+first['x']-4,root['y']+first['y']+12,'panel')),'dark')
+            record('actual native workspace popup uses the current dark surface')
+            ev('key','Escape')
+            # A malformed persisted preference must not mix or reset live colors.
+            preference=run/'config/luma/appearance.json'
+            temporary=preference.with_suffix('.invalid');temporary.write_text('{invalid');temporary.replace(preference)
+            def errors_retained():
+                rows=[json.loads((run/'appearance'/f'{pid}.json').read_text())for pid in (session['shell_pid'],session['demo_pid'],app_pid)]
+                return rows if all(row['scheme']=='dark'and row['error']for row in rows)else None
+            result['invalid_preference']=wait(errors_retained,'all native UIs retain valid colors and report original preference read failure')
+            activate_window_menu(control,run,original['id'],ev);click('dark')
+            wait(lambda:theme_states('dark'),'actual user choice repairs invalid preference in all live processes')
+            record('malformed preference preserves live colors and actual user choice repairs persistence')
+            # Keep clients alive; replace only our actual Shell, then check its persisted scheme.
+            old=json.loads((run/'session.json').read_text())['shell_pid'];result['replaced_shell_pids']=[old]
+            fd=os.pidfd_open(old)
+            try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+            finally:os.close(fd)
+            def recovered():
+                manifest=json.loads((run/'session.json').read_text())
+                if manifest['shell_pid']==old:return None
+                new=next((w for w in state()['windows']if w['role']=='shell'and w['pid']==manifest['shell_pid']and w['mapped']and w['buffer']and w['visible']),None)
+                if not new or not shell().get('application_service_ready')or not any(w['pid']==manifest['shell_pid']for w in shell().get('state',{}).get('windows',[])):return None
+                return new if theme_states('dark')else None
+            result['recovered_shell']=wait(recovered,'actual replacement Shell loads persisted dark scheme',20)
+            result['replaced_shell_pids'].append(result['recovered_shell']['pid'])
+            assert app()['id']==original['id']and app()['pid']==app_pid
+            assert (run/'input.txt').read_text()==expected_note
+            record('actual Shell replacement loads persisted dark appearance while original Settings and Notes remain alive')
+            activate_window_menu(control,run,original['id'],ev);click('light')
+            wait(lambda:theme_states('light'),'new Shell and both original apps observe the next actual light choice')
+            record('actual light choice reaches replacement Shell and both original application windows')
+            result['expected_note']=expected_note
+            capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
+            result['final_settings']=settings()
+            # Standard client close, then actual application worker observes exit.
+            click('close')
+            wait(lambda:not any(w['pid']==app_pid for w in state()['windows']),'real settings close removes its window')
+            wait(lambda:any(item['desktop_id']=='org.luma.Settings.desktop'and item.get('pid')==app_pid and item.get('exit_code')==0 for item in json.loads((run/'application-service-state.json').read_text())['launches']),'worker observes original settings exit0')
+            record('standard settings Close exits its original worker-owned process normally')
+            note=next(w for w in state()['windows']if w['title']=='Luma Notes')
+            activate_window_menu(control,run,note['id'],ev)
+            scale=state()['outputs'][0]['scale']
+            ev('type','--clearmodifiers','--','-settings-survived')
+            expected_note+='-settings-survived'
+            wait(lambda:(run/'input.txt').read_text()==expected_note,'original Notes still accepts input')
+            record('original editor still accepts real input after display changes and settings exit')
+            if args.with_ime:
+                wait(lambda:control.state()['state']['input_method_keyboard_grabbed'],'actual original Notes focus activates the real Fcitx keyboard protocol')
+                ev('key','ctrl+space')
+                if remote:
+                    for character in 'nihao':
+                        ev('type','--clearmodifiers',character);time.sleep(.1)
+                else:ev('type','--clearmodifiers','--delay',100,'nihao')
+                def ime():return json.loads((run/'qt-ime.json').read_text())
+                wait(lambda:ime().get('preedit','').replace(' ','')=='nihao','actual Notes Pinyin preedit after appearance changes and Shell replacement')
+                result['ime_preedit']=ime()
+                candidate=wait(lambda:next((w for w in state()['windows']if w['id']==note['id']and w['input_popups']),None),'actual Fcitx candidate surface follows the original Notes window')
+                result['ime_candidate']=candidate['input_popups']
+                capture(session['display'],session['xauthority'],run/'appearance-pinyin.png',session['host_window'])
+                ev('key','space');expected_note+='你好'
+                wait(lambda:(run/'input.txt').read_text()==expected_note and not ime().get('preedit'),'actual Fcitx commits Chinese into the original Notes editor')
+                ev('key','ctrl+space');ev('type','--clearmodifiers','--','-latin');expected_note+='-latin'
+                wait(lambda:(run/'input.txt').read_text()==expected_note,'real Latin input resumes after the Chinese commit')
+                result['ime_final']=ime()
+                record('original Notes preserves actual Pinyin preedit, candidate, Chinese commit and Latin input after live appearance changes')
+            if remote:result['remote_terminal']=remote.close(control)
+            result['passed']=True
+    except BaseException as error:
+        result.update(passed=False,error=str(error),traceback=traceback.format_exc())
+        if session:
+            try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
+            except Exception as observation_error:result['observation_error']=repr(observation_error)
+    finally:
+        if remote and remote.socket:
+            with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
+        if process:
+            if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
+            stdout,stderr=process.communicate(timeout=20);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr);result['supervisor_exit']=process.returncode
+        if session:
+            latest=json.loads((run/'session.json').read_text())
+            result['final_shell_pid']=latest['shell_pid']
+            pids=result.get('replaced_shell_pids',[])+[latest['shell_pid']]+[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])
+            port=True
+            if session.get('remote'):
+                with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
+            n=session['display'][1:].split('.')[0]
+            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
+            result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
+        result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
+        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
+        run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(run,flush=True)
+    return 0 if result['passed']else 1
+
+
+if __name__=='__main__':raise SystemExit(main())
