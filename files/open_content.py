@@ -4,12 +4,52 @@ import os
 from pathlib import Path
 from PySide6.QtCore import QObject,Property,Signal,Slot,QTimer
 from PySide6.QtNetwork import QLocalSocket
+from PySide6.QtGui import QGuiApplication
+import secrets
 
 
 class OpenContent(QObject):
     changed=Signal()
     def __init__(self,browser):
         super().__init__(browser);self.browser=browser;self.socket=None;self.buffer=bytearray();self._message='';self.pending=None;self.terminal=False
+        self.press=None;self.last_activation=None
+
+    @Slot(result=str)
+    def inputReceipt(self):
+        application=QGuiApplication.instance()
+        return application.input_receipt()if hasattr(application,'input_receipt')else''
+
+    def selection(self):
+        return [dict(uri=Path(row['_path']).as_uri(),identity=dict(row.get('_identity')or{}))for row in self.browser.current.rows if row['_name']in self.browser.current.selection]
+
+    @Slot(int,str,result=str)
+    def beginDefault(self,index,receipt):
+        self.press=None
+        if self.socket or not receipt or not 0<=index<len(self.browser.current.rows):return''
+        row=self.browser.current.rows[index]
+        if row['directory']:return''
+        if row['_name']not in self.browser.current.selection:return''
+        sources=self.selection()
+        if not sources or len(sources)>64 or any(not row['identity']for row in sources):return''
+        handle=secrets.token_hex(16);self.press=(handle,self.browser.current.identity,sources,receipt)
+        return handle
+
+    @Slot(str,str)
+    def finishDefault(self,handle,receipt):
+        press,self.press=self.press,None
+        if self.browser._closing:return
+        if not press or press[0]!=handle or press[1]!=self.browser.current.identity or press[2]!=self.selection()or not receipt or receipt==press[3]:
+            self.publish('The original file activation is unavailable. Choose the files again.');return
+        self.last_activation=dict(press=press[3],release=receipt)
+        self.connect_request(dict(sources=press[2],activation=self.last_activation))
+
+    @Slot()
+    def cancelDefault(self):self.press=None
+
+    @Slot(int)
+    def activateFolder(self,index):
+        if 0<=index<len(self.browser.current.rows)and self.browser.current.rows[index]['directory']:self.browser.activate(index)
+        else:self.publish('The original file input is unavailable. Choose the file and try again.')
 
     @Property(str,notify=changed)
     def message(self):return self._message
@@ -25,13 +65,16 @@ class OpenContent(QObject):
         if len(rows)>64:self.publish('Choose up to 64 files.');return
         if any(row['directory']for row in rows):self.publish('Choose files to open with an application.');return
         if any(not row.get('_identity')for row in rows):self.publish('The selected files are unavailable. Refresh the folder and choose again.');return
-        self.cancel();self.pending=dict(sources=[dict(uri=Path(row['_path']).as_uri(),identity=row['_identity'])for row in rows])
+        self.connect_request(dict(sources=[dict(uri=Path(row['_path']).as_uri(),identity=row['_identity'])for row in rows]))
+
+    def connect_request(self,value):
+        self.cancel();self.pending=value
         if len(json.dumps(self.pending,ensure_ascii=True).encode())>16384:self.publish('This file selection is too large.');return
         peer=QLocalSocket(self);self.socket=peer;self.buffer=bytearray();self.terminal=False
         peer.connected.connect(lambda:self.connected(peer));peer.readyRead.connect(lambda:self.receive(peer))
         peer.errorOccurred.connect(lambda error:self.error(peer,error));peer.disconnected.connect(lambda:self.disconnected(peer))
         peer.connectToServer(str(Path(os.environ['XDG_RUNTIME_DIR'])/'content-open.sock'))
-        self.publish('Opening application choices…')
+        self.publish('Opening the selected files…'if'activation'in value else'Opening application choices…')
 
     def connected(self,peer):
         if peer is not self.socket:return

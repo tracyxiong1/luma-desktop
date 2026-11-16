@@ -121,3 +121,23 @@ def read_sealed_content(fd,command):
             or value['schema']!='luma.application-content-gate.v1'or value['argv_sha256']!=argv_digest(command)):
         raise EntryError('Application content descriptor does not match its execution command')
     return ContentIntent.parse(value['content'])
+
+
+@dataclass(frozen=True)
+class ContentInput:
+    window: str
+    instance_generation: str
+    pid: int
+    press: str
+    release: str
+
+    @classmethod
+    def parse(cls,value):
+        keys=('window','instance_generation','pid','press','release')
+        if not isinstance(value,dict)or set(value)!=set(keys):raise EntryError('Invalid content input source')
+        def decimal(v):return isinstance(v,str)and v.isascii()and v.isdecimal()and v==str(int(v))and 0<int(v)<2**64
+        if type(value['pid'])is not int or not 0<value['pid']<2**31 or any(not decimal(value[key])for key in keys if key!='pid')or value['press']==value['release']:
+            raise EntryError('Invalid content input identity')
+        return cls(**value)
+
+    def public(self):return dict(window=self.window,instance_generation=self.instance_generation,pid=self.pid,press=self.press,release=self.release)

@@ -17,12 +17,14 @@ from control_client import ControlClient
 from validation import wait
 from validation_remote import RemoteInput,_transport
 from capture import capture
+from qt_runtime import BUILD_INPUTS
 
 ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');parser.add_argument('--default-applications',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');parser.add_argument('--default-applications',action='store_true');parser.add_argument('--direct-default',action='store_true');parser.add_argument('--double-click-default',action='store_true');parser.add_argument('--replay-default',action='store_true');parser.add_argument('--cancel-prepared-default',action='store_true');args=parser.parse_args()
+    if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     desktop=run/'desktop';home=run/'home';home.mkdir();fixture=home/'Documents';fixture.mkdir();source=fixture/'literal 中文.txt';source.write_text('original content')
     probe=run/'probe.py';probe.write_text('''import sys,os,json
@@ -40,7 +42,8 @@ shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit
 raise SystemExit(app.exec())
 '''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))))
     sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
-    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications)
+    sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
+    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default)
     process=None;session=None;control=None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def check(name,**values):result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
@@ -54,7 +57,30 @@ raise SystemExit(app.exec())
         dest=snapshots/source_path.relative_to(ROOT);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(source_path.read_bytes())
     try:
         flags=['--with-remote']if args.remote_input else[]
-        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--output-dir',str(desktop),*flags],env=dict(os.environ,HOME=str(home)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        launch_env=dict(os.environ,HOME=str(home))
+        if args.cancel_prepared_default:
+            hook=run/'cancel-prepared';hook.mkdir();module=hook/'sitecustomize.py'
+            module.write_text('''import builtins,json
+from pathlib import Path
+original_import=builtins.__import__
+def importing(name,*args,**kwargs):
+ result=original_import(name,*args,**kwargs)
+ if name=='launch_actions' and hasattr(result,'LaunchActions') and not getattr(result,'_cancel_prepared_fixture',False):
+  result._cancel_prepared_fixture=True
+  original_prepared=result.LaunchActions.prepared
+  def prepared(self,action_id,message):
+   action=original_prepared(self,action_id,message)
+   if action and action.owner.content_source and not Path(CAPTURE).exists():
+    Path(CAPTURE).write_text(json.dumps(dict(reply=message,request=action.intent.prepare_fields())))
+    raise result.ActionError('fixture_cancel_prepared_content')
+   return action
+  result.LaunchActions.prepared=prepared
+ return result
+builtins.__import__=importing
+'''.replace('CAPTURE',repr(str(hook/'actual-prepared.json'))))
+            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=sha(module)
+            launch_env['PYTHONPATH']=str(hook)
+        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--output-dir',str(desktop),*flags],env=launch_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return read(desktop/'session.json')
@@ -69,6 +95,36 @@ raise SystemExit(app.exec())
         argv=read_entry('org.luma.Files.desktop',desktop/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
         probe_argv=argv[:-1]+[str(probe)]
         argv.insert(1,'LUMA_FILES_STATE_LOG='+str(desktop/'files-state.json'));argv.extend(['--directory',str(fixture)])
+        if args.replay_default:
+            gate=run/'source-replay';gate.mkdir();module=gate/'sitecustomize.py'
+            module.write_text('''import builtins,json,sys
+from pathlib import Path
+original_import=builtins.__import__
+def importing(name,*args,**kwargs):
+ result=original_import(name,*args,**kwargs)
+ if name=='open_content' and hasattr(result,'OpenContent') and not getattr(result,'_source_replay_fixture',False):
+  result._source_replay_fixture=True
+  cls=result.OpenContent
+  original_connect=cls.connect_request
+  original_receive=cls.receive
+  def connect(self,value):
+   if 'activation'in value and not hasattr(self,'_actual_source_request'):
+    self._actual_source_request=json.loads(json.dumps(value))
+    Path(REQUEST_PATH).write_text(json.dumps(dict(pid=__import__('os').getpid(),request=value)))
+   return original_connect(self,value)
+  def receive(self,peer):
+   original_receive(self,peer)
+   if self.terminal and hasattr(self,'_actual_source_request')and not getattr(self,'_source_replay_scheduled',False):
+    self._source_replay_scheduled=True
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(150,lambda:original_connect(self,self._actual_source_request))
+  cls.connect_request=connect;cls.receive=receive
+ return result
+builtins.__import__=importing
+'''.replace('REQUEST_PATH',repr(str(gate/'actual-source.json'))))
+            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=sha(module)
+            argv.insert(1,'PYTHONPATH='+str(gate))
+
         install_fixture_entry(desktop/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
         entry=install_fixture_entry(desktop/'data','org.luma.OpenProbe.desktop','Document Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
         entry.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in entry.read_text().splitlines())+'\nMimeType=text/plain;\n')
@@ -84,24 +140,55 @@ raise SystemExit(app.exec())
             value=read(desktop/'files-state.json');own(value.get('worker_pid'));return value
         f=wait(lambda:files()if files().get('rows')and not files().get('busy')and files().get('ui',{}).get('listing')else None,'Files listing',20)
         w=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible']),None),'Files visible')
-        listing=f['ui']['listing'];ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24),'click',1);ev('key','ctrl+o')
+        listing=f['ui']['listing'];ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24))
+        if not(args.direct_default and args.double_click_default):ev('click',1)
         def chooser():
             value=read(desktop/'shell-state.json').get('content_open',{});own(value.get('worker_pid'));own(value.get('defaults',{}).get('worker_pid'));return value
         def dialog():return next((w for w in state()['windows']if w.get('shell_panel')=='content_dialog'and w['visible']),None)
-        c=wait(lambda:chooser()if chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'actual content confirmation ready',20)
-        assert str(source.as_uri())in c['files'] or str(source)in c['files']
-        assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
-        before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
-        check('real Files Ctrl+O resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
-        d=dialog();b=c['ui']['open'];ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
+        if args.direct_default:
+            if args.double_click_default:
+                if args.remote_input:ev('click',1);time.sleep(.09);ev('click',1)
+                else:ev('click','--repeat',2,'--delay',90,1)
+            else:ev('key','Return')
+        else:
+            ev('key','ctrl+o')
+            c=wait(lambda:chooser()if chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'actual content confirmation ready',20)
+            assert str(source.as_uri())in c['files'] or str(source)in c['files']
+            assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
+            before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
+            check('real Files Ctrl+O resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
+            d=dialog();b=c['ui']['open'];ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         def launch():return next((r for r in read(desktop/'application-service-state.json').get('launches',[])if r['desktop_id']=='org.luma.OpenProbe.desktop'and r.get('pid')),None)
-        launched=wait(launch,'accepted managed content process',15)
+        if args.cancel_prepared_default:
+            wait(lambda:'content_gesture_plan_mismatch'in files().get('open_message',''),'original unconsumed gesture cannot bind a second plan after real preparation cancellation',15)
+            captured=read(run/'cancel-prepared/actual-prepared.json')
+            assert captured['reply']['status']=='accepted' and captured['request']['content_source']==captured['reply']['content_source']
+            assert launch() is None and not any(row.get('content_source')for row in state()['launch_intents']['recent'])
+            result['cancelled_actual_preparation']=captured
+            check('actual first Core preparation is cancelled before submission; original Files replays the unconsumed gesture and Core refuses a replacement plan without execution')
+            wait(lambda:not chooser().get('request'),'replacement plan refusal settles original File request')
+            ev('key','Return')
+
+        def accepted_launch():
+            if args.direct_default:assert dialog()is None,'direct default unexpectedly opened a confirmation window'
+            return launch()
+        launched=wait(accepted_launch,'accepted managed content process',15)
         observed=wait(lambda:read(desktop/'applications'/launched['instance']/'probe.json'),'actual argv')
+        if args.direct_default:
+            source_binding=next(row['content_source']for row in state()['launch_intents']['recent']if row.get('content_source'))
+            assert source_binding['pid']==w['pid']and source_binding['window']==str(w['id'])and source_binding['instance_generation']==w['launch_instance_generation']and source_binding['press']!=source_binding['release']
+            result['accepted_content_source']=source_binding
         assert observed['argv']==[str(source)]and observed['pid']==launched['pid']
         wait(lambda:any(row['desktop_id']=='org.luma.OpenProbe.desktop'and row['instance']==launched['instance']and row['identity_source']=='session_launch'and row['mapped_window_ids']for row in state()['applications']),'real native target bound',15)
-        check('a real Shell Open press is accepted by Core and the original worker/gate executes the selected file in the managed native target',launch=launched,observed=observed)
+        check('a real Files activation is accepted directly by Core and the original worker/gate executes the default application'if args.direct_default else'a real Shell Open press is accepted by Core and the original worker/gate executes the selected file in the managed native target',launch=launched,observed=observed)
         wait(lambda:not chooser().get('request'),'original confirmation closes after the actual target maps',8)
-        check('the accepted content window maps before its original confirmation is withdrawn')
+        check('the original file request settles after its actual default target maps'if args.direct_default else'the accepted content window maps before its original confirmation is withdrawn')
+        if args.replay_default and not args.cancel_prepared_default:
+            wait(lambda:any(text in files().get('open_message','')for text in ('receipt_unavailable','gesture_consumed')),'same original File process replay is actually refused',15)
+            service=read(desktop/'application-service-state.json')
+            assert sum(row['desktop_id']=='org.luma.OpenProbe.desktop'and row.get('pid')is not None for row in service['launches'])==1
+            captured=read(run/'source-replay/actual-source.json');assert captured['pid']==w['pid']and captured['request']['activation']==dict(press=source_binding['press'],release=source_binding['release'])
+            check('the original Files process replays its original complete selection and consumed receipt pair without new input; Core refuses and no second target process starts',captured=captured,refusal=files()['open_message'])
         def focus_selection(all_files=False):
             w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
             ev('mousemove',w['x']+20,w['y']+15,'click',1)

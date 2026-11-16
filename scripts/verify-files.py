@@ -43,6 +43,8 @@ def main():
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
           'validation_remote.py', 'validation_dock.py', 'preview_runtime.py', 'preview_fixtures.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
     sources.append(ROOT/'dependencies/preview/source.json')
+    from qt_runtime import BUILD_INPUTS
+    sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(ROOT)):digest(p)for p in sources},
@@ -831,7 +833,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
         result['failure_files']=read('files-state.json')
         if session:
             try:
-                with ControlClient(session['runtime'])as failure_control:result['failure_core']=failure_control.state()
+                with ControlClient(session['runtime'])as failure_control:
+                    result['failure_core']=failure_control.state()
+                    result['failure_core_diagnostics']=failure_control.request('metrics')
             except Exception as error:result['failure_state_error']=str(error)
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as error:result['capture_error']=str(error)

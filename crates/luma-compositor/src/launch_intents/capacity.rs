@@ -76,6 +76,34 @@ mod tests {
         x
     }
     #[test]
+    fn document_plan_source_cannot_be_removed_or_relabelled() {
+        let mut l = ledger();
+        let mut p = packet(1, 1);
+        p["content_source"] =
+            json!({"window":"1","instance_generation":"2","pid":123,"press":"3","release":"4"});
+        l.prepare_plan(1, &p, 1).unwrap();
+        let mut changed = p.clone();
+        changed["content_source"]["window"] = json!("2");
+        assert_eq!(
+            l.prepare_plan(1, &changed, 1).unwrap_err(),
+            "launch_plan_conflict"
+        );
+        changed = p.clone();
+        changed.as_object_mut().unwrap().remove("content_source");
+        assert_eq!(
+            l.prepare_plan(1, &changed, 1).unwrap_err(),
+            "launch_plan_conflict"
+        );
+        let mut newer = packet(2, 2);
+        newer["content_source"] = p["content_source"].clone();
+        newer["mode"] = json!("starting");
+        assert_eq!(
+            l.prepare_plan(1, &newer, 1).unwrap_err(),
+            "invalid_launch_mode"
+        );
+        assert_eq!(l.worker.as_ref().unwrap().plan_high_water, 1);
+    }
+    #[test]
     fn a_thousand_shows_reclaim_history_without_losing_spawn_owner() {
         let mut l = ledger();
         let first = packet(1, 1);
@@ -464,6 +492,7 @@ impl LaunchIntents {
                 "entry_fingerprint",
                 "mode",
                 "trusted_existing_instance_generation",
+                "content_source",
             ],
         )?;
         let target = LaunchTarget::parse(
@@ -477,7 +506,14 @@ impl LaunchIntents {
         let action = hex(&v["action_id"], 32)?;
         let fingerprint = hex(&v["entry_fingerprint"], 64)?;
         let mode = text(&v["mode"], 16)?;
+        let content_source = v
+            .get("content_source")
+            .map(crate::content_input::ContentInput::parse)
+            .transpose()?;
         if !["new", "starting", "existing"].contains(&mode.as_str()) {
+            return Err("invalid_launch_mode");
+        }
+        if content_source.is_some() && mode != "new" {
             return Err("invalid_launch_mode");
         }
         let trusted = if mode == "existing" {
@@ -495,6 +531,7 @@ impl LaunchIntents {
                 || p.action != action
                 || p.fingerprint != fingerprint
                 || p.mode != mode
+                || p.content_source != content_source
                 || trusted.is_some_and(|id| id != p.instance_generation)
             {
                 return Err("launch_plan_conflict");
@@ -579,6 +616,7 @@ impl LaunchIntents {
         self.plans.insert(
             target.plan.clone(),
             Plan {
+                content_source,
                 target: target.clone(),
                 fingerprint,
                 mode,

@@ -8,6 +8,7 @@ mod focus;
 mod frame_trace;
 mod handlers;
 
+mod content_input;
 mod grabs;
 mod gtk_shell;
 mod ime_gate;

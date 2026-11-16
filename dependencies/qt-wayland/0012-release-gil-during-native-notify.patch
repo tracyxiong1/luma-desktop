@@ -1,0 +1,17 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -652,6 +652,14 @@
+ Q_DECL_EXPORT bool luma_dock_entry_consume_v1(void *root, quint64 notice, quint64 *shell, quint64 *entry) {
+     return consumeDockEntry(static_cast<QObject *>(root), notice, shell, entry);
+ }
++// ctypes.CDLL releases Python's GIL around this call. A qualified base call
++// avoids recursion into the Python notify override while allowing loader
++// threads to enter that override during synchronous QML component creation.
++Q_DECL_EXPORT bool luma_input_deliver_notify_v1(void *application, void *receiver, void *event) {
++    auto app = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
++    if (!app || application != app || !receiver || !event) return false;
++    return app->QGuiApplication::notify(static_cast<QObject *>(receiver), static_cast<QEvent *>(event));
++}
+ Q_DECL_EXPORT bool luma_input_install() {
+     if (!enabled() || !QCoreApplication::instance() || !QThread::isMainThread() || Wsi::eventHandler || handler || bridgeFault.load()) return false;
+     if (!luma_atspi_install_key_copy_factory_v1(copyAtspiKey)) return false;

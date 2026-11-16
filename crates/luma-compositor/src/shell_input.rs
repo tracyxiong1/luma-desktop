@@ -184,6 +184,12 @@ struct Receipt {
     gesture: GestureEdge<InputOrigin>,
 }
 
+struct ContentPlanBinding {
+    press: GestureEdge<InputOrigin>,
+    worker: u64,
+    plan: String,
+}
+
 /// Constructed only after checking the actual feed, surface and host pair.
 pub(crate) struct GesturePermit {
     pub surface: WlSurface,
@@ -202,6 +208,7 @@ pub struct ShellInput {
     gestures: GestureTracker<InputOrigin>,
     feeds: Vec<Feed>,
     receipts: VecDeque<Receipt>,
+    content_plans: Vec<ContentPlanBinding>,
     last_id: u64,
     revoked: u64,
     evicted: u64,
@@ -232,11 +239,13 @@ impl ShellInput {
         self.gestures.cancel_all();
         self.revoked = self.revoked.saturating_add(self.receipts.len() as u64);
         self.receipts.clear();
+        self.content_plans.clear();
     }
 
     fn prune(&mut self, current: Option<InputOrigin>, seat: &Seat<Luma>) {
         let now = Instant::now();
         self.gestures.prune(now);
+        self.prune_content_plans(current, now);
         self.feeds
             .retain(|feed| feed.alive() && feed.belongs_to(seat));
         self.dock_entries.prune(&self.feeds, current);
@@ -445,6 +454,58 @@ impl ShellInput {
         })
     }
 
+    fn prune_content_plans(&mut self, current: Option<InputOrigin>, now: Instant) {
+        self.content_plans
+            .retain(|binding| self.gestures.inspect(binding.press, current, now).is_ok());
+    }
+
+    pub(crate) fn check_content_plan_binding(
+        &self,
+        permit: &GesturePermit,
+        worker: u64,
+        plan: &str,
+        required: bool,
+    ) -> Result<(), &'static str> {
+        self.check_content_edge_binding(permit.press, worker, plan, required)
+    }
+
+    fn check_content_edge_binding(
+        &self,
+        press: GestureEdge<InputOrigin>,
+        worker: u64,
+        plan: &str,
+        required: bool,
+    ) -> Result<(), &'static str> {
+        match self
+            .content_plans
+            .iter()
+            .find(|binding| binding.press == press)
+        {
+            Some(binding) if binding.worker == worker && binding.plan == plan => Ok(()),
+            Some(_) => Err("content_gesture_plan_mismatch"),
+            None if required => Err("content_gesture_plan_unavailable"),
+            None if self.content_plans.len() >= MAX_RECEIPTS => Err("content_gesture_capacity"),
+            None => Ok(()),
+        }
+    }
+
+    /// Called immediately after successful preparation, with no intervening
+    /// event dispatch. Keep the binding after plan cancellation/GC: all feed
+    /// copies of the original host gesture must retain the same plan owner.
+    pub(crate) fn bind_content_plan(&mut self, permit: GesturePermit, worker: u64, plan: String) {
+        if !self
+            .content_plans
+            .iter()
+            .any(|binding| binding.press == permit.press)
+        {
+            self.content_plans.push(ContentPlanBinding {
+                press: permit.press,
+                worker,
+                plan,
+            });
+        }
+    }
+
     pub(crate) fn consume(
         &mut self,
         permit: GesturePermit,
@@ -469,6 +530,7 @@ impl ShellInput {
         self.prune(current, seat);
         json!({
             "action_enforcement": false,
+            "content_plan_bindings": self.content_plans.len(),
             "popup_authority": self.popup_authority.snapshot(),
             "dock_entry": self.dock_entries.snapshot(),
             "enforced_commands": ["shell_action"],
@@ -547,7 +609,7 @@ impl Luma {
             .client()
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
             .map(|credentials| credentials.pid);
-        if pid != Some(origin.shell.pid) {
+        if pid != Some(origin.shell.pid) && self.content_input_window(surface).is_none() {
             return;
         }
         if expected.kind == InputKind::Key
@@ -847,5 +909,89 @@ mod shortcut_tests {
         assert!(input.fresh_key_press(fresh, source));
         let repeat = key(&mut input, source, 64, true);
         assert!(!input.fresh_key_press(repeat, source));
+    }
+
+    #[test]
+    fn content_gesture_keeps_its_first_plan_until_the_original_edge_is_unavailable() {
+        let mut input = ShellInput::default();
+        let current = Some(origin(1));
+        let now = Instant::now();
+        let press = input
+            .gestures
+            .observe(current, GestureKind::Key, 28, true, now)
+            .unwrap();
+        let release = input
+            .gestures
+            .observe(current, GestureKind::Key, 28, false, now)
+            .unwrap();
+        assert!(input
+            .check_content_edge_binding(press, 1, "original", false)
+            .is_ok());
+        assert!(input
+            .check_content_edge_binding(press, 1, "original", true)
+            .is_err());
+        input.content_plans.push(ContentPlanBinding {
+            press,
+            worker: 1,
+            plan: "original".into(),
+        });
+        // Receipt feeds carry copies of this same host edge, not new authority.
+        let copied_press = press;
+        assert!(input
+            .check_content_edge_binding(copied_press, 1, "original", true)
+            .is_ok());
+        assert_eq!(
+            input.check_content_edge_binding(copied_press, 1, "replacement", false),
+            Err("content_gesture_plan_mismatch")
+        );
+        assert!(input
+            .check_content_edge_binding(press, 2, "original", false)
+            .is_err());
+        input.prune_content_plans(current, now);
+        assert_eq!(input.content_plans.len(), 1);
+        input
+            .gestures
+            .consume_pair(press, release, current, now)
+            .unwrap();
+        input.prune_content_plans(current, now);
+        assert!(input.content_plans.is_empty());
+        assert_eq!(
+            input.gestures.inspect(press, current, now),
+            Err(GestureError::Spent)
+        );
+    }
+
+    #[test]
+    fn content_plan_bindings_expire_with_the_host_gesture_and_revoke_with_registration() {
+        let mut input = ShellInput::default();
+        let current = Some(origin(1));
+        let now = Instant::now();
+        let press = input
+            .gestures
+            .observe(current, GestureKind::Button, 0x110, true, now)
+            .unwrap();
+        input.content_plans.push(ContentPlanBinding {
+            press,
+            worker: 1,
+            plan: "original".into(),
+        });
+        input.prune_content_plans(current, now + HOST_TTL);
+        assert!(input.content_plans.is_empty());
+        assert_eq!(
+            input.gestures.inspect(press, current, now + HOST_TTL),
+            Err(GestureError::Expired)
+        );
+        let press = input
+            .gestures
+            .observe(current, GestureKind::Key, 28, true, now)
+            .unwrap();
+        input.content_plans.push(ContentPlanBinding {
+            press,
+            worker: 1,
+            plan: "original".into(),
+        });
+        input.revoke();
+        assert!(input.content_plans.is_empty());
+        assert!(input.gestures.inspect(press, current, now).is_err());
     }
 }

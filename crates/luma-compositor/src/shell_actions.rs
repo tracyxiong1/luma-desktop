@@ -5,6 +5,7 @@ use std::{collections::VecDeque, time::Instant};
 
 use serde_json::{json, Value};
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::Resource;
 
 use crate::{
     remote_input::InputSource,
@@ -126,6 +127,7 @@ struct Request {
     generation: u64,
     actor: Actor,
     action: Action,
+    content_source: Option<crate::content_input::ContentInput>,
 }
 
 fn decimal(value: &Value) -> Result<u64, &'static str> {
@@ -161,6 +163,7 @@ impl Request {
                 "invocation",
                 "popup_context",
                 "action",
+                "content_source",
             ],
         )?;
         let id = value["action_id"]
@@ -343,11 +346,23 @@ impl Request {
         {
             return Err("invalid_action_request");
         }
+        let content_source = value
+            .get("content_source")
+            .map(crate::content_input::ContentInput::parse)
+            .transpose()?;
+        if let Some(source) = &content_source {
+            if !matches!(action, Action::OpenApplication(_))
+                || !matches!(actor,Actor::Input{press,release,popup_context:None} if press==source.press && release==source.release)
+            {
+                return Err("invalid_content_source");
+            }
+        }
         Ok(Self {
             id,
             generation,
             actor,
             action,
+            content_source,
         })
     }
 }
@@ -364,6 +379,7 @@ pub struct ShellActions {
     native_high_water: Option<(InputOrigin, u64)>,
     focus_order: u64,
     window_cancel_order: u64,
+    host_pointer_choice: Option<(u64, u64)>,
 }
 impl ShellActions {
     fn note_window_cancel(&mut self, order: u64) {
@@ -371,6 +387,12 @@ impl ShellActions {
     }
     fn window_input_follows(&self, press_order: u64) -> bool {
         press_order > self.focus_order && press_order > self.window_cancel_order
+    }
+    fn content_input_follows(&self, press_order: u64, choice: u64) -> bool {
+        press_order > self.window_cancel_order
+            && (press_order > self.focus_order
+                || press_order == self.focus_order
+                    && self.host_pointer_choice == Some((press_order, choice)))
     }
     fn note_focus_choice(&mut self, order: u64) {
         self.focus_order = self.focus_order.max(order);
@@ -501,6 +523,8 @@ impl Luma {
         self.cancel_pending_activation();
         self.shell_actions
             .note_focus_choice(self.shell_input.last_order());
+        self.shell_actions.host_pointer_choice =
+            Some((self.shell_input.last_order(), self.launch_intents.choice));
     }
     pub(crate) fn note_control_focus_choice(&mut self) {
         self.launch_intents.note_choice();
@@ -693,6 +717,7 @@ impl Luma {
             }
             Action::Workspace { .. } | Action::ArmPointerMenu => None,
             Action::OpenApplication(target) => {
+                self.check_content_plan_source(target, request.content_source.as_ref())?;
                 self.launch_intents
                     .check_plan_actor(target, &request.id, origin)?;
                 self.launch_intents.check_target(target)?;
@@ -749,7 +774,17 @@ impl Luma {
                         .inspect_pair(press, release, origin, &self.seat)?
                 };
                 if matches!(request.action, Action::OpenApplication(_)) {
-                    if let Some(context) = popup_context {
+                    if let Some(source) = &request.content_source {
+                        self.validate_content_input(source, &p.surface)?;
+                        if let Action::OpenApplication(target) = &request.action {
+                            self.shell_input.check_content_plan_binding(
+                                &p,
+                                target.worker,
+                                &target.plan,
+                                true,
+                            )?;
+                        }
+                    } else if let Some(context) = popup_context {
                         self.validate_launch_popup_surface(context, origin, &p.surface)?;
                     } else if !self.space.elements().any(|w| {
                         self.is_shell(w)
@@ -781,7 +816,20 @@ impl Luma {
             }
         };
         let (order, started) = if let Some(permit) = &permit {
-            let follows = if matches!(
+            if request.content_source.is_none()
+                && permit
+                    .surface
+                    .client()
+                    .and_then(|client| client.get_credentials(&self.display_handle).ok())
+                    .map(|c| c.pid)
+                    != Some(origin.shell.pid)
+            {
+                return Err("receipt_actor_mismatch");
+            }
+            let follows = if request.content_source.is_some() {
+                self.shell_actions
+                    .content_input_follows(permit.press_order, self.launch_intents.choice)
+            } else if matches!(
                 request.action,
                 Action::ActivateWindow(_)
                     | Action::SetWindowState { .. }
@@ -962,6 +1010,35 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn content_accepts_only_its_own_pointer_choice_generation() {
+        let mut actions = ShellActions::default();
+        actions.note_focus_choice(10);
+        actions.host_pointer_choice = Some((10, 2));
+        assert!(!actions.window_input_follows(10));
+        assert!(actions.content_input_follows(10, 2));
+        assert!(!actions.content_input_follows(10, 3));
+        actions.note_focus_choice(11);
+        assert!(!actions.content_input_follows(10, 2));
+        actions.focus_order = 10;
+        actions.note_window_cancel(10);
+        assert!(!actions.content_input_follows(10, 2));
+    }
+    #[test]
+    fn content_source_only_binds_open_with_its_exact_input_pair() {
+        let mut value = request();
+        value["content_source"] = json!({"window":"1","instance_generation":"2","pid":123,"press":"9007199254740993","release":"18446744073709551615"});
+        assert!(Request::parse(&value).is_err());
+        value["action"] = json!({"type":"open_application","plan_id":"a".repeat(32),"worker_generation":"1","instance":"fixture","desktop_id":"fixture.desktop"});
+        assert!(Request::parse(&value).is_ok());
+        let mut changed = value.clone();
+        changed["content_source"]["press"] = json!("3");
+        assert!(Request::parse(&changed).is_err());
+        value["actor"] = json!("native_accessibility");
+        value.as_object_mut().unwrap().remove("trigger");
+        value["invocation"] = json!("1");
+        assert!(Request::parse(&value).is_err());
+    }
     fn request() -> Value {
         json!({"command":"shell_action", "id":1, "epoch":"a", "action_id":"00000000000000000000000000000001", "shell_generation":"1", "actor":"input", "trigger":{"press":"9007199254740993", "release":"18446744073709551615"}, "action":{"type":"activate_window", "window":"1"}})
     }

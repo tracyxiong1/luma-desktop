@@ -107,6 +107,7 @@ struct Plan {
     sequence: u64,
     shell_generation: u64,
     action: String,
+    content_source: Option<crate::content_input::ContentInput>,
 }
 #[derive(Clone, PartialEq, Eq)]
 struct Process {
@@ -139,6 +140,7 @@ struct Launch {
     foreground: &'static str,
     claim: Option<u64>,
     execution: &'static str,
+    content_source: Option<crate::content_input::ContentInput>,
 }
 struct WindowChallenge {
     id: u64,
@@ -281,6 +283,7 @@ impl LaunchIntents {
         self.launches.insert(
             id,
             Launch {
+                content_source: plan.content_source.clone(),
                 workspace,
                 target,
                 instance: plan.instance_generation,
@@ -308,6 +311,9 @@ impl LaunchIntents {
             reply["instance"] = json!(l.target.instance);
             reply["desktop_id"] = json!(l.target.desktop);
             reply["foreground_state"] = json!(l.foreground);
+            if let Some(source) = &l.content_source {
+                reply["content_source"] = source.public();
+            }
         }
     }
     fn owner_is_managed(&self, worker: u64, pid: i32, start: u64) -> bool {
@@ -454,7 +460,8 @@ impl LaunchIntents {
                 "instance_generation":l.instance.to_string(),"worker_generation":l.target.worker.to_string(),
                 "foreground_state":l.foreground,"workspace":l.workspace.to_string(),"focus_choice_generation":l.choice.to_string(),
                 "source":l.origin.source,"shell_generation":l.origin.shell.generation.to_string(),
-                "execution_state":self.instances.get(&l.instance).map(|i|i.status.as_str())})
+                "execution_state":self.instances.get(&l.instance).map(|i|i.status.as_str()),
+                "content_source":l.content_source.as_ref().map(|source|source.public())})
         }).collect();
         json!({"worker_generation":self.worker.as_ref().map(|w| w.generation.to_string()),
             "issued_plan_high_water":self.worker.as_ref().map(|w|w.plan_high_water.to_string()),
@@ -468,6 +475,71 @@ impl LaunchIntents {
 }
 
 impl Luma {
+    pub(crate) fn content_input_window(
+        &self,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> Option<(u64, u64, i32)> {
+        let window = self.window_ids.keys().find(|window| {
+            window
+                .toplevel()
+                .is_some_and(|top| top.wl_surface() == surface)
+        })?;
+        let instance = self.launch_window_instance(window)?;
+        let record = self.launch_intents.instances.get(&instance)?;
+        let pid = self.window_pid(window)?;
+        if !record.retired
+            && record.desktop == "org.luma.Files.desktop"
+            && record.process.as_ref().is_some_and(|p| p.pid == pid)
+            && self
+                .launch_intents
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.generation == record.worker)
+            && self.mapped_windows.contains(window)
+            && self.window_has_buffer(window)
+        {
+            Some((*self.window_ids.get(window)?, instance, pid))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn validate_content_input(
+        &self,
+        source: &crate::content_input::ContentInput,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> Result<(), &'static str> {
+        if self.content_input_window(surface) != Some((source.window, source.instance, source.pid))
+        {
+            return Err("content_source_unavailable");
+        }
+        let window = self
+            .window_ids
+            .keys()
+            .find(|window| self.window_ids.get(*window) == Some(&source.window))
+            .ok_or("content_source_unavailable")?;
+        if !self.window_is_presented(window) {
+            return Err("content_source_unavailable");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_content_plan_source(
+        &self,
+        target: &LaunchTarget,
+        source: Option<&crate::content_input::ContentInput>,
+    ) -> Result<(), &'static str> {
+        let plan = self
+            .launch_intents
+            .plans
+            .get(&target.plan)
+            .filter(|plan| plan.target == *target)
+            .ok_or("launch_plan_mismatch")?;
+        if plan.content_source.as_ref() != source {
+            return Err("content_plan_source_mismatch");
+        }
+        Ok(())
+    }
     pub(crate) fn refresh_launch_foreground(&mut self) {
         let origin = self.capture_shell_input_origin();
         let choice = self.launch_intents.choice;
@@ -742,8 +814,35 @@ impl Luma {
         let worker = self.launch_intents.worker(peer, pid, v)?;
         match command {
             "worker_prepare_plan" => {
-                self.launch_intents
-                    .prepare_plan(worker, v, self.next_client_generation)
+                let content_binding = if let Some(value) = v.get("content_source") {
+                    let source = crate::content_input::ContentInput::parse(value)?;
+                    let origin = self
+                        .capture_shell_input_origin()
+                        .ok_or("remote_input_not_active")?;
+                    if decimal(&v["shell_generation"])? != origin.shell.generation {
+                        return Err("shell_generation_mismatch");
+                    }
+                    let permit = self.shell_input.inspect_window_pair(
+                        source.press,
+                        source.release,
+                        origin,
+                        &self.seat,
+                    )?;
+                    self.validate_content_input(&source, &permit.surface)?;
+                    let plan = hex(&v["plan_id"], 32)?;
+                    self.shell_input
+                        .check_content_plan_binding(&permit, worker, &plan, false)?;
+                    Some((permit, plan))
+                } else {
+                    None
+                };
+                let reply =
+                    self.launch_intents
+                        .prepare_plan(worker, v, self.next_client_generation)?;
+                if let Some((permit, plan)) = content_binding {
+                    self.shell_input.bind_content_plan(permit, worker, plan);
+                }
+                Ok(reply)
             }
             "worker_finish_plan" => {
                 self.refresh_shell_actions();
@@ -1238,6 +1337,7 @@ mod tests {
                 sequence: 1,
                 shell_generation: 1,
                 action: "c".repeat(32),
+                content_source: None,
             },
         );
         (l, target)

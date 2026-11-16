@@ -47,7 +47,7 @@ NOTIFY_GATE = '''        try:
                     os.kill(os.getpid(), signal.SIGSTOP)
                     (gate/'resumed.json').write_text(json.dumps(dict(**held,
                         resumed_ns=time.monotonic_ns(), receipt_after_resume=bridge.capture()))+'\\n')
-            delivered = super().notify(receiver, event)
+            delivered = bridge.deliver(receiver, event)
             if held is not None:
                 (gate/'returned.json').write_text(json.dumps(dict(**held,
                     returned_ns=time.monotonic_ns(), delivered=bool(delivered),
@@ -66,7 +66,7 @@ def prepare_private_shell(run, wsi_probe=None):
     bridge=private/'input_receipts.py'
     source=bridge.read_text().replace('import ctypes\n','import ctypes\nimport json\nimport signal\nimport time\nfrom pathlib import Path\n')
     source=source.replace('from PySide6.QtCore import QThread','from PySide6.QtCore import QThread, QEvent, Qt')
-    needle='        try:\n            return super().notify(receiver, event)\n        finally:\n'
+    needle='        try:\n            return bridge.deliver(receiver, event)\n        finally:\n'
     assert source.count(needle)==1
     source=source.replace(needle,NOTIFY_GATE)
     if wsi_probe:

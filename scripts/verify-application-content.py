@@ -11,7 +11,7 @@ import tempfile
 import time
 import traceback
 
-from application_content import ContentIntent,current_identity,FIELDS,create_sealed_content
+from application_content import ContentInput,ContentIntent,current_identity,FIELDS,create_sealed_content
 from desktop_catalog import EntryError,expand_exec
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -24,6 +24,15 @@ def main():
     def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
     def source(path):return dict(uri=path.as_uri(),identity=dict(zip(FIELDS,current_identity(path.lstat()))),target_identity=dict(zip(FIELDS,current_identity(path.stat()))))
     try:
+        original=dict(window='1',instance_generation='2',pid=123,press='3',release='4')
+        frozen=ContentInput.parse(original);original['pid']=456
+        assert frozen.public()==dict(window='1',instance_generation='2',pid=123,press='3',release='4')
+        for key,value in [('window',1),('window','01'),('window','１'),('instance_generation','0'),('pid',True),('pid',2**31),('pid',-1),('release','3'),('press',str(2**64)),('other','x')]:
+            invalid=dict(frozen.public());invalid[key]=value
+            try:ContentInput.parse(invalid)
+            except EntryError:pass
+            else:raise AssertionError((key,value))
+        check('content input source parsing freezes the exact window, instance, process and distinct canonical receipt pair without coercion or extra fields; no receipt authority is fabricated')
         with tempfile.TemporaryDirectory(prefix='fixture-',dir=run)as temporary:
             folder=Path(temporary);path=folder/'literal $HOME %F 中文.txt';path.write_text('original')
             raw=os.fsencode(folder)+b'/raw-\xff.txt';fd=os.open(raw,os.O_CREAT|os.O_WRONLY,0o600);os.write(fd,b'raw original');os.close(fd);raw=Path(os.fsdecode(raw))

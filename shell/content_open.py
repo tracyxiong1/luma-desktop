@@ -12,7 +12,8 @@ from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer
 from PySide6.QtGui import QWindow,QGuiApplication
 from PySide6.QtNetwork import QLocalServer
 import shiboken6
-from application_content import ContentIntent
+from application_content import ContentIntent,ContentInput
+from launch_actions import LaunchOwner
 from actions import ActionError
 from desktop_catalog import normalize_uri
 from default_applications import DefaultApplications
@@ -27,6 +28,7 @@ class ContentOpen(QObject):
         self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
+        self.direct=False;self.input_source=None
         self.defaults=DefaultApplications(self)
         self.server=QLocalServer(self);self.server.setSocketOptions(QLocalServer.UserAccessOption)
         self.server.setMaxPendingConnections(8)
@@ -47,7 +49,7 @@ class ContentOpen(QObject):
         QLocalServer.removeServer(path);self.server.listen(path)
 
     @Property(bool,notify=changed)
-    def opened(self):return bool(self.identity)
+    def opened(self):return bool(self.identity)and not self.direct
     @Property(str,notify=changed)
     def message(self):return self._message
     @Property('QVariantList',notify=changed)
@@ -114,8 +116,15 @@ class ContentOpen(QObject):
         if self.identity:self.cancel();return
         try:
             request=json.loads(self.incoming.partition(b'\n')[0]);self.identity=secrets.token_hex(16)
+            if 'activation'in request:
+                activation=request.pop('activation')
+                windows=[row for row in (self.desktop.last_snapshot or{}).get('state',{}).get('windows',[])
+                    if row.get('pid')==self.peer_pid and row.get('backend')=='wayland'and row.get('role')=='application'and row.get('launch_instance_generation')and row.get('mapped')]
+                if len(windows)!=1 or not isinstance(activation,dict)or set(activation)!={'press','release'}:raise ValueError('The original file window is unavailable.')
+                source=windows[0]
+                self.input_source=ContentInput.parse(dict(window=str(source['id']),instance_generation=source['launch_instance_generation'],pid=self.peer_pid,**activation));self.direct=True
             encoded=(json.dumps(request,ensure_ascii=True)+'\n').encode()
-        except(ValueError,UnicodeError):self.cancel();return
+        except(ValueError,UnicodeError)as error:self.cancel(str(error));return
         process=QProcess(self);self.process=process;self.workers.add(process);self.output=bytearray()
         process.setProgram(sys.executable);process.setArguments([str(ROOT/'scripts/content_open_worker.py')])
         process.setProcessChannelMode(QProcess.SeparateChannels)
@@ -148,9 +157,10 @@ class ContentOpen(QObject):
                 self.defaults.bind(result)
                 if len(self.content.encoded())>12000:raise ValueError('This file selection is too large. Choose fewer files.')
                 self.send('Choose an application in Open With.')
+                if self.direct and not any(row.get('default')for row in self.rows):self.direct=False;self.input_source=None
                 if self.rows:self.choose(0)
                 else:self.publish('No installed application can open this selection.')
-            except(ValueError,KeyError,TypeError)as error:self.publish(str(error)[:256])
+            except(ValueError,KeyError,TypeError)as error:self.failed(str(error)[:256])
         process.deleteLater()
 
     def timeout(self):
@@ -170,7 +180,20 @@ class ContentOpen(QObject):
         self.awaiting=''
         if message.get('status')=='accepted'and message.get('desktop_id')==self.target.get('desktop_id')and message.get('content_fingerprint')==self.content.digest:
             self.rows[self.index]=dict(self.target,entry_fingerprint=message['entry_fingerprint']);self.publish('')
-        else:self.rows[self.index]=dict(self.target,entry_fingerprint='');self.publish(message.get('reason','The application is unavailable.'))
+            if self.direct:
+                try:self.pending=self.desktop.prepare_launch(self.desktop._launch_actions.content_input(self.source_owner()))
+                except ActionError as error:self.failed(str(error))
+        else:self.rows[self.index]=dict(self.target,entry_fingerprint='');self.failed(message.get('reason','The application is unavailable.'))
+
+    def source_owner(self):
+        if not(self.direct and self.peer and self.identity and self.content and self.input_source and self.target.get('entry_fingerprint')):return None
+        return LaunchOwner(self.desktop._root_identity,'',0,0,self.identity,'content-input:'+self.identity,
+            self.target['desktop_id'],self.target['entry_fingerprint'],self.content.encoded().decode(),
+            json.dumps(self.input_source.public(),sort_keys=True,separators=(',',':')))
+
+    def failed(self,message):
+        if self.direct:self.cancel(message)
+        else:self.publish(message)
 
     def owner_content(self,item,desktop_id):
         if (self.identity and self.content and self.window and item.window()==self.window
@@ -186,7 +209,7 @@ class ContentOpen(QObject):
     def launch_finished(self,action_id,accepted,reason):
         if action_id!=self.pending:return
         self.pending=''
-        if not accepted:self.publish('Could not open this application. '+reason);return
+        if not accepted:self.failed('Could not open this application. '+reason);return
         # The exact accepted action is available in the committing ledger.
         pair=next((value for value in self.desktop._launch_actions.committing.values()if value[0].action_id==action_id),None)
         if pair:self.accepted_instance=pair[0].plan.instance
@@ -196,7 +219,7 @@ class ContentOpen(QObject):
     def committed(self,action,message):
         if not action.owner.content:return
         if message.get('status')!='accepted':
-            self.accepted_instance='';self.observer.stop();self.publish(message.get('reason','Could not open the application.'))
+            self.accepted_instance='';self.observer.stop();self.failed(message.get('reason','Could not open the application.'))
 
     def observe(self):
         if not self.identity:return
@@ -207,20 +230,21 @@ class ContentOpen(QObject):
             windows=state.get('applications',[])
             if any(row.get('instance')==self.accepted_instance and row.get('mapped_window_ids')for row in windows):self.send('');self.cancel()
             elif row and(row['execution_state']=='exec_failed'or row.get('exit_code')not in(None,0)):
-                self.accepted_instance='';self.observer.stop();self.publish(row['detail'])
+                self.accepted_instance='';self.observer.stop();self.failed(row['detail'])
             elif row and(row.get('exit_code')==0 or(row['execution_state']=='executed'and time.monotonic()-self.accepted_at>=5)):
                 self.send('The application finished.'if row.get('exit_code')==0 else 'The application is running without a window.');self.cancel()
 
     @Slot()
-    def cancel(self):
+    def cancel(self,message=''):
         self.identity='';self.timer.stop();self.observer.stop()
         self.defaults.reset()
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
+        self.direct=False;self.input_source=None
         if self.process:self.process.kill();self.process=None
         peer,self.peer=self.peer,None
         if peer:
-            peer.write(b'{"status":"closed","message":""}\n');peer.disconnectFromServer()
+            peer.write((json.dumps(dict(status='closed',message=message))+'\n').encode());peer.disconnectFromServer()
         self.publish('')
 
     def lost(self,peer):

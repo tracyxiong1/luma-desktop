@@ -37,6 +37,7 @@ class LaunchOwner:
     desktop_id: str
     fingerprint: str
     content: str = ''
+    content_source: str = ''
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ class LaunchIntent:
             shell_generation=self.generation, desktop_id=self.owner.desktop_id,
             expected_entry_fingerprint=self.owner.fingerprint)
         if self.owner.content:value['content']=json.loads(self.owner.content)
+        if self.owner.content_source:value['content_source']=json.loads(self.owner.content_source)
         return value
 
 
@@ -95,6 +97,7 @@ class LaunchAction:
                 instance=plan.instance, desktop_id=plan.desktop_id))
         if intent.popup_context:
             result['popup_context'] = intent.popup_context
+        if intent.owner.content_source:result['content_source']=json.loads(intent.owner.content_source)
         if intent.actor == 'input':
             result['trigger'] = dict(press=intent.press, release=intent.release)
         else:
@@ -160,6 +163,13 @@ class LaunchActions:
             self.registration.generation, owner, 'input', self.clock(), context, receipt)
         return handle
 
+    def content_input(self,owner):
+        from application_content import ContentInput
+        self._ready(owner);self._capacity()
+        source=ContentInput.parse(json.loads(owner.content_source))
+        return LaunchIntent(uuid.uuid4().hex,self.registration.epoch,self.registration.generation,
+            owner,'input',self.clock(),'',source.press,source.release)
+
     def finish(self, handle, owner, release, context):
         press = self.presses.pop(handle, None)
         if press is None:
@@ -207,6 +217,7 @@ class LaunchActions:
         if (message.get('core_epoch') != intent.epoch
                 or message.get('shell_generation') != intent.generation):
             raise ActionError('launch_plan_reply_mismatch')
+        if message.get('content_source')!=(json.loads(intent.owner.content_source)if intent.owner.content_source else None):raise ActionError('launch_source_reply_mismatch')
         plan = LaunchPlan(*(message.get(key) for key in
             ('plan_id', 'worker_generation', 'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'epoch')))
         if (not hexadecimal(plan.plan_id, 32) or not canonical_u64(plan.worker_generation)
@@ -232,6 +243,7 @@ class LaunchActions:
                 or message.get('action_id') != action.action_id):
             raise ActionError('launch_reply_mismatch')
         accepted = message.get('status') == 'accepted'
+        if accepted and message.get('content_source')!=(json.loads(action.owner.content_source)if action.owner.content_source else None):raise ActionError('launch_source_acceptance_mismatch')
         if accepted and (message.get('consumed') is not True
                 or message.get('action_state') not in ('deferred', 'applied')
                 or not canonical_u64(message.get('launch_id'))
@@ -244,6 +256,7 @@ class LaunchActions:
             status=message.get('status'), action_state=message.get('action_state'),
             launch_id=message.get('launch_id'), reason=message.get('reason'),
             consumed=message.get('consumed'), local_cancelled=cancelled)
+        if action.owner.content_source:self.last['content_source']=message.get('content_source')
         return action, accepted, cancelled
 
     def committing_plan(self, request_id, action, launch_id):

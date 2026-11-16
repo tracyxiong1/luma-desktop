@@ -66,6 +66,8 @@ class LaunchOwners(QObject):
     def resolve(self, owner):
         if not isinstance(owner, LaunchOwner) or owner.root != self.desktop._root_identity:
             return None
+        if owner.content_source:
+            return (None,None)if self.desktop._content_open.source_owner()==owner else None
         popup = None
         if owner.popup:
             entry = self.desktop._popups.popups.get(owner.popup)

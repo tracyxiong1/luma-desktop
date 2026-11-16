@@ -482,14 +482,27 @@ ApplicationWindow {
                     Keys.onDownPressed: event => { browser.stepModified(1, event.modifiers); event.accepted = true; }
                     Keys.onUpPressed: event => { browser.stepModified(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Home) { browser.pick(0,event.modifiers); event.accepted = true; }
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            event.accepted = true
+                            if (!event.isAutoRepeat) keyboardOpenHandle = fileOpener.beginDefault(browser.selectedRow,fileOpener.inputReceipt())
+                        }
+                        else if (event.key === Qt.Key_Home) { browser.pick(0,event.modifiers); event.accepted = true; }
                         else if (event.key === Qt.Key_End) { browser.pick(count - 1,event.modifiers); event.accepted = true; }
                         else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) { browser.selectAll(); event.accepted = true; }
                         else if (event.key === Qt.Key_Escape) { browser.clearSelection(); event.accepted = true; }
                         else event.accepted = false;
                     }
-                    Keys.onReturnPressed: browser.activate(browser.selectedRow)
-                    Keys.onEnterPressed: browser.activate(browser.selectedRow)
+                    property string keyboardOpenHandle: ""
+                    Keys.onReleased: event => {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            event.accepted = true
+                            if (!event.isAutoRepeat) {
+                                const original = keyboardOpenHandle; keyboardOpenHandle = ""
+                                if (original.length) fileOpener.finishDefault(original,fileOpener.inputReceipt())
+                                else fileOpener.activateFolder(browser.selectedRow)
+                            }
+                        }
+                    }
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                     delegate: ItemDelegate {
                         id: row
@@ -505,8 +518,23 @@ ApplicationWindow {
                         MouseArea {
                             anchors.fill: parent
                             acceptedButtons: Qt.LeftButton
-                            onClicked: mouse => { browser.pick(index,mouse.modifiers); listing.forceActiveFocus(); }
-                            onDoubleClicked: mouse => { browser.pick(index,mouse.modifiers); browser.activate(index); }
+                            property string activationHandle: ""
+                            property bool doubleActivation: false
+                            onPressed: mouse => {
+                                browser.pick(index,mouse.modifiers); listing.forceActiveFocus()
+                                activationHandle = fileOpener.beginDefault(index,fileOpener.inputReceipt())
+                            }
+                            onClicked: mouse => { listing.forceActiveFocus(); }
+                            onDoubleClicked: mouse => { doubleActivation = true; mouse.accepted = false; }
+                            onReleased: mouse => {
+                                const original = activationHandle; activationHandle = ""
+                                if (doubleActivation && containsMouse) {
+                                    if (original.length) fileOpener.finishDefault(original,fileOpener.inputReceipt())
+                                    else fileOpener.activateFolder(index)
+                                } else fileOpener.cancelDefault()
+                                doubleActivation = false
+                            }
+                            onCanceled: { activationHandle = ""; doubleActivation = false; fileOpener.cancelDefault(); }
                         }
                         background: Rectangle {
                             color: row.highlighted ? theme.tokens.colors.selection : (row.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)

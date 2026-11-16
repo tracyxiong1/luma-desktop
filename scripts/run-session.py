@@ -466,7 +466,7 @@ def main():
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                         'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
             if key in qt_base_environment
-        ], str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
+        ], 'LUMA_SHELL_INPUT_RECEIPTS=1', str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
             files_command, visible=True, app_ids=['org.luma.Files'])
         demo = None

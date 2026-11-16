@@ -25,7 +25,7 @@ from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
-from application_content import ContentIntent,create_sealed_content,entry_plan
+from application_content import ContentIntent,ContentInput,create_sealed_content,entry_plan
 
 MAX_MESSAGE = 16384
 MAX_OUTPUT = 1048576
@@ -143,12 +143,14 @@ class LaunchPlan:
     plan_sequence: str
     created: float = field(default_factory=time.monotonic)
     content: ContentIntent | None = None
+    content_source: ContentInput | None = None
 
     def public(self):
         value = {key: getattr(self, key) for key in ('request_id', 'plan_id', 'worker_generation',
             'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'core_epoch',
             'shell_generation', 'plan_sequence')}
         if self.content is not None:value['content_fingerprint']=self.content.digest
+        if self.content_source is not None:value['content_source']=self.content_source.public()
         return value
 
 
@@ -487,6 +489,8 @@ class ApplicationService(NativeWindowOwners):
         if request.get('core_epoch') != self.journal.core_epoch:
             raise EntryError('Application prepare core epoch changed')
         content=ContentIntent.parse(request['content'])if'content'in request else None
+        content_source=ContentInput.parse(request['content_source'])if'content_source'in request else None
+        if content_source is not None and content is None:raise EntryError('Content input requires immutable file content')
         previous = self.journal_call('action', shell_generation, request_id)
         if previous is not None:
             if (previous['desktop_id'] != desktop_id
@@ -497,6 +501,7 @@ class ApplicationService(NativeWindowOwners):
                     or plan is None or previous['phase'] == 'prepare_failed'):
                 raise EntryError('launch_plan_retired')
             if content!=plan.content:raise EntryError('Application content conflicts with its original prepared target')
+            if content_source!=plan.content_source:raise EntryError('Application input conflicts with its original source')
             return plan.public()
         self.refresh()
         entry = self.plan_entry(desktop_id,content)
@@ -533,7 +538,7 @@ class ApplicationService(NativeWindowOwners):
             slot = LaunchSlot(desktop_id, record['instance'], entry.name, fingerprint, argv, cwd, entry.app_ids,content=content)
             self.slots[slot.instance] = slot
         plan = LaunchPlan(request_id, record['plan_id'], self.worker_generation, slot.instance,
-            desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'],content=content)
+            desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'],content=content,content_source=content_source)
         # Keep the exact reserved row hot even when the Core reply is lost. It
         # must not become a new preparation under a different sequence.
         self.plans[plan.plan_id] = plan
@@ -544,6 +549,7 @@ class ApplicationService(NativeWindowOwners):
             desktop_id=desktop_id, entry_fingerprint=fingerprint, mode=mode)
         if mode == 'existing':
             fields['trusted_existing_instance_generation'] = slot.instance_generation
+        if content_source is not None:fields['content_source']=content_source.public()
         try:
             reply = self.worker_request('worker_prepare_plan', **fields)
         except EntryError:

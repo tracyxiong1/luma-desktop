@@ -25,6 +25,7 @@ class InputReceipts:
         self.library = ctypes.CDLL('libQt6WaylandClient.so.6', mode=os.RTLD_NOLOAD | ctypes.RTLD_LOCAL)
         signatures = {
             'luma_input_install': ([], ctypes.c_bool),
+            'luma_input_deliver_notify_v1': ([ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_bool),
             'luma_input_begin_notify': ([ctypes.c_void_p, ctypes.c_void_p], ctypes.c_uint64),
             'luma_input_end_notify': ([ctypes.c_uint64], ctypes.c_bool),
             'luma_input_current_receipt': ([], ctypes.c_uint64),
@@ -52,6 +53,13 @@ class InputReceipts:
         self.failed = False
         if not self.library.luma_input_install():
             raise RuntimeError('Cannot install the pinned Shell input receipt bridge')
+
+    def deliver(self, receiver, event):
+        # CDLL drops the GIL while Qt may synchronously wait for its QML loader.
+        # Dispatch through the qualified native base, never the Python override.
+        return self.library.luma_input_deliver_notify_v1(
+            shiboken6.getCppPointer(self.application)[0],
+            shiboken6.getCppPointer(receiver)[0], shiboken6.getCppPointer(event)[0])
 
     def begin(self, receiver, event):
         return self.library.luma_input_begin_notify(
@@ -119,8 +127,10 @@ class ReceiptApplication(QGuiApplication):
 
     def notify(self, receiver, event):
         bridge = self._input_receipts
-        if bridge is None or QThread.currentThread() != self.thread():
+        if bridge is None:
             return super().notify(receiver, event)
+        if QThread.currentThread() != self.thread():
+            return bridge.deliver(receiver, event)
         try:
             token = bridge.begin(receiver, event)
         except Exception:
@@ -130,7 +140,7 @@ class ReceiptApplication(QGuiApplication):
             bridge.fail()
             return False
         try:
-            return super().notify(receiver, event)
+            return bridge.deliver(receiver, event)
         finally:
             try:
                 ended = bridge.end(token)

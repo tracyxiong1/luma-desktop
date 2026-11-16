@@ -70,6 +70,11 @@
       "path": "dependencies/qt-wayland/0011-pointer-menu-release.patch",
       "sha256": "23763d7f06723d0a89520f94b21fabfae2d62cd106be48256bb4671d217a4ac1",
       "bytes": 11899
+    },
+    {
+      "path": "dependencies/qt-wayland/0012-release-gil-during-native-notify.patch",
+      "sha256": "1292846c5486c0cf18cbc518e15b96570ae7a06d44f5a3c14731921d0533e768",
+      "bytes": 1194
     }
   ],
   "protocol": {
@@ -99,8 +104,8 @@
       "bytes": 67513
     },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
-      "sha256": "ca8dae0ecfd65d862e51ed1a8160bcb136a66a319ed1c28b4dbc21e24bcc2040",
-      "bytes": 39343
+      "sha256": "8072f0767cde073c2b629af20a44855d4911ac5b9f20c4a87c1c9c1d203da2c0",
+      "bytes": 39927
     },
     "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
       "sha256": "932ace807e51fefc33cc836bbe88a629fe1a7a02be3b1f9b3ff5cd1ed7e411f6",

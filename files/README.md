@@ -11,19 +11,22 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签；最后一个标签关闭应用。Ctrl+Q 从当前 Files 窗口或预览窗口退出应用，活动文件任务仍需确认。
 - Ctrl+H 切换隐藏项；工具栏可按名称、大小、修改时间或类型排序，并反向排列。文件夹保持在前。
 
-每标签保留路径历史、排序、隐藏项和选中名称。当前上限为 16 个标签、每标签 512 条历史；名称排序使用 casefold，不是完整的本地化自然排序。常规文件支持多选、元数据浏览和下述批量文件任务；快速预览见下文；打开方式见下文；默认关联编辑与外部 URI 打开仍待 A05。
+每标签保留路径历史、排序、隐藏项和选中名称。当前上限为 16 个标签、每标签 512 条历史；名称排序使用 casefold，不是完整的本地化自然排序。常规文件支持多选、元数据浏览和下述批量文件任务；快速预览见下文；打开方式见下文；默认关联可在选择窗口中编辑；外部 URI 打开仍待 A05。
 
 ## 打开方式
 
-选中文件后点击 **Open With…** 或按 Ctrl+O；双击普通文件也会进入 Shell 的独立应用选择窗口。窗口显示固定的完整文件路径、共同支持这些文件的已安装应用和当前默认项；选择应用后点击 Open，或用 Tab 导航到 Open 后按 Space/Enter。Cancel 关闭且不启动应用。目录保持原浏览行为。
+选中文件后按 Enter/Return，或双击普通文件，可使用共同支持这些文件的默认应用打开；没有共同默认项时进入应用选择窗口。点击 **Open With…** 或按 Ctrl+O 可直接进入 Shell 的独立应用选择窗口。窗口显示固定的完整文件路径、共同支持这些文件的已安装应用和当前默认项；选择应用后点击 Open，或用 Tab 导航到 Open 后按 Space/Enter。Cancel 关闭且不启动应用。目录保持原浏览行为。
 
 当前最多选择 64 个普通文件或指向普通文件的链接，实际请求还受路径和身份编码字节上限约束。文件在选择后发生变化会拒绝执行；返回 Files 刷新并重新选择。先前应用已运行时，本轮会创建一个独立实例以传递文档，不仅激活旧窗口。没有支持的处理器时显示原因，不自动改选其他应用。
 
-选择应用后可点击 Set as Default，保存窗口所示文件类型的默认应用；该动作不启动应用。若配置已被其他程序修改，会拒绝覆盖；关闭后重新打开查看当前值。配置保存在本会话私有 XDG 配置目录，Shell 重启后保留；高级桌面覆盖文件暂不支持在此编辑。具体范围见[默认项保存记录](../docs/verification/2026-11-17-m2-default-applications.md)。双击直接用默认应用打开、完整第三方文档支持、外部 URI 与沙箱授权仍待实现。选择窗口目前独立于 Files，完整父窗口和模态激活尚未验收。实际原生/远程与故障结果见[打开方式验证](../docs/verification/2026-11-16-m2-open-with.md)。
+选择应用后可点击 Set as Default，保存窗口所示文件类型的默认应用；该动作不启动应用。若配置已被其他程序修改，会拒绝覆盖；关闭后重新打开查看当前值。配置保存在本会话私有 XDG 配置目录，Shell 重启后保留；高级桌面覆盖文件暂不支持在此编辑。具体范围见[默认项保存记录](../docs/verification/2026-11-17-m2-default-applications.md)。默认打开绑定原 Files 窗口、选择及原始按下/释放输入；选择或文件身份改变会拒绝本次请求。同一输入准备后不能改绑另一启动计划，重试需再次实际操作。默认打开的实现与验证范围见[记录](../docs/verification/2026-11-17-m2-direct-default.md)。完整第三方文档支持、外部 URI 与沙箱授权仍待实现。选择窗口目前独立于 Files，完整父窗口和模态激活尚未验收。实际原生/远程与故障结果见[打开方式验证](../docs/verification/2026-11-16-m2-open-with.md)。
 
 ```bash
 python3 scripts/verify-open-with.py
 python3 scripts/verify-open-with.py --remote-input
+python3 scripts/verify-open-with.py --direct-default --double-click-default --replay-default --default-applications
+python3 scripts/verify-open-with.py --direct-default --replay-default --default-applications --remote-input
+python3 scripts/verify-open-with.py --direct-default --replay-default --cancel-prepared-default
 ```
 
 ## 读取与更新
@@ -73,7 +76,7 @@ python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-na
 
 ## 快速预览
 
-在文件列表选择普通文件后按 Space 打开预览；Space、Escape 或 Close 关闭。Previous/Next 切换文件，PDF 提供翻页，图片和 PDF 提供缩放、滚动与 Fit。文本为只读 PlainText，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片及 PDF；动画图片仅显示首帧，SVG、二进制及特殊设备文件提示不支持。默认应用打开仍由 A05 后续实现。
+在文件列表选择普通文件后按 Space 打开预览；Space、Escape 或 Close 关闭。Previous/Next 切换文件，PDF 提供翻页，图片和 PDF 提供缩放、滚动与 Fit。文本为只读 PlainText，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片及 PDF；动画图片仅显示首帧，SVG、二进制及特殊设备文件提示不支持。默认应用打开见上方“打开方式”。
 
 `preview_worker.py` 独立读取与解析，`preview.py` 管理取消、代次与单张有界图片提供器。文本只读前 256 KiB，显示最多 100,000 个字符；图片/PDF 文件上限 64 MiB，栅格源图上限 64×1024×1024 像素，输出每边最多 2048 像素。PDF 使用[独立锁定运行时](../dependencies/preview/README.md)，不改动当前 Qt 构建。大文件、损坏内容或进程异常显示错误，Retry 重新核对目录身份后再读。
 

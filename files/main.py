@@ -20,6 +20,9 @@ from scan import display
 from tasks import FileTasks
 from preview import Preview
 from open_content import OpenContent
+import importlib.util
+_receipt_spec=importlib.util.spec_from_file_location('luma_managed_receipts',ROOT/'shell/input_receipts.py')
+_receipt_module=importlib.util.module_from_spec(_receipt_spec);_receipt_spec.loader.exec_module(_receipt_module)
 import shiboken6
 
 
@@ -507,7 +510,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--directory', default=str(Path.home()))
     args = parser.parse_args()
-    app = QGuiApplication(sys.argv)
+    app = _receipt_module.ReceiptApplication(sys.argv) if os.environ.get('LUMA_SHELL_INPUT_RECEIPTS')=='1' else QGuiApplication(sys.argv)
+    if hasattr(app,'install_input_receipts'):app.install_input_receipts()
     app.setApplicationName('Luma Files')
     app.setApplicationDisplayName('Files')
     app.setDesktopFileName('org.luma.Files')

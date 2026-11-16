@@ -50,3 +50,8 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 同一root/receiver重复登记保持幂等，同root更换receiver或同receiver更换root均拒绝。销毁或注销一组只撤销其通知并断开其销毁钩子；未匹配的pending metadata清空，防止旧enter附着到新观察器。bridge故障/退出仍清除全部。该实现只验收单seat，不能将8组根登记容量解释成多seat支持。
 
 菜单栏由独立receiver消费原生通知，再发panelRootEntered选择首控件。Super+F2由Core的完整fresh Super前缀直接选择可信菜单栏，Super+F6继续选择Dock；快照仅记录typed panel，不触发入口焦点。实际键盘、全屏、Shell替换与独立offscreen生命周期的验证范围分别记录。
+
+
+## Python 通知与 QML 加载线程
+
+补丁 0012 提供 `luma_input_deliver_notify_v1`，只接受当前 QGuiApplication 并调用其原生基类 `notify`。Shell 与 Files 的 Python 输入桥通过 `ctypes.CDLL` 调用，让 Python 在等待 Qt 分发期间释放 GIL；否则同步创建 QML 组件时，主线程等待加载线程、加载线程等待进入 Python 的 `notify`，可能互相阻塞。GUI 线程仍在原通知前后执行原凭据 begin/end；其他线程只转发通知，不取得输入凭据。此入口不签发凭据，也不改变 Core 的动作授权。
