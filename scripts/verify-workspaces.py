@@ -67,8 +67,10 @@ def request(self, command, **values):
         if not explicit:raise RuntimeError('Original owner bind scheduling was not explicitly released')
     try:reply = _original(self, command, **values)
     except Exception as error:
+        if command == 'worker_bind_window_owner' and _gate.is_dir():(_gate/('owner-attempt-'+values['window']+'.json')).write_text(json.dumps(dict(command=command,values=values,error=str(error))))
         if held and RETIRE_CASE:(_gate/'completed.json').write_text(json.dumps(dict(command=command,values=values,error=str(error),completed_ns=time.monotonic_ns())))
         raise
+    if command == 'worker_bind_window_owner' and _gate.is_dir():(_gate/('owner-attempt-'+values['window']+'.json')).write_text(json.dumps(dict(command=command,values=values,reply=reply)))
     if held and command == 'worker_bind_native_window_owner':
         from desktop_catalog import EntryError
         checks=[]
@@ -96,7 +98,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return(run/'session.json').exists()
         wait(ready,'private workspace session starts',40);session=json.loads((run/'session.json').read_text())
-        if args.owner_binding_race or args.wayland_child_admission:(run/'owner-gate').mkdir()
+        if args.owner_binding_race or args.wayland_child_admission:(run/'owner-gate').mkdir(exist_ok=True)
         result['compositor_build']=session['compositor_build'];result['qt_build']=session['qt_build'];result['running_core_sha256']=digest(Path('/proc',str(session['compositor_pid']),'exe'))
         def read(name):
             p=run/name
@@ -221,16 +223,26 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     assert result['native_child_completed'].get('error')=='instance_unavailable'
                     assert not window(original['id'])['visible']and not window(original['id'])['active']and child_state()['windows'][0]['text']=='before-retire'and result['retired_note_text']=='desktop-one-after-retire','retired original instance must not become unmanaged, render or receive the subsequent input'
                     record('live instance retirement fences its original window and rejects original delayed bind')
-                    if args.retirement_backend=='wayland':
-                        (child_dir/'command.json').write_text(json.dumps(dict(sequence=2,command='destroy_windows')))
-                        wait(lambda:not any(w['pid']==child['pid']for w in state()['windows']),'original native connection has no remaining windows')
-                        (child_dir/'command.json').write_text(json.dumps(dict(sequence=3,command='new_window')))
-                        replacement=wait(lambda:next((w for w in state()['windows']if w['pid']==child['pid']and w['mapped']),None),'same live original native connection maps a new root')
-                        assert replacement['id']!=original['id']and replacement['client_generation']==original['client_generation']and not replacement['visible']
-                        ev('type','--clearmodifiers','--','-after-new-root');time.sleep(.1)
-                        assert child_state()['windows'][1]['text']==''and(run/'input.txt').read_text()=='desktop-one-after-retire-after-new-root'
-                        result['retired_connection_new_window']=replacement;result['retired_connection_client']=child_state()
-                        record('retired native namespace survives all window destruction and rejects a new root on the same connection')
+                    (child_dir/'command.json').write_text(json.dumps(dict(sequence=2,command='destroy_windows')))
+                    wait(lambda:not any(w['pid']==child['pid']for w in state()['windows']),'original client has no remaining windows')
+                    (child_dir/'command.json').write_text(json.dumps(dict(sequence=3,command='new_window')))
+                    replacement=wait(lambda:next((w for w in state()['windows']if w['pid']==child['pid']and w['mapped']),None),'same live original client maps a new owner-verified root')
+                    if args.retirement_backend=='wayland':assert replacement['client_generation']==original['client_generation']
+                    else:
+                        attempt=wait(lambda:read('owner-gate/owner-attempt-'+str(replacement['id'])+'.json'),'actual original worker submits new XRes owner with held instance source')
+                        result['retired_connection_owner_attempt']=attempt
+                        assert attempt['values']['client_resource_base']==result['native_child_before_binding']['x11_owner']['client_resource_base']
+                        if 'reply'in attempt:
+                            replacement=wait(lambda:(w if(w:=window(replacement['id']))and w['x11_owner']else None),'actual XRes owner accepted on replacement')
+                        else:assert attempt['error']=='instance_unavailable'
+                    result['retired_connection_new_window']=replacement
+                    assert replacement['id']!=original['id']
+                    time.sleep(.15);capture(session['display'],session['xauthority'],run/'retired-client-new-root.png',session['host_window'])
+                    if replacement['visible']:activate_window_menu(control,run,replacement['id'],ev)
+                    ev('type','--clearmodifiers','--','-after-new-root');time.sleep(.1)
+                    result['retired_connection_client']=child_state();result['retired_connection_note_text']=(run/'input.txt').read_text()
+                    assert not replacement['visible']and child_state()['windows'][1]['text']==''and(run/'input.txt').read_text()=='desktop-one-after-retire-after-new-root','retired original client must not regain rendering or input after destroying all its windows'
+                    record('retired client namespace survives all window destruction and rejects a new root on the same connection')
                     (child_dir/'command.json').write_text(json.dumps(dict(sequence=4,command='exit')))
                     wait(lambda:parent_state()['children'][0]['exit_code']==0,'live retired child exits normally through its actual fixture command')
                     (parent_dir/'command.json').write_text(json.dumps(dict(sequence=2,command='exit')))

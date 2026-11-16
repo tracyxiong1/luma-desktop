@@ -1104,6 +1104,15 @@ class ApplicationService(NativeWindowOwners):
                 temporary = identity = self.identity(proof['pid'])
             if identity.start_ticks != proof['start_ticks'] or not self.owner_process_live(identity):
                 raise EntryError('X11 owner process ended before binding')
+            matched = self.match_process(identity.pid, identity.start_ticks)
+            placement = {}
+            if matched is None:
+                self.prove_native_unmanaged(identity)
+            else:
+                slot, held = matched
+                if slot.retired or not held.live():
+                    raise EntryError('X11 managed process ended before owner binding')
+                placement['instance_generation'] = slot.instance_generation
             if time.monotonic() >= deadline or key not in self.live_owner_keys():
                 raise EntryError('X11 owner original proof expired before binding')
             if (self.worker_control is not control or self.worker_failed
@@ -1114,7 +1123,7 @@ class ApplicationService(NativeWindowOwners):
                 window_generation=generation, x11_id=xid, xwayland_generation=xwayland,
                 challenge=challenge, client_resource_base=proof['client_resource_base'],
                 pid=identity.pid, start_ticks=identity.start_ticks,
-                process_handle_generation=identity.generation)
+                process_handle_generation=identity.generation, **placement)
             if (self.worker_control is not control or self.worker_failed
                     or self.worker_generation != worker or control.epoch != core_epoch):
                 self.fail_worker('X11 owner pending peer identity changed', authority_control=control)

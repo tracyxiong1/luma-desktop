@@ -488,6 +488,7 @@ impl Luma {
                         "xwayland_generation",
                         "challenge",
                         "client_resource_base",
+                        "instance_generation",
                         "pid",
                         "start_ticks",
                         "process_handle_generation",
@@ -502,6 +503,13 @@ impl Luma {
                     return Err("window_owner_challenge_mismatch");
                 }
                 let owner = ClientOwner::parse(v, worker, self.xwayland_generation)?;
+                if let Some(instance) = v.get("instance_generation") {
+                    let instance = decimal(instance)?;
+                    self.validate_owner_instance(instance, worker, owner.pid, owner.start)?;
+                    if !self.remember_workspace_owner(&w, instance) {
+                        return Err("launch_window_conflict");
+                    }
+                }
                 self.begin_window_owner_proof(peer, worker, w, owner, c)
             }
             _ => Err("unsupported_owner_command"),

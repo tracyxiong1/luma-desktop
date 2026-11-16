@@ -564,6 +564,22 @@ impl Luma {
             self.resolve_owner_workspace(window, instance, home);
         }
     }
+    pub(crate) fn validate_owner_instance(
+        &self,
+        instance: u64,
+        worker: u64,
+        pid: i32,
+        start: u64,
+    ) -> Result<(), &'static str> {
+        if self
+            .launch_intents
+            .owner_matches_instance(instance, worker, pid, start)
+        {
+            Ok(())
+        } else {
+            Err("instance_unavailable")
+        }
+    }
     pub(crate) fn launch_workspace(&self, w: &Window) -> Option<u64> {
         let instance = self.launch_window_instance(w)?;
         self.launch_intents
