@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Actual bounded preview worker with private text/raster/PDF sources."""
+import base64
+import ctypes
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import zlib
+
+from PIL import Image
+from preview_fixtures import create
+ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
+
+
+def identity(path):
+    s=os.lstat(path);return dict(dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,size=s.st_size,mtime=s.st_mtime_ns,ctime=s.st_ctime_ns)
+
+
+def main():
+    run=ROOT/'.local/verification'/f'preview-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
+    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py']
+    result=dict(scope=__doc__,checks=[],sources={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in paths})
+    children=[]
+    libc=ctypes.CDLL(None,use_errno=True);assert libc.prctl(36,1,0,0,0)==0
+    try:
+        with tempfile.TemporaryDirectory(prefix='fixture-',dir=run)as temporary:
+            folder=Path(temporary);expected=create(folder)
+            def read(name,**values):
+                path=folder/name;request=dict(path=str(path),identity=identity(path),parent_pid=os.getpid(),width=640,height=480,page=0);request.update(values)
+                process=subprocess.Popen([str(ROOT/'.local/venv/bin/python'),str(WORKER)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE);children.append(process)
+                out,err=process.communicate(json.dumps(request,ensure_ascii=True).encode()+b'\n',timeout=20)
+                assert process.returncode==0,err.decode()
+                value=json.loads(out)
+                result.setdefault('runs',[]).append(dict(request=request,result={k:v for k,v in value.items()if k!='image'},stderr=err.decode()[-4096:]))
+                return value
+            def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
+            value=read('01-text.txt');assert value['status']=='ready'and value['text']==expected and not value['truncated']
+            check('actual UTF8 plaintext retains literal HTML, Chinese, emoji, combining mark and RTL without execution')
+            value=read('02-image.png');image=Image.open(io.BytesIO(base64.b64decode(value['image']))).convert('RGB')
+            assert value['format']=='png'and image.size==(240,160)and image.getpixel((60,80))==(255,0,0)and image.getpixel((180,80))==(0,0,255)
+            check('actual PNG is decoded outside GUI and returned pixels match both source color regions')
+            pages=[]
+            for page in (0,1):
+                value=read('03-pages.pdf',page=page);assert value['status']=='ready'and value['pages']==2 and value['page']==page
+                image=Image.open(io.BytesIO(base64.b64decode(value['image']))).convert('RGB');pages.append(image)
+                color=image.getpixel((round(image.width*.2),round(image.height*.1)))
+                assert color==((255,0,0)if page==0 else(0,0,255)),color
+            check('real two-page Qt PDF is rendered by pinned PDFium with distinct correct page pixels')
+            value=read('03-pages.pdf',page=99);assert value['status']=='error'
+            value=read('07-broken.pdf');assert value['status']=='error'
+            check('invalid page and malformed PDF return errors while the parent process remains usable')
+            value=read('04-binary.bin');assert value['status']=='unsupported'
+            value=read('08-unsupported.svg');assert value['status']=='unsupported'
+            value=read('10-fifo');assert value['status']=='unsupported'
+            check('binary, SVG and actual FIFO are rejected without blocking on the FIFO')
+            value=read('05-large.txt');assert value['status']=='ready'and value['truncated'] and len(value['text'])<=100000 and value['bytes_read']<=256*1024+4
+            value=read('06-utf16.txt');assert value['text']=='UTF16 中文\n'and value['encoding']=='utf-16-le'
+            check('large text is bounded and marked truncated; actual BOM UTF16 text is decoded')
+            value=read('09-link.txt');assert value['text']==expected and value['source_identity']!=value['target_identity']
+            raw=os.fsencode(folder)+b'/raw-\xff.txt';fd=os.open(raw,os.O_CREAT|os.O_WRONLY,0o600);os.write(fd,b'raw path');os.close(fd)
+            value=read(os.fsdecode(b'raw-\xff.txt'));assert value['text']=='raw path'
+            check('actual symlink target and undecodable Linux filename keep their original filesystem paths')
+            stale=identity(folder/'01-text.txt');(folder/'01-text.txt').write_text('later change')
+            value=read('01-text.txt',identity=stale);assert value['status']=='error'and'later change'==(folder/'01-text.txt').read_text()
+            check('a stale selected identity is refused before previewing a later replacement')
+            large=folder/'large.png';large.write_bytes((folder/'02-image.png').read_bytes())
+            with large.open('r+b')as output:output.truncate(65*1024*1024)
+            value=read('large.png');assert value['status']=='error'and'64 MiB'in value['message']and value['bytes_read']<=256*1024+4
+            def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+            compressor=zlib.compressobj();parts=[]
+            for _ in range(10000):parts.append(compressor.compress(b'\0'*(1+10000*3)))
+            parts.append(compressor.flush())
+            (folder/'huge.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',10000,10000,8,2,0,0,0))+chunk(b'IDAT',b''.join(parts))+chunk(b'IEND',b''))
+            value=read('huge.png');assert value['status']=='error'and'64 megapixel'in value['message']
+            check('actual oversized file and excessive PNG dimensions are rejected before full decode')
+            ready=folder/'read-held';source=folder/'changing.txt';source.write_text('before read')
+            code=f'''import sys,os,signal
+sys.path.insert(0,{str(WORKER.parent)!r})
+import preview_worker as w
+original=os.read
+held=False
+def read(fd,size):
+    global held
+    data=original(fd,size)
+    if fd>2 and not held and os.readlink('/proc/self/fd/'+str(fd))=={str(source)!r}:
+        held=True
+        open({str(ready)!r},'w').write(str(len(data)))
+        os.kill(os.getpid(),signal.SIGSTOP)
+    return data
+os.read=read
+raise SystemExit(w.main())
+'''
+            req=dict(path=str(source),identity=identity(source),parent_pid=os.getpid())
+            process=subprocess.Popen([str(ROOT/'.local/venv/bin/python'),'-c',code],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE);children.append(process)
+            process.stdin.write(json.dumps(req).encode()+b'\n');process.stdin.flush()
+            deadline=time.monotonic()+10
+            while not ready.exists():
+                assert process.poll()is None and time.monotonic()<deadline
+                time.sleep(.02)
+            source.write_text('changed after actual read');process.send_signal(signal.SIGCONT);out,err=process.communicate(timeout=20)
+            assert process.returncode==0 and json.loads(out)['status']=='error'and'changed while'in json.loads(out)['message']
+            result['held_source']=dict(wrapper=code,wrapper_sha256=hashlib.sha256(code.encode()).hexdigest(),request=req,response=json.loads(out))
+            check('actual first read held while source changes cannot publish the old preview')
+            parent_ready=folder/'parent-ready.json';child_ready=folder/'parent-child-held'
+            parent_code=f"""import json,os,signal,subprocess,time
+from pathlib import Path
+request={req!r}
+request['identity']={identity(source)!r}
+request['parent_pid']=os.getpid()
+p=subprocess.Popen([{str(ROOT/'.local/venv/bin/python')!r},'-c',{code.replace(str(ready),str(child_ready))!r}],stdin=subprocess.PIPE,stdout=open({str(folder/'orphan-output')!r},'wb'),stderr=subprocess.STDOUT)
+p.stdin.write(json.dumps(request).encode()+b'\\n');p.stdin.flush()
+while not Path({str(child_ready)!r}).exists():
+    if p.poll() is not None:raise RuntimeError('preview ended before parent-death gate')
+    time.sleep(.02)
+ticks=Path('/proc',str(p.pid),'stat').read_text().rsplit(') ',1)[1].split()[19]
+Path({str(parent_ready)!r}).write_text(json.dumps(dict(pid=p.pid,parent=os.getpid(),start_ticks=ticks)))
+signal.pause()
+"""
+            parent=subprocess.Popen([sys.executable,'-c',parent_code],stdout=subprocess.PIPE,stderr=subprocess.PIPE);children.append(parent)
+            deadline=time.monotonic()+10
+            while not parent_ready.exists():
+                assert parent.poll()is None,parent.communicate()
+                assert time.monotonic()<deadline
+                time.sleep(.02)
+            proof=json.loads(parent_ready.read_text());parent.kill();parent.wait(timeout=5)
+            deadline=time.monotonic()+10
+            while True:
+                pid,status=os.waitpid(proof['pid'],os.WNOHANG)
+                if pid:break
+                assert time.monotonic()<deadline
+                time.sleep(.02)
+            assert os.WIFSIGNALED(status)and os.WTERMSIG(status)==signal.SIGKILL
+            result['parent_death']=dict(proof=proof,wait_status=status,wrapper=parent_code)
+            check('actual owning parent SIGKILL terminates and reaps its stopped readonly preview worker')
+            result['passed']=True
+    except BaseException:
+        result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)
+    finally:
+        for p in children:
+            if p.poll()is None:p.kill()
+            p.wait(timeout=5)
+        result['all_children_reaped']=all(p.poll()is not None for p in children)
+        result['sources_unchanged']=all(hashlib.sha256(p.read_bytes()).hexdigest()==result['sources'][str(p.relative_to(ROOT))]for p in paths)
+        result['passed']=result.get('passed',False)and result['all_children_reaped']and result['sources_unchanged']
+        (run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2));print(run,flush=True)
+    return 0 if result['passed']else 1
+
+
+if __name__=='__main__':raise SystemExit(main())

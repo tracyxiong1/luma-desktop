@@ -33,20 +33,22 @@ def main():
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
     parser.add_argument('--batch-tasks', action='store_true')
+    parser.add_argument('--preview', action='store_true')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
         *[ROOT/'scripts'/name for name in ('appearance.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
           'run-session.py', 'application_model.py', 'application_service.py', 'desktop_catalog.py',
-          'validation_remote.py', 'validation_dock.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
+          'validation_remote.py', 'validation_dock.py', 'preview_runtime.py', 'preview_fixtures.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
+    sources.append(ROOT/'dependencies/preview/source.json')
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(ROOT)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,close_error=args.close_error,
         references=_transport.reference_processes())
     process = session = remote = fixture = app_pid = None
-    readers = {}
+    readers = {};preview_workers = {}
     def read(name):
         path=run/name
         return json.loads(path.read_text())if path.exists()else{}
@@ -134,6 +136,49 @@ if sys.argv[0].endswith('/files/task_worker.py'):
     ctypes.CDLL=_load
 """.replace('TASK_GATE',repr(str(task_gate))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
+        if args.preview:
+            from preview_fixtures import create
+            preview_folder=fixture/'Preview';preview_expected=create(preview_folder)
+            (preview_folder/'11-held.txt').write_text('Actual held preview read')
+            (preview_folder/'12-after.txt').write_text('Current selection after held read')
+            (preview_folder/'13-late.txt').write_text('Completed old response must stay old')
+            (preview_folder/'14-after-late.txt').write_text('Current selection after completed old response')
+            preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
+            if not args.held_read and not args.task_recovery and not args.batch_tasks:
+                gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
+            preview_gate=run/'preview-gate-control';preview_gate.mkdir()
+            module.write_text(module.read_text()+"""
+import builtins,json,os,signal,sys
+from pathlib import Path
+if sys.argv[0].endswith('/files/main.py'):
+    import faulthandler
+    faulthandler.register(signal.SIGUSR1,all_threads=True)
+if sys.argv[0].endswith('/files/preview_worker.py'):
+    _preview_gate=Path(PREVIEW_GATE)
+    _read=os.read
+    _print=builtins.print
+    _late=False
+    def _hold(stage):
+        ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
+        (_preview_gate/'held.json').write_text(json.dumps(dict(pid=os.getpid(),parent=os.getppid(),start_ticks=ticks,stage=stage)))
+        os.kill(os.getpid(),signal.SIGSTOP)
+    def _preview_read(fd,size):
+        global _late
+        data=_read(fd,size)
+        if fd>2:
+            try:path=os.readlink('/proc/self/fd/'+str(fd))
+            except OSError:path=''
+            if path==HELD_TARGET and (_preview_gate/'arm').exists():_hold('after_actual_read')
+            if path==LATE_TARGET and (_preview_gate/'arm-late').exists():_late=True
+        return data
+    def _preview_print(*args,**kwargs):
+        result=_print(*args,**kwargs)
+        if _late and (_preview_gate/'arm-late').exists():_hold('after_actual_reply')
+        return result
+    os.read=_preview_read
+    builtins.print=_preview_print
+""".replace('PREVIEW_GATE',repr(str(preview_gate))).replace('HELD_TARGET',repr(str(preview_folder/'11-held.txt'))).replace('LATE_TARGET',repr(str(preview_folder/'13-late.txt'))))
+            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         for i,name in enumerate(('a.txt','b.bin','中文.txt')):os.utime(fixture/name,ns=(1_600_000_000_000_000_000+i*1_000_000_000,)*2)
         with ControlClient(session['runtime'])as control:
             def state():return control.state()['state']
@@ -148,7 +193,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             argv=read_entry('org.luma.Files.desktop',run/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
             argv.insert(1,'LUMA_FILES_STATE_LOG='+str(run/'files-state.json'))
-            if args.held_read or args.task_recovery or args.batch_tasks:argv.insert(1,'PYTHONPATH='+str(gate))
+            if args.held_read or args.task_recovery or args.batch_tasks or args.preview:argv.insert(1,'PYTHONPATH='+str(gate))
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
             wait(lambda:read('shell-state.json').get('application_service_ready')and read('shell-state.json').get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher controls')
@@ -175,6 +220,10 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 if pid and pid not in readers:
                     info=_transport.identity(pid)
                     if info:readers[pid]=info
+                pid=value.get('preview',{}).get('worker_pid')
+                if pid and pid not in preview_workers:
+                    info=_transport.identity(pid)
+                    if info:preview_workers[pid]=info
                 return value
             def loaded(path):
                 def settled():
@@ -563,6 +612,99 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 record('actual conflict worker SIGKILL clears its old prompt and preserves original source and destination')
                 result['batch_tasks']=files()
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture));ev('key','Return');loaded(fixture)
+            if args.preview:
+                if remote:
+                    remote.configure_output(640,480,1.5)
+                    wait(lambda:files()['ui']['scale']==1.5 and window()['height']<=state()['outputs'][0]['work_area']['height']and not window()['layout_pending'],'actual narrow preview output')
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(preview_folder));ev('key','Return');loaded(preview_folder)
+                if files()['sort']!=0:
+                    click('sort');wait(lambda:files()['ui'].get('sortPopupVisible'),'actual preview Name popup');ev('key','Home');ev('key','Return')
+                    wait(lambda:files()['sort']==0 and not files()['ui'].get('sortPopupVisible'),'actual preview name order')
+                if files()['descending']:click('descending');wait(lambda:not files()['descending'],'actual preview ascending order')
+                loaded(preview_folder)
+                def preview_ready(name,kind=None,status='ready'):
+                    def coherent():
+                        value=files();preview=value.get('preview',{});ui=value['ui']
+                        if preview.get('name')!=name or preview.get('busy') or preview.get('status')!=status or not ui.get('previewOpened'):return None
+                        if kind is not None and preview.get('kind')!=kind:return None
+                        # Backend completion precedes QML bindings and the next UI observation.
+                        # Assert actual displayed text, rather than accepting the old control.
+                        if preview.get('kind')=='text'and(ui.get('previewTextPrefix')!=preview.get('text_prefix')):return None
+                        return value
+                    return wait(coherent,'actual preview '+name,25)
+                choose('01-text.txt',False);ev('key','space');value=preview_ready('01-text.txt','text')
+                wait(lambda:files()['ui'].get('previewTextPrefix')==preview_expected and files()['ui'].get('previewReadOnly')and files()['ui'].get('previewTextFormat')==0,'actual plaintext read-only control')
+                click('previewViewport');ev('type','--clearmodifiers','NOCHANGE')
+                assert files()['ui']['previewTextPrefix']==preview_expected and digest(preview_folder/'01-text.txt')==preview_hashes['01-text.txt']
+                time.sleep(.15);capture(session['display'],session['xauthority'],run/'preview-text.png',session['host_window'])
+                record('real Space opens read-only native plaintext, literal HTML and mixed Unicode without changing source bytes')
+                click('previewNext');preview_ready('02-image.png','image');wait(lambda:files()['ui'].get('previewImageStatus')==1,'actual image provider is Ready')
+                def preview_pixel(fraction_x,fraction_y,expected,filename):
+                    def observed():
+                        value=files();ui=value['ui'];box=ui['previewViewport'];painted=ui['previewImagePainted'];w=window();scale=state()['outputs'][0]['scale']
+                        x=(w['x']-w['geometry_offset']['x']+box['x']+(box['width']-painted['width'])/2+painted['width']*fraction_x)*scale
+                        y=(w['y']-w['geometry_offset']['y']+box['y']+(box['height']-painted['height'])/2+painted['height']*fraction_y)*scale
+                        shot=capture(session['display'],session['xauthority'],run/filename,session['host_window'])
+                        actual=shot.getpixel((round(x),round(y)))[:3]
+                        return dict(actual=actual,expected=expected,x=x,y=y)if actual==expected else None
+                    return wait(observed,'actual rendered preview pixels '+filename,15)
+                image_red=preview_pixel(.25,.5,(255,0,0),'preview-image.png');image_blue=preview_pixel(.75,.5,(0,0,255),'preview-image.png')
+                result['preview_image_pixels']=[image_red,image_blue]
+                record('actual native image pixels match both original PNG color regions through the bounded provider')
+                click('previewNext');preview_ready('03-pages.pdf','pdf');assert files()['preview']['pages']==2 and files()['preview']['page']==1
+                pdf_one=preview_pixel(.2,.1,(255,0,0),'preview-pdf-one.png')
+                click('previewPageNext');preview_ready('03-pages.pdf','pdf');wait(lambda:files()['preview']['page']==2,'real PDF second page')
+                pdf_two=preview_pixel(.2,.1,(0,0,255),'preview-pdf-two.png');result['preview_pdf_pixels']=[pdf_one,pdf_two]
+                click('previewZoomIn');wait(lambda:files()['ui']['previewZoom']>1 and not files()['preview']['busy']and files()['preview'].get('kind')=='pdf'and files()['ui']['previewImageStatus']==1,'actual bounded PDF zoom')
+                assert files()['preview']['render_width']<=2048 and files()['preview']['render_height']<=2048
+                click('previewFit');wait(lambda:files()['ui']['previewZoom']==1 and not files()['preview']['busy'],'actual PDF Fit')
+                record('actual PDF page controls change original page pixels and zoom stays inside the renderer pixel budget')
+                click('previewNext');preview_ready('04-binary.bin',status='unsupported')
+                click('previewNext');value=preview_ready('05-large.txt','text');assert value['preview']['truncated']and value['preview']['text_length']<=100000 and value['preview']['bytes_read']<=256*1024+4
+                click('previewNext');value=preview_ready('06-utf16.txt','text');assert value['ui']['previewTextPrefix']=='UTF16 中文\n'
+                click('previewNext');preview_ready('07-broken.pdf',status='error')
+                click('previewNext');preview_ready('08-unsupported.svg',status='unsupported')
+                click('previewNext');preview_ready('09-link.txt','text')
+                click('previewNext');preview_ready('10-fifo',status='unsupported')
+                record('real binary/SVG/FIFO and malformed PDF show recoverable states; text limits, UTF16 and symlink reads retain source data')
+                def held_preview(stage='after_actual_read'):
+                    def held():
+                        value=read('preview-gate-control/held.json');current=files().get('preview',{})
+                        return value if value and value['stage']==stage and value['pid']==current.get('worker_pid')and current.get('busy')and files()['ui'].get('previewOpened')else None
+                    value=wait(held,'actual held preview worker '+stage)
+                    assert value['parent']==app_pid and _transport.identity(value['pid'])['start_ticks']==value['start_ticks']
+                    return value
+                (preview_gate/'held.json').unlink(missing_ok=True);(preview_gate/'arm').write_text('hold actual read')
+                click('previewNext');held=held_preview();fd=os.pidfd_open(held['pid'])
+                try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+                finally:os.close(fd)
+                preview_ready('11-held.txt',status='error');assert window()['pid']==app_pid
+                (preview_gate/'arm').unlink();click('previewRetry');preview_ready('11-held.txt','text')
+                record('actual preview SIGKILL preserves original Files and real Retry reads the original source again')
+                click('previewClose');wait(lambda:not files()['ui'].get('previewVisible'),'actual preview closes')
+                (preview_gate/'held.json').unlink(missing_ok=True);(preview_gate/'arm').write_text('hold read for cancellation')
+                choose('11-held.txt',False);ev('key','space');held=held_preview();click('previewNext');preview_ready('12-after.txt','text')
+                wait(lambda:not(info:=_transport.identity(held['pid']))or info['start_ticks']!=held['start_ticks'],'original held preview retired on real file change')
+                assert files()['ui']['previewTextPrefix']=='Current selection after held read'
+                (preview_gate/'arm').unlink();result['preview_cancelled_worker']=held
+                record('real file navigation cancels a stopped original preview reader without publishing its content into the next file')
+                (preview_gate/'held.json').unlink(missing_ok=True);(preview_gate/'arm-late').write_text('hold complete original reply')
+                click('previewNext');late=held_preview('after_actual_reply');click('previewNext');preview_ready('14-after-late.txt','text')
+                assert files()['ui']['previewTextPrefix']=='Current selection after completed old response'
+                wait(lambda:not(info:=_transport.identity(late['pid']))or info['start_ticks']!=late['start_ticks'],'old completed reply process retired')
+                (preview_gate/'arm-late').unlink();result['preview_late_worker']=late
+                record('original complete preview reply held before process exit cannot overwrite a later selected file')
+                click('previewClose');wait(lambda:not files()['ui'].get('previewVisible'),'close before watchdog')
+                (preview_gate/'held.json').unlink(missing_ok=True);(preview_gate/'arm').write_text('hold for real watchdog')
+                choose('11-held.txt',False);ev('key','space');timeout_worker=held_preview();value=preview_ready('11-held.txt',status='error')
+                assert 'too long'in value['preview']['message']and window()['pid']==app_pid
+                (preview_gate/'arm').unlink();click('previewRetry');preview_ready('11-held.txt','text')
+                result['preview_timeout_worker']=timeout_worker
+                record('actual preview wall timeout kills its stopped reader and real Retry restores usable preview')
+                assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())
+                result['preview_final']=files();result['preview_source_hashes']=preview_hashes
+                click('previewClose');wait(lambda:not files()['ui'].get('previewVisible'),'normal preview Close')
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture));ev('key','Return');loaded(fixture)
             if args.large_directory:
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Many'));ev('key','Return')
                 many=loaded(fixture/'Many')
@@ -670,13 +812,18 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 assert loaded(fixture/'Locked')['error']
                 wait(lambda:files().get('worker_pid')is None,'error reader fully retired before close')
                 result['error_before_close']=files()
-            ev('key','ctrl+w')
-            wait(lambda:window()is None,'last tab closes actual application window')
+            if args.preview and not args.close_error:
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(preview_folder));ev('key','Return');loaded(preview_folder)
+                (preview_gate/'held.json').unlink(missing_ok=True);(preview_gate/'arm').write_text('hold actual reader during application close')
+                choose('11-held.txt',False);ev('key','space');closing_preview=held_preview()
+                result['preview_before_application_close']=closing_preview
+            ev('key','ctrl+q'if args.preview and not args.close_error else'ctrl+w')
+            wait(lambda:window()is None,'actual application close retires original Files and any active preview')
             wait(lambda:any(v['desktop_id']=='org.luma.Files.desktop'and v.get('pid')==app_pid and v.get('exit_code')==0 for v in read('application-service-state.json')['launches']),'original worker observes normal Files exit')
             launch=next(v for v in read('application-service-state.json')['launches']if v.get('pid')==app_pid and v['desktop_id']=='org.luma.Files.desktop')
             logs=(run/'applications'/launch['instance']/'output.log').read_text()
             assert 'Traceback (most recent call last)'not in logs and 'Destroyed while process'not in logs and "of null"not in logs,logs[-4000:]
-            record('last tab closes through the client and original application worker records exit zero')
+            record('client close retires active readers and original application worker records exit zero')
             result['passed']=True
     except BaseException:
         result['error']=traceback.format_exc();print(result['error'],flush=True)
@@ -705,11 +852,13 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             n=session['display'][1:].split('.')[0]
             result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port_closed and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
         result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']}
+        result['preview_workers']=preview_workers
+        result['preview_workers_retired']=all(not(info:=_transport.identity(pid))or info['start_ticks']!=before['start_ticks']for pid,before in preview_workers.items())
         result['readers']=readers
         result['readers_retired']=all(not(info:=_transport.identity(pid))or info['start_ticks']!=before['start_ticks']for pid,before in readers.items())
         result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==before['start_ticks']for pid,before in result['references'].items())
         result['sources_unchanged']=all(digest(p)==result['sources'][str(p.relative_to(ROOT))]for p in sources)
-        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['readers_retired']and result['references_unchanged']and result['sources_unchanged']
+        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['readers_retired']and result['references_unchanged']and result['sources_unchanged']and result['preview_workers_retired']
         run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
 

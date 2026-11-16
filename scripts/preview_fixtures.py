@@ -1,0 +1,47 @@
+"""Generate disposable real text/raster/PDF sources for preview verification."""
+import codecs
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import zlib
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def png(width=240,height=160):
+    def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+    pixels=b''.join(b'\0'+(b'\xff\0\0'*(width//2)+b'\0\0\xff'*(width-width//2))for _ in range(height))
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
+
+
+def create(directory):
+    directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
+    content='<b>Literal preview</b>\n中文与 emoji 🐱 · e\u0301\nمرحبا — Hello\n'
+    (directory/'01-text.txt').write_text(content)
+    (directory/'02-image.png').write_bytes(png())
+    (directory/'04-binary.bin').write_bytes(b'\0\1\2binary')
+    (directory/'05-large.txt').write_bytes(('bounded text 中文\n'*50000).encode())
+    (directory/'06-utf16.txt').write_bytes(codecs.BOM_UTF16_LE+'UTF16 中文\n'.encode('utf-16-le'))
+    (directory/'07-broken.pdf').write_bytes(b'%PDF-1.7\nnot a PDF\n')
+    (directory/'08-unsupported.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>')
+    (directory/'09-link.txt').symlink_to('01-text.txt')
+    (directory/'10-fifo').unlink(missing_ok=True);os.mkfifo(directory/'10-fifo')
+    request=str(directory/'03-pages.pdf')
+    code='''import os,sys
+os.environ['QT_QPA_PLATFORM']='offscreen'
+from PySide6.QtGui import QGuiApplication,QPdfWriter,QPainter,QColor,QFont
+app=QGuiApplication([])
+writer=QPdfWriter(sys.argv[1]);writer.setResolution(72)
+painter=QPainter(writer)
+painter.fillRect(0,0,writer.width(),writer.height(),QColor('white'))
+painter.fillRect(20,20,180,120,QColor('red'));painter.setPen(QColor('black'));painter.setFont(QFont('sans',24));painter.drawText(20,190,'PDF Page One')
+assert writer.newPage()
+painter.fillRect(0,0,writer.width(),writer.height(),QColor('white'))
+painter.fillRect(20,20,180,120,QColor('blue'));painter.drawText(20,190,'PDF Page Two')
+painter.end()
+'''
+    subprocess.run([str(ROOT/'.local/venv/bin/python'),'-c',code,request],check=True,capture_output=True)
+    return content

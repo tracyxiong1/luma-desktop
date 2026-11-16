@@ -8,10 +8,10 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - 文件夹可双击或用方向键选择后按 Enter 进入。侧栏和面包屑提供位置导航。
 - Shift+方向键/Home/End 连选，Ctrl+单击增减项目，Ctrl+A 全选，Escape 清除选择；Ctrl+方向键仅移动焦点。每个标签保留自己的选择，排序和刷新按原名称保留仍存在的项目。
 - Alt+Left/Right/Up 为后退、前进和父目录；Ctrl+L 聚焦地址，Ctrl+R 或 F5 刷新。
-- Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签；最后一个标签关闭应用。
+- Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签；最后一个标签关闭应用。Ctrl+Q 从当前 Files 窗口或预览窗口退出应用，活动文件任务仍需确认。
 - Ctrl+H 切换隐藏项；工具栏可按名称、大小、修改时间或类型排序，并反向排列。文件夹保持在前。
 
-每标签保留路径历史、排序、隐藏项和选中名称。当前上限为 16 个标签、每标签 512 条历史；名称排序使用 casefold，不是完整的本地化自然排序。常规文件支持多选、元数据浏览和下述批量文件任务；预览、默认应用与 URI 打开仍待 A03/A05。
+每标签保留路径历史、排序、隐藏项和选中名称。当前上限为 16 个标签、每标签 512 条历史；名称排序使用 casefold，不是完整的本地化自然排序。常规文件支持多选、元数据浏览和下述批量文件任务；快速预览见下文；默认应用与 URI 打开仍待 A05。
 
 ## 读取与更新
 
@@ -57,3 +57,21 @@ python3 scripts/verify-file-queue.py
 python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --large-directory --held-read --recovery
 python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-narrow --large-directory --held-read --recovery --remote-input
 ```
+
+## 快速预览
+
+在文件列表选择普通文件后按 Space 打开预览；Space、Escape 或 Close 关闭。Previous/Next 切换文件，PDF 提供翻页，图片和 PDF 提供缩放、滚动与 Fit。文本为只读 PlainText，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片及 PDF；动画图片仅显示首帧，SVG、二进制及特殊设备文件提示不支持。默认应用打开仍由 A05 后续实现。
+
+`preview_worker.py` 独立读取与解析，`preview.py` 管理取消、代次与单张有界图片提供器。文本只读前 256 KiB，显示最多 100,000 个字符；图片/PDF 文件上限 64 MiB，栅格源图上限 64×1024×1024 像素，输出每边最多 2048 像素。PDF 使用[独立锁定运行时](../dependencies/preview/README.md)，不改动当前 Qt 构建。大文件、损坏内容或进程异常显示错误，Retry 重新核对目录身份后再读。
+
+预览进程设置 5 秒 CPU、1536 MiB 地址空间、64 个文件描述符限制，界面设置 15 秒墙钟看门狗。关闭预览、切换文件或关闭应用时终止并回收旧进程，旧代次结果不能覆盖新选择；读取前后核对源和目标身份。父进程死亡触发 SIGKILL。上述限制用于资源与生命周期控制，未提供文件系统或网络沙箱，也未验收任意内核阻塞、网络文件系统或恶意并发路径替换。
+
+```bash
+python3 scripts/bootstrap-preview.py
+python3 scripts/bootstrap-preview.py --check
+python3 scripts/verify-preview-reader.py
+python3 scripts/verify-files.py --preview
+python3 scripts/verify-files.py --preview --remote-input
+```
+
+完整格式、加密 PDF、字体和色彩一致性、超长文档、读屏、混合 DPI、多屏及长期资源预算仍待验证。

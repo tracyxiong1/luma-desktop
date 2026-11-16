@@ -18,6 +18,7 @@ from appearance import Appearance
 from output_observer import OutputObserver
 from scan import display
 from tasks import FileTasks
+from preview import Preview
 import shiboken6
 
 
@@ -63,6 +64,9 @@ class Browser(QAbstractListModel):
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(150)
         self._refresh.timeout.connect(self.refresh)
+        self.preview = Preview(self)
+        self.preview.changed.connect(self.record)
+        self.preview.settled.connect(self.taskSettled)
         self.tasks = FileTasks(self)
         self.tasks.changed.connect(self.record)
         self.tasks.settled.connect(self.taskSettled)
@@ -107,7 +111,7 @@ class Browser(QAbstractListModel):
     def diagnostics(self): return bool(os.environ.get('LUMA_FILES_STATE_LOG'))
 
     @Property(bool, notify=changed)
-    def closingReady(self): return self._closing and not self._readers and not self.tasks.busy
+    def closingReady(self): return self._closing and not self._readers and not self.tasks.busy and self.preview.quiet
 
     @Property(bool, notify=changed)
     def busy(self): return self.current.loading
@@ -452,6 +456,7 @@ class Browser(QAbstractListModel):
     def shutdown(self):
         if self._closing: return
         self._closing = True
+        self.preview.shutdown()
         self.tasks.shutdown()
         self.cancel()
         for process in tuple(self._readers):
@@ -481,7 +486,7 @@ class Browser(QAbstractListModel):
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, selected_rows=self.selectedRows, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
-            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, ui=self.ui), ensure_ascii=True))
+            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, preview=self.preview.snapshot(), ui=self.ui), ensure_ascii=True))
         temporary.replace(path)
 
 
@@ -497,9 +502,11 @@ def main():
     outputs = OutputObserver(app)
     browser = Browser(args.directory)
     engine = QQmlApplicationEngine()
+    engine.addImageProvider("preview",browser.preview.provider)
     engine.rootContext().setContextProperty('theme', appearance)
     engine.rootContext().setContextProperty('browser', browser)
     engine.rootContext().setContextProperty('fileTasks', browser.tasks)
+    engine.rootContext().setContextProperty('filePreview', browser.preview)
     engine.rootContext().setContextProperty('outputs', outputs)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
     if not engine.rootObjects(): return 1

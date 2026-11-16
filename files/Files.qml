@@ -30,6 +30,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
     Shortcut { sequence: "Ctrl+W"; onActivated: if (!browser.closeTab()) root.close() }
+    Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: root.close() }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
     Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
@@ -38,6 +39,78 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
     Shortcut { sequence: "F5"; onActivated: browser.refresh() }
     Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut { sequence: "Space"; enabled: listing.activeFocus && browser.selectedCount > 0 && !filePreview.opened; onActivated: filePreview.showSelected() }
+    Dialog {
+        id: previewDialog
+        property real zoom: 1
+        onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
+        anchors.centerIn: parent
+        width: Math.min(840, root.width - 24)
+        height: Math.min(640, root.height - 24)
+        modal: false
+        focus: true
+        title: "Quick Preview"
+        standardButtons: Dialog.Close
+        onRejected: filePreview.close()
+        onClosed: { if (filePreview.opened) filePreview.close(); Qt.callLater(root.focusFiles); }
+        onOpened: { zoom = 1; previewPane.forceActiveFocus(); Qt.callLater(updatePreviewViewport); }
+        function updatePreviewViewport() { filePreview.viewport(Math.round(previewViewport.width * previewViewport.Screen.devicePixelRatio * zoom), Math.round(previewViewport.height * previewViewport.Screen.devicePixelRatio * zoom)); }
+        contentItem: ColumnLayout {
+            id: previewPane
+            focus: true
+            spacing: 6
+            Keys.onSpacePressed: filePreview.close()
+            Keys.onEscapePressed: filePreview.close()
+            Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; text: filePreview.name; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                Layout.minimumHeight: 28
+                Layout.maximumHeight: 28
+                Button { id: previewPrevious; text: "Previous file"; enabled: browser.selectedRow > 0; onClicked: filePreview.stepFile(-1) }
+                Button { id: previewNext; text: "Next file"; enabled: browser.selectedRow + 1 < listing.count; onClicked: filePreview.stepFile(1) }
+                Button { id: previewPagePrevious; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "‹"; Accessible.name: "Previous PDF page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
+                Label { text: filePreview.details; color: theme.tokens.colors.muted }
+                Button { id: previewPageNext; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "›"; Accessible.name: "Next PDF page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
+                Button { id: previewZoomOut; visible: (filePreview.kind === "image" || filePreview.kind === "pdf") && filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.zoom = Math.max(0.5, previewDialog.zoom / 1.5) }
+                Button { id: previewZoomIn; visible: previewZoomOut.visible; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.zoom = Math.min(8, previewDialog.zoom * 1.5) }
+                Button { id: previewFit; visible: previewZoomOut.visible; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.zoom = 1 }
+                Item { Layout.fillWidth: true }
+                Button { id: previewRetry; text: "Retry"; enabled: !filePreview.busy; onClicked: filePreview.retry() }
+            }
+            Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: filePreview.busy ? "Loading preview…" : filePreview.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+            Item {
+                id: previewViewport
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 0
+                clip: true
+                Screen.onDevicePixelRatioChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
+                onWidthChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
+                onHeightChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
+                Flickable {
+                    id: previewImageScroll
+                    anchors.fill: parent
+                    visible: filePreview.kind === "image" || filePreview.kind === "pdf"
+                    clip: true
+                    contentWidth: Math.max(width, previewImage.paintedWidth)
+                    contentHeight: Math.max(height, previewImage.paintedHeight)
+                    onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
+                    onContentHeightChanged: contentY = filePreview.kind === "pdf" ? 0 : Math.max(0, (contentHeight - height) / 2)
+                    Image { id: previewImage; x: (previewImageScroll.contentWidth - width) / 2; y: (previewImageScroll.contentHeight - height) / 2; width: previewViewport.width * previewDialog.zoom; height: previewViewport.height * previewDialog.zoom; source: filePreview.imageUrl; cache: false; fillMode: Image.PreserveAspectFit; smooth: true }
+                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.horizontal: ScrollBar {}
+                }
+                ScrollView {
+                    anchors.fill: parent
+                    visible: filePreview.kind === "text"
+                    TextArea { id: previewText; text: filePreview.text; textFormat: TextEdit.PlainText; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; font: theme.editorFont; color: theme.tokens.colors.text; Accessible.name: "File preview text" }
+                }
+                BusyIndicator { anchors.centerIn: parent; running: filePreview.busy }
+            }
+        }
+    }
+    Connections { target: filePreview; function onChanged() { if (filePreview.opened) previewDialog.open(); else previewDialog.close(); } }
     property int operationOpening: 0
     function taskDialog(operation) {
         if (!fileTasks.prepare(operation)) return;
@@ -523,6 +596,9 @@ ApplicationWindow {
             tabs: box(tabs), listingFocused: listing.activeFocus, contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,
+            previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
+            previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
+            previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
