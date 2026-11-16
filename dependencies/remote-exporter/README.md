@@ -1,5 +1,11 @@
 # 受控 exporter：固定构建与远程输入终止边界
 
+2026-11-16 当前产品要求四个锁定补丁，新增显式 Shift+Tab 保留；实际新 ELF 为 `8de5a42c957d3113b6472a2768232d9336e0ecfe89fa617336300a120c563718`。可在新目录构建后，使用 `python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v4` 选择；默认启动先解析 `.local/remote-exporter-current`，未设置选择时仍定位原目录并执行当前四补丁锁校验。旧构建保留原路径，不能通过旧 manifest 绕过新锁。选择仅影响未来会话；显式 --remote-exporter-build 保留。
+
+本轮独立 modifier 23 项、带 Core/网关的完整远程集成 13 项、真实左右/Control Shift+Tab 与持有断线测试已通过，范围见[窗口状态与逆向导航](../../docs/verification/2026-11-16-m1-window-menu-state.md)。独立检查新构建时传入 `--build-dir .local/remote-exporter-current`。source.json 的 status 为最初实验标签，当前产品启用状态以实际启动器、四补丁校验和运行 manifest 为准。
+
+以下三补丁 ELF、默认原目录与原型结果是 2026-11-06 历史记录。
+
 此目录把 `.local/remote-fence-prototype/` 与 `.local/remote-modifier-prototype/` 的冻结实验整理为可重新下载、校验、构建和验证的入口。2026-11-06 的产品集成已将三个固定补丁接入 `--with-remote` 启动路径，默认构建目录为 `.local/remote-exporter`。当前默认 ELF SHA256 为 `fa8f34e680d3ccd0b32a9a1e410d59589472a67d35ba8cb613c18284fdecbb31`，`build.json` SHA256 为 `0391b4b833c1a7f237f516df71fb249c287104258337c33840f9ba7063f4afd4`；启动器核验锁定输入、实际 ELF、加载的 VNC 库和进程身份，不仅依赖目录名。可用 `--remote-exporter-build PATH` 明确选择另一份通过相同核验的构建。
 
 当前产品由真实父进程持久监督核心输入源，gateway 持有独立的 owner 控制连接。正常退役先停止旧 pump、取得核心隔离 ACK，再关闭旧 RFB；exporter 清理队列和输入后，从同一 X Display 发终止标记。核心消费完整标记、返回精确匹配的终止计数和旧 lease 身份后，才允许授予新 lease。gateway 单独重启保留 exporter、source 和 RFB socket；exporter 故障或监督连接丢失使该核心生命周期内的远程输入永久关闭，保留核心与应用，不自动替换 source。实际集成范围和运行来源见[远程输入集成验证](../../docs/verification/2026-11-06-m1-remote-input-integration.md)。

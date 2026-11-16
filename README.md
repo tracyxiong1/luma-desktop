@@ -79,7 +79,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 构建依赖由脚本解包到项目目录。当前 XWayland 构建禁用 glamor/GLX/DRI3，
 只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
 
-顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部栏的 Desktops 按钮可打开桌面菜单；键盘用 Super+F2 直接进入菜单栏，再按 Space 打开。支持创建、切换与关闭桌面，Tab 选择动作、Space 执行；第一下 Escape 关闭菜单，第二下返回原应用。Super+F6 仍进入 Dock，可选择 Menus 使用原入口。栏上有 Desktops 和 Window 两个功能菜单，左右键可选标题；菜单打开后左右键切换内容页，Tab 选择动作。Window 支持激活、最小化、填满/还原及全屏/退出全屏，目标固定为打开时选定的窗口。支持悬停切页、按住标题拖到动作后松开、在原弹窗上重新按下接续操作及移出取消；原生/RFB与640×480、1.5×路径见[真实指针手势验证](docs/verification/2026-11-16-m1-bar-pointer.md)。原调用/绑定排队释放和live重复预留的实际负例见[排队释放验证](docs/verification/2026-11-16-m1-menu-queued-release.md)。第三方全局菜单桥、系统状态服务和完整输入矩阵仍待交付。菜单位置需要最新项目 Qt 补丁，已有环境先运行 `scripts/bootstrap-qt-wayland.sh`；[实际菜单验证](docs/verification/2026-11-16-m1-top-menu.md)记录两种原生窗口归属及窄屏结果；[专用原生键盘入口](docs/verification/2026-11-16-m1-menu-entry.md)记录新窗口观察器、全屏和真实Shell替换；[双菜单导航与窗口动作](docs/verification/2026-11-16-m1-bar-navigation.md)记录同一原生弹窗切页、目标撤回和显式Native AT。
+顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部栏的 Desktops 按钮可打开桌面菜单；键盘用 Super+F2 直接进入菜单栏，再按 Space 打开。支持创建、切换与关闭桌面，Tab 选择动作、Space 执行；第一下 Escape 关闭菜单，第二下返回原应用。Super+F6 仍进入 Dock，可选择 Menus 使用原入口。栏上有 Desktops 和 Window 两个功能菜单，左右键可选标题；菜单打开后左右键切换内容页，Tab 选择动作。Window 支持激活、最小化、填满/还原及全屏/退出全屏，目标固定为打开时选定的窗口。支持悬停切页、按住标题拖到动作后松开、在原弹窗上重新按下接续操作及移出取消；原生/RFB与640×480、1.5×路径见[真实指针手势验证](docs/verification/2026-11-16-m1-bar-pointer.md)。原调用/绑定排队释放和live重复预留的实际负例见[排队释放验证](docs/verification/2026-11-16-m1-menu-queued-release.md)。Window动作按原窗口状态禁用；[窗口状态与逆向导航](docs/verification/2026-11-16-m1-window-menu-state.md)记录应用自行变更取消、延迟回复以及真实RFB Shift+Tab修复。第三方全局菜单桥、系统状态服务和完整输入矩阵仍待交付。菜单位置需要最新项目 Qt 补丁，已有环境先运行 `scripts/bootstrap-qt-wayland.sh`；[实际菜单验证](docs/verification/2026-11-16-m1-top-menu.md)记录两种原生窗口归属及窄屏结果；[专用原生键盘入口](docs/verification/2026-11-16-m1-menu-entry.md)记录新窗口观察器、全屏和真实Shell替换；[双菜单导航与窗口动作](docs/verification/2026-11-16-m1-bar-navigation.md)记录同一原生弹窗切页、目标撤回和显式Native AT。
 
 启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
 编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
@@ -107,7 +107,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 ```bash
 scripts/bootstrap-remote.sh
-scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter
+scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter-v4
+python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v4
 scripts/run-session.sh --with-demo --with-ime --with-remote
 ```
 
@@ -227,7 +228,7 @@ Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前�
 多布局、跨空间和完整异步输入法矩阵仍待验证；默认链路的断链旧输入切片见下。
 [核心远程租约专项](docs/verification/2026-11-06-m1-remote-input-core.md)新增显式 source、连接 owner、
 输入退役与终止标记门禁；65 项运行检查及 24 项状态测试通过，包含冻结 Fcitx 的真实旧英文/中文回送阻断。
-默认远程 launcher 现使用固定三补丁 exporter、持久 gateway owner 与父进程监督连接。
+默认远程 launcher 现要求固定四补丁 exporter、持久 gateway owner 与父进程监督连接；优先使用已校验的 `.local/remote-exporter-current` 选择，旧构建目录保留。第四补丁修复真实 RFB Shift+Tab，来源、宿主事件、持有断线及集成回归见[窗口状态与逆向导航](docs/verification/2026-11-16-m1-window-menu-state.md)。
 完整接线已用真实下游旧输入队列、网关崩溃、导出器死亡与旧 HTTP 请求验证；
 范围、失败历史及剩余边界见[远程输入交接验证](docs/verification/2026-11-06-m1-remote-input-integration.md)。
 固定 `us(altgr-intl)` 映射下的受限 modifier 路径可用；持久 lock/latch 或映射变化会拒绝交接，尚无原会话恢复策略。
