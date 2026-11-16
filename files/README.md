@@ -44,14 +44,14 @@ python3 scripts/verify-files-reader.py
 
 文件任务在独立 `task_worker.py` 进程执行。界面显示进度与取消；冲突可选择 Keep both、Replace、Skip 或 Cancel。Replace 将原目标保存在回收站；Undo 可撤销最近可用任务，History 可查看最近 100 条记录并选择其他可撤销任务。撤销前核对输出身份和递归内容摘要；输出被修改、原位置被占用或所需回收站项目缺失时保留现有文件并报告错误。
 
-任务记录保存在 `$XDG_STATE_HOME/luma/file-tasks`，本项目会话中使用独立 state 目录。每次移动先持久化两端位置和身份，再执行不可覆盖的原子 rename。复制先写私有暂存目录；跨文件系统移动在发布副本后将原件移入原卷回收站。正常取消清理未发布暂存数据，提交阶段等待完成；关闭活动任务需要确认并等待 worker 安全退出。进程中断后不自动重放写操作，History 显示 needs_attention 和记录位置。
+任务记录保存在 `$XDG_STATE_HOME/luma/file-tasks`，本项目会话中使用独立 state 目录。每次移动先持久化两端位置、身份和递归内容摘要，再执行不可覆盖的原子 rename。复制先写私有暂存目录；跨文件系统移动在发布副本后将原件移入原卷回收站。正常取消清理未发布暂存数据，提交阶段等待完成；关闭活动任务需要确认并等待 worker 安全退出。进程中断后不自动重放写操作，History 显示 needs_attention 和记录位置。新任务可点击 Review recovery，先只读核对实际位置并预览回退动作，再明确确认恢复。文件或记录在预览后改变会拒绝执行；已发布副本和中断暂存数据保留到回收站，恢复也记录每个移动步骤。撤销中断的恢复可还原 completed 状态，随后再次撤销。较早 v1 记录缺少恢复收据时只提示人工检查，不自动移动文件。
 
 回收站采用 [freedesktop Trash Specification](https://specifications.freedesktop.org/trash/latest/) 的 files/info 存储、URL 转义路径和删除日期。当前没有永久删除或自动清空回收站入口。
 
-当前为单项任务基础。批量任务、ACL/完整扩展属性与硬链接/稀疏文件语义、网络/慢介质、磁盘满/掉电、恶意并发路径替换、完整挂载和恢复交互、容量与历史回收策略仍待完善和验证。内容摘要会读取整个文件树；大规模或网络文件系统成本未验收。普通用户的并发内容变化可拒绝任务或撤销，不声明为针对同用户恶意进程的文件系统隔离边界。
+当前为单项任务基础。批量任务、ACL/完整扩展属性与硬链接/稀疏文件语义、网络/慢介质、磁盘满/掉电、恶意并发路径替换、完整挂载、活动复制关闭和多次故障恢复交互、容量与历史回收策略仍待完善和验证。内容摘要会读取整个文件树；大规模或网络文件系统成本未验收。普通用户的并发内容变化可拒绝任务或撤销，不声明为针对同用户恶意进程的文件系统隔离边界。
 
 ```bash
 python3 scripts/verify-file-tasks.py
-python3 scripts/verify-files.py --tasks --large-directory --held-read --recovery
-python3 scripts/verify-files.py --tasks --large-directory --held-read --recovery --remote-input
+python3 scripts/verify-files.py --tasks --task-recovery --large-directory --held-read --recovery
+python3 scripts/verify-files.py --tasks --task-recovery --tasks-narrow --large-directory --held-read --recovery --remote-input
 ```

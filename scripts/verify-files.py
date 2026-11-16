@@ -31,6 +31,7 @@ def main():
     parser.add_argument('--close-error', action='store_true')
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
+    parser.add_argument('--task-recovery', action='store_true')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
@@ -106,6 +107,32 @@ if sys.argv[0].endswith('/files/scan.py'):
     os.scandir=_scan
 '''.replace('GATE',repr(str(gate))).replace('TARGET',repr(str(fixture/'Held'))))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
+        if args.task_recovery:
+            assert args.tasks, '--task-recovery requires --tasks'
+            if not args.held_read:
+                gate=run/'task-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
+            task_gate=run/'task-gate-control';task_gate.mkdir()
+            module.write_text(module.read_text()+"""
+import ctypes,signal,json,os,sys
+from pathlib import Path
+if sys.argv[0].endswith('/files/task_worker.py'):
+    _cdll=ctypes.CDLL
+    _task_gate=Path(TASK_GATE)
+    def _load(*args,**kwargs):
+        library=_cdll(*args,**kwargs)
+        native=library.renameat2
+        def _rename(*values):
+            result=native(*values)
+            if result==0 and (_task_gate/'arm').exists():
+                ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
+                (_task_gate/'held.json').write_text(json.dumps(dict(pid=os.getpid(),parent=os.getppid(),start_ticks=ticks,source=os.fsdecode(values[1]),destination=os.fsdecode(values[3]))))
+                os.kill(os.getpid(),signal.SIGSTOP)
+            return result
+        library.renameat2=_rename
+        return library
+    ctypes.CDLL=_load
+""".replace('TASK_GATE',repr(str(task_gate))))
+            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         for i,name in enumerate(('a.txt','b.bin','中文.txt')):os.utime(fixture/name,ns=(1_600_000_000_000_000_000+i*1_000_000_000,)*2)
         with ControlClient(session['runtime'])as control:
             def state():return control.state()['state']
@@ -120,7 +147,7 @@ if sys.argv[0].endswith('/files/scan.py'):
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             argv=read_entry('org.luma.Files.desktop',run/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
             argv.insert(1,'LUMA_FILES_STATE_LOG='+str(run/'files-state.json'))
-            if args.held_read:argv.insert(1,'PYTHONPATH='+str(gate))
+            if args.held_read or args.task_recovery:argv.insert(1,'PYTHONPATH='+str(gate))
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
             wait(lambda:read('shell-state.json').get('application_service_ready')and read('shell-state.json').get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher controls')
@@ -325,6 +352,78 @@ if sys.argv[0].endswith('/files/scan.py'):
                 ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'actual History close')
                 record('actual History displays persisted completed, undone, cancelled and failed tasks')
                 result['file_tasks']=files()
+                if args.task_recovery:
+                    # The real conflict prompt has an explicit close entry.
+                    task_start('copy','a.txt',conflict)
+                    wait(lambda:files()['ui'].get('conflictVisible'),'original task awaits real conflict choice')
+                    active_id=files()['task']['id'];old_pid=app_pid;old_window=dict(original)
+                    click('closeConflict');wait(lambda:files()['ui'].get('closeTaskVisible'),'actual active-task close confirmation')
+                    click('closeTaskNo');wait(lambda:not files()['ui'].get('closeTaskVisible'),'actual No keeps Files open')
+                    assert window()['pid']==old_pid and files()['task_busy'] and files()['task']['id']==active_id
+                    assert conflict.read_text()=='previous destination' and (fixture/'a.txt').read_text()=='later edit'
+                    click('closeConflict');wait(lambda:files()['ui'].get('closeTaskVisible'),'second actual close confirmation')
+                    click('closeTaskYes');wait(lambda:window() is None,'actual close waits for task cancellation and reader retirement')
+                    wait(lambda:any(v.get('pid')==old_pid and v.get('exit_code')==0 for v in read('application-service-state.json')['launches']),'original app worker observes normal close after cancellation')
+                    journal=run/'state/luma/file-tasks'/(active_id+'.json')
+                    assert json.loads(journal.read_text())['state']=='cancelled'
+                    result['retired_files_pids']=[old_pid]
+                    record('real active-task close No preserves conflict; Yes cancels and closes through original worker with exit zero')
+                    shell_root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+                    box=read('shell-state.json')['switcher_ui']['buttons']['launcher'];scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((shell_root['x']+box['x']+box['width']/2)*scale),round((shell_root['y']+box['y']+box['height']/2)*scale),'click',1)
+                    wait(lambda:read('shell-state.json').get('catalog_popup_visible'),'real Launcher reopens Files')
+                    ev('key','ctrl+a');ev('type','--clearmodifiers','Files')
+                    entries=wait(catalog_result,'original Files entry after relaunch')
+                    index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
+                    for _ in range(index+1):ev('key','Down')
+                    ev('key','Return')
+                    original=wait(lambda:w if (w:=window()) and w['pid']!=old_pid else None,'new real Files instance')
+                    app_pid=original['pid']
+                    wait(lambda:0<files().get('generation',0)<=2 and not files().get('task_busy',True) and any(t['id']==active_id and t['state']=='cancelled'for t in files().get('task_history',[])),'new Files loads durable task history')
+                    loaded(fixture)
+                    result['files_relaunch']=dict(before=old_window,after=original,history=files()['task_history'])
+                    click('undoTask')
+                    wait(lambda:not files()['task_busy'] and (fixture/'task-copy.txt').exists() and not (fixture/'task-renamed.txt').exists(),'actual undo of prior instance rename')
+                    loaded(fixture);click('undoTask')
+                    wait(lambda:not files()['task_busy'] and not (fixture/'task-copy.txt').exists(),'actual subsequent undo of prior instance copy')
+                    assert (fixture/'a.txt').read_text()=='later edit'
+                    record('real Files relaunch reloads original history and two successive Undo actions preserve later source edits')
+                    (task_gate/'arm').write_text('hold after actual native rename')
+                    task_start('rename','a.txt','interrupted-ui.txt')
+                    held=wait(lambda:read('task-gate-control/held.json'),'original task worker held after actual native rename')
+                    assert held['parent']==app_pid and files()['task_busy'] and held['pid']==files()['task_worker_pid']
+                    info=_transport.identity(held['pid']);assert info['start_ticks']==held['start_ticks']
+                    assert str(ROOT/'files/task_worker.py').encode()in Path('/proc',str(held['pid']),'cmdline').read_bytes()
+                    interrupted_id=files()['task']['id'];(task_gate/'arm').unlink()
+                    fd=os.pidfd_open(held['pid'])
+                    try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+                    finally:os.close(fd)
+                    wait(lambda:not files().get('task_busy',True) and any(t['id']==interrupted_id and t['state']=='needs_attention'for t in files().get('task_history',[])),'real task worker death and durable interrupted history')
+                    assert window()['pid']==app_pid and (fixture/'interrupted-ui.txt').read_text()=='later edit' and not (fixture/'a.txt').exists()
+                    click('taskHistory')
+                    review=wait(lambda:next((v for v in files()['ui'].get('recoveryButtons',[])if v['id']==interrupted_id),None),'real interrupted task review button')
+                    box=review['geometry'];w=window();scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                    wait(lambda:files()['ui'].get('recoveryVisible') and files()['ui'].get('recoveryPlan',{}).get('can_apply'),'actual read-only recovery review')
+                    result['task_interruption']=dict(original_worker=held,review=files())
+                    capture(session['display'],session['xauthority'],run/'task-recovery-review.png',session['host_window'])
+                    assert (fixture/'interrupted-ui.txt').exists() and not (fixture/'a.txt').exists()
+                    click('recoveryReject')
+                    wait(lambda:not files()['ui'].get('recoveryVisible'),'actual recovery review Cancel')
+                    assert (fixture/'interrupted-ui.txt').read_text()=='later edit' and not (fixture/'a.txt').exists()
+                    record('real recovery review Cancel leaves actual files unchanged')
+                    review=wait(lambda:next((v for v in files()['ui'].get('recoveryButtons',[])if v['id']==interrupted_id),None),'actual review button remains after Cancel')
+                    box=review['geometry'];w=window();scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                    wait(lambda:files()['ui'].get('recoveryVisible') and files()['ui'].get('recoveryPlan',{}).get('can_apply'),'fresh actual recovery review after Cancel')
+                    click('recoveryAccept')
+                    wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='recovered','actual confirmed recovery completes')
+                    assert (fixture/'a.txt').read_text()=='later edit' and not (fixture/'interrupted-ui.txt').exists()
+                    ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'close actual History after recovery')
+                    loaded(fixture)
+                    record('actual original task worker SIGKILL preserves Files; real History review and confirmation restore previous locations')
+                    result['recovered_files']=files()
+
             if args.large_directory:
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Many'));ev('key','Return')
                 many=loaded(fixture/'Many')
@@ -460,7 +559,7 @@ if sys.argv[0].endswith('/files/scan.py'):
             stdout,stderr=process.communicate(timeout=25);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr)
             result['supervisor_exit']=process.returncode
         if session:
-            latest=read('session.json');pids=[v for k,v in latest.items()if k.endswith('_pid')and type(v)is int]+latest.get('remote_pids',[])+([app_pid]if app_pid else[])+result.get('replaced_shell_pids',[])
+            latest=read('session.json');pids=[v for k,v in latest.items()if k.endswith('_pid')and type(v)is int]+latest.get('remote_pids',[])+([app_pid]if app_pid else[])+result.get('replaced_shell_pids',[])+result.get('retired_files_pids',[])
             port_closed=True
             if session.get('remote'):
                 with socket.socket()as probe:port_closed=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0

@@ -20,7 +20,7 @@ ApplicationWindow {
     }
     Connections { target: outputs; function onChanged() { root.fitToOutput(); } }
     onClosing: close => {
-        if (fileTasks.busy && !browser.closingReady) { close.accepted = false; closeTask.open(); return; }
+        if (fileTasks.mutating && !browser.closingReady) { close.accepted = false; closeTask.open(); return; }
         if (!browser.closingReady) { close.accepted = false; browser.shutdown(); }
     }
     Connections { target: browser; function onCloseReady() { root.close(); } }
@@ -76,6 +76,7 @@ ApplicationWindow {
                 Button { id: replaceTask; text: "Replace"; onClicked: fileTasks.choose("replace") }
                 Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip") }
                 Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel") }
+                Button { id: closeConflict; text: "Close Files…"; onClicked: root.close() }
             }
         }
     }
@@ -104,18 +105,48 @@ ApplicationWindow {
             spacing: 8
             model: fileTasks.history
             delegate: ColumnLayout {
+                id: historyRow
                 required property var modelData
+                objectName: "history-row-" + modelData.id
                 width: ListView.view.width
                 Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
+                Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
                 Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                 Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
             }
             ScrollBar.vertical: ScrollBar {}
         }
     }
+    Dialog {
+        id: recoveryDialog
+        anchors.centerIn: parent
+        width: Math.min(650, root.width - 24)
+        height: Math.min(430, root.height - 24)
+        modal: true
+        title: "Review file task recovery"
+        standardButtons: fileTasks.recoveryPlan.can_apply ? Dialog.Ok | Dialog.Cancel : Dialog.Close
+        onAccepted: fileTasks.applyRecovery()
+        onRejected: fileTasks.dismissRecovery()
+        contentItem: ScrollView {
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: parent.width
+                Label { Layout.fillWidth: true; text: fileTasks.recoveryPlan.message || ""; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                Repeater {
+                    model: fileTasks.recoveryPlan.actions || []
+                    delegate: Label { required property string modelData; Layout.fillWidth: true; text: modelData; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                }
+            }
+        }
+    }
+    Connections { target: fileTasks; function onChanged() {
+        if (fileTasks.recoveryPlan.target_id && !fileTasks.busy) recoveryDialog.open();
+        else recoveryDialog.close();
+    } }
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -201,7 +232,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Label { Layout.fillWidth: true; text: fileTasks.message || fileTasks.progress; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
-                Button { id: cancelTask; visible: fileTasks.busy; text: "Cancel"; enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing"; onClicked: fileTasks.cancel() }
+                Button { id: cancelTask; visible: fileTasks.busy; text: "Cancel"; enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"; onClicked: fileTasks.cancel() }
             }
             ProgressBar { Layout.fillWidth: true; visible: fileTasks.busy; indeterminate: fileTasks.indeterminate; value: fileTasks.fraction }
         }
@@ -391,6 +422,15 @@ ApplicationWindow {
                 if (item.objectName && item.objectName.indexOf("crumb-") === 0)
                     crumbs.push({depth: item.modelData.depth, label: item.modelData.label, geometry: box(item)});
             }
+            let recoveryButtons = [];
+            for (let row of historyList.contentItem.children) {
+                if (row.objectName && row.objectName.indexOf("history-row-") === 0) {
+                    for (let item of row.children) {
+                        if (item.objectName && item.objectName.indexOf("review-recovery-") === 0 && item.visible)
+                            recoveryButtons.push({id: row.modelData.id, geometry: box(item)});
+                    }
+                }
+            }
             browser.recordUi({address: box(address), addressText: address.text, back: box(back), forward: box(forward),
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
@@ -399,7 +439,10 @@ ApplicationWindow {
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
-            historyVisible: historyDialog.visible, historyCount: historyList.count,
+            historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
+            closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
+            closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
+            recoveryPlan: fileTasks.recoveryPlan,
             operationVisible: operationDialog.visible, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
             visibleRows: rows, visiblePlaces: locations, crumbs: crumbs});

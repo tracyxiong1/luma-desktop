@@ -22,7 +22,8 @@ WORKER=ROOT/'files/task_worker.py'
 def main():
     run=ROOT/'.local/verification'/f'file-tasks-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True)
-    result=dict(scope=__doc__,checks=[],source_sha256=hashlib.sha256(WORKER.read_bytes()).hexdigest())
+    result=dict(scope=__doc__,checks=[],source_sha256=hashlib.sha256(WORKER.read_bytes()).hexdigest(),
+                recovery_sha256=hashlib.sha256((ROOT/'files/recovery.py').read_bytes()).hexdigest())
     children=[]
     libc=ctypes.CDLL(None,use_errno=True)
     assert libc.prctl(36,1,0,0,0)==0, 'Linux child subreaper unavailable'
@@ -242,6 +243,146 @@ signal.pause()
             assert journal['state']=='cancelled' and conflict_source.read_text()=='source' and conflict_target.read_text()=='destination'
             result['parent_death']=dict(worker=child,wait_status=status)
             check('actual owning parent SIGKILL cancels and reaps its waiting task worker without publishing')
+            def interrupt(request,after=1,legacy_path=None):
+                ready=base/('interrupt-'+uuid.uuid4().hex)
+                code=f"""import sys,os,signal
+sys.path.insert(0,{str(WORKER.parent)!r})
+import task_worker as w
+original=w.rename_new
+count=0
+def rename(source,target):
+    global count
+    original(source,target);count+=1
+    if count=={after}:
+        open({str(ready)!r},'w').write('after actual rename')
+        os.kill(os.getpid(),signal.SIGSTOP)
+w.rename_new=rename
+raise SystemExit(w.main())
+"""
+                if legacy_path is not None:
+                    code=code.replace('import task_worker as w',
+                        'import importlib.util\nspec=importlib.util.spec_from_file_location("legacy_file_worker",'+repr(str(legacy_path))+')\nw=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(w)')
+                job=start(request,code);events=[];deadline=time.monotonic()+15
+                while not ready.exists():
+                    assert time.monotonic()<deadline and job[0].poll() is None,events
+                    if select.select([job[0].stdout],[],[],.05)[0]:
+                        event=message(job,2);events.append(event)
+                        if event and event.get('task',{}).get('state')=='waiting_conflict':
+                            job[0].stdin.write(b'{"command":"choice","choice":"replace"}\n');job[0].stdin.flush()
+                job[0].kill();assert job[0].wait(timeout=5)==-signal.SIGKILL
+                result.setdefault('interruptions',[]).append(dict(request=job[1],after_native_rename=after,wrapper_sha256=hashlib.sha256(code.encode()).hexdigest(),wrapper=code,events=events,exit_code=job[0].returncode))
+                return request.get('target_id',job[1]['id'])
+            def preview(task_id):
+                _,_,events=operate('inspect_recovery',target_id=task_id)
+                return next(e['plan'] for e in events if e.get('event')=='recovery_plan')
+            def recover(task_id,plan):return operate('recover',target_id=task_id,receipt=plan['receipt'])
+            recover_source=base/'recover-source.txt';recover_source.write_text('recover original')
+            recover_target=base/'recover-target.txt'
+            interrupted_id=interrupt(dict(operation='rename',source=str(recover_source),destination=str(recover_target)))
+            plan=preview(interrupted_id);assert plan['can_apply'] and len(plan['actions'])==1
+            task,_,_=recover(interrupted_id,plan)
+            assert task['state']=='recovered' and recover_source.read_text()=='recover original' and not recover_target.exists()
+            check('explicit recovery restores a rename interrupted after its real syscall')
+            interrupted_id=interrupt(dict(operation='rename',source=str(recover_source),destination=str(recover_target)))
+            plan=preview(interrupted_id);recover_target.write_text('edited after review')
+            task,_,events=recover(interrupted_id,plan)
+            assert any(e.get('event')=='error' for e in events) and recover_target.read_text()=='edited after review' and not recover_source.exists()
+            check('recovery rejects a changed review receipt without moving later edits')
+            recover_source.write_text('occupied original')
+            assert not preview(interrupted_id)['can_apply'] and recover_source.read_text()=='occupied original'
+            check('recovery refuses an occupied previous location')
+            for boundary in (1,2):
+                src=base/('replace-source-'+str(boundary));dst=base/('replace-destination-'+str(boundary))
+                src.write_text('new content');dst.write_text('old content')
+                interrupted_id=interrupt(dict(operation='copy',source=str(src),destination=str(dst)),boundary)
+                plan=preview(interrupted_id);assert plan['can_apply'],plan
+                task,_,_=recover(interrupted_id,plan)
+                assert task['state']=='recovered' and src.read_text()=='new content' and dst.read_text()=='old content'
+                saved=[item for field,item in task.items()if field.startswith('recovery_saved_')]
+                assert saved and all(Path(item['path']).exists()for item in saved)
+                assert not Path(task['stage']).exists()
+                check('replacement recovery at actual rename boundary '+str(boundary)+' retains published or staged copy and restores old destination')
+            for boundary in (1,2):
+                src=base/('undo-source-'+str(boundary));dst=base/('undo-destination-'+str(boundary))
+                src.write_text('new content');dst.write_text('old content')
+                task,_,_=operate('copy',src,dst,choice='replace')
+                interrupted_id=interrupt(dict(operation='undo',target_id=task['id']),boundary)
+                plan=preview(interrupted_id);assert plan['can_apply'],plan
+                task,_,_=recover(interrupted_id,plan)
+                assert task['state']=='completed' and task['undo_available'] and dst.read_text()=='new content'
+                task=undo(task);assert task['state']=='undone' and dst.read_text()=='old content'
+                check('interrupted undo recovery at boundary '+str(boundary)+' restores completed task and permits subsequent undo')
+            src=base/'retry-source';dst=base/'retry-destination';src.write_text('new content');dst.write_text('old content')
+            interrupted_id=interrupt(dict(operation='copy',source=str(src),destination=str(dst)),2)
+            plan=preview(interrupted_id);assert plan['can_apply']
+            interrupt(dict(operation='recover',target_id=interrupted_id,receipt=plan['receipt']))
+            plan=preview(interrupted_id);assert plan['can_apply'],plan
+            task,_,_=recover(interrupted_id,plan)
+            assert task['state']=='recovered' and dst.read_text()=='old content' and src.read_text()=='new content'
+            check('recovery interrupted after a real syscall can be reviewed and safely continued')
+            # A real unpublished partial copy is kept intact for review.
+            stage_ready=base/'stage-recovery-ready'
+            stage_code=cancel_code.replace(str(cancel_ready),str(stage_ready))
+            stage_target=base/'never-published.bin'
+            job=start(dict(operation='copy',source=str(large),destination=str(stage_target)),stage_code)
+            deadline=time.monotonic()+10
+            while not stage_ready.exists():
+                assert time.monotonic()<deadline and job[0].poll() is None
+                if select.select([job[0].stdout],[],[],.05)[0]:message(job,2)
+            job[0].kill();job[0].wait(timeout=5)
+            stage_id=job[1]['id'];plan=preview(stage_id)
+            assert plan['can_apply'] and len(plan['actions'])==1 and plan['actions'][0]['kind']=='trash_staging'
+            task,_,_=recover(stage_id,plan)
+            assert task['state']=='recovered' and not stage_target.exists() and not Path(task['stage']).exists()
+            saved=Path(task['recovery_saved_0']['path'])/'payload'
+            assert saved.read_bytes()==b'z'*1024*1024 and large.stat().st_size==96*1024*1024
+            check('recovery keeps an actual interrupted first MiB staging payload in Trash without publishing or deleting it')
+            folder=base/'recovery-tree';folder.mkdir();(folder/'child').write_text('before')
+            moved_folder=base/'recovery-tree-moved'
+            interrupted_id=interrupt(dict(operation='rename',source=str(folder),destination=str(moved_folder)))
+            (moved_folder/'child').write_text('later child edit')
+            assert not preview(interrupted_id)['can_apply'] and (moved_folder/'child').read_text()=='later child edit' and not folder.exists()
+            check('recovery compares descendant contents and refuses a changed tree')
+            fifo=base/'special-fifo';os.mkfifo(fifo)
+            task,_,_=operate('trash',fifo)
+            assert task['state']=='failed' and fifo.exists() and not task['mutations']
+            check('unsupported special-file fingerprint fails before its Trash rename and leaves the original in place')
+            if os.stat('/dev/shm').st_dev!=os.stat(base).st_dev:
+                with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='luma-recovery-')as other:
+                    other=Path(other);origin=base/'recover-cross-original';origin.write_text('cross recovery')
+                    dest=other/'recover-cross-output'
+                    interrupted_id=interrupt(dict(operation='move',source=str(origin),destination=str(dest)),2)
+                    original_data=env['XDG_DATA_HOME'];env['XDG_DATA_HOME']=str(other/'private-data')
+                    try:
+                        plan=preview(interrupted_id);assert plan['can_apply'],plan
+                        task,_,_=recover(interrupted_id,plan)
+                    finally:env['XDG_DATA_HOME']=original_data
+                    assert task['state']=='recovered' and origin.read_text()=='cross recovery' and not dest.exists()
+                    saved=[item for key,item in task.items()if key.startswith('recovery_saved_')]
+                    assert any(Path(item['path']).is_file() and Path(item['path']).read_text()=='cross recovery'for item in saved)
+                    check('actual cross filesystem recovery restores original and retains the published copy on its own volume')
+            src=base/'denial-source';dst=base/'denial-destination';src.write_text('new content');dst.write_text('old content')
+            interrupted_id=interrupt(dict(operation='copy',source=str(src),destination=str(dst)),2)
+            denied=base/'denied-data';denied.mkdir();denied.chmod(0o500)
+            plan=preview(interrupted_id);assert plan['can_apply']
+            original_data=env['XDG_DATA_HOME'];env['XDG_DATA_HOME']=str(denied)
+            try:task,_,events=recover(interrupted_id,plan)
+            finally:denied.chmod(0o700);env['XDG_DATA_HOME']=original_data
+            assert task['state']=='needs_attention' and dst.read_text()=='new content' and src.read_text()=='new content'
+            assert any(e.get('event')=='error'for e in events)
+            plan=preview(interrupted_id);assert plan['can_apply'],plan
+            task,_,_=recover(interrupted_id,plan)
+            assert task['state']=='recovered' and dst.read_text()=='old content'
+            check('actual Trash permission failure preserves recovery data and a fresh review can retry')
+            legacy=base/'legacy-worker.py'
+            legacy_bytes=subprocess.check_output(['git','show','1b15c9f:files/task_worker.py'],cwd=ROOT)
+            legacy.write_bytes(legacy_bytes)
+            old_src=base/'legacy-original';old_dst=base/'legacy-result';old_src.write_text('old worker data')
+            interrupted_id=interrupt(dict(operation='rename',source=str(old_src),destination=str(old_dst)),legacy_path=legacy)
+            plan=preview(interrupted_id)
+            assert not plan['can_apply'] and 'older task' in plan['message'] and not old_src.exists() and old_dst.read_text()=='old worker data'
+            result['legacy_worker']=dict(commit='1b15c9f',sha256=hashlib.sha256(legacy_bytes).hexdigest())
+            check('actual prior v1 worker interruption remains readable and refuses automatic recovery without sufficient receipts')
             result['passed']=True
         except BaseException:
             result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)

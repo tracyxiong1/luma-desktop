@@ -434,7 +434,7 @@ class Browser(QAbstractListModel):
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
-            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, task_message=self.tasks.message, task_busy=self.tasks.busy, ui=self.ui), ensure_ascii=True))
+            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, ui=self.ui), ensure_ascii=True))
         temporary.replace(path)
 
 

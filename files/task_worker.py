@@ -143,7 +143,7 @@ def to_trash(source, mutate=rename_new, prepared=None):
     text='[Trash Info]\nPath='+urllib.parse.quote_from_bytes(os.fsencode(original_info),safe='/')+'\nDeletionDate='+datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')+'\n'
     try:
         with os.fdopen(fd,'w')as out:out.write(text);out.flush();os.fsync(out.fileno())
-        item=dict(path=str(target),info=str(info),original=original)
+        item=dict(path=str(target),info=str(info),original=original,info_text=text)
         sync_directory(infos)
         if prepared:prepared(item)
         mutate(source,target)
@@ -193,7 +193,7 @@ def tree_digest(path, channel=None):
 class Task:
     def __init__(self, request, channel, directory):
         self.channel,self.directory=channel,directory
-        self.value=dict(version=1,id=request['id'],operation=request['operation'],state='preparing',
+        self.value=dict(version=2,id=request['id'],operation=request['operation'],state='preparing',
             source=request.get('source'),destination=request.get('destination'),bytes_done=0,bytes_total=0,created_ns=time.time_ns(),undo_available=False,mutations=[])
         self.path=directory/(self.value['id']+'.json')
         if self.path.exists():raise ValueError('This task ID already exists; it will not be executed twice')
@@ -204,10 +204,17 @@ class Task:
         self.value.update(values)
         save(self.path,self.value)
         self.channel.emit(event='task',task=self.value)
-    def mutate(self, source, target):
+    def mutate(self, source, target, trash_info=None):
         # Persist intent before the syscall, including both recoverable locations.
-        step=dict(source=str(source),destination=str(target),identity=identity(source),state='prepared')
-        self.value['mutations'].append(step)
+        step=dict(source=str(source),destination=str(target),identity=identity(source),
+                  fingerprint=tree_digest(source),state='prepared')
+        if identity(source)!=step['identity']:
+            raise ValueError('The item changed before its move was recorded')
+        if trash_info:step['trash_info']=trash_info
+        if getattr(self,'recovery_action',None):
+            step['action_id']=self.recovery_action
+            self.value.setdefault('recovery_mutations',[]).append(step)
+        else:self.value['mutations'].append(step)
         self.update()
         rename_new(source,target)
         sync_directory(Path(source).parent)
@@ -216,7 +223,11 @@ class Task:
         self.update()
 
     def trash(self, source, field):
-        return to_trash(source,self.mutate,lambda item:self.update(**{field:item}))
+        return to_trash(source,lambda src,dst:self.mutate(src,dst,dict(action='trash',item=self.value[field])),
+                        lambda item:self.update(**{field:item}))
+
+    def restore(self, item, destination):
+        restore_trash(item,destination,lambda src,dst:self.mutate(src,dst,dict(action='restore',item=item)))
 
     def progress(self, amount=0):
         self.channel.poll();self.value['bytes_done']+=amount
@@ -291,7 +302,7 @@ class Task:
             self.value['bytes_total']=self.inventory(source)
             self.stage=parent/('.luma-task-'+self.value['id'])
             self.stage.mkdir(mode=0o700);self.stage_identity=identity(self.stage)
-            self.update('running',stage=str(self.stage))
+            self.update('running',stage=str(self.stage),stage_identity=self.stage_identity)
             payload=self.stage/'payload';self.copy(source,payload)
             fingerprint=tree_digest(payload,self.channel)
         else:fingerprint=tree_digest(source,self.channel)
@@ -338,7 +349,7 @@ def history(directory):
             if path.stat().st_size>1024*1024:continue
             value=json.loads(path.read_text())
             if not isinstance(value,dict) or not {'id','operation','state'}<=value.keys():continue
-            if value.get('state') in ('preparing','running','waiting_conflict','committing','undoing'):
+            if value.get('state') in ('preparing','running','waiting_conflict','committing','undoing','recovering'):
                 value.update(state='needs_attention',interrupted=True,undo_available=False,
                     message='The worker stopped before completion. Inspect the recorded locations before recovery.')
             rows.append(value)
@@ -367,15 +378,15 @@ def undo(request, channel, directory):
     channel.poll()
     task=object.__new__(Task)
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
-    task.update('undoing',undo_available=False)
+    task.update('undoing',undo_available=False,undo_start=len(value['mutations']))
     try:
         if operation=='copy':value['undo_trash']=task.trash(output,'undo_trash')
-        elif operation=='trash':restore_trash(value['trash'],source,task.mutate)
+        elif operation=='trash':task.restore(value['trash'],source)
         elif value.get('source_trash'):
-            restore_trash(value['source_trash'],source,task.mutate)
+            task.restore(value['source_trash'],source)
             value['undo_trash']=task.trash(output,'undo_trash')
         else:task.mutate(output,source)
-        if value.get('replaced'):restore_trash(value['replaced'],output,task.mutate)
+        if value.get('replaced'):task.restore(value['replaced'],output)
         task.update('undone')
     except BaseException as error:
         task.update('needs_attention',message=str(error))
@@ -389,15 +400,21 @@ def main():
         if messages:request=messages[0];channel.pending=messages[1:]
         elif channel.cancelled:return 1
     directory=secure_dir(Path(os.environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'luma/file-tasks')
-    lock=(directory/'.lock').open('a')
+    lock=(directory/'.lock').open('a');locked=False
     try:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if request['operation']=='history':channel.emit(event='history',tasks=history(directory));return 0
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise ValueError('Another file task is running. Wait for it to finish, then refresh History.')
+        locked=True
+        if request['operation']=='history':return 0
         signal.signal(signal.SIGTERM,lambda *_:setattr(channel,'cancelled',True))
         libc=ctypes.CDLL(None,use_errno=True)
         if libc.prctl(1,signal.SIGTERM,0,0,0):raise OSError('Could not supervise the file worker parent')
         if os.getppid()!=request['parent_pid']:raise Cancelled()
-        if request['operation']=='undo':undo(request,channel,directory)
+        if request['operation'] in ('inspect_recovery','recover'):
+            from recovery import inspect, apply
+            if request['operation']=='inspect_recovery':channel.emit(event='recovery_plan',plan=inspect(request,channel,directory))
+            else:apply(request,channel,directory)
+        elif request['operation']=='undo':undo(request,channel,directory)
         else:
             if request['operation']not in('copy','move','rename','trash'):raise ValueError('Unknown file operation')
             if str(uuid.UUID(request['id']))!=request['id']:raise ValueError('Invalid task ID')
@@ -412,12 +429,13 @@ def main():
         if task:
             try:task.cleanup()
             except BaseException as error:task.update('needs_attention',message='Staging cleanup: '+str(error),undo_available=False)
+        if locked:channel.emit(event='history',tasks=history(directory))
         lock.close()
-    channel.emit(event='history',tasks=history(directory))
     return 0
 
 
 if __name__=='__main__':
+    sys.modules['task_worker']=sys.modules[__name__]
     try:raise SystemExit(main())
     except Exception as error:
         Channel().emit(event='error',message=str(error))
