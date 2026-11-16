@@ -13,6 +13,10 @@ ApplicationWindow {
     color: theme.tokens.colors.window
     property string section: "displays"
     readonly property var displayState: displays.model
+    function chooseAppearance(scheme, control) {
+        control.forceActiveFocus(Qt.TabFocusReason)
+        if (theme.scheme !== scheme || theme.error.length > 0) theme.choose(scheme)
+    }
     function fitToOutput() {
         if (!displayState.ready || visibility !== Window.Windowed) return
         const area = displayState.output.work_area
@@ -32,7 +36,7 @@ ApplicationWindow {
         while (focused && focused !== item) focused = focused.parent
         return {x: p.x + window.contentItem.x, y: p.y + window.contentItem.y,
             width: item.width, height: item.height,
-            enabled: item.enabled, focused: focused === item}
+            enabled: item.enabled, focused: focused === item, active_focus_on_tab: item.activeFocusOnTab, focus_policy: item.focusPolicy || 0}
     }
     function revealFocusedControl() {
         const flick = (section === "appearance" ? appearancePage : page).contentItem
@@ -56,13 +60,13 @@ ApplicationWindow {
             flick.contentY = top
         }
     }
-    onActiveFocusItemChanged: Qt.callLater(revealFocusedControl)
+    onActiveFocusItemChanged: { record(); Qt.callLater(revealFocusedControl) }
     onHeightChanged: Qt.callLater(revealFocusedControl)
     function record() {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             close: box(closeButton), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(section === "appearance" ? appearancePage : page), window_height: window.height,
-            scrolling: page.contentItem.moving, content_y: page.contentItem.contentY,
+            scrolling: (section === "appearance" ? appearancePage : page).contentItem.moving, content_y: (section === "appearance" ? appearancePage : page).contentItem.contentY,
             native_focused: displays.windowFocused(window),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
@@ -92,11 +96,12 @@ ApplicationWindow {
                 spacing: theme.tokens.space.section
                 Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
                 ToolButton {
+                    id: displayNavigation
                     Layout.fillWidth: true
                     text: "Displays"
                     Accessible.name: "Displays"
                     onClicked: window.section = "displays"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "displays" ? theme.tokens.colors.selection : theme.tokens.colors.transparent }
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "displays" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: displayNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: appearanceNavigation
@@ -104,7 +109,7 @@ ApplicationWindow {
                     text: "Appearance"
                     Accessible.name: "Appearance"
                     onClicked: window.section = "appearance"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "appearance" ? theme.tokens.colors.selection : theme.tokens.colors.transparent }
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "appearance" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: appearanceNavigation.visualFocus ? 2 : 0 }
                 }
                 Item { Layout.fillHeight: true }
             }
@@ -138,6 +143,10 @@ ApplicationWindow {
                         spacing: theme.tokens.space.panel
                         RadioButton {
                             id: lightAppearance
+                            Keys.onRightPressed: window.chooseAppearance("dark", darkAppearance)
+                            Keys.onDownPressed: window.chooseAppearance("dark", darkAppearance)
+                            Keys.onLeftPressed: window.chooseAppearance("light", lightAppearance)
+                            Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
                             text: "Light"
                             Accessible.name: "Light appearance"
                             checked: theme.scheme === "light"
@@ -145,6 +154,10 @@ ApplicationWindow {
                         }
                         RadioButton {
                             id: darkAppearance
+                            Keys.onRightPressed: window.chooseAppearance("dark", darkAppearance)
+                            Keys.onDownPressed: window.chooseAppearance("dark", darkAppearance)
+                            Keys.onLeftPressed: window.chooseAppearance("light", lightAppearance)
+                            Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
                             text: "Dark"
                             Accessible.name: "Dark appearance"
                             checked: theme.scheme === "dark"

@@ -2,6 +2,7 @@
 """Exercise live Luma light/dark tokens through actual Settings, native pixels and input."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -24,9 +25,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--with-ime', action='store_true')
+    parser.add_argument('--interaction',choices=['pointer','keyboard','atspi'],default='pointer')
+    parser.add_argument('--small-output',action='store_true')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
+    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
@@ -34,14 +37,16 @@ def main():
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
-        with_ime=args.with_ime, input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
+        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
-    process = session = remote = app_pid = None
+    process = session = remote = app_pid = actor = None
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         if args.with_ime:flags.append('--with-ime')
+        environment=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
+        for key in ('DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE'):environment.pop(key,None)
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
-            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True,env=environment)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()
@@ -73,9 +78,14 @@ def main():
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             def state():return control.state()['state']
             wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
-            root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
-            launcher=shell()['switcher_ui']['buttons']['launcher']
-            ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
+            if args.interaction=='pointer':
+                root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+                launcher=shell()['switcher_ui']['buttons']['launcher']
+                ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
+            else:
+                ev('keydown','Super_L','key','F6','keyup','Super_L')
+                wait(lambda:shell()['switcher_ui']['root_focused']and shell()['switcher_ui']['dock_focus']=='launcher','actual keyboard Dock entry')
+                ev('key','space')
             wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')
             ev('key','ctrl+a');ev('type','--clearmodifiers','System Settings')
             wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['desktop_id']=='org.luma.Settings.desktop','settings is a real application catalog entry')
@@ -89,7 +99,54 @@ def main():
             result['application']=wait(claimed,'real worker claims settings')
             wait(lambda:settings().get('model',{}).get('ready')and settings().get('ui',{}).get('apply'),'actual settings state and controls')
             record('actual Launcher launches worker-owned native settings with the real output')
+            if args.interaction!='pointer':
+                spec=importlib.util.spec_from_file_location('_appearance_a11y',ROOT/'scripts/verify-shell-accessibility.py')
+                module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+                actor=module.Accessibility(session,run)
+                result['settings_registration']=wait(lambda:actor.request('retarget',pid=app_pid),'original Settings actual AT-SPI registration')
+            def tab_to(name):
+                for _ in range(28):
+                    ui=settings()['ui']
+                    result.setdefault('tab_steps',[]).append(dict(target=name,ui=ui))
+                    if ui['native_focused']and ui[name]['focused']:
+                        wait(lambda:name in ('close','appearance')or(settings()['ui'][name]['y']>=settings()['ui']['viewport']['y']and settings()['ui'][name]['y']+settings()['ui'][name]['height']<=settings()['ui']['window_height']),'actual focused control scrolls into view')
+                        if name=='appearance'and 'keyboard_focus_pixel'not in result:
+                            time.sleep(.12)
+                            view=settings()['ui'];box=view[name];w=app();scale=state()['outputs'][0]['scale']
+                            shot=capture(session['display'],session['xauthority'],run/'appearance-keyboard-focus.png',session['host_window'])
+                            point=(round((w['x']+box['x']+1)*scale),round((w['y']+box['y']+box['height']/2)*scale))
+                            actual=shot.getpixel(point)[:3]
+                            token=json.loads((ROOT/'ui/tokens.json').read_text())['colors'][view['scheme']]['focus']
+                            expected=tuple(bytes.fromhex(token.lstrip('#')))
+                            result['keyboard_focus_pixel']=dict(point=point,actual=actual,expected=expected,ui=view)
+                            assert actual==expected
+                            record('actual Tab focus on Appearance has a visible token-colored native focus border')
+                        return
+                    ev('key','Tab');time.sleep(.06)
+                raise AssertionError('actual keyboard cannot reach '+name)
             def click(name):
+                if args.interaction=='atspi':
+                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply'}
+                    roles={'light':'radio button','dark':'radio button','width':'spin box','height':'spin box'}
+                    node=actor.node(names[name],roles.get(name,'push button'))
+                    result.setdefault('atspi_actions',[]).append(dict(control=name,node=node))
+                    assert actor.request('press',path=node['path'])is True
+                    return
+                if args.interaction=='keyboard':
+                    if name in ('light','dark'):
+                        for _ in range(28):
+                            ui=settings()['ui']
+                            if ui['native_focused']and(ui['light']['focused']or ui['dark']['focused']):break
+                            ev('key','Tab');time.sleep(.06)
+                        else:raise AssertionError('actual keyboard cannot enter the appearance radio group')
+                        if not settings()['ui'][name]['focused']:
+                            ev('key','Right'if name=='dark'else'Left')
+                            wait(lambda:settings()['ui']['scheme']==name,'actual arrow key alone chooses the matching appearance')
+                            result.setdefault('arrow_choices',[]).append(dict(target=name,settings=settings()))
+                        wait(lambda:settings()['ui'][name]['focused'],'original radio receives actual keyboard focus')
+                        tab_to(name);ev('key','space')
+                    else:tab_to(name);ev('key','space')
+                    return
                 for _ in range(16):
                     wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
                     diagnostic=settings();box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
@@ -104,12 +161,28 @@ def main():
                     window=w,scrolling=diagnostic['ui']['scrolling'],content_y=diagnostic['ui']['content_y']))
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+            if args.small_output:
+                if remote:remote.configure_output(640,480,1.0)
+                else:
+                    for name,value in [('width',640),('height',480)]:
+                        if args.interaction=='atspi':
+                            node=actor.node('Desktop '+name,'spin box');actor.request('set_value',path=node['path'],value=value)
+                        elif args.interaction=='keyboard':tab_to(name);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
+                        else:click(name);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
+                        wait(lambda:settings()['model']['draft'][name]==value,'original display draft changes through actual '+args.interaction)
+                    click('apply')
+                wait(lambda:state()['outputs'][0]['width']==640 and state()['outputs'][0]['height']==480 and not any(w['layout_pending']for w in state()['windows']if w['mapped']),'actual small output and client layouts commit')
+                wait(lambda:app()['width']<=640 and app()['height']<=state()['outputs'][0]['work_area']['height'],'Settings fits the actual small work area')
+                result['small_output_state']=state()['outputs'][0]
+                record('actual 640 by 480 output retains original Settings inside the work area')
             tokens=json.loads((ROOT/'ui/tokens.json').read_text())
             token_sha=digest(ROOT/'ui/tokens.json')
             note=next(w for w in state()['windows']if w['title']=='Luma Notes')
             result['original_note']=note
             activate_window_menu(control,run,note['id'],ev)
-            ev('mousemove',note['x']+100,note['y']+180,'click',1,'type','--clearmodifiers','appearance-original')
+            if args.interaction=='pointer':ev('mousemove',note['x']+100,note['y']+180,'click',1)
+            wait(lambda:json.loads((run/'qt-ime.json').read_text()).get('focused'),'actual Notes editor focus')
+            ev('type','--clearmodifiers','appearance-original')
             expected_note='appearance-original'
             wait(lambda:(run/'input.txt').read_text()==expected_note,'original Notes receives actual baseline input')
             activate_window_menu(control,run,original['id'],ev)
@@ -140,6 +213,10 @@ def main():
                 click(scheme)
                 applied=wait(lambda:theme_states(scheme),'all three actual processes apply the same token source and selected palette')
                 result.setdefault('applied_themes',[]).append(applied)
+                if actor:
+                    nodes=actor.snapshot();radios=[node for node in nodes if node.get('name')in ('Light appearance','Dark appearance')and node.get('role')=='radio button'and not node.get('error')]
+                    result.setdefault('appearance_nodes',[]).append(dict(scheme=scheme,nodes=radios))
+                    assert len(radios)==2 and all(('checked'in node['states'])==(node['name']==scheme.title()+' appearance')for node in radios),radios
                 w=app();box=settings()['ui']['light']
                 pixels(f'{index}-settings-'+scheme,dict(window=(w['x']+170,w['y']+80,'window'),
                     sidebar=(w['x']+8,w['y']+100,'sidebar'),card=(w['x']+box['x']-8,w['y']+box['y']+box['height']/2,'surface')),scheme)
@@ -156,8 +233,17 @@ def main():
                 activate_window_menu(control,run,original['id'],ev)
             # Open the real desktop menu in dark mode and sample its native popup.
             root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
-            desktop_button=shell()['switcher_ui']['buttons']['desktops']
-            ev('mousemove',round(root['x']+desktop_button['x']+desktop_button['width']/2),round(root['y']+desktop_button['y']+desktop_button['height']/2),'click',1)
+            if args.interaction=='pointer':
+                desktop_button=shell()['switcher_ui']['buttons']['desktops']
+                ev('mousemove',round(root['x']+desktop_button['x']+desktop_button['width']/2),round(root['y']+desktop_button['y']+desktop_button['height']/2),'click',1)
+            else:
+                ev('keydown','Super_L','key','F6','keyup','Super_L')
+                wait(lambda:shell()['switcher_ui']['root_focused']and shell()['switcher_ui']['dock_focus']=='launcher','new actual Dock keyboard entry')
+                for _ in range(40):
+                    if shell()['switcher_ui']['dock_focus']=='desktops':break
+                    ev('key','Right');time.sleep(.04)
+                else:raise AssertionError('actual keyboard cannot reach desktop menu')
+                ev('key','space')
             wait(lambda:shell()['switcher_ui']['workspace_menu']['native_focused'],'actual dark workspace popup receives native focus')
             first=shell()['switcher_ui']['workspace_menu']['actions'][0]['geometry']
             pixels('dark-workspace-popup',dict(popup=(root['x']+first['x']-4,root['y']+first['y']+12,'panel')),'dark')
@@ -230,10 +316,14 @@ def main():
             result['passed']=True
     except BaseException as error:
         result.update(passed=False,error=str(error),traceback=traceback.format_exc())
+        if actor:
+            try:result['failure_nodes']=actor.snapshot()
+            except Exception as observation_error:result['atspi_observation_error']=str(observation_error)
         if session:
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as observation_error:result['observation_error']=repr(observation_error)
     finally:
+        if actor:actor.close();result['atspi_exit']=actor.process.returncode
         if remote and remote.socket:
             with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
         if process:
@@ -247,7 +337,7 @@ def main():
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
             n=session['display'][1:].split('.')[0]
-            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
+            result['cleanup']=(actor is None or actor.process.returncode==0) and process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
             result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
         result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
