@@ -4,7 +4,7 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 ## 当前阶段
 
-项目已完成第一轮调研，正在进入 **M0 技术验证**。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用。技术选型需要通过原型验证，不代表所有能力已实现。
+项目仍处于 **M0 技术验证**，已并行实现部分 M1/M2 组件，各阶段出口尚未通过。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用；具体交付与未决范围以持续进度和验证记录为准。
 
 Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](dependencies/fonts/README.md)。字体与文本的实际混排、彩色 emoji、组合字符选区及缩放验证见[字体记录](docs/verification/2026-11-16-m1-typography.md)。[加载成本与编辑记录](docs/verification/2026-11-16-m1-text-editing.md)补充可变字重、RTL/双向选区、换行滚动及局部资源对照。
 
@@ -82,6 +82,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
 
 顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部栏的 Desktops 按钮可打开桌面菜单；键盘用 Super+F2 直接进入菜单栏，再按 Space 打开。支持创建、切换与关闭桌面，Tab 选择动作、Space 执行；第一下 Escape 关闭菜单，第二下返回原应用。Super+F6 仍进入 Dock，可选择 Menus 使用原入口。栏上有 Desktops 和 Window 两个功能菜单，左右键可选标题；菜单打开后左右键切换内容页，Tab 选择动作。Window 支持激活、最小化、填满/还原及全屏/退出全屏，目标固定为打开时选定的窗口。支持悬停切页、按住标题拖到动作后松开、在原弹窗上重新按下接续操作及移出取消；原生/RFB与640×480、1.5×路径见[真实指针手势验证](docs/verification/2026-11-16-m1-bar-pointer.md)。原调用/绑定排队释放和live重复预留的实际负例见[排队释放验证](docs/verification/2026-11-16-m1-menu-queued-release.md)。Window动作按原窗口状态禁用；[窗口状态与逆向导航](docs/verification/2026-11-16-m1-window-menu-state.md)记录应用自行变更取消、延迟回复以及真实RFB Shift+Tab修复。第三方全局菜单桥、系统状态服务和完整输入矩阵仍待交付。菜单位置需要最新项目 Qt 补丁，已有环境先运行 `scripts/bootstrap-qt-wayland.sh`；[实际菜单验证](docs/verification/2026-11-16-m1-top-menu.md)记录两种原生窗口归属及窄屏结果；[专用原生键盘入口](docs/verification/2026-11-16-m1-menu-entry.md)记录新窗口观察器、全屏和真实Shell替换；[双菜单导航与窗口动作](docs/verification/2026-11-16-m1-bar-navigation.md)记录同一原生弹窗切页、目标撤回和显式Native AT。
+
+启动后也可搜索 **Files** 打开原生文件浏览器。支持路径、侧栏、面包屑、多标签、排序和隐藏项，目录读取及变化监听在独立进程中；快捷键和实现边界见[Files 说明](files/README.md)，[实际验证](docs/verification/2026-11-16-m2-files-browser.md)记录原生/RFB、2500 文件、权限、故障和恢复。文件任务、预览及默认应用尚待交付。
 
 启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
 编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
