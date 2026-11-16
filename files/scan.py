@@ -72,6 +72,12 @@ def places(initial):
 def scan(request):
     path = request['path']
     entries = []
+    rules=request.get('filter',[])
+    if rules:
+        import fnmatch
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+        from content_handlers import Gio
+        mime=Gio()if any(kind==1 for kind,value in rules)else None
     with os.scandir(path) as source:
         for entry in source:
             if not request['hidden'] and entry.name.startswith('.'):
@@ -102,6 +108,10 @@ def scan(request):
                 row['modified_label'] = datetime.datetime.fromtimestamp(target.st_mtime).strftime('%Y-%m-%d %H:%M')
             except (OSError, OverflowError, ValueError):
                 row.update(unavailable=True, kind='Unavailable')
+            if request.get('directory_only')and not row['directory']:continue
+            if rules and not row['directory']:
+                content_type=mime.content_type(entry.path,b'')[0]if mime else None
+                if not any(fnmatch.fnmatchcase(entry.name,value)if kind==0 else mime.is_a(content_type,value)for kind,value in rules):continue
             entries.append(row)
     key = request['sort']
     def order(row):

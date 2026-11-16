@@ -52,7 +52,7 @@ class Browser(QAbstractListModel):
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
-    def __init__(self, initial):
+    def __init__(self, initial, *, tools=True):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self._tabs = [Tab(1, [self.initial], loading=True)]
@@ -64,12 +64,13 @@ class Browser(QAbstractListModel):
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(150)
         self._refresh.timeout.connect(self.refresh)
-        self.preview = Preview(self)
-        self.preview.changed.connect(self.record)
-        self.preview.settled.connect(self.taskSettled)
-        self.tasks = FileTasks(self)
-        self.tasks.changed.connect(self.record)
-        self.tasks.settled.connect(self.taskSettled)
+        self.preview = Preview(self) if tools else None
+        self.tasks = FileTasks(self) if tools else None
+        if tools:
+            self.preview.changed.connect(self.record)
+            self.preview.settled.connect(self.taskSettled)
+            self.tasks.changed.connect(self.record)
+            self.tasks.settled.connect(self.taskSettled)
         QTimer.singleShot(0, self.refresh)
 
     @property
@@ -111,7 +112,7 @@ class Browser(QAbstractListModel):
     def diagnostics(self): return bool(os.environ.get('LUMA_FILES_STATE_LOG'))
 
     @Property(bool, notify=changed)
-    def closingReady(self): return self._closing and not self._readers and not self.tasks.busy and self.preview.quiet
+    def closingReady(self): return self._closing and not self._readers and (self.tasks is None or not self.tasks.busy) and (self.preview is None or self.preview.quiet)
 
     @Property(bool, notify=changed)
     def busy(self): return self.current.loading
@@ -269,6 +270,7 @@ class Browser(QAbstractListModel):
         process.errorOccurred.connect(error)
         request = dict(path=tab.path, initial=self.initial, hidden=tab.hidden,
                        sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending, parent_pid=os.getpid())
+        request.update(self.scanOptions())
         def started():
             if not live():
                 process.kill()
@@ -280,6 +282,9 @@ class Browser(QAbstractListModel):
         process.started.connect(started)
         process.start(sys.executable, [str(Path(__file__).with_name('scan.py'))])
         self.publish()
+
+    def scanOptions(self):
+        return {}
 
     def navigate(self, path, history=True):
         if self._closing: return
@@ -456,8 +461,8 @@ class Browser(QAbstractListModel):
     def shutdown(self):
         if self._closing: return
         self._closing = True
-        self.preview.shutdown()
-        self.tasks.shutdown()
+        if self.preview is not None:self.preview.shutdown()
+        if self.tasks is not None:self.tasks.shutdown()
         self.cancel()
         for process in tuple(self._readers):
             if shiboken6.isValid(process): process.kill()
@@ -480,6 +485,7 @@ class Browser(QAbstractListModel):
     def record(self):
         destination = os.environ.get('LUMA_FILES_STATE_LOG')
         if not destination: return
+        if self.tasks is None:return
         path = Path(destination)
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(path=self.path, tabs=self.tabs, active=self._active, busy=self.busy,

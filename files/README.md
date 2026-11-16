@@ -75,3 +75,18 @@ python3 scripts/verify-files.py --preview --remote-input
 ```
 
 完整格式、加密 PDF、字体和色彩一致性、超长文档、读屏、混合 DPI、多屏及长期资源预算仍待验证。
+
+## 文件选择门户
+
+独立会话可通过 `scripts/run-session.sh --with-portal` 启动标准门户前端及 Luma Qt Quick 文件选择器。使用门户的客户端可请求打开、多选、保存或目录选择；过滤器和附加选择随结果返回。保存已有文件需要覆盖确认；确认对象改变时重新选择。选择器只返回位置，不创建或覆盖文件；实际读写由调用应用负责。
+
+后端与普通 Files 共用异步目录模型，选择器不加载文件任务或预览模块。验证和覆盖身份核对在独立只读 worker 中执行；Cancel、标准 Request.Close、调用方消失和 UI 故障会回收原请求。该入口尚未接入 Files 的 Open With、默认关联编辑或 URI launch plan，也未实现沙箱文档导出、父窗口绑定、完整读屏和故障自动重启。详细配置与实测范围见门户验证记录。
+
+```bash
+python3 scripts/bootstrap-portal.py
+python3 scripts/portal_frontend.py
+scripts/run-session.sh --with-portal
+python3 scripts/verify-file-chooser.py
+python3 scripts/verify-file-chooser.py --remote-input
+python3 scripts/verify-chooser-validation.py
+```

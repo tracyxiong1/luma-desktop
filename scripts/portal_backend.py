@@ -1,0 +1,170 @@
+"""Session-local FileChooser backend; requests must originate at the frontend."""
+import argparse
+import asyncio
+import ctypes
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+from portal_runtime import verify
+sys.path.insert(0,str(verify()))
+from dbus_next import Message,MessageType,Variant,NameFlag,RequestNameReply
+from dbus_next.aio import MessageBus
+from qt_runtime import prepare
+
+ROOT=Path(__file__).resolve().parents[1]
+INTERFACE='org.freedesktop.impl.portal.FileChooser'
+FRONTEND='org.freedesktop.portal.Desktop'
+BACKEND='org.freedesktop.impl.portal.desktop.luma'
+OBJECT='/org/freedesktop/portal/desktop'
+XML='''<node><interface name="org.freedesktop.impl.portal.FileChooser">
+<method name="OpenFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
+<method name="SaveFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
+<property name="version" type="u" access="read"/></interface>
+<interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" direction="out"/></method></interface>
+<interface name="org.freedesktop.DBus.Properties"><method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method><method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method></interface></node>'''
+
+
+def unwrap(value):
+    if isinstance(value,Variant):return unwrap(value.value)
+    if isinstance(value,dict):return {k:unwrap(v)for k,v in value.items()}
+    if isinstance(value,(list,tuple)):return [unwrap(v)for v in value]
+    return value
+
+
+def request_data(message):
+    handle,app,parent,title,options=message.body;options=unwrap(options)
+    if not handle.startswith(OBJECT+'/request/'):raise ValueError('Invalid request handle')
+    if len(app)>256 or len(parent)>1024 or len(title)>1024:raise ValueError('The request text exceeds its limit')
+    request=dict(mode='save'if message.member=='SaveFile'else'directory'if options.get('directory')else'open',app_id=app,parent_window=parent,title=title)
+    for key in ('accept_label','multiple','filters','current_filter','choices','current_name'):
+        if key in options:request[key]=options[key]
+    for key in ('current_folder','current_file'):
+        if key in options:
+            raw=bytes(options[key])
+            if not raw or raw[-1]!=0 or b'\0'in raw[:-1]:raise ValueError('Invalid initial path')
+            request[key]=os.fsdecode(raw[:-1])
+    encoded=json.dumps(request,ensure_ascii=True).encode()+b'\n'
+    if len(encoded)>65536:raise ValueError('The chooser request exceeds 64 KiB')
+    return handle,request,encoded
+
+
+class Backend:
+    def __init__(self,bus,environment,output):
+        self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
+
+    def record(self):
+        if not self.output:return
+        value=dict(pid=os.getpid(),ready=not self.stopping,requests=[dict(handle=h,sender=v['sender'],pid=v['process'].pid if v.get('process')else None,cancelled=v['cancelled'])for h,v in self.active.items()])
+        temporary=self.output.with_suffix('.tmp');temporary.write_text(json.dumps(value));temporary.replace(self.output)
+
+    def spawn(self,coroutine):
+        task=asyncio.create_task(coroutine);self.tasks.add(task);task.add_done_callback(self.tasks.discard)
+
+    async def authorized(self,message):
+        reply=await self.bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='GetNameOwner',signature='s',body=[FRONTEND]))
+        return reply.message_type==MessageType.METHOD_RETURN and reply.body==[message.sender]
+
+    async def stop_request(self,value):
+        value['cancelled']=True;process=value.get('process')
+        if process is not None and process.returncode is None:
+            process.terminate()
+            try:await asyncio.wait_for(process.wait(),2)
+            except asyncio.TimeoutError:process.kill();await process.wait()
+        self.record()
+
+    async def request(self,message):
+        try:
+            if not await self.authorized(message):
+                self.bus.send(Message.new_error(message,'org.freedesktop.DBus.Error.AccessDenied','Requests must originate at the session portal frontend.'));return
+            if message.member=='Close':
+                value=self.active.get(message.path)
+                if value and value['sender']==message.sender:await self.stop_request(value)
+                self.bus.send(Message.new_method_return(message));return
+            if self.stopping or len(self.active)>=8:raise ValueError('The chooser is busy')
+            handle,request,encoded=request_data(message)
+            if handle in self.active:raise ValueError('The request handle is already active')
+            value=dict(sender=message.sender,cancelled=False);self.active[handle]=value;self.record()
+            try:
+                environment=dict(self.environment)
+                if self.output:environment['LUMA_CHOOSER_STATE_LOG']=str(self.output.parent/(handle.rsplit('/',1)[-1]+'-chooser.json'))
+                process=await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),str(ROOT/'scripts/portal_ui.py'),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,env=environment)
+                value['process']=process;self.record()
+                if value['cancelled']:await self.stop_request(value)
+                else:
+                    process.stdin.write(encoded);await process.stdin.drain();process.stdin.close()
+                data=bytearray()
+                while len(data)<=65536:
+                    chunk=await process.stdout.read(min(8192,65537-len(data)))
+                    if not chunk:break
+                    data.extend(chunk)
+                if len(data)>65536:await self.stop_request(value);raise ValueError('The chooser reply exceeds 64 KiB')
+                await process.wait()
+                result=dict(response=1,results={})if value['cancelled']else json.loads(data)
+                if process.returncode and not value['cancelled']:raise ValueError('The chooser stopped before returning a result')
+                values=result['results'];reply={}
+                for key,signature in [('uris','as'),('choices','a(ss)'),('current_filter','(sa(us))'),('writable','b')]:
+                    if key in values:reply[key]=Variant(signature,values[key])
+                self.bus.send(Message.new_method_return(message,signature='ua{sv}',body=[result['response'],reply]))
+            finally:
+                if (process:=value.get('process'))is not None and process.returncode is None:await self.stop_request(value)
+                self.active.pop(handle,None);self.record()
+        except Exception as error:
+            self.bus.send(Message.new_error(message,'org.freedesktop.portal.Error.Failed',str(error)[:512]))
+
+    async def owner_gone(self,sender):
+        for value in list(self.active.values()):
+            if value['sender']==sender:await self.stop_request(value)
+
+    def dispatch(self,message):
+        if message.message_type==MessageType.SIGNAL and message.interface=='org.freedesktop.DBus'and message.member=='NameOwnerChanged':
+            name,old,new=message.body
+            if name==FRONTEND and old and old!=new:self.spawn(self.owner_gone(old))
+            return False
+        if message.message_type!=MessageType.METHOD_CALL:return False
+        if message.path.startswith(OBJECT+'/request/'):
+            if message.interface=='org.freedesktop.DBus.Properties'and message.member=='GetAll'and message.signature=='s':
+                self.bus.send(Message.new_method_return(message,signature='a{sv}',body=[{}]));return True
+            if message.interface=='org.freedesktop.DBus.Introspectable'and message.member=='Introspect':
+                self.bus.send(Message.new_method_return(message,signature='s',body=['<node><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface></node>']));return True
+        if message.path==OBJECT:
+            if message.interface=='org.freedesktop.DBus.Introspectable'and message.member=='Introspect':
+                self.bus.send(Message.new_method_return(message,signature='s',body=[XML]));return True
+            if message.interface=='org.freedesktop.DBus.Properties':
+                if message.member=='Get'and message.body==[INTERFACE,'version']:
+                    self.bus.send(Message.new_method_return(message,signature='v',body=[Variant('u',2)]));return True
+                if message.member=='GetAll'and message.body==[INTERFACE]:
+                    self.bus.send(Message.new_method_return(message,signature='a{sv}',body=[{'version':Variant('u',2)}]));return True
+            if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
+        if message.interface=='org.freedesktop.impl.portal.Request'and message.member=='Close'and message.signature=='':self.spawn(self.request(message));return True
+        return False
+
+
+async def serve(output):
+    environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
+    for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
+    bus=await MessageBus().connect();backend=Backend(bus,environment,output);bus.add_message_handler(backend.dispatch)
+    reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
+    if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
+    await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
+    stopped=asyncio.Event();loop=asyncio.get_running_loop()
+    for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,stopped.set)
+    backend.record();print('LUMA_PORTAL_READY',flush=True)
+    disconnected=asyncio.create_task(bus.wait_for_disconnect());stopping=asyncio.create_task(stopped.wait())
+    await asyncio.wait([disconnected,stopping],return_when=asyncio.FIRST_COMPLETED)
+    backend.stopping=True
+    for value in list(backend.active.values()):await backend.stop_request(value)
+    if backend.tasks:await asyncio.gather(*list(backend.tasks),return_exceptions=True)
+    backend.record();bus.disconnect();disconnected.cancel();stopping.cancel()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--state-log',type=Path);args=parser.parse_args()
+    parent=os.getppid()
+    if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
+    asyncio.run(serve(args.state_log));return 0
+
+
+if __name__=='__main__':raise SystemExit(main())

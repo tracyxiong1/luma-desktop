@@ -1,0 +1,327 @@
+{
+  "schema": "luma.portal-frontend.v1",
+  "version": "1.16.0",
+  "packages": [
+    {
+      "name": "fuse3",
+      "version": "3.14.0-4",
+      "archive": "fuse3_3.14.0-4_amd64.deb",
+      "sha256": "63b97d9b9acf9e8346ba59e87aa36a47205f05050808f8e9087dca603fd07ab8"
+    },
+    {
+      "name": "libfuse3-3",
+      "version": "3.14.0-4",
+      "archive": "libfuse3-3_3.14.0-4_amd64.deb",
+      "sha256": "bf535cec5e965823fd03199b4029f9e9f3952111eb12824b5d2b96c8cca1a918"
+    },
+    {
+      "name": "libjson-glib-1.0-0",
+      "version": "1.6.6-1",
+      "archive": "libjson-glib-1.0-0_1.6.6-1_amd64.deb",
+      "sha256": "b8d407ece57b0dc2e6d2895625a2485b1eb49294b8db0fdb780fb8211fe9e635"
+    },
+    {
+      "name": "libpipewire-0.3-0",
+      "version": "0.3.65-3+deb12u1",
+      "archive": "libpipewire-0.3-0_0.3.65-3+deb12u1_amd64.deb",
+      "sha256": "0e7efe124beb112cde106b14c5c7b95ef890444b9604503e142f9f1bf8d4112d"
+    },
+    {
+      "name": "xdg-desktop-portal",
+      "version": "1.16.0-2",
+      "archive": "xdg-desktop-portal_1.16.0-2_amd64.deb",
+      "sha256": "8ea89880666eabcbe436c6dfbcb96eabf411404df5a95ba9b8b0f44654932dbc"
+    }
+  ],
+  "files": {
+    "bin/fusermount": {
+      "link": "fusermount3"
+    },
+    "bin/fusermount3": {
+      "sha256": "3b59400a5ed7f2067cc846b30f2c2684f09c935a001943d237f0bddaea37b0b9",
+      "executable": true
+    },
+    "etc/fuse.conf": {
+      "sha256": "024aa16852bdbecfe3b828c7c5f7baf2db51fae72ddcd488445b99331aafebed",
+      "executable": false
+    },
+    "lib/x86_64-linux-gnu/libfuse3.so.3": {
+      "link": "libfuse3.so.3.14.0"
+    },
+    "lib/x86_64-linux-gnu/libfuse3.so.3.14.0": {
+      "sha256": "af29b8d26a57aa29416fb3333170aec8a77ce868db8693a546df2f122748ed53",
+      "executable": false
+    },
+    "sbin/mount.fuse": {
+      "link": "mount.fuse3"
+    },
+    "sbin/mount.fuse3": {
+      "sha256": "51ee1bd27ca88610c14e860949cd9a0061677b19298137cf0b370c0820a94efd",
+      "executable": true
+    },
+    "usr/lib/systemd/user/xdg-desktop-portal-rewrite-launchers.service": {
+      "sha256": "fdee760ce905de25df98ae60aacdb6d7c3132b481644cc7627e06992bb3499de",
+      "executable": false
+    },
+    "usr/lib/systemd/user/xdg-desktop-portal.service": {
+      "sha256": "c626a5be588e9601a6a1b727a47e47f383b8797df206d36f0c35f81fcec6c2bf",
+      "executable": false
+    },
+    "usr/lib/systemd/user/xdg-document-portal.service": {
+      "sha256": "8e7c1bb598e4d9211dde62af5e421b82bf038363060e5cbded055e1bbdccccb9",
+      "executable": false
+    },
+    "usr/lib/systemd/user/xdg-permission-store.service": {
+      "sha256": "c3a437d23ae76b30fc58a2ca92ac6f6e5bdd4647b73158aec804f95d4993a14d",
+      "executable": false
+    },
+    "usr/lib/x86_64-linux-gnu/libjson-glib-1.0.so.0": {
+      "link": "libjson-glib-1.0.so.0.600.6"
+    },
+    "usr/lib/x86_64-linux-gnu/libjson-glib-1.0.so.0.600.6": {
+      "sha256": "ee3df02236ab66e47cd16cf6f5a13bbea6c901707337915b827f67c82274d99d",
+      "executable": false
+    },
+    "usr/lib/x86_64-linux-gnu/libpipewire-0.3.so.0": {
+      "link": "libpipewire-0.3.so.0.365.0"
+    },
+    "usr/lib/x86_64-linux-gnu/libpipewire-0.3.so.0.365.0": {
+      "sha256": "e8e81409fb5be798e7ba8108b1adf0384e67ec4429f3dc3ef4ef3ae26846a2f9",
+      "executable": false
+    },
+    "usr/libexec/xdg-desktop-portal": {
+      "sha256": "98d2a64d8a12176836bdbe8ca31aae42bd10bb328b6dabc2cdf7a90e82338171",
+      "executable": true
+    },
+    "usr/libexec/xdg-desktop-portal-rewrite-launchers": {
+      "sha256": "fd06cb576aa9a93f2603dc7739b36f3491f89b23b8ff81d98b8bd62117444277",
+      "executable": true
+    },
+    "usr/libexec/xdg-desktop-portal-validate-icon": {
+      "sha256": "d9133c1a84ab04523465b527f325e998bfe90fb525796d787454f16205e9e164",
+      "executable": true
+    },
+    "usr/libexec/xdg-document-portal": {
+      "sha256": "38b219511d845232fb4c1f60600cfc1d9e6356cfde1744883ba2a0f760647496",
+      "executable": true
+    },
+    "usr/libexec/xdg-permission-store": {
+      "sha256": "457cd3c817683e464aef961daf7750c73ca401f4fe32e3cd1cc9ff7df5aa1270",
+      "executable": true
+    },
+    "usr/share/dbus-1/services/org.freedesktop.impl.portal.PermissionStore.service": {
+      "sha256": "80eab649738f6432ad88911b08d40aa21f5db3ffc551088ce415bbbe24f7326d",
+      "executable": false
+    },
+    "usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service": {
+      "sha256": "2f884d9620464fdca6b1f9a1cb0c46ceae16634eecede9c25ad3071ee86d1641",
+      "executable": false
+    },
+    "usr/share/dbus-1/services/org.freedesktop.portal.Documents.service": {
+      "sha256": "8c6325cefeb8974443354b724214758702587db04aa54399e75d435bd75dead9",
+      "executable": false
+    },
+    "usr/share/doc/fuse3/changelog.Debian.gz": {
+      "sha256": "74f26b0a92158194ab703cebe30f388b3ea8d31ab77dd95585e0ca833d70677b",
+      "executable": false
+    },
+    "usr/share/doc/fuse3/changelog.gz": {
+      "sha256": "eaf9badef631b3efafa65dd5840fffad363f884f21ae258a1ee372cc06f70dae",
+      "executable": false
+    },
+    "usr/share/doc/fuse3/copyright": {
+      "sha256": "e3324ad43e309aae4f46501a20580d69fb3c69bf8f2fb0c7ae9e3d2408123a07",
+      "executable": false
+    },
+    "usr/share/doc/libfuse3-3/README.NFS": {
+      "sha256": "c33a44b9b250692323a572b98a109d6b58c9267c267039638830a8ceec0542c6",
+      "executable": false
+    },
+    "usr/share/doc/libfuse3-3/README.md": {
+      "sha256": "115d5a8f6d3a6a3979999055b28196f774c344e7f478cfd9154e12ce37184b15",
+      "executable": false
+    },
+    "usr/share/doc/libfuse3-3/changelog.Debian.gz": {
+      "sha256": "acd961579e93b6daf86ddabe31e8a02433c78481009bca9b9d5962e30f66d380",
+      "executable": false
+    },
+    "usr/share/doc/libfuse3-3/changelog.gz": {
+      "sha256": "eaf9badef631b3efafa65dd5840fffad363f884f21ae258a1ee372cc06f70dae",
+      "executable": false
+    },
+    "usr/share/doc/libfuse3-3/copyright": {
+      "sha256": "e3324ad43e309aae4f46501a20580d69fb3c69bf8f2fb0c7ae9e3d2408123a07",
+      "executable": false
+    },
+    "usr/share/doc/libfuse3-3/kernel.txt.gz": {
+      "sha256": "7ba8c6c1a09ff2ff9bd9564163e8cfc6093f6e410548bd2028e4dba4099d5005",
+      "executable": false
+    },
+    "usr/share/doc/libjson-glib-1.0-0/NEWS.gz": {
+      "sha256": "6d6202c8746ecf8cc644dd27327938b68ae1d842350f36a11cc5e59f886a609e",
+      "executable": false
+    },
+    "usr/share/doc/libjson-glib-1.0-0/changelog.Debian.gz": {
+      "sha256": "0717deecb25c3a26ba6396bd2e938fddc81d7fc4b34ae0b70417b5651a769910",
+      "executable": false
+    },
+    "usr/share/doc/libjson-glib-1.0-0/copyright": {
+      "sha256": "cf3a880cbb1eb5cf8f233f254ee06dedbbdc3395468abf53a9de7d2b04cb01f4",
+      "executable": false
+    },
+    "usr/share/doc/libpipewire-0.3-0/changelog.Debian.gz": {
+      "sha256": "05d01fa0eb4d1d1022799780a244afa93c99d24dee0a6ce3a4a588ffa1bd0a73",
+      "executable": false
+    },
+    "usr/share/doc/libpipewire-0.3-0/copyright": {
+      "sha256": "4a870a368fbb14aae8ff343f0e7cb6758f6a83c13a7bcab17b7509452ae6064a",
+      "executable": false
+    },
+    "usr/share/doc/xdg-desktop-portal/NEWS.gz": {
+      "sha256": "4f8c829ba014810ce319b874ba3a2961466f94b97e504e5a397c9fefa3a5dec8",
+      "executable": false
+    },
+    "usr/share/doc/xdg-desktop-portal/changelog.Debian.gz": {
+      "sha256": "f05530e89edb74f5a3d8768c9dc0d072cf6822429ebe314717a75f8f42b6c555",
+      "executable": false
+    },
+    "usr/share/doc/xdg-desktop-portal/copyright": {
+      "sha256": "8291e8a78191f8fe14d9d9214eb27ae84584f1ac9f2020fbed155466995803d1",
+      "executable": false
+    },
+    "usr/share/initramfs-tools/hooks/fuse": {
+      "sha256": "c0477da2af956f172e5d37a1d08021961a2ad667bec726392842a26f50ce82db",
+      "executable": true
+    },
+    "usr/share/locale/cs/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "1bbbe8fc827d40b3a33014c9d86c67d8d7d05c4fe4b25e5a820f1fd6b12b8e5a",
+      "executable": false
+    },
+    "usr/share/locale/da/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "056fe68d42c90bc8defcab2f9d097aab8f9b660e112331deed42af4bf517b4dd",
+      "executable": false
+    },
+    "usr/share/locale/de/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "010d791f1f4310a15965af4cebbf830c11e4c9f004e86ecf56774c1c78c2122c",
+      "executable": false
+    },
+    "usr/share/locale/en_GB/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "a19fc5f7f95bfa29164f759c1e295e3be213c2b77140649a5004dd6321c1fca4",
+      "executable": false
+    },
+    "usr/share/locale/es/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "aa7b255856210469f51515210e410a02ada7f1353d5247d0a9a686709884ce53",
+      "executable": false
+    },
+    "usr/share/locale/fr/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "f8dfb116066a4e711edfb8844294ad61006842f882a5e0622a35a51a9fcba8b3",
+      "executable": false
+    },
+    "usr/share/locale/gl/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "050c8fab606ff38375baf94909f12d6629e01074e3404349b3f1daacc88c1f89",
+      "executable": false
+    },
+    "usr/share/locale/he/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "995e4e2a7d4866edf7470cf4876539054b96848854fb64583d00858eedc3135f",
+      "executable": false
+    },
+    "usr/share/locale/hi/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "0d90709fe4ed85660d49071f30c713a8ae53f28e5ac8117b27b70acf39c72acb",
+      "executable": false
+    },
+    "usr/share/locale/hr/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "6b4645801b1f39b1e81ba51047a6aeca1fd5d9c6fc9de0ca50f61434858dc965",
+      "executable": false
+    },
+    "usr/share/locale/hu/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "fe4e0a65fa681bca3aa1657cee83434cd76c356e0203cbec6fec5b8781ae8207",
+      "executable": false
+    },
+    "usr/share/locale/id/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "22182ab290efca2a65a8cff9ed182622983d2b27e00e4ccab38d46998b0000c4",
+      "executable": false
+    },
+    "usr/share/locale/it/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "cb450e6bb7624ec21755c26eb5ffca9686e73e268a8f95028eaaa065ba7d1543",
+      "executable": false
+    },
+    "usr/share/locale/ka/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "0e2a91d8ff6bc2bd8932f44d052a12194ac22501a51c82192599eb43fad4d4fc",
+      "executable": false
+    },
+    "usr/share/locale/lt/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "36d785218b0f82f2988a6311865e6f2952c6cdbe4d06f8d988a427d6eed69e63",
+      "executable": false
+    },
+    "usr/share/locale/nl/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "997557e64e2efc9db74bc780aa5de6d2204e99574b53b46e5c3e2564b9c5d21d",
+      "executable": false
+    },
+    "usr/share/locale/oc/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "9427ffe0ea2265dd9bbbcff7a7922724bd4d93f6fb6b875d868b32c964b83806",
+      "executable": false
+    },
+    "usr/share/locale/pl/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "36c153051fae3f4d0079974473b6f08966647f8e2e5a11986634820bc00ca2ca",
+      "executable": false
+    },
+    "usr/share/locale/pt/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "5316e6dba87b28459858284d9578c78e1f400107de6a511a10f0f9c4d9f954d9",
+      "executable": false
+    },
+    "usr/share/locale/pt_BR/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "39b34fcebd30d714bedd8afe6a6e336dfd3681f89d2cd493e1722b6f47002c99",
+      "executable": false
+    },
+    "usr/share/locale/ro/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "1be006733f51907e4fc0403c050a1ba3783f844f945551d702c46b58babb3ef7",
+      "executable": false
+    },
+    "usr/share/locale/ru/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "5f2d36c811e1d5c6d67b870c7adca6cb37a2e777a9d0be8267f6d9153b2a5df9",
+      "executable": false
+    },
+    "usr/share/locale/sk/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "d7cd20413b350f386ff6d41a0aaac5e830bb375defe7cc497eb083d59e8e864c",
+      "executable": false
+    },
+    "usr/share/locale/sr/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "1c2792c744dd1ac70886328ce397cc00ab489a0a13b7a2eb213ba45a0936b986",
+      "executable": false
+    },
+    "usr/share/locale/sv/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "115fdf5bec986628d5ca9cea4f350bd794dd2104ae12728dbb734870801a9f4b",
+      "executable": false
+    },
+    "usr/share/locale/tr/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "3ae3357f5b137dda701e2eb2a1c4467adc963587bc0a062b1e4f63d9f89bd1d1",
+      "executable": false
+    },
+    "usr/share/locale/uk/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "61417871271c89d8400f4fa75b70e6e204685f3d38cde1ee4cf775d8a65de649",
+      "executable": false
+    },
+    "usr/share/locale/zh_CN/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "147e7b96ae79a2815699ef6efbf52e9c3edc9df2ea70c48b539d197cc1435070",
+      "executable": false
+    },
+    "usr/share/locale/zh_TW/LC_MESSAGES/xdg-desktop-portal.mo": {
+      "sha256": "16e7c23cd258d1c9affb00e4d9fccb311160a031d923f7d3097a1fcf27e6e121",
+      "executable": false
+    },
+    "usr/share/man/man1/fusermount.1.gz": {
+      "link": "fusermount3.1.gz"
+    },
+    "usr/share/man/man1/fusermount3.1.gz": {
+      "sha256": "f305a693bda7ccfc1320c8cd7404bc2d18d13e796cf8d81f93d760c00a37cece",
+      "executable": false
+    },
+    "usr/share/man/man8/mount.fuse.8.gz": {
+      "link": "mount.fuse3.8.gz"
+    },
+    "usr/share/man/man8/mount.fuse3.8.gz": {
+      "sha256": "78460c7ae095c2185de3fb9760c7c7e56f2662d660db46d7fb57d61c1b68945c",
+      "executable": false
+    }
+  }
+}

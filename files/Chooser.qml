@@ -1,0 +1,149 @@
+import QtQuick
+import QtQuick.Window
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: root
+    visible: true
+    width: 840; height: 600
+    minimumWidth: 540; minimumHeight: 320
+    title: chooser.title + " — File Chooser"
+    color: theme.tokens.colors.window
+    font: theme.uiFont
+    function fit() {
+        let area = outputs.workArea;
+        if (area.width && area.height) { width = Math.min(width, area.width); height = Math.min(height, area.height); }
+    }
+    Component.onCompleted: { fit(); listing.forceActiveFocus(); }
+    Connections { target: outputs; function onChanged() { root.fit(); } }
+    onClosing: event => { if (!chooser.closeReady) { event.accepted = false; chooser.cancel(); } }
+    Shortcut { sequence: "Escape"; enabled: !chooser.confirming; onActivated: chooser.cancel() }
+    Shortcut { sequence: "Ctrl+L"; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
+    Shortcut { sequence: "Alt+Up"; onActivated: browser.up() }
+    Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
+    Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    Dialog {
+        id: overwrite
+        title: "Replace the existing file?"
+        modal: true; anchors.centerIn: parent
+        width: Math.min(460, root.width - 24)
+        standardButtons: Dialog.Yes | Dialog.No
+        contentItem: Label { text: chooser.fileName + " already exists. The application may replace its contents after you finish choosing."; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+        onAccepted: chooser.confirm(true)
+        onRejected: chooser.confirm(false)
+    }
+    Connections { target: chooser; function onChanged() { if (chooser.confirming) overwrite.open(); else overwrite.close(); } }
+    ColumnLayout {
+        anchors.fill: parent; anchors.margins: 12; spacing: 8
+        Label { Layout.fillWidth: true; text: chooser.title; textFormat: Text.PlainText; font.bold: true; elide: Text.ElideRight; color: theme.tokens.colors.text }
+        Label { Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
+        RowLayout {
+            Layout.fillWidth: true
+            Button { id: back; text: "‹"; Accessible.name: "Back"; enabled: browser.canBack; onClicked: browser.back() }
+            Button { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
+            TextField { id: address; Layout.fillWidth: true; text: browser.path; Accessible.name: "Folder path"; selectByMouse: true; onAccepted: { browser.go(text); listing.forceActiveFocus(); } }
+            Button { id: refresh; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+        }
+        RowLayout {
+            Layout.fillWidth: true; Layout.fillHeight: true
+            ListView {
+                id: places; Layout.preferredWidth: root.width < 650 ? 120 : 160; Layout.fillHeight: true; clip: true
+                model: browser.places
+                delegate: ItemDelegate {
+                    required property int index; required property var modelData
+                    width: ListView.view.width; enabled: modelData.available
+                    onClicked: { browser.place(index); listing.forceActiveFocus(); }
+                    contentItem: Label { text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text }
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.fillHeight: true; color: theme.tokens.colors.panel
+                ListView {
+                    id: listing; anchors.fill: parent; clip: true; focus: true; model: browser; currentIndex: browser.selectedRow
+                    boundsBehavior: Flickable.StopAtBounds
+                    onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+                    Keys.onDownPressed: event => { browser.stepModified(1, chooser.multiple ? event.modifiers : 0); event.accepted = true; }
+                    Keys.onUpPressed: event => { browser.stepModified(-1, chooser.multiple ? event.modifiers : 0); event.accepted = true; }
+                    Keys.onReturnPressed: chooser.activate(browser.selectedRow)
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Home) { browser.select(0); event.accepted = true; }
+                        else if (event.key === Qt.Key_End) { browser.select(count - 1); event.accepted = true; }
+                        else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier) && chooser.multiple) { chooser.selectAll(); event.accepted = true; }
+                    }
+                    delegate: Rectangle {
+                        id: row
+                        required property int index; required property var entryInfo
+                        width: ListView.view.width; height: 36
+                        color: entryInfo.selected ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        border.width: listing.activeFocus && listing.currentIndex === index ? 2 : 0; border.color: theme.tokens.colors.focus
+                        Label { anchors.fill: parent; anchors.leftMargin: 8; verticalAlignment: Text.AlignVCenter; text: (entryInfo.directory ? "▸ " : "") + entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
+                        MouseArea { anchors.fill: parent; onClicked: mouse => { listing.forceActiveFocus(); chooser.pick(row.index, mouse.modifiers); }; onDoubleClicked: chooser.activate(row.index) }
+                        Accessible.role: Accessible.ListItem; Accessible.name: entryInfo.name; Accessible.selected: entryInfo.selected
+                    }
+                    ScrollBar.vertical: ScrollBar {}
+                }
+                BusyIndicator { anchors.centerIn: parent; running: browser.busy }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true; visible: chooser.modeName === "save"
+            Label { text: "File name"; color: theme.tokens.colors.text }
+            TextField { id: filename; Layout.fillWidth: true; text: chooser.fileName; selectByMouse: true; Accessible.name: "Save file name"; onTextEdited: chooser.setFileName(text); onAccepted: chooser.accept(false) }
+        }
+        ComboBox {
+            id: filters; visible: count > 0; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
+            contentItem: Label { text: filters.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
+            delegate: ItemDelegate { required property string modelData; width: filters.width; contentItem: Label { text: modelData; textFormat: Text.PlainText; elide: Text.ElideRight } }
+        }
+        ScrollView {
+            id: choiceScroll
+            visible: choiceRepeater.count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(choiceColumn.implicitHeight, root.height / 4)
+            contentWidth: availableWidth; clip: true
+            ColumnLayout {
+                id: choiceColumn; width: choiceScroll.availableWidth
+                Repeater {
+                    id: choiceRepeater
+                    model: chooser.choiceOptions
+                    delegate: RowLayout {
+                        required property var modelData
+                        property alias checkControl: choiceCheck
+                        property alias comboControl: choiceCombo
+                        Layout.fillWidth: true
+                        Label { text: modelData.label; textFormat: Text.PlainText; color: theme.tokens.colors.text; Layout.fillWidth: true; elide: Text.ElideRight }
+                        CheckBox { id: choiceCheck; visible: modelData.options.length === 0; checked: modelData.selected === "true"; onToggled: chooser.setChoice(modelData.id, checked ? "true" : "false"); Accessible.name: modelData.label }
+                        ComboBox {
+                            id: choiceCombo; visible: modelData.options.length > 0; model: modelData.options; textRole: "label"; valueRole: "id"; Component.onCompleted: currentIndex = indexOfValue(modelData.selected); onActivated: chooser.setChoice(modelData.id, currentValue); Accessible.name: modelData.label
+                            contentItem: Label { text: choiceCombo.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
+                            delegate: ItemDelegate { required property var modelData; width: choiceCombo.width; contentItem: Label { text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight } }
+                        }
+                    }
+                }
+            }
+        }
+        Label { Layout.fillWidth: true; text: chooser.message || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+        RowLayout {
+            Layout.fillWidth: true
+            Label { Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
+            Button { id: currentFolder; visible: chooser.modeName === "directory"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
+            Button { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
+            Button { id: accept; text: chooser.acceptLabel; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(false) }
+        }
+    }
+    Timer {
+        interval: 50; repeat: true; running: chooser.diagnostics
+        // The controller log is opt-in; diagnostics are enabled by its launcher.
+        onTriggered: {
+            function box(item) { let p = item.mapToItem(root.contentItem, 0, 0); return {x:p.x,y:p.y,width:item.width,height:item.height,enabled:item.enabled && item.visible}; }
+            let rows = [];
+            for (let item of listing.contentItem.children) if (item.entryInfo !== undefined) rows.push({index:item.index,name:item.entryInfo.name,geometry:box(item)});
+            let controls = {};
+            for (let i = 0; i < choiceRepeater.count; ++i) { let item = choiceRepeater.itemAt(i); controls[item.modelData.id] = box(item.modelData.options.length ? item.comboControl : item.checkControl); }
+            chooser.recordUi({visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,
+                active:root.active,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
+                overwriteVisible:overwrite.visible,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
+        }
+    }
+}

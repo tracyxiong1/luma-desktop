@@ -160,6 +160,7 @@ def main():
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--with-portal", action="store_true", help="Start the isolated Luma FileChooser backend and locked standard frontend")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
@@ -523,6 +524,15 @@ def main():
         application_model_worker = threading.Thread(target=application_service.serve,
             args=(application_model_stop,), daemon=True, name='luma-applications')
         application_model_worker.start()
+        portal_backend=portal_frontend=portal_permission=None
+        if args.with_portal:
+            from portal_frontend import environment as portal_environment
+            portal_env,portal_prefix=portal_environment(env)
+            portal_permission=launch([str(portal_prefix/'usr/libexec/xdg-permission-store')], 'portal-permission', portal_env)
+            portal_backend=launch(['/usr/bin/python3','scripts/portal_backend.py','--state-log',str(run/'portal-state.json')], 'portal-backend', qt_env)
+            wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
+            portal_frontend=launch([str(portal_prefix/'usr/libexec/xdg-desktop-portal'),'--verbose'], 'portal-frontend', portal_env)
+            wait_until(lambda:'org.freedesktop.portal.Desktop acquired'in(run/'portal-frontend.log').read_text(),children)
         remote_generation = 0
         gateway_pids = set()
         remote_environment = None
@@ -656,6 +666,11 @@ def main():
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     "xwayland_pid": xwayland_pid,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions,
+                    "portal_backend_pid": portal_backend.pid if portal_backend else None,
+                    "portal_frontend_pid": portal_frontend.pid if portal_frontend else None,
+                    "portal_permission_pid": portal_permission.pid if portal_permission else None,
+                    "portal_status": "running" if args.with_portal else "disabled",
+                    "portal_documents": "not_started",
                     "remote": remote_metadata, "remote_restarts": 0,
                     "remote_restart_requests": 0, "remote_restart_request_outcome": None,
                     "remote_status": initial_remote_status, "remote_error": initial_remote_error,
@@ -681,6 +696,11 @@ def main():
         remote_restarts = []
         remote_circuit_open = initial_remote_status in ('restart_limited', 'source_blocked')
         while True:
+            if args.with_portal and any(p.poll()is not None for p in (portal_backend,portal_frontend,portal_permission)):
+                if manifest['portal_status']!='failed':
+                    manifest['portal_status']='failed'
+                    manifest['portal_exits']={name:p.poll()for name,p in [('backend',portal_backend),('frontend',portal_frontend),('permission_store',portal_permission)]}
+                    save_manifest()
             for process in (xvfb, compositor):
                 if process.poll() is not None:
                     raise RuntimeError(f"Core process {process.args[0]} exited: {process.returncode}")
