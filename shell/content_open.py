@@ -1,0 +1,227 @@
+"""Shell-owned content confirmation. Requests alone never authorize execution."""
+import json
+import errno
+import os
+from pathlib import Path
+import secrets
+import socket
+import struct
+import sys
+import time
+from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer
+from PySide6.QtGui import QWindow,QGuiApplication
+from PySide6.QtNetwork import QLocalServer
+import shiboken6
+from application_content import ContentIntent
+from actions import ActionError
+from desktop_catalog import normalize_uri
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class ContentOpen(QObject):
+    changed=Signal()
+    def __init__(self,desktop):
+        super().__init__(desktop);self.desktop=desktop;self.peer=None;self.process=None;self.workers=set();self._window_identity=secrets.token_hex(16)
+        self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
+        self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
+        self.ui={}
+        self.server=QLocalServer(self);self.server.setSocketOptions(QLocalServer.UserAccessOption)
+        self.server.setMaxPendingConnections(8)
+        self.server.newConnection.connect(self.connection)
+        desktop.changed.connect(self.ensure_listening)
+        self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.setInterval(15000);self.timer.timeout.connect(self.timeout)
+        desktop.launchActionFinished.connect(self.launch_finished)
+        self.observer=QTimer(self);self.observer.setInterval(200);self.observer.timeout.connect(self.observe)
+
+    def ensure_listening(self):
+        if not self.desktop.ready or self.server.isListening():return
+        path=str(Path(os.environ['XDG_RUNTIME_DIR'])/'content-open.sock')
+        if self.server.listen(path):return
+        # Only the registered Shell may reclaim its refused stale Unix socket.
+        with socket.socket(socket.AF_UNIX)as probe:
+            probe.settimeout(.05)
+            if probe.connect_ex(path)!=errno.ECONNREFUSED:return
+        QLocalServer.removeServer(path);self.server.listen(path)
+
+    @Property(bool,notify=changed)
+    def opened(self):return bool(self.identity)
+    @Property(str,notify=changed)
+    def message(self):return self._message
+    @Property('QVariantList',notify=changed)
+    def handlers(self):return self.rows
+    @Property(int,notify=changed)
+    def selected(self):return self.index
+    @Property(str,notify=changed)
+    def files(self):
+        if self.content:
+            return '\n'.join(json.dumps(normalize_uri(uri)[1]or uri,ensure_ascii=False)[1:-1].encode('utf-8','backslashreplace').decode()for uri in self.content.uris)
+        return ''
+    @Property('QVariantMap',notify=changed)
+    def target(self):return self.rows[self.index]if 0<=self.index<len(self.rows)else{}
+    @Property(str,notify=changed)
+    def requestKey(self):return self.identity
+    @Property(bool,notify=changed)
+    def busy(self):return bool(self.process or self.awaiting or self.pending or self.accepted_instance)
+    @Property(bool,notify=changed)
+    def ready(self):
+        # The original button stays live while its prepared request is pending.
+        # Disabling it would withdraw the owner before Core can accept input.
+        return bool(self.target.get('entry_fingerprint'))and not(self.process or self.awaiting or self.accepted_instance)
+
+    @Slot(QObject)
+    def bindWindow(self,window):
+        if isinstance(window,QWindow):window.setProperty('_luma_content_root_identity',self._window_identity)
+
+    @property
+    def window(self):
+        return next((window for window in QGuiApplication.allWindows()if shiboken6.isValid(window)
+            and window.property('_luma_content_root_identity')==self._window_identity),None)
+
+    def publish(self,message=None):
+        if message is not None:self._message=message
+        self.changed.emit();self.desktop.record_state()
+
+    def send(self,message,status='pending'):
+        if self.peer:self.peer.write((json.dumps(dict(status=status,message=message))+'\n').encode())
+
+    def connection(self):
+        while self.server.hasPendingConnections():
+            peer=self.server.nextPendingConnection()
+            # This endpoint only accepts the currently owned Files process.
+            raw=socket.socket(fileno=int(peer.socketDescriptor()))
+            try:pid,uid,_=struct.unpack('3i',raw.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+            finally:raw.detach()
+            allowed=uid==os.getuid()and any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==pid and row.get('exit_code')is None for row in self.desktop._directory.launches)
+            if self.peer or len(self.workers)>=4 or not allowed:
+                peer.disconnected.connect(peer.deleteLater)
+                peer.write(b'{"status":"error","message":"The application chooser is busy or the caller is unavailable."}\n');peer.disconnectFromServer();continue
+            self.peer=peer;self.peer_pid=pid;self.incoming=bytearray()
+            peer.readyRead.connect(lambda p=peer:self.receive(p));peer.disconnected.connect(lambda p=peer:self.lost(p))
+            self.timer.start()
+            if peer.bytesAvailable():self.receive(peer)
+
+    def receive(self,peer):
+        if peer is not self.peer:return
+        self.incoming.extend(bytes(peer.readAll()))
+        if len(self.incoming)>16384:self.cancel();return
+        if b'\n'not in self.incoming:return
+        if self.identity:self.cancel();return
+        try:
+            request=json.loads(self.incoming.partition(b'\n')[0]);self.identity=secrets.token_hex(16)
+            encoded=(json.dumps(request,ensure_ascii=True)+'\n').encode()
+        except(ValueError,UnicodeError):self.cancel();return
+        process=QProcess(self);self.process=process;self.workers.add(process);self.output=bytearray()
+        process.setProgram(sys.executable);process.setArguments([str(ROOT/'scripts/content_open_worker.py')])
+        process.setProcessChannelMode(QProcess.SeparateChannels)
+        process.readyReadStandardOutput.connect(lambda:self.read_worker(process))
+        process.readyReadStandardError.connect(lambda:process.readAllStandardError())
+        process.finished.connect(lambda code,status:self.worker_finished(process,code,status))
+        process.errorOccurred.connect(lambda error:self.worker_error(process,error))
+        process.started.connect(lambda:(process.write(encoded),process.closeWriteChannel()))
+        process.start();self.publish('Finding applications…')
+
+    def read_worker(self,process):
+        if process is not self.process:process.readAllStandardOutput();return
+        self.output.extend(bytes(process.readAllStandardOutput()))
+        if len(self.output)>1048576:self.cancel()
+
+    def worker_error(self,process,error):
+        if error==QProcess.FailedToStart:self.worker_finished(process,-1,QProcess.CrashExit)
+
+    def worker_finished(self,process,code,status):
+        if process not in self.workers:return
+        self.workers.discard(process)
+        if process is self.process:
+            self.read_worker(process)
+            if process is not self.process:process.deleteLater();return
+            self.process=None;self.timer.stop()
+            try:
+                result=json.loads(self.output)
+                if code or status!=QProcess.NormalExit or result.get('status')!='ready':raise ValueError(result.get('message','Could not inspect these files.'))
+                self.content=ContentIntent.parse(result['content']);self.rows=result['handlers']
+                if len(self.content.encoded())>12000:raise ValueError('This file selection is too large. Choose fewer files.')
+                self.send('Choose an application in Open With.')
+                if self.rows:self.choose(0)
+                else:self.publish('No installed application can open this selection.')
+            except(ValueError,KeyError,TypeError)as error:self.publish(str(error)[:256])
+        process.deleteLater()
+
+    def timeout(self):
+        if self.process:self.process.kill();self.publish('Application lookup timed out.')
+        elif not self.identity:self.cancel()
+
+    @Slot(int)
+    def choose(self,index):
+        if self.process or self.pending or self.accepted_instance or not 0<=index<len(self.rows):return
+        self.index=index;self.awaiting=secrets.token_hex(16)
+        try:self.desktop._directory.command('describe_content',action_id=self.awaiting,desktop_id=self.rows[index]['desktop_id'],content=self.content.public())
+        except ActionError as error:self.awaiting='';self.publish(str(error));return
+        self.publish('Checking application…')
+
+    def described(self,action_id,message):
+        if action_id!=self.awaiting:return
+        self.awaiting=''
+        if message.get('status')=='accepted'and message.get('desktop_id')==self.target.get('desktop_id')and message.get('content_fingerprint')==self.content.digest:
+            self.rows[self.index]=dict(self.target,entry_fingerprint=message['entry_fingerprint']);self.publish('')
+        else:self.rows[self.index]=dict(self.target,entry_fingerprint='');self.publish(message.get('reason','The application is unavailable.'))
+
+    def owner_content(self,item,desktop_id):
+        if (self.identity and self.content and self.window and item.window()==self.window
+                and item.property('launchContentRequest')==self.identity
+                and self.target.get('desktop_id')==desktop_id
+                and self.target.get('entry_fingerprint')==item.property('launchFingerprint')):
+            return self.content.encoded().decode()
+        return None
+
+    @Slot(str)
+    def started(self,action):self.pending=action;self.publish('Opening…'if action else 'Could not accept this action. Please try again.')
+
+    def launch_finished(self,action_id,accepted,reason):
+        if action_id!=self.pending:return
+        self.pending=''
+        if not accepted:self.publish('Could not open this application. '+reason);return
+        # The exact accepted action is available in the committing ledger.
+        pair=next((value for value in self.desktop._launch_actions.committing.values()if value[0].action_id==action_id),None)
+        if pair:self.accepted_instance=pair[0].plan.instance
+        self.accepted_at=time.monotonic();self.observer.start()
+        self.send('Opening the selected files…','accepted');self.publish('Opening…')
+
+    def committed(self,action,message):
+        if not action.owner.content:return
+        if message.get('status')!='accepted':
+            self.accepted_instance='';self.observer.stop();self.publish(message.get('reason','Could not open the application.'))
+
+    def observe(self):
+        if not self.identity:return
+        if not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
+        if self.accepted_instance:
+            state=(self.desktop.last_snapshot or{}).get('state',{})
+            row=next((row for row in self.desktop._directory.launches if row['instance']==self.accepted_instance),None)
+            windows=state.get('applications',[])
+            if any(row.get('instance')==self.accepted_instance and row.get('mapped_window_ids')for row in windows):self.send('');self.cancel()
+            elif row and(row['execution_state']=='exec_failed'or row.get('exit_code')not in(None,0)):
+                self.accepted_instance='';self.observer.stop();self.publish(row['detail'])
+            elif row and(row.get('exit_code')==0 or(row['execution_state']=='executed'and time.monotonic()-self.accepted_at>=5)):
+                self.send('The application finished.'if row.get('exit_code')==0 else 'The application is running without a window.');self.cancel()
+
+    @Slot()
+    def cancel(self):
+        self.identity='';self.timer.stop();self.observer.stop()
+        self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
+        self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
+        if self.process:self.process.kill();self.process=None
+        peer,self.peer=self.peer,None
+        if peer:
+            peer.write(b'{"status":"closed","message":""}\n');peer.disconnectFromServer()
+        self.publish('')
+
+    def lost(self,peer):
+        if peer is self.peer:self.peer=None;self.cancel()
+        peer.deleteLater()
+
+    @Slot('QVariantMap')
+    def recordUi(self,value):
+        if self.ui!=value:self.ui=value;self.desktop.record_state()
+
+    def snapshot(self):return dict(request=self.identity,files=self.files,handlers=self.rows,selected=self.index,message=self._message,busy=self.busy,worker_pid=self.process.processId()if self.process else None,pending=self.pending,accepted_instance=self.accepted_instance,ui=self.ui)

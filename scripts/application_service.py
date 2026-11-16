@@ -1277,8 +1277,11 @@ class ApplicationService(NativeWindowOwners):
                 if window['role'] == 'application' and window['mapped']
                 and window['application'] in slot.application_ids]
             if code is not None:
-                slot.state, slot.detail = ('exited', 'Exited') if code == 0 else ('failed', f'Application exited with code {code}')
-                if slot.execution_state != 'exec_failed':
+                if slot.execution_state == 'exec_failed':
+                    # Keep the gate's actionable failure after its process exits.
+                    slot.state = 'failed'
+                else:
+                    slot.state, slot.detail = ('exited', 'Exited') if code == 0 else ('failed', f'Application exited with code {code}')
                     slot.execution_state = 'exited'
                 self.report_status(slot, 'exited')
                 self.retire(slot)

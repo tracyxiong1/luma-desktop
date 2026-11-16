@@ -5,6 +5,7 @@ plans, local object identities and replies never supply replacement authority.
 """
 from dataclasses import dataclass
 import re
+import json
 import time
 import uuid
 
@@ -35,6 +36,7 @@ class LaunchOwner:
     target_key: str
     desktop_id: str
     fingerprint: str
+    content: str = ''
 
 
 @dataclass(frozen=True)
@@ -53,9 +55,11 @@ class LaunchIntent:
     def prepare_fields(self):
         # The service journals the original Shell/Core identity. A later
         # registration or asynchronous reply must never relabel this intention.
-        return dict(request_id=self.action_id, core_epoch=self.epoch,
+        value = dict(request_id=self.action_id, core_epoch=self.epoch,
             shell_generation=self.generation, desktop_id=self.owner.desktop_id,
             expected_entry_fingerprint=self.owner.fingerprint)
+        if self.owner.content:value['content']=json.loads(self.owner.content)
+        return value
 
 
 @dataclass(frozen=True)

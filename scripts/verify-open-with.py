@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Real Files, Shell confirmation receipts and managed content execution."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import time
+import traceback
+from application_model import install_fixture_entry
+from desktop_catalog import read_entry
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput,_transport
+from capture import capture
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');args=parser.parse_args()
+    run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
+    desktop=run/'desktop';home=run/'home';home.mkdir();fixture=home/'Documents';fixture.mkdir();source=fixture/'literal 中文.txt';source.write_text('original content')
+    probe=run/'probe.py';probe.write_text('''import sys,os,json
+from pathlib import Path
+sys.path.insert(0,ROOT_SCRIPTS)
+from qt_runtime import preload_python_gui
+preload_python_gui()
+from PySide6.QtWidgets import QApplication,QLabel
+from PySide6.QtGui import QShortcut,QKeySequence
+p=Path(os.environ['LUMA_APPLICATION_STATE_DIR'])/'probe.json'
+p.write_text(json.dumps(dict(pid=os.getpid(),argv=sys.argv[1:]),ensure_ascii=True))
+app=QApplication([sys.argv[0]]);app.setDesktopFileName('org.luma.OpenProbe')
+w=QLabel('Original managed document application');w.resize(420,200);w.setWindowTitle('Open With Probe');w.show()
+shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit)
+raise SystemExit(app.exec())
+'''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))))
+    sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
+    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
+    process=None;session=None;control=None
+    def read(path):return json.loads(path.read_text())if path.exists()else{}
+    def check(name,**values):result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
+    remote=None;owned={}
+    def own(pid):
+        if pid and pid not in owned:
+            value=_transport.identity(pid)
+            if value:owned[pid]=value
+    snapshots=run/'source-inputs';snapshots.mkdir()
+    for source_path in sources:
+        dest=snapshots/source_path.relative_to(ROOT);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(source_path.read_bytes())
+    try:
+        flags=['--with-remote']if args.remote_input else[]
+        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--output-dir',str(desktop),*flags],env=dict(os.environ,HOME=str(home)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        def ready():
+            if process.poll()is not None:raise RuntimeError(process.communicate())
+            return read(desktop/'session.json')
+        session=wait(ready,'owned session',40);result['core']=session['compositor_build'];result['qt']=session['qt_build']
+        control=ControlClient(session['runtime']);state=lambda:control.state()['state']
+        def ev(*args):
+            with(run/'input.jsonl').open('a')as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),arguments=args))+'\n')
+            if remote:return remote.input(*args)
+            subprocess.run(['xdotool',*map(str,args)],env=dict(os.environ,DISPLAY=session['display'],XAUTHORITY=session['xauthority']),check=True,capture_output=True)
+        if args.remote_input:remote=RemoteInput(session,desktop,control)
+        else:ev('windowfocus','--sync',session['host_window'])
+        argv=read_entry('org.luma.Files.desktop',desktop/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
+        probe_argv=argv[:-1]+[str(probe)]
+        argv.insert(1,'LUMA_FILES_STATE_LOG='+str(desktop/'files-state.json'));argv.extend(['--directory',str(fixture)])
+        install_fixture_entry(desktop/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
+        entry=install_fixture_entry(desktop/'data','org.luma.OpenProbe.desktop','Document Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
+        entry.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in entry.read_text().splitlines())+'\nMimeType=text/plain;\n')
+        config=desktop/'config';config.mkdir(exist_ok=True);(config/'mimeapps.list').write_text('[Default Applications]\ntext/plain=org.luma.OpenProbe.desktop;\n[Added Associations]\ntext/plain=org.luma.OpenProbe.desktop;\n')
+        ui=wait(lambda:read(desktop/'shell-state.json')if read(desktop/'shell-state.json').get('application_service_ready')else None,'directory')
+        dock=wait(lambda:next((w for w in state()['windows']if w.get('shell_panel')=='dock'and w['visible']),None),'Dock')
+        button=ui['switcher_ui']['buttons']['launcher'];ev('mousemove',round(dock['x']+button['x']+button['width']/2),round(dock['y']+button['y']+button['height']/2),'click',1)
+        wait(lambda:read(desktop/'shell-state.json').get('catalog_popup_visible')and read(desktop/'shell-state.json').get('switcher_ui',{}).get('catalog_popup_native_focused'),'catalog popup original native focus');ev('type','--clearmodifiers','Files');wait(lambda:read(desktop/'shell-state.json').get('catalog_query')=='Files','actual Files search')
+        entries=read(desktop/'shell-state.json')['filtered_catalog'];index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
+        for _ in range(index+1):ev('key','Down')
+        ev('key','Return')
+        def files():
+            value=read(desktop/'files-state.json');own(value.get('worker_pid'));return value
+        f=wait(lambda:files()if files().get('rows')and not files().get('busy')and files().get('ui',{}).get('listing')else None,'Files listing',20)
+        w=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible']),None),'Files visible')
+        listing=f['ui']['listing'];ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24),'click',1);ev('key','ctrl+o')
+        def chooser():
+            value=read(desktop/'shell-state.json').get('content_open',{});own(value.get('worker_pid'));return value
+        def dialog():return next((w for w in state()['windows']if w.get('shell_panel')=='content_dialog'and w['visible']),None)
+        c=wait(lambda:chooser()if chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'actual content confirmation ready',20)
+        assert str(source.as_uri())in c['files'] or str(source)in c['files']
+        assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
+        before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
+        check('real Files Ctrl+O resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
+        d=dialog();b=c['ui']['open'];ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
+        def launch():return next((r for r in read(desktop/'application-service-state.json').get('launches',[])if r['desktop_id']=='org.luma.OpenProbe.desktop'and r.get('pid')),None)
+        launched=wait(launch,'accepted managed content process',15)
+        observed=wait(lambda:read(desktop/'applications'/launched['instance']/'probe.json'),'actual argv')
+        assert observed['argv']==[str(source)]and observed['pid']==launched['pid']
+        wait(lambda:any(row['desktop_id']=='org.luma.OpenProbe.desktop'and row['instance']==launched['instance']and row['identity_source']=='session_launch'and row['mapped_window_ids']for row in state()['applications']),'real native target bound',15)
+        check('a real Shell Open press is accepted by Core and the original worker/gate executes the selected file in the managed native target',launch=launched,observed=observed)
+        wait(lambda:not chooser().get('request'),'original confirmation closes after the actual target maps',8)
+        check('the accepted content window maps before its original confirmation is withdrawn')
+        def focus_selection(all_files=False):
+            w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
+            ev('mousemove',w['x']+20,w['y']+15,'click',1)
+            f=files();listing=f['ui']['listing']
+            ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24),'click',1)
+            if all_files:ev('key','ctrl+a')
+            ev('key','ctrl+o')
+            return wait(lambda:chooser()if chooser().get('request')and chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'next actual content confirmation',15)
+        def click_dialog(name):
+            c=chooser();d=dialog();b=c['ui'][name]
+            ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
+        def launches():return [row for row in read(desktop/'application-service-state.json').get('launches',[])if row['desktop_id']=='org.luma.OpenProbe.desktop']
+        c=focus_selection();click_dialog('cancel');wait(lambda:not chooser().get('request'),'actual Cancel closes')
+        assert len(launches())==1
+        check('actual Cancel withdraws the fixed request without another application launch')
+        c=focus_selection();source.write_text('changed while the application confirmation is visible')
+        click_dialog('open')
+        failed=wait(lambda:next((row for row in launches()if row['instance']!=launched['instance']and row['execution_state']=='exec_failed'),None),'changed source refused by actual worker gate',15)
+        assert not(desktop/'applications'/failed['instance']/'probe.json').exists()
+        wait(lambda:'changed before execution'in chooser().get('message',''),'visible content change failure')
+        check('source changes after the actual dialog opens refuse target execution and show the original gate error',failed=failed)
+        click_dialog('cancel');wait(lambda:not chooser().get('request'),'failed request cancelled')
+        second=fixture/'02-second.txt';second.write_text('second original')
+        raw_name=os.fsencode(fixture)+b'/raw-\xff.txt';fd=os.open(raw_name,os.O_CREAT|os.O_WRONLY,0o600);os.write(fd,b'raw original');os.close(fd)
+        wait(lambda:len(files().get('rows',[]))==3 and not files().get('busy'),'three actual watched files')
+        c=focus_selection(True);assert len(c['files'].splitlines())==3
+        capture(session['display'],session['xauthority'],run/'chooser.png',session['host_window'])
+        alternate=install_fixture_entry(desktop/'data','org.luma.AlternateProbe.desktop','Alternate Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
+        alternate.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in alternate.read_text().splitlines())+'\nMimeType=text/plain;\n')
+        # Reopen so the actual MIME lookup includes the newly installed handler.
+        click_dialog('cancel');wait(lambda:not chooser().get('request'),'original multi selection cancelled')
+        c=focus_selection(True)
+        alternative=next(i for i,row in enumerate(c['handlers'])if row['desktop_id']=='org.luma.AlternateProbe.desktop')
+        d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==alternative),None),'actual alternative row')
+        ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
+        wait(lambda:chooser().get('selected')==alternative and not chooser().get('busy')and chooser()['handlers'][alternative].get('entry_fingerprint'),'selected alternative frozen')
+        old_instances={row['instance']for row in read(desktop/'application-service-state.json')['launches']};click_dialog('open')
+        multiple=wait(lambda:next((row for row in read(desktop/'application-service-state.json')['launches']if row['desktop_id']=='org.luma.AlternateProbe.desktop'and row['instance']not in old_instances and row.get('pid')),None),'separate actual multiple document instance',15)
+        observed=wait(lambda:read(desktop/'applications'/multiple['instance']/'probe.json'),'multiple literal argv')
+        expected=[str(second),str(source),os.fsdecode(raw_name)]
+        assert observed['argv']==expected and observed['pid']==multiple['pid']
+        assert multiple['instance']!=launched['instance']
+        wait(lambda:not chooser().get('request'),'multi confirmation closes after map',10)
+        check('multi-selection keeps literal Unicode and raw-byte argv in a distinct managed instance while the earlier application remains live',observed=observed,instance=multiple['instance'])
+        # Crash only this supervisor's current Shell, retaining the same Files.
+        c=focus_selection(True)
+        original_files=next(row for row in read(desktop/'application-service-state.json')['launches']if row['desktop_id']=='org.luma.Files.desktop')
+        old_shell=read(desktop/'session.json')['shell_pid'];before_shell=_transport.identity(old_shell);assert before_shell
+        fd=os.pidfd_open(old_shell)
+        try:
+            assert _transport.identity(old_shell)['start_ticks']==before_shell['start_ticks']
+            signal.pidfd_send_signal(fd,signal.SIGKILL)
+        finally:os.close(fd)
+        def replacement():
+            latest=read(desktop/'session.json');value=read(desktop/'shell-state.json')
+            return latest['shell_pid']if latest.get('shell_pid')!=old_shell and value.get('application_service_ready')and not value.get('content_open',{}).get('request')else None
+        new_shell=wait(replacement,'actual new registered Shell after SIGKILL',20)
+        assert _transport.identity(new_shell)and _transport.identity(original_files['pid'])['start_ticks']==original_files['start_ticks']
+        c=focus_selection(True);click_dialog('cancel');wait(lambda:not chooser().get('request'),'new Shell chooser can cancel')
+        check('actual Shell SIGKILL withdraws the original request and its replacement reclaims the stale endpoint while the original Files stays alive',old_shell=old_shell,new_shell=new_shell)
+        w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
+        ev('mousemove',w['x']+20,w['y']+15,'click',1);ev('key','ctrl+q')
+        wait(lambda:any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==original_files['pid']and row.get('exit_code')==0 for row in read(desktop/'application-service-state.json')['launches']),'Files normal exit',15)
+        for target in sorted([w for w in state()['windows']if w['app_id']=='org.luma.OpenProbe'and w['visible']],key=lambda row:row['id'],reverse=True):
+            ev('mousemove',target['x']+30,target['y']+40,'click',1);ev('key','ctrl+q')
+            wait(lambda:not any(w['id']==target['id']and w['mapped']for w in state()['windows']),'actual target normal close',10)
+        check('original Files and both original managed content targets close using real Ctrl+Q')
+        result['final_core']=control.state();capture(session['display'],session['xauthority'],run/'final.png',session['host_window']);result['passed']=True
+    except BaseException:
+        result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)
+        if session:result['failure_shell']=read(desktop/'shell-state.json');result['failure_service']=read(desktop/'application-service-state.json')
+        if session:
+            try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
+            except Exception as error:result['capture_error']=str(error)
+    finally:
+        if session:
+            for row in read(desktop/'application-service-state.json').get('launches',[]):own(row.get('pid'))
+            for key,pid in read(desktop/'session.json').items():
+                if key.endswith('_pid')and type(pid)is int:own(pid)
+        if remote and remote.socket:result['remote_terminal']=remote.close(control)
+        if control:control.close()
+        if process:
+            if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
+            out,err=process.communicate(timeout=30);(run/'launcher.log').write_bytes(out+err);result['supervisor_exit']=process.returncode
+        if session:result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()
+        result['owned_processes']=owned;result['owned_retired']=all(not(value:=_transport.identity(pid))or value['start_ticks']!=before['start_ticks']for pid,before in owned.items())
+        result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']};result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==v['start_ticks']for pid,v in result['references'].items());result['sources_unchanged']=all(sha(p)==result['sources'][str(p.relative_to(ROOT))]for p in sources)
+        result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','sources_unchanged','owned_retired'));(run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
+    return 0 if result['passed']else 1
+
+
+if __name__=='__main__':raise SystemExit(main())

@@ -1,0 +1,114 @@
+import QtQuick
+import QtQuick.Window
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Window {
+    id: root
+    required property var controller
+    title: "Luma Open With"
+    visible: controller.opened
+    transientParent: null
+    flags: Qt.Window | Qt.FramelessWindowHint
+    width: 600
+    height: 500
+    color: theme.tokens.colors.panel
+    Component.onCompleted: controller.bindWindow(root)
+    onClosing: function(event) { event.accepted = false; controller.cancel(); }
+    Shortcut { sequence: "Escape"; onActivated: controller.cancel() }
+    Timer {
+        interval: 100; repeat: true; running: root.visible
+        onTriggered: {
+            const p = openButton.mapToItem(root.contentItem, 0, 0)
+            const c = cancelButton.mapToItem(root.contentItem, 0, 0)
+            const handlers = []
+            for (let item of applications.contentItem.children) {
+                if (item.objectName && item.objectName.indexOf("content-handler-") === 0) {
+                    const point = item.mapToItem(root.contentItem, 0, 0)
+                    handlers.push({index:item.index,x:point.x,y:point.y,width:item.width,height:item.height})
+                }
+            }
+            root.controller.recordUi({handlers:handlers,request:root.controller.requestKey,open: {x:p.x,y:p.y,width:openButton.width,height:openButton.height,enabled:openButton.enabled},cancel:{x:c.x,y:c.y,width:cancelButton.width,height:cancelButton.height},visible:root.visible,filesText:root.controller.files})
+        }
+    }
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 16
+        spacing: 10
+        Label { text: "Open With"; font.pixelSize: 22; color: theme.tokens.colors.text }
+        Label { text: "Choose an application for these files."; color: theme.tokens.colors.text }
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 84
+            clip: true
+            TextArea { text: root.controller.files; readOnly: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere; selectByMouse: true }
+        }
+        ListView {
+            id: applications
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: root.controller.handlers
+            currentIndex: root.controller.selected
+            keyNavigationEnabled: true
+            activeFocusOnTab: true
+            Keys.onReturnPressed: if (openButton.enabled) openButton.forceActiveFocus()
+            delegate: ItemDelegate {
+                required property var modelData
+                required property int index
+                objectName: "content-handler-" + index
+                width: ListView.view.width
+                text: modelData.name + (modelData.default ? " (Default)" : "")
+                highlighted: root.controller.selected === index
+                enabled: !root.controller.busy
+                onClicked: root.controller.choose(index)
+                contentItem: Label { text: parent.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }
+            }
+            onCurrentIndexChanged: if (currentIndex !== root.controller.selected && activeFocus) root.controller.choose(currentIndex)
+            ScrollBar.vertical: ScrollBar {}
+        }
+        Label { Layout.fillWidth: true; text: root.controller.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
+        RowLayout {
+            Layout.alignment: Qt.AlignRight
+            Button { id: cancelButton; text: "Cancel"; onClicked: root.controller.cancel() }
+            Button {
+                id: openButton
+                objectName: "content-open-confirm"
+                text: "Open"
+                enabled: root.controller.ready
+                property string launchTarget: root.controller.target.desktop_id || ""
+                property string launchFingerprint: root.controller.target.entry_fingerprint || ""
+                property string launchOwnerKey: "content:" + root.controller.requestKey + ":" + launchTarget
+                property string launchContentRequest: root.controller.requestKey
+                property string activationHandle: ""
+                property int activationKey: 0
+                function cancel() { if (activationHandle.length) desktop.cancelLaunchAction(activationHandle); activationHandle = ""; activationKey = 0; }
+                function begin() { if (root.controller.busy) return; cancel(); activationHandle = desktop.beginLaunchActivation(null, openButton, launchTarget, desktop.captureInput()); }
+                function finish() {
+                    const original = activationHandle
+                    activationHandle = ""; activationKey = 0
+                    if (original.length) root.controller.started(desktop.completeLaunchActivation(original, desktop.captureInput()))
+                }
+                onPressed: if (!activeFocus || !activationHandle.length) begin()
+                onReleased: finish()
+                onCanceled: cancel()
+                onEnabledChanged: if (!enabled) cancel()
+                onLaunchFingerprintChanged: cancel()
+                onActiveFocusChanged: if (!activeFocus) cancel()
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true
+                        if (!event.isAutoRepeat) { begin(); activationKey = event.key; }
+                    }
+                }
+                Keys.onReleased: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true
+                        if (!event.isAutoRepeat && activationKey === event.key) finish()
+                    }
+                }
+                Accessible.onPressAction: root.controller.started(desktop.launchAccessible(null, openButton, launchTarget))
+            }
+        }
+    }
+}

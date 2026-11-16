@@ -19,6 +19,7 @@ from output_observer import OutputObserver
 from scan import display
 from tasks import FileTasks
 from preview import Preview
+from open_content import OpenContent
 import shiboken6
 
 
@@ -66,6 +67,7 @@ class Browser(QAbstractListModel):
         self._refresh.timeout.connect(self.refresh)
         self.preview = Preview(self) if tools else None
         self.tasks = FileTasks(self) if tools else None
+        self.opener = OpenContent(self) if tools else None
         if tools:
             self.preview.changed.connect(self.record)
             self.preview.settled.connect(self.taskSettled)
@@ -389,6 +391,9 @@ class Browser(QAbstractListModel):
         if 0 <= index < len(self.current.rows):
             row = self.current.rows[index]
             if row['directory']: self.go(row['_path'])
+            elif self.opener:
+                if row['_name'] not in self.current.selection:self.select(index)
+                self.opener.showSelected()
 
     @Slot(bool)
     def setHidden(self, value):
@@ -462,7 +467,9 @@ class Browser(QAbstractListModel):
         if self._closing: return
         self._closing = True
         if self.preview is not None:self.preview.shutdown()
+        if self.opener is not None:self.opener.cancel()
         if self.tasks is not None:self.tasks.shutdown()
+        if self.opener is not None:self.opener.cancel()
         self.cancel()
         for process in tuple(self._readers):
             if shiboken6.isValid(process): process.kill()
@@ -492,7 +499,7 @@ class Browser(QAbstractListModel):
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, selected_rows=self.selectedRows, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
-            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, preview=self.preview.snapshot(), ui=self.ui), ensure_ascii=True))
+            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, preview=self.preview.snapshot(), open_message=self.opener.message, ui=self.ui), ensure_ascii=True))
         temporary.replace(path)
 
 
@@ -513,6 +520,8 @@ def main():
     engine.rootContext().setContextProperty('browser', browser)
     engine.rootContext().setContextProperty('fileTasks', browser.tasks)
     engine.rootContext().setContextProperty('filePreview', browser.preview)
+    engine.rootContext().setContextProperty('fileOpener', browser.opener)
+    engine.rootContext().setContextProperty('fileOpener', browser.opener)
     engine.rootContext().setContextProperty('outputs', outputs)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
     if not engine.rootObjects(): return 1

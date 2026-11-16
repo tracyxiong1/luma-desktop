@@ -25,8 +25,11 @@ class LaunchOwners(QObject):
                 or not item.isVisible() or not item.isEnabled()
                 or item.property('launchTarget') != desktop_id):
             return None
+        content_payload = desktop._content_open.owner_content(item,desktop_id) if item.property('launchContentRequest') else None
         entry = next((value for value in desktop._directory.entries
                       if value['desktop_id'] == desktop_id), None)
+        if content_payload is not None:entry=desktop._content_open.target
+        elif item.property('launchContentRequest'):return None
         if entry is None or not hexadecimal(entry.get('entry_fingerprint'), 64):
             return None
         fingerprint = entry['entry_fingerprint']
@@ -48,7 +51,7 @@ class LaunchOwners(QObject):
                 ancestor = ancestor.parentItem()
             if ancestor is None:
                 return None
-        elif not desktop.is_root_window(item.window()):
+        elif not (desktop.is_root_window(item.window()) or(content_payload is not None and item.window()==desktop._content_open.window)):
             return None
         identity = item.property(ITEM_ID)
         if not identity:
@@ -58,7 +61,7 @@ class LaunchOwners(QObject):
                 lambda _object, key=identity: self.invalidated.emit(key))
         return LaunchOwner(desktop._root_identity,
             opening.identity if opening else '', opening.generation if opening else 0,
-            opening.handle if opening else 0, identity, target_key, desktop_id, fingerprint)
+            opening.handle if opening else 0, identity, target_key, desktop_id, fingerprint,content_payload or '')
 
     def resolve(self, owner):
         if not isinstance(owner, LaunchOwner) or owner.root != self.desktop._root_identity:
@@ -72,7 +75,7 @@ class LaunchOwners(QObject):
             popup = entry.popup
             content = popup.property('contentItem')
         else:
-            root = next((window for window in QGuiApplication.allWindows()
+            root = self.desktop._content_open.window if owner.content else next((window for window in QGuiApplication.allWindows()
                          if self.desktop.is_root_window(window)), None)
             content = root.contentItem() if root is not None else None
         if not isinstance(content, QQuickItem) or not shiboken6.isValid(content):

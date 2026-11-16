@@ -39,6 +39,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
     Shortcut { sequence: "F5"; onActivated: browser.refresh() }
     Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut { sequence: "Ctrl+O"; enabled: browser.selectedCount > 0; onActivated: fileOpener.showSelected() }
     Shortcut { sequence: "Space"; enabled: listing.activeFocus && browser.selectedCount > 0 && !filePreview.opened; onActivated: filePreview.showSelected() }
     Dialog {
         id: previewDialog
@@ -371,6 +372,11 @@ ApplicationWindow {
                 Button { id: cancelTask; visible: fileTasks.busy; text: "Cancel"; enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"; onClicked: fileTasks.cancel() }
             }
             ProgressBar { Layout.fillWidth: true; visible: fileTasks.busy; indeterminate: fileTasks.indeterminate; value: fileTasks.fraction }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Button { text: "Open With…"; enabled: browser.selectedCount > 0; onClicked: fileOpener.showSelected() }
+            Label { Layout.fillWidth: true; text: fileOpener.message; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text }
         }
         RowLayout {
             Layout.fillWidth: true

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: shellWindow
     TopPanel { bridge: desktop }
+    ContentOpenWindow { controller: desktop.contentOpen }
     visible: desktop.ready
     width: 520
     height: 88
@@ -108,7 +109,7 @@ ApplicationWindow {
                 in_view: !control.dockEntry || (geometry.x >= area.x
                     && geometry.x + geometry.width <= area.x + area.width), geometry: geometry}
         })
-        desktop.recordSwitcherUi({active: switcherState.active, mode: switcherState.mode,
+        desktop.recordSwitcherUi({catalog_popup_native_focused: desktop.windowMenuFocused(applicationDirectory), active: switcherState.active, mode: switcherState.mode,
             generation: switcherState.generation, selected: switcherState.selected,
             name: selectedEntry.name || "", position: selectedIndex + 1,
             count: switcherState.entries.length, truncated: switcherState.truncated,

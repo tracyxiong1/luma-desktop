@@ -26,6 +26,7 @@ from window_actions import WindowActions
 from workspace_actions import WorkspaceActions
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
+from content_open import ContentOpen
 
 
 class WindowModel(QAbstractListModel):
@@ -394,9 +395,12 @@ class Desktop(QObject):
         QGuiApplication.instance().aboutToQuit.connect(self.stop_dock_entry_observation)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._directory = ApplicationDirectory(self.token, self)
+        self._content_open = ContentOpen(self)
         self._directory.changed.connect(self.directory_changed)
         self._directory.requestFinished.connect(self.launch_service_reply)
         self._directory.connectionLost.connect(self.launch_service_lost)
+        self._directory.connectionLost.connect(self._content_open.cancel)
+        QGuiApplication.instance().aboutToQuit.connect(self._content_open.cancel)
         self._launch_timer = QTimer(self)
         self._launch_timer.setInterval(500)
         self._launch_timer.timeout.connect(self.expire_launches)
@@ -406,6 +410,9 @@ class Desktop(QObject):
         self.socket.readyRead.connect(self.receive)
         self.socket.disconnected.connect(self.disconnected)
         self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock"))
+
+    @Property(QObject, constant=True)
+    def contentOpen(self):return self._content_open
 
     @Property(QObject, constant=True)
     def applications(self):
@@ -780,11 +787,13 @@ class Desktop(QObject):
                 self.revision = message["revision"]
                 self.last_snapshot = message
                 self.update_applications(message["state"])
+                self._content_open.observe()
                 self._connected = True
                 self.changed.emit()
                 self.record_state()
 
     def directory_changed(self):
+        self._content_open.observe()
         if self.last_snapshot:
             self.update_applications(self.last_snapshot['state'])
             self.cancel_launches(lambda owner: self._launch_owners.resolve(owner) is None,
@@ -813,7 +822,8 @@ class Desktop(QObject):
                 workspace_actions=self._workspace_actions.snapshot(),
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
-                popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui)
+                popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui,
+                content_open=self._content_open.snapshot())
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
 
@@ -1200,6 +1210,9 @@ class Desktop(QObject):
             return ''
 
     def launch_service_reply(self, command, action_id, request_id, message):
+        if command=='describe_content':
+            self._content_open.described(action_id,message)
+            return
         try:
             if command == 'prepare_launch':
                 intent = self._launch_actions.preparing.get(action_id)
@@ -1223,6 +1236,7 @@ class Desktop(QObject):
                     raise ActionError('action_transport_failed')
             elif command == 'commit_launch':
                 action = self._launch_actions.committed(request_id, message)
+                if action is not None:self._content_open.committed(action,message)
                 if action is not None and message.get('status') != 'accepted':
                     self.reject_launch(message.get('reason') or 'launch_commit_rejected', action.action_id)
             self.record_state()

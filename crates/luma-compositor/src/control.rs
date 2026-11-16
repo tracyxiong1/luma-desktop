@@ -616,7 +616,22 @@ impl Luma {
     }
 
     pub(crate) fn is_dock(&self, window: &Window) -> bool {
-        self.is_shell(window) && !self.is_menu_bar(window)
+        self.is_shell(window) && !self.is_menu_bar(window) && !self.is_content_dialog(window)
+    }
+
+    pub(crate) fn is_content_dialog(&self, window: &Window) -> bool {
+        // Only a layout hint for a window of the already authenticated Shell.
+        self.is_shell(window)
+            && window.toplevel().is_some_and(|top| {
+                with_states(top.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .is_some_and(|data| {
+                            data.lock().unwrap().title.as_deref() == Some("Luma Open With")
+                        })
+                })
+            })
     }
 
     pub fn activate(&mut self, window: &Window) {
@@ -711,10 +726,16 @@ impl Luma {
             .collect();
         for window in shells {
             let bar = self.is_menu_bar(&window);
+            let content = self.is_content_dialog(&window);
             let size = if bar {
                 (
                     geometry.size.w.max(1),
                     crate::window_layout::MENU_BAR_HEIGHT,
+                )
+            } else if content {
+                (
+                    (geometry.size.w - 32).clamp(1, 600),
+                    (geometry.size.h - 64).clamp(1, 500),
                 )
             } else {
                 (
@@ -730,6 +751,11 @@ impl Luma {
                 window.clone(),
                 if bar {
                     (geometry.loc.x, geometry.loc.y)
+                } else if content {
+                    (
+                        (geometry.size.w - size.0) / 2,
+                        (geometry.size.h - size.1) / 2,
+                    )
                 } else {
                     (
                         (geometry.size.w - size.0) / 2,
@@ -793,7 +819,7 @@ impl Luma {
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
-                "shell_panel": if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_dock(window) {Some("dock")} else {None},
+                "shell_panel": if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),

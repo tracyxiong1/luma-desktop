@@ -250,6 +250,7 @@ impl Luma {
             && self.window_has_buffer(window)
             && self.foreground_fullscreen().is_none_or(|full| {
                 self.is_window_descendant(window, &full)
+                    || self.is_content_dialog(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
                         && self.is_shell(window))
             })
