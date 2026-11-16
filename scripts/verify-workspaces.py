@@ -15,7 +15,8 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    if args.shell_recovery and not args.toolkits:parser.error('Shell recovery uses the actual four-toolkit workspace scenario')
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
     if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
     if args.first_map_admission and not(args.x11_launch and args.owner_binding_race):parser.error('first-map admission requires original X11 worker binding scheduling')
@@ -29,7 +30,7 @@ def main():
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
@@ -144,7 +145,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             def fixture_entry(identity,name,source,env,arguments=()):
                 install_fixture_entry(run/'data',identity,name,fixture_argv(source,env,arguments),visible=True,app_ids=['org.luma.LauncherProbe'if source=='launcher_probe.py'else'org.luma.ModalProbe'])
             def action_reply(operation):
-                reply=wait(lambda:(value if (value:=read('shell-state.json').get('workspace_actions',{}).get('last',{})).get('event')=='reply'and value.get('action',{}).get('operation')==operation else None),'original workspace action reply')
+                reply=wait(lambda:(value if (value:=(read('shell-state.json').get('workspace_actions',{}).get('last')or{})).get('event')=='reply'and value.get('action',{}).get('operation')==operation else None),'original workspace action reply')
                 assert reply['status']=='accepted'and reply['consumed']is True and reply['action_state']=='applied',reply
                 result.setdefault('accepted_actions',[]).append(reply)
             def menu(at_limit=False):
@@ -306,6 +307,44 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     if kind=='qt':wait(lambda:(run/'input.txt').read_text()==value,'actual Qt text')
                     elif kind=='chromium':wait(lambda:window(identity)['title']=='Luma Chromium | '+value,'actual Chromium text')
                     else:wait(lambda:read(kind+'-state.json').get('text')==value,'actual GTK or X11 text')
+                def restart_shell(label):
+                    before=state();old=read('session.json')['shell_pid'];core_epoch=control.epoch
+                    def members(value):
+                        fields=('id','pid','backend','parent','workspace','minimized','x','y','width','height','fullscreen','maximized','application','launch_instance_generation','window_generation','client_generation','title')
+                        return {str(w['id']):{key:w[key]for key in fields}for w in value['windows']if w['role']=='application'}
+                    def editor_state():
+                        return dict(qt=(run/'input.txt').read_text(),**{kind:{key:read(kind+'-state.json').get(key)for key in ('text','dialog_text','dialog_open')}for kind in ('gtk','x11')})
+                    before_editors=editor_state()
+                    expected=members(before);original_spaces={key:before['workspaces'][key]for key in ('active','entries')}
+                    ticks=Path('/proc',str(old),'stat').read_text().rsplit(')',1)[1].split()[19]
+                    result.setdefault('replaced_shell_pids',[]).append(old)
+                    snapshot(label+'-before-Shell-loss')
+                    fd=os.pidfd_open(old)
+                    try:
+                        assert Path('/proc',str(old),'stat').read_text().rsplit(')',1)[1].split()[19]==ticks
+                        signal.pidfd_send_signal(fd,signal.SIGKILL)
+                    finally:os.close(fd)
+                    def recovered():
+                        manifest=read('session.json');now=state();ui=read('shell-state.json')
+                        if manifest['shell_pid']==old:return None
+                        shell=next((w for w in now['windows']if w['role']=='shell'and w['pid']==manifest['shell_pid']and w['mapped']and w['buffer']and w['visible']),None)
+                        if not shell or not now['shell_connected']or not ui.get('application_service_ready'):return None
+                        if not any(w['pid']==manifest['shell_pid']for w in ui.get('state',{}).get('windows',[])):return None
+                        if shell['id']not in control.request('metrics')['presented_windows']:return None
+                        return dict(old_pid=old,new_pid=manifest['shell_pid'],old_start_ticks=ticks,state=now,diagnostic=ui)
+                    recovered_state=wait(recovered,'new actual Shell is mapped, presented and synchronized',20)
+                    result['replaced_shell_pids'].append(recovered_state['new_pid'])
+                    assert control.epoch==core_epoch and members(recovered_state['state'])==expected
+                    assert editor_state()==before_editors
+                    recovered_state['retained_editors']=before_editors
+                    assert {key:recovered_state['state']['workspaces'][key]for key in original_spaces}==original_spaces
+                    assert not recovered_state['diagnostic']['switcher_ui']['workspace_menu']['visible']
+                    assert not recovered_state['diagnostic']['switcher_ui']['active']
+                    actor.request('retarget',pid=recovered_state['new_pid'])
+                    wait(lambda:actor.request('locate'),'new Shell original AT-SPI registration')
+                    wait(lambda:not Path('/proc',str(old)).exists(),'old private Shell process reaped')
+                    result.setdefault('shell_recoveries',[]).append(dict(label=label,**recovered_state))
+                    record(label+' actual Shell replacement retains original window identities, desktops and minimized state')
                 for desktop,(kind,original)in enumerate(targets.items(),2):
                     identity=original['id'];activate_window_menu(control,run,identity,ev);text(kind,identity,kind+'-source')
                     menu();choose('New Desktop');wait(lambda:spaces()['active']==str(desktop),'new toolkit destination');action_reply('create')
@@ -318,6 +357,9 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     record(kind+' original root moves through Shell and cross-desktop Dock preserves actual editor input')
                     activate_window_menu(control,run,identity,ev,operation='minimize');wait(lambda:window(identity)['minimized'],'actual toolkit minimize')
                     ev('keydown','Super_L','key','Left','keyup','Super_L');wait(lambda:spaces()['active']=='1','source desktop after minimize')
+                    if args.shell_recovery:
+                        if kind=='qt':menu()
+                        restart_shell(kind+'-hidden-minimized')
                     activate_window_menu(control,run,identity,ev)
                     wait(lambda:spaces()['active']==str(desktop)and not window(identity)['minimized']and window(identity)['active'],'actual cross-desktop minimized restoration')
                     text(kind,identity,kind+'-restored');record(kind+' minimized original restores across desktops with live input')
@@ -331,7 +373,15 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         wait(lambda:all(window(i)['workspace']=='1'for i in (identity,child['id'])),'whole toolkit modal tree follows deepest active child')
                         activate_window_menu(control,run,identity,ev,expected_window_id=child['id'])
                         ev('type','--clearmodifiers','--','-moved');wait(lambda:read(kind+'-state.json').get('dialog_text')==kind+'-modal-moved','moved original toolkit modal input')
+                        if args.shell_recovery:
+                            restart_shell(kind+'-live-modal')
+                            activate_window_menu(control,run,identity,ev,expected_window_id=child['id'])
+                            ev('type','--clearmodifiers','--','-recovered')
+                            wait(lambda:read(kind+'-state.json').get('dialog_text')==kind+'-modal-moved-recovered','original modal resumes input after actual Shell loss')
+                            record(kind+' original modal relation and actual editor input survive Shell replacement')
                         ev('key','Escape');wait(lambda:not read(kind+'-state.json').get('dialog_open'),'actual modal closes normally')
+                        if args.shell_recovery:
+                            wait(lambda:not any(w['id']==child['id']and w['mapped']for w in state()['windows'])and window(identity)['active'],'Core finishes original modal unmap and restores original parent focus before next gesture')
                         ev('keydown','Super_L','key','Right','keyup','Super_L');wait(lambda:spaces()['active']==str(desktop),'return to empty toolkit destination')
                         record(kind+' real modal inherits moved desktop and complete tree moves without losing input')
                     menu();choose('Close current Desktop');action_reply('close')
@@ -652,6 +702,10 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
         if session:
             ids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
             if result.get('original_settings'):ids.append(result['original_settings']['pid'])
+            ids.extend(result.get('replaced_shell_pids',[]))
+            latest=json.loads((run/'session.json').read_text())
+            if latest.get('shell_pid'):ids.append(latest['shell_pid'])
+            result['final_shell_pid']=latest.get('shell_pid')
             ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid','unmanaged_pid','native_parent_pid','native_child_pid']if key in result)
             n=session['display'][1:].split('.')[0];port=True
             if session.get('remote'):
