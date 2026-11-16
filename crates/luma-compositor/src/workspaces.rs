@@ -182,6 +182,9 @@ impl Luma {
         let Some(id) = self.window_ids.get(window).copied() else {
             return;
         };
+        if let Some(instance) = self.workspace_owner_instance(window) {
+            self.remember_workspace_owner(window, instance);
+        }
         // A new independent root of the currently active client follows that
         // client's desktop. A dormant accepted launch still uses its retained
         // instance home; existing window membership always takes precedence.
@@ -225,11 +228,26 @@ impl Luma {
             }
         }
     }
-    pub(crate) fn workspace_owner_resolved(&self, window: &Window, instance: u64) -> bool {
+    pub(crate) fn workspace_owner_instance(&self, window: &Window) -> Option<u64> {
         self.window_ids
             .get(window)
             .and_then(|id| self.workspaces.resolved_owner.get(id))
-            == Some(&instance)
+            .copied()
+            .or_else(|| self.native_placement_instance(window))
+            .or_else(|| self.launch_window_instance(window))
+    }
+    pub(crate) fn remember_workspace_owner(&mut self, window: &Window, instance: u64) -> bool {
+        if self
+            .workspace_owner_instance(window)
+            .is_some_and(|old| old != instance)
+            || !self.remember_native_placement(window, instance)
+        {
+            return false;
+        }
+        if let Some(id) = self.window_ids.get(window).copied() {
+            self.workspaces.resolved_owner.insert(id, instance);
+        }
+        true
     }
     /// Resolve only placement from an independently proven owner and the held
     /// process ledger. This does not publish metadata or grant focus authority.
@@ -242,6 +260,9 @@ impl Luma {
         let Some(id) = self.window_ids.get(window).copied() else {
             return;
         };
+        if !self.remember_workspace_owner(window, instance) {
+            return;
+        }
         let parent = self
             .window_parents
             .get(window)

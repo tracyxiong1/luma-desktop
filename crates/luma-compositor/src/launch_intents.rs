@@ -337,6 +337,17 @@ impl LaunchIntents {
             .is_none()
             .then_some((*id, instance.workspace))
     }
+    fn owner_matches_instance(&self, id: u64, worker: u64, pid: i32, start: u64) -> bool {
+        self.instances.get(&id).is_some_and(|instance| {
+            instance.worker == worker
+                && !instance.retired
+                && instance
+                    .process
+                    .iter()
+                    .chain(instance.children.iter())
+                    .any(|process| process.pid == pid && process.start == start)
+        })
+    }
     pub(crate) fn instance_for_pid(&self, pid: i32, birth: u64) -> Option<u64> {
         self.instances
             .iter()
@@ -497,6 +508,30 @@ impl Luma {
     /// post-startup windows map in the background until the worker proves identity.
     /// This only withholds presentation; it never binds an instance or grants
     /// foreground authority. Caller supplies an actual verified X11 owner.
+    pub(crate) fn native_placement_instance(&self, window: &Window) -> Option<u64> {
+        if window.x11_surface().is_some() {
+            return None;
+        }
+        let client = window.wl_surface()?.client()?;
+        let data = client.get_data::<crate::state::ClientState>()?;
+        let id = data
+            .placement_instance
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (id != 0).then_some(id)
+    }
+    pub(crate) fn remember_native_placement(&self, window: &Window, instance: u64) -> bool {
+        if window.x11_surface().is_some() {
+            return true;
+        }
+        let Some(client) = window.wl_surface().and_then(|s| s.client()) else {
+            return false;
+        };
+        let Some(data) = client.get_data::<crate::state::ClientState>() else {
+            return false;
+        };
+        data.remember_placement(instance)
+    }
+
     pub(crate) fn native_connection_instance_admitted(&self, window: &Window) -> bool {
         self.launch_window_instance(window)
             .and_then(|id| self.launch_intents.instances.get(&id))
@@ -509,26 +544,14 @@ impl Luma {
         pid: i32,
         start: u64,
     ) -> bool {
-        if !self.launch_intents.owner_is_managed(worker, pid, start) {
-            return true;
-        }
-        let bound = self
-            .launch_window_instance(window)
-            .and_then(|id| self.launch_intents.instances.get(&id))
-            .is_some_and(|instance| {
-                instance.worker == worker
-                    && !instance.retired
-                    && instance
-                        .process
-                        .iter()
-                        .chain(instance.children.iter())
-                        .any(|process| process.pid == pid && process.start == start)
-            });
-        bound
-            || self
+        if let Some(original) = self.workspace_owner_instance(window) {
+            // An absent/retired record is revocation, not an unmanaged process.
+            // Keep the original namespace through bounded ledger collection.
+            return self
                 .launch_intents
-                .owner_instance(worker, pid, start)
-                .is_some_and(|(id, _)| self.workspace_owner_resolved(window, id))
+                .owner_matches_instance(original, worker, pid, start);
+        }
+        !self.launch_intents.owner_is_managed(worker, pid, start)
     }
     pub(crate) fn resolve_launch_owner_workspace(
         &mut self,
@@ -891,8 +914,9 @@ impl Luma {
                     if i.children.len() >= 128 {
                         return Err("launch_capacity");
                     }
-                    i.children.push(p);
+                    i.children.push(p.clone());
                 }
+                self.resolve_registered_process_workspaces(worker, p.pid, p.start);
                 Ok(json!({"registered":true}))
             }
             "worker_window_challenge" => {
@@ -985,6 +1009,12 @@ impl Luma {
                 if self.is_shell(&w) {
                     return Err("launch_window_mismatch");
                 }
+                if self
+                    .workspace_owner_instance(&w)
+                    .is_some_and(|original| original != id)
+                {
+                    return Err("launch_window_conflict");
+                }
                 if let Some(x) = w.x11_surface() {
                     if v.get("owner_binding").is_some() {
                         self.validate_window_owner_binding(&w, v, pid, start)?;
@@ -1041,6 +1071,9 @@ impl Luma {
                     .get(&w)
                     .is_some_and(|old| *old != id)
                 {
+                    return Err("launch_window_conflict");
+                }
+                if !self.remember_workspace_owner(&w, id) {
                     return Err("launch_window_conflict");
                 }
                 self.launch_intents.windows.insert(w.clone(), id);
@@ -1333,6 +1366,19 @@ mod tests {
         assert_eq!(ledger.owner_instance(1, 124, 457), None);
         // Retirement cannot reclassify this same proven process as unmanaged.
         assert!(ledger.owner_is_managed(1, 124, 457));
+    }
+
+    #[test]
+    fn collected_instance_is_still_revoked_when_its_original_id_is_retained() {
+        let (mut ledger, _) = ledger();
+        assert!(ledger.owner_matches_instance(1, 1, 123, 456));
+        assert!(!ledger.owner_matches_instance(1, 2, 123, 456));
+        assert!(!ledger.owner_matches_instance(1, 1, 123, 457));
+        ledger.plans.clear();
+        ledger.retire_instance(1, &json!({"worker_generation":"1","instance_generation":"1","pid":123,"start_ticks":"456"})).unwrap();
+        assert!(ledger.instances.is_empty());
+        assert!(!ledger.owner_matches_instance(1, 1, 123, 456));
+        assert!(!ledger.owner_is_managed(1, 123, 456));
     }
 
     #[test]

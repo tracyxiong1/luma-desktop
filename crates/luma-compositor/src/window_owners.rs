@@ -277,6 +277,30 @@ impl Luma {
                     .window_owners
                     .same_client(child, parent, self.xwayland_generation)
     }
+    pub(crate) fn resolve_registered_process_workspaces(
+        &mut self,
+        worker: u64,
+        pid: i32,
+        start: u64,
+    ) {
+        // XRes can prove the owner before ancestry registration associates the
+        // held process with its instance. Reconcile placement at either edge.
+        let windows: Vec<_> = self
+            .window_owners
+            .bindings
+            .iter()
+            .filter(|(_, binding)| {
+                binding.owner.xwayland == self.xwayland_generation
+                    && binding.owner.worker == worker
+                    && binding.owner.pid == pid
+                    && binding.owner.start == start
+            })
+            .map(|(window, _)| window.clone())
+            .collect();
+        for window in windows {
+            self.resolve_launch_owner_workspace(&window, worker, pid, start);
+        }
+    }
     fn refresh_owner_relations(&mut self) {
         let mut windows: Vec<_> = self
             .window_ids

@@ -264,6 +264,7 @@ impl Luma {
                         Arc::new(ClientState {
                             generation,
                             launch_instance: std::sync::atomic::AtomicU64::new(instance),
+                            placement_instance: std::sync::atomic::AtomicU64::new(instance),
                             was_shell: std::sync::atomic::AtomicBool::new(
                                 pid.is_some() && pid == state.shell_pid,
                             ),
@@ -311,12 +312,46 @@ impl Luma {
 pub struct ClientState {
     pub generation: u64,
     pub launch_instance: std::sync::atomic::AtomicU64,
+    pub placement_instance: std::sync::atomic::AtomicU64,
     pub was_shell: std::sync::atomic::AtomicBool,
     pub popup_fenced: std::sync::atomic::AtomicBool,
     pub pid: Option<i32>,
     // Retain a handle for immediate shutdown when a privileged grant is revoked.
     pub connection: Option<std::os::unix::net::UnixStream>,
     pub compositor_state: CompositorClientState,
+}
+
+impl ClientState {
+    pub(crate) fn remember_placement(&self, instance: u64) -> bool {
+        if instance == 0 {
+            return false;
+        }
+        match self.placement_instance.compare_exchange(
+            0,
+            instance,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => true,
+            Err(old) => old == instance,
+        }
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::ClientState;
+    use std::sync::atomic::Ordering;
+    #[test]
+    fn placement_namespace_cannot_be_replaced_or_bind_metadata() {
+        let client = ClientState::default();
+        assert!(!client.remember_placement(0));
+        assert!(client.remember_placement(2));
+        assert!(client.remember_placement(2));
+        assert!(!client.remember_placement(3));
+        assert_eq!(client.placement_instance.load(Ordering::Relaxed), 2);
+        assert_eq!(client.launch_instance.load(Ordering::Relaxed), 0);
+    }
 }
 
 impl ClientData for ClientState {

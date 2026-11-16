@@ -83,6 +83,12 @@ def tick():
                     windows[0].show(); windows[0].raise_(); windows[0].activateWindow()
                 else:
                     new_window()
+            elif command['command'] == 'new_window':
+                new_window()
+            elif command['command'] == 'destroy_windows':
+                for window in windows:
+                    window.hide()
+                    window.destroy()
             elif command['command'] == 'spawn_child':
                 path = directory / f'child-{len(children)}'
                 path.mkdir()
