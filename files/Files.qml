@@ -1,0 +1,301 @@
+import QtQuick
+import QtQuick.Window
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: root
+    visible: true
+    width: 940
+    height: 620
+    minimumWidth: 540
+    minimumHeight: 300
+    title: (browser.tabs.length ? browser.tabs[browser.activeTab].title + " — " : "") + "Files"
+    color: theme.tokens.colors.window
+    function fitToOutput() {
+        let area = outputs.workArea;
+        if (!area.width || visibility !== Window.Windowed) return;
+        width = Math.min(width, Math.max(minimumWidth, area.width));
+        height = Math.min(height, Math.max(minimumHeight, area.height));
+    }
+    Connections { target: outputs; function onChanged() { root.fitToOutput(); } }
+    onClosing: close => {
+        if (!browser.closingReady) { close.accepted = false; browser.shutdown(); }
+    }
+    Connections { target: browser; function onCloseReady() { root.close(); } }
+    Component.onCompleted: fitToOutput()
+    function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
+    function locate() { address.forceActiveFocus(); address.selectAll(); }
+    Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
+    Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: if (!browser.closeTab()) root.close() }
+    Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
+    Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
+    Shortcut { sequence: "Alt+Right"; onActivated: browser.forward() }
+    Shortcut { sequence: "Alt+Up"; onActivated: browser.up() }
+    Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
+    Shortcut { sequence: "F5"; onActivated: browser.refresh() }
+    Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 50
+            color: theme.tokens.colors.header
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 4
+                ToolButton { id: back; text: "‹"; enabled: browser.canBack; Accessible.name: "Back"; onClicked: { Qt.callLater(root.focusFiles); browser.back(); } }
+                ToolButton { id: forward; text: "›"; enabled: browser.canForward; Accessible.name: "Forward"; onClicked: { Qt.callLater(root.focusFiles); browser.forward(); } }
+                ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
+                TextField {
+                    id: address
+                    Layout.fillWidth: true
+                    text: browser.path
+                    Accessible.name: "Folder path"
+                    selectByMouse: true
+                    onAccepted: { browser.go(text); listing.forceActiveFocus(); }
+                    Keys.onEscapePressed: { text = browser.path; listing.forceActiveFocus(); }
+                }
+                ToolButton { id: refresh; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
+            }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 40
+            color: theme.tokens.colors.panel
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                ListView {
+                    id: tabs
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    orientation: ListView.Horizontal
+                    clip: true
+                    spacing: 4
+                    model: browser.tabs
+                    currentIndex: browser.activeTab
+                    delegate: Button {
+                        id: tabButton
+                        required property int index
+                        required property var modelData
+                        width: Math.min(220, Math.max(100, implicitWidth))
+                        height: 36
+                        text: modelData.title
+                        checked: browser.activeTab === index
+                        checkable: true
+                        Accessible.name: "Tab " + modelData.title
+                        onClicked: browser.switchTab(index)
+                        contentItem: Label { text: tabButton.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideMiddle }
+                        ToolTip {
+                            id: tabTip
+                            visible: tabButton.hovered
+                            text: modelData.path
+                            contentItem: Label { text: tabTip.text; textFormat: Text.PlainText; color: theme.tokens.colors.text }
+                        }
+                    }
+                }
+                ToolButton { id: newTab; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
+                ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: if (!browser.closeTab()) root.close() }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+            Rectangle {
+                Layout.preferredWidth: root.width < 700 ? 130 : 170
+                Layout.fillHeight: true
+                color: theme.tokens.colors.sidebar
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 4
+                    Label { text: "Locations"; color: theme.tokens.colors.muted; padding: 8 }
+                    ListView {
+                        id: places
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        model: browser.places
+                        delegate: ItemDelegate {
+                            id: placeRow
+                            objectName: "place-row-" + index
+                            required property int index
+                            required property var modelData
+                            width: ListView.view.width
+                            text: modelData.label + (modelData.read_only ? " ⌑" : "")
+                            enabled: modelData.available
+                            highlighted: browser.path === modelData.path
+                            Accessible.name: modelData.label + (modelData.read_only ? ", read-only volume" : "")
+                            onClicked: { Qt.callLater(root.focusFiles); browser.place(index); }
+                            contentItem: Label { text: placeRow.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }
+                            background: Rectangle {
+                                color: placeRow.highlighted ? theme.tokens.colors.selection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                                border.width: placeRow.visualFocus ? 2 : 0
+                                border.color: theme.tokens.colors.focus
+                            }
+                        }
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+                Flickable {
+                    id: breadcrumbs
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    contentWidth: trail.implicitWidth
+                    clip: true
+                    onContentWidthChanged: contentX = Math.max(0, contentWidth - width)
+                    Row {
+                        id: trail
+                        Repeater {
+                            model: browser.crumbs
+                            ToolButton {
+                                id: crumbButton
+                                objectName: "crumb-" + modelData.depth
+                                required property var modelData
+                                text: modelData.label === "/" ? "Filesystem" : modelData.label
+                                Accessible.name: "Go to " + text
+                                onClicked: { Qt.callLater(root.focusFiles); browser.crumb(modelData.depth); }
+                                contentItem: Label { text: crumbButton.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; horizontalAlignment: Text.AlignHCenter }
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    Label { text: "Sort"; color: theme.tokens.colors.muted }
+                    ComboBox { id: sort; model: ["Name", "Size", "Modified", "Kind"]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }
+                    ToolButton { id: descending; text: "↓"; checkable: true; checked: browser.descending; Accessible.name: "Descending order"; onClicked: browser.setDescending(checked) }
+                    Item { Layout.fillWidth: true }
+                    CheckBox { id: hidden; text: "Hidden files"; checked: browser.showHidden; onToggled: browser.setHidden(checked) }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.margins: 12
+                    visible: browser.error.length > 0
+                    text: browser.error
+                    textFormat: Text.PlainText
+                    color: theme.tokens.colors.errorStrong
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.AlertMessage
+                }
+                ListView {
+                    id: listing
+                    objectName: "files-list"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    focus: true
+                    activeFocusOnTab: true
+                    model: browser
+                    currentIndex: browser.selectedRow
+                    ScrollBar.vertical: ScrollBar {}
+                    Keys.onDownPressed: browser.step(1)
+                    Keys.onUpPressed: browser.step(-1)
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Home) { browser.select(0); event.accepted = true; }
+                        else if (event.key === Qt.Key_End) { browser.select(count - 1); event.accepted = true; }
+                        else event.accepted = false;
+                    }
+                    Keys.onReturnPressed: browser.activate(browser.selectedRow)
+                    Keys.onEnterPressed: browser.activate(browser.selectedRow)
+                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    delegate: ItemDelegate {
+                        id: row
+                        required property int index
+                        required property var entryInfo
+                        objectName: "file-row-" + index
+                        property alias nameLabel: fileName
+                        width: ListView.view.width
+                        height: 48
+                        highlighted: browser.selectedRow === index
+                        Accessible.name: entryInfo.name + ", " + entryInfo.kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
+                        onClicked: { browser.select(index); listing.forceActiveFocus(); }
+                        onDoubleClicked: browser.activate(index)
+                        background: Rectangle {
+                            color: row.highlighted ? theme.tokens.colors.selection : (row.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                            border.width: row.visualFocus ? 2 : 0
+                            border.color: theme.tokens.colors.focus
+                        }
+                        contentItem: RowLayout {
+                            spacing: 10
+                            Rectangle {
+                                Layout.preferredWidth: 25
+                                Layout.preferredHeight: 29
+                                radius: 3
+                                color: row.entryInfo.directory ? theme.tokens.colors.accent : theme.tokens.colors.surface
+                                border.color: row.entryInfo.directory ? theme.tokens.colors.accent : theme.tokens.colors.border
+                                Text { anchors.centerIn: parent; text: row.entryInfo.link ? (row.entryInfo.unavailable ? "!" : "↗") : ""; color: theme.tokens.colors.text }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Label { id: fileName; Layout.fillWidth: true; text: row.entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
+                                Label { text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible" : (row.entryInfo.read_only ? " · Read-only" : "")); font.pixelSize: theme.tokens.font.caption; color: theme.tokens.colors.muted }
+                            }
+                            Label { visible: root.width >= 760; text: row.entryInfo.modified_label; color: theme.tokens.colors.muted }
+                            Label { Layout.preferredWidth: 70; text: row.entryInfo.size_label; horizontalAlignment: Text.AlignRight; color: theme.tokens.colors.muted }
+                        }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        visible: listing.count === 0 && !browser.error
+                        text: browser.busy ? "Loading…" : "This folder is empty"
+                        color: theme.tokens.colors.muted
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    padding: 8
+                    text: browser.busy ? "Loading…" : browser.status
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    color: theme.tokens.colors.muted
+                }
+            }
+        }
+    }
+    Timer {
+        interval: 80; repeat: true; running: browser.diagnostics
+        function box(item) {
+            let point = item.mapToItem(root.contentItem, 0, 0);
+            return {x: point.x, y: point.y, width: item.width, height: item.height, focused: item.activeFocus};
+        }
+        onTriggered: {
+            let rows = [];
+            let locations = [];
+            let crumbs = [];
+            for (let item of listing.contentItem.children) {
+                if (item.objectName && item.objectName.indexOf("file-row-") === 0)
+                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat});
+            }
+            for (let item of places.contentItem.children) {
+                if (item.objectName && item.objectName.indexOf("place-row-") === 0)
+                    locations.push({index: item.index, path: item.modelData.path, geometry: box(item)});
+            }
+            for (let item of trail.children) {
+                if (item.objectName && item.objectName.indexOf("crumb-") === 0)
+                    crumbs.push({depth: item.modelData.depth, label: item.modelData.label, geometry: box(item)});
+            }
+            browser.recordUi({address: box(address), addressText: address.text, back: box(back), forward: box(forward),
+            generation: browser.generation, path: browser.path, busy: browser.busy,
+            up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
+            sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
+            tabs: box(tabs), listingFocused: listing.activeFocus, contentY: listing.contentY,
+            rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
+            visibleRows: rows, visiblePlaces: locations, crumbs: crumbs});
+        }
+    }
+}

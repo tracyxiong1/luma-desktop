@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Actual Files UI and temporary files, through original Launcher/worker input."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import time
+import traceback
+
+from application_model import install_fixture_entry
+from capture import capture
+from control_client import ControlClient
+from desktop_catalog import read_entry
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput, _transport
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--held-read', action='store_true')
+    parser.add_argument('--large-directory', action='store_true')
+    parser.add_argument('--recovery', action='store_true')
+    parser.add_argument('--close-error', action='store_true')
+    args = parser.parse_args()
+    run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
+        *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
+        *[ROOT/'scripts'/name for name in ('appearance.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
+          'run-session.py', 'application_model.py', 'application_service.py', 'desktop_catalog.py',
+          'validation_remote.py', 'validation_dock.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
+    digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
+        remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(ROOT)):digest(p)for p in sources},
+        held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,close_error=args.close_error,
+        references=_transport.reference_processes())
+    process = session = remote = fixture = app_pid = None
+    readers = {}
+    def read(name):
+        path=run/name
+        return json.loads(path.read_text())if path.exists()else{}
+    def record(name, **values):
+        result['checks'].append(dict(name=name, passed=True, **values))
+        print(name, flush=True)
+    try:
+        flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
+        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        def ready():
+            if process.poll()is not None:raise RuntimeError(process.communicate())
+            return read('session.json')
+        session=wait(ready,'owned private session',40)
+        result['core'],result['qt']=session['compositor_build'],session['qt_build']
+        fixture=run/'fixture';fixture.mkdir()
+        for name in ('Alpha','Empty','Locked','Readonly','Line\nbreak'): (fixture/name).mkdir()
+        (fixture/'Alpha/note.txt').write_text('inside\n')
+        (fixture/'Line\nbreak/inside.txt').write_text('line break folder')
+        (fixture/'Readonly/read.txt').write_text('readable\n')
+        (fixture/'Locked/private.txt').write_text('private fixture')
+        (fixture/'Protected link').symlink_to(fixture/'Locked/private.txt')
+        (fixture/'a.txt').write_text('abc')
+        (fixture/'b.bin').write_bytes(b'x'*2048)
+        (fixture/'中文.txt').write_text('中文')
+        (fixture/'<b>literal.txt').write_text('literal filename')
+        (fixture/'.hidden.txt').write_text('hidden')
+        (fixture/'Folder link').symlink_to(fixture/'Alpha')
+        (fixture/'Broken link').symlink_to(fixture/'absent')
+        raw = os.fsencode(fixture)+b'/raw-\xff'
+        os.mkdir(raw)
+        fd=os.open(raw+b'/inside.txt',os.O_WRONLY|os.O_CREAT,0o600);os.write(fd,b'raw name child');os.close(fd)
+        (fixture/'Locked').chmod(0)
+        (fixture/'Readonly').chmod(0o555)
+        if args.large_directory:
+            (fixture/'Many').mkdir()
+            for index in range(2500):(fixture/'Many'/f'item-{index:04d}.txt').write_text(str(index))
+        if args.held_read:
+            (fixture/'Held').mkdir()
+            (fixture/'Held/original.txt').write_text('original reader')
+            gate=run/'reader-gate';gate.mkdir()
+            module=gate/'sitecustomize.py'
+            module.write_text('''import json,os,sys,time
+from pathlib import Path
+if sys.argv[0].endswith('/files/scan.py'):
+    _original=os.scandir
+    _gate=Path(GATE)
+    def _scan(path):
+        if str(path)==TARGET:
+            try:fd=os.open(_gate/'claimed',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+            except FileExistsError:pass
+            else:
+                os.close(fd)
+                ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
+                (_gate/'held.json').write_text(json.dumps(dict(pid=os.getpid(),start_ticks=ticks,path=str(path))))
+                deadline=time.monotonic()+30
+                while not (_gate/'release').exists()and time.monotonic()<deadline:time.sleep(.01)
+        return _original(path)
+    os.scandir=_scan
+'''.replace('GATE',repr(str(gate))).replace('TARGET',repr(str(fixture/'Held'))))
+            result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
+        for i,name in enumerate(('a.txt','b.bin','中文.txt')):os.utime(fixture/name,ns=(1_600_000_000_000_000_000+i*1_000_000_000,)*2)
+        with ControlClient(session['runtime'])as control:
+            def state():return control.state()['state']
+            if args.remote_input:remote=RemoteInput(session,run,control)
+            def ev(*values):
+                with (run/'input.jsonl').open('a')as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),arguments=values))+'\n')
+                if remote:remote.input(*values)
+                else:subprocess.run(['xdotool',*map(str,values)],check=True,capture_output=True,
+                    env=dict(os.environ,DISPLAY=session['display'],XAUTHORITY=session['xauthority']))
+            if not remote:
+                ev('windowfocus','--sync',session['host_window'])
+                wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
+            argv=read_entry('org.luma.Files.desktop',run/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
+            argv.insert(1,'LUMA_FILES_STATE_LOG='+str(run/'files-state.json'))
+            if args.held_read:argv.insert(1,'PYTHONPATH='+str(gate))
+            argv.extend(['--directory',str(fixture)])
+            install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
+            wait(lambda:read('shell-state.json').get('application_service_ready')and read('shell-state.json').get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher controls')
+            root=wait(lambda:next((w for w in state()['windows']if w['role']=='shell'and w['mapped']and w['buffer']),None),'actual Dock surface')
+            button=read('shell-state.json')['switcher_ui']['buttons']['launcher']
+            ev('mousemove',round(root['x']+button['x']+button['width']/2),round(root['y']+button['y']+button['height']/2),'click',1)
+            wait(lambda:read('shell-state.json').get('catalog_popup_visible'),'real Launcher opens')
+            ev('type','--clearmodifiers','Files')
+            def catalog_result():
+                shell=read('shell-state.json')
+                if shell.get('catalog_query')!='Files': return None
+                rows=shell.get('filtered_catalog',[])
+                return rows if any(r['desktop_id']=='org.luma.Files.desktop'for r in rows)else None
+            entries=wait(catalog_result,'Files is a real catalog result')
+            index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
+            for _ in range(index+1):ev('key','Down')
+            ev('key','Return')
+            def window():return next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['mapped']and w['buffer']),None)
+            original=wait(window,'real Files window')
+            app_pid=original['pid'];result['original_window']=original
+            wait(lambda:any(a['id']==window()['application']and a['desktop_id']=='org.luma.Files.desktop'and a['identity_source']=='session_launch'for a in state()['applications']),'original worker claim')
+            def files():
+                value=read('files-state.json');pid=value.get('worker_pid')
+                if pid and pid not in readers:
+                    info=_transport.identity(pid)
+                    if info:readers[pid]=info
+                return value
+            def loaded(path):
+                def settled():
+                    value=files();ui=value.get('ui',{})
+                    return value if(value.get('path')==str(path)and not value.get('busy',True)and ui.get('listing')and
+                        ui.get('generation')==value.get('generation')and ui.get('path')==value.get('path')and ui.get('busy')is False)else None
+                return wait(settled,'actual loaded folder '+str(path))
+            initial=loaded(fixture)
+            assert not initial['error']and'.hidden.txt'not in[r['name']for r in initial['rows']]
+            assert any(r['name']=='中文.txt'for r in initial['rows'])and any(r['kind']=='Broken link'for r in initial['rows'])
+            assert any(r['name']=='Protected link'and r['kind']=='Inaccessible link'and not r['readable']for r in initial['rows'])
+            assert any(p['label']=='Filesystem'and p['mount']for p in initial['places'])
+            result['initial']=initial
+            time.sleep(.12)
+            capture(session['display'],session['xauthority'],run/'files-list.png',session['host_window'])
+            record('original Files worker lists the real private directory, Unicode, symlinks, hidden filtering and actual mount sidebar')
+            def click(name):
+                ui=files()['ui'];box=ui[name];w=window();scale=state()['outputs'][0]['scale']
+                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
+                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+            def list_focus():
+                if files()['ui']['listingFocused']and files()['ui']['nativeFocused']: return
+                box=files()['ui']['listing'];w=window();scale=state()['outputs'][0]['scale']
+                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+50)*scale),
+                    round((w['y']-w['geometry_offset']['y']+box['y']+24)*scale),'click',1)
+                wait(lambda:files()['ui']['listingFocused'],'actual file list focus')
+            def choose(name, open_folder=True):
+                rows=files()['rows'];index=next(i for i,r in enumerate(rows)if r['name']==name)
+                list_focus();ev('key','Home')
+                for _ in range(index):ev('key','Down')
+                wait(lambda:files()['selected']==index,'actual row selection '+name)
+                if open_folder:ev('key','Return')
+            choose('<b>literal.txt',False)
+            wait(lambda:any(r['name']=='<b>literal.txt'and r['textFormat']==0 for r in files()['ui']['visibleRows']),'actual file label uses literal plain text')
+            time.sleep(.12)
+            capture(session['display'],session['xauthority'],run/'filename-literal.png',session['host_window'])
+            record('actual filename label retains angle brackets and uses PlainText rendering')
+            choose('Alpha');assert[r['name']for r in loaded(fixture/'Alpha')['rows']]==['note.txt']
+            ev('key','alt+Left');loaded(fixture)
+            ev('key','alt+Right');loaded(fixture/'Alpha')
+            ev('key','alt+Up');loaded(fixture)
+            record('real keyboard folder entry, Back, Forward and Parent retain the expected path')
+            choose('Alpha',False)
+            ui=files()['ui'];w=window();scale=state()['outputs'][0]['scale'];box=ui['listing'];index=files()['selected']
+            time.sleep(.12)
+            ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+80)*scale),
+                round((w['y']-w['geometry_offset']['y']+box['y']+index*48-ui['contentY']+24)*scale),'mousedown',1,'mouseup',1)
+            time.sleep(.06);ev('mousedown',1,'mouseup',1)
+            loaded(fixture/'Alpha')
+            location=wait(lambda:next((p for p in files()['ui']['visiblePlaces']if p['path']==str(fixture)),None),'actual starting-location delegate')
+            box=location['geometry'];w=window()
+            ev('mousemove',round((w['x']+box['x']+box['width']/2)*scale),round((w['y']+box['y']+box['height']/2)*scale),'click',1)
+            loaded(fixture)
+            choose('Alpha')
+            wait(lambda:files()['ui']['crumbs']and files()['ui']['crumbs'][-1]['label']=='Alpha','actual updated breadcrumb controls')
+            crumb=next(c for c in files()['ui']['crumbs']if c['depth']==len(fixture.parts)-1)
+            box=crumb['geometry'];w=window()
+            ev('mousemove',round((w['x']+box['x']+box['width']/2)*scale),round((w['y']+box['y']+box['height']/2)*scale),'click',1)
+            loaded(fixture)
+            wait(lambda:files()['ui']['listingFocused']and files()['ui']['nativeFocused'],'breadcrumb navigation returns actual content focus')
+            record('actual pointer double-click, sidebar location and breadcrumb buttons navigate the real directory tree')
+            choose('Folder link');assert[r['name']for r in loaded(fixture/'Folder link')['rows']]==['note.txt']
+            ev('key','alt+Left');loaded(fixture)
+            choose('raw-�');assert[r['name']for r in loaded(str(fixture)+'/raw-�')['rows']]==['inside.txt']
+            ev('key','alt+Left');loaded(fixture)
+            choose('Line\\nbreak');assert[r['name']for r in loaded(str(fixture)+'/Line\\nbreak')['rows']]==['inside.txt']
+            ev('key','alt+Left');loaded(fixture)
+            record('directory symlink and undecodable Linux directory names keep their original backend paths')
+            choose('Locked');denied=loaded(fixture/'Locked');assert denied['error']and not denied['rows']
+            result['permission_denied']=denied
+            ev('key','alt+Left');loaded(fixture)
+            choose('Readonly');readonly=loaded(fixture/'Readonly');assert not readonly['error']and readonly['read_only']
+            assert[r['name']for r in readonly['rows']]==['read.txt']
+            ev('key','alt+Left');loaded(fixture)
+            record('actual permission denial clears stale contents; readable read-only folder remains browsable and Back recovers')
+            ev('key','ctrl+h');wait(lambda:files()['hidden']and any(r['name']=='.hidden.txt'for r in files()['rows']),'actual hidden toggle and loaded rows')
+            ev('key','ctrl+t');wait(lambda:len(files()['tabs'])==2 and files()['active']==1 and not files()['busy'],'new independent tab')
+            assert not files()['hidden']
+            choose('Empty');assert loaded(fixture/'Empty')['rows']==[]
+            ev('key','ctrl+shift+Tab');wait(lambda:files()['active']==0 and not files()['busy'],'original tab restored')
+            assert files()['path']==str(fixture)and files()['hidden']
+            ev('key','ctrl+Tab');wait(lambda:files()['active']==1 and not files()['busy'],'second tab restores own path')
+            assert files()['path']==str(fixture/'Empty')
+            ev('key','ctrl+w');wait(lambda:len(files()['tabs'])==1 and not files()['busy'],'close active tab leaves original window')
+            assert window()['id']==original['id']and files()['hidden']
+            record('actual New/Switch/Close tab shortcuts retain independent paths and hidden-file preferences')
+            click('sort');ev('key','Down');ev('key','Return')
+            wait(lambda:files()['sort']==1 and not files()['busy'],'actual size sorting')
+            regular=[r for r in files()['rows']if not r['directory']];assert[r['size']for r in regular]==sorted(r['size']for r in regular)
+            click('descending');wait(lambda:files()['descending']and not files()['busy'],'actual descending order')
+            regular=[r for r in files()['rows']if not r['directory']];assert[r['size']for r in regular]==sorted((r['size']for r in regular),reverse=True)
+            record('real sort control orders file sizes in both directions with folders first')
+            before=files()['generation'];(fixture/'created-live.txt').write_text('created')
+            wait(lambda:files()['generation']>before and any(r['name']=='created-live.txt'for r in files()['rows']),'actual filesystem watch notices new file')
+            (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
+            wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
+            record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.large_directory:
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Many'));ev('key','Return')
+                many=loaded(fixture/'Many')
+                assert len(many['rows'])==2500 and {r['name']for r in many['rows']}=={f'item-{i:04d}.txt'for i in range(2500)}
+                list_focus();ev('key','End');wait(lambda:files()['selected']==2499,'real large-list End selection')
+                result['large_directory']=files()
+                ev('key','Home');wait(lambda:files()['selected']==0,'real large-list Home selection')
+                ev('key','alt+Left');loaded(fixture)
+                record('actual 2500-entry directory is complete, sorted and keyboard-scrollable without truncation')
+            if args.held_read:
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Held'));ev('key','Return')
+                held=wait(lambda:read('reader-gate/held.json'),'actual read paused before original os.scandir')
+                assert files()['busy']and files()['path']==str(fixture/'Held')
+                assert _transport.identity(held['pid'])['start_ticks']==held['start_ticks']
+                assert str(ROOT/'files/scan.py').encode()in Path('/proc',str(held['pid']),'cmdline').read_bytes()
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Alpha'))
+                wait(lambda:files()['ui']['addressText']==str(fixture/'Alpha'),'real path draft accepts input while reader remains held')
+                assert _transport.identity(held['pid'])['start_ticks']==held['start_ticks'] and not(gate/'release').exists()
+                result['held_reader']=dict(original=held,ui_while_held=files())
+                ev('key','Return');assert[r['name']for r in loaded(fixture/'Alpha')['rows']]==['note.txt']
+                wait(lambda:not(info:=_transport.identity(held['pid']))or info['start_ticks']!=held['start_ticks'],'original held reader retired by actual navigation')
+                record('original directory read held in its own process does not block real address editing; navigation retires it and loads fresh contents')
+            current=files()
+            victim=wait(lambda:files().get('worker_pid'),'original live directory watcher')
+            identity=_transport.identity(victim)
+            fields=Path('/proc',str(victim),'stat').read_text().rsplit(') ',1)[1].split()
+            assert int(fields[1])==app_pid and str(ROOT/'files/scan.py').encode()in Path('/proc',str(victim),'cmdline').read_bytes()
+            fd=os.pidfd_open(victim)
+            try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+            finally:os.close(fd)
+            wait(lambda:files().get('worker_pid')is None,'actual watcher crash observed')
+            assert files()['rows']==current['rows']and window()['pid']==app_pid
+            ev('key','ctrl+r');wait(lambda:files().get('worker_pid')and files()['worker_pid']!=victim and not files()['busy'],'actual refresh creates new reader')
+            result['reader_fault']=dict(original=identity,after_refresh=files())
+            record('actual reader SIGKILL preserves original window and cached listing; real Refresh starts a replacement reader')
+            if remote:
+                remote.configure_output(640,480,1.5)
+                wait(lambda:state()['outputs'][0]['scale']==1.5 and not window()['layout_pending'],'actual narrow output')
+                wait(lambda:files()['ui']['scale']==1.5,'original client fractional DPR')
+                wait(lambda:window()['width']<=640 and window()['height']<=state()['outputs'][0]['work_area']['height']and not window()['layout_pending'],'Files fits the actual output work area')
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Alpha'));ev('key','Return')
+                loaded(fixture/'Alpha')
+                record('actual 640 by 480 at 1.5 scale keeps native Files and keyboard path navigation inside the work area')
+            if args.recovery:
+                # Launch real Settings through the current Dock/Launcher.
+                shell_root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+                box=read('shell-state.json')['switcher_ui']['buttons']['launcher'];scale=state()['outputs'][0]['scale']
+                ev('mousemove',round((shell_root['x']+box['x']+box['width']/2)*scale),round((shell_root['y']+box['y']+box['height']/2)*scale),'click',1)
+                wait(lambda:read('shell-state.json').get('catalog_popup_visible'),'actual Launcher for Settings')
+                ev('key','ctrl+a')
+                ev('type','--clearmodifiers','System Settings')
+                wait(lambda:read('shell-state.json').get('catalog_query')=='System Settings'and len(read('shell-state.json').get('filtered_catalog',[]))==1,'unique real Settings entry')
+                ev('key','Return')
+                def settings_window():return next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None)
+                settings_original=wait(settings_window,'real native Settings')
+                activate_window_menu(control,run,settings_original['id'],ev)
+                def settings_click(name):
+                    wait(lambda:read('display-settings.json').get('ui',{}).get('native_focused')and
+                        not settings_window()['layout_pending']and
+                        settings_window()['height']==read('display-settings.json')['ui']['window_height'],'actual Settings native focus and settled client geometry')
+                    diagnostic=read('display-settings.json');w=settings_window();box=diagnostic['ui'][name];scale=state()['outputs'][0]['scale']
+                    result.setdefault('settings_clicks',[]).append(dict(name=name,window=w,ui=diagnostic['ui']))
+                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
+                        round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                wait(lambda:read('display-settings.json').get('ui',{}).get('appearance'),'actual Settings Appearance controls')
+                settings_click('appearance')
+                wait(lambda:read('display-settings.json')['ui'].get('section')=='appearance'and not read('display-settings.json')['ui']['scrolling'],'actual Appearance navigation and stable controls')
+                settings_click('dark')
+                def files_theme(scheme):
+                    p=run/'appearance'/(str(app_pid)+'.json')
+                    return p.exists()and json.loads(p.read_text())['scheme']==scheme
+                wait(lambda:files_theme('dark'),'original Files observes actual theme preference')
+                activate_window_menu(control,run,original['id'],ev)
+                wait(lambda:files()['ui']['nativeFocused'],'original Files focused after real Dock action')
+                time.sleep(.15)
+                shot=capture(session['display'],session['xauthority'],run/'files-dark.png',session['host_window'])
+                w=window();scale=state()['outputs'][0]['scale']
+                actual=shot.getpixel((round((w['x']-w['geometry_offset']['x']+4)*scale),round((w['y']-w['geometry_offset']['y']+4)*scale)))[:3]
+                expected=tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())['colors']['dark']['header'][1:]))
+                assert actual==expected,(actual,expected)
+                result['dark_header_pixel']=dict(actual=actual,expected=expected)
+                original_state=files()
+                old=read('session.json')['shell_pid'];fd=os.pidfd_open(old)
+                try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+                finally:os.close(fd)
+                result['replaced_shell_pids']=[old]
+                wait(lambda:read('session.json')['shell_pid']!=old and read('shell-state.json').get('application_service_ready')and
+                    any(w['role']=='shell'and w['mapped']and w['buffer']and w['pid']==read('session.json')['shell_pid']for w in state()['windows']),'actual Shell replacement and fresh root',25)
+                result['replaced_shell_pids'].append(read('session.json')['shell_pid'])
+                assert window()['id']==original['id']and window()['pid']==app_pid and files()['path']==original_state['path']and files()['tabs']==original_state['tabs']
+                activate_window_menu(control,run,original['id'],ev)
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Alpha'));ev('key','Return')
+                loaded(fixture/'Alpha')
+                record('actual dark preference reaches original Files pixels; Shell replacement preserves the app, tabs and usable path input')
+                activate_window_menu(control,run,settings_original['id'],ev)
+                settings_click('light');wait(lambda:files_theme('light'),'original Files returns to actual light preference')
+                settings_click('close');wait(lambda:settings_window()is None,'standard Settings close')
+                activate_window_menu(control,run,original['id'],ev)
+                record('real Settings light choice and close preserve the original Files process and window')
+            capture(session['display'],session['xauthority'],run/'files.png',session['host_window'])
+            result['final']=files()
+            assert window()['pid']==app_pid and window()['id']==original['id']
+            if args.close_error:
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Locked'));ev('key','Return')
+                assert loaded(fixture/'Locked')['error']
+                wait(lambda:files().get('worker_pid')is None,'error reader fully retired before close')
+                result['error_before_close']=files()
+            ev('key','ctrl+w')
+            wait(lambda:window()is None,'last tab closes actual application window')
+            wait(lambda:any(v['desktop_id']=='org.luma.Files.desktop'and v.get('pid')==app_pid and v.get('exit_code')==0 for v in read('application-service-state.json')['launches']),'original worker observes normal Files exit')
+            launch=next(v for v in read('application-service-state.json')['launches']if v.get('pid')==app_pid and v['desktop_id']=='org.luma.Files.desktop')
+            logs=(run/'applications'/launch['instance']/'output.log').read_text()
+            assert 'Traceback (most recent call last)'not in logs and 'Destroyed while process'not in logs and "of null"not in logs,logs[-4000:]
+            record('last tab closes through the client and original application worker records exit zero')
+            result['passed']=True
+    except BaseException:
+        result['error']=traceback.format_exc();print(result['error'],flush=True)
+        result['failure_files']=read('files-state.json')
+        if session:
+            try:
+                with ControlClient(session['runtime'])as failure_control:result['failure_core']=failure_control.state()
+            except Exception as error:result['failure_state_error']=str(error)
+            try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
+            except Exception as error:result['capture_error']=str(error)
+    finally:
+        if fixture:
+            for name in ('Locked','Readonly'):
+                if(fixture/name).exists():(fixture/name).chmod(0o755)
+        if remote and remote.socket:
+            with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
+        if process:
+            if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
+            stdout,stderr=process.communicate(timeout=25);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr)
+            result['supervisor_exit']=process.returncode
+        if session:
+            latest=read('session.json');pids=[v for k,v in latest.items()if k.endswith('_pid')and type(v)is int]+latest.get('remote_pids',[])+([app_pid]if app_pid else[])+result.get('replaced_shell_pids',[])
+            port_closed=True
+            if session.get('remote'):
+                with socket.socket()as probe:port_closed=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
+            n=session['display'][1:].split('.')[0]
+            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port_closed and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
+        result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']}
+        result['readers']=readers
+        result['readers_retired']=all(not(info:=_transport.identity(pid))or info['start_ticks']!=before['start_ticks']for pid,before in readers.items())
+        result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==before['start_ticks']for pid,before in result['references'].items())
+        result['sources_unchanged']=all(digest(p)==result['sources'][str(p.relative_to(ROOT))]for p in sources)
+        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['readers_retired']and result['references_unchanged']and result['sources_unchanged']
+        run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
+    return 0 if result['passed']else 1
+
+
+if __name__=='__main__':raise SystemExit(main())

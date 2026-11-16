@@ -1,0 +1,457 @@
+"""Independent native Files application; directory I/O stays in scan workers."""
+import argparse
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from qt_runtime import preload_python_gui
+preload_python_gui()
+
+from PySide6.QtCore import QAbstractListModel, QModelIndex, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from appearance import Appearance
+from output_observer import OutputObserver
+from scan import display
+import shiboken6
+
+
+@dataclass
+class Tab:
+    identity: int
+    history: list
+    position: int = 0
+    hidden: bool = False
+    sort: int = 0
+    descending: bool = False
+    rows: list = field(default_factory=list)
+    selected: str | None = None
+    selected_row: int = -1
+    error: str = ''
+    loading: bool = False
+    read_only: bool = False
+    watching: bool = False
+
+    @property
+    def path(self):
+        return self.history[self.position]
+
+
+class Browser(QAbstractListModel):
+    changed = Signal()
+    pathChanged = Signal()
+    tabsChanged = Signal()
+    closeReady = Signal()
+    EntryRole = int(Qt.UserRole) + 1
+
+    def __init__(self, initial):
+        super().__init__()
+        self.initial = os.path.abspath(os.path.expanduser(initial))
+        self._tabs = [Tab(1, [self.initial], loading=True)]
+        self._active, self._next_id, self._generation = 0, 2, 0
+        self._process = None
+        self._readers, self._closing = set(), False
+        self._places, self.ui, self.events = [], {}, []
+        self._refresh = QTimer(self)
+        self._refresh.setSingleShot(True)
+        self._refresh.setInterval(150)
+        self._refresh.timeout.connect(self.refresh)
+        QTimer.singleShot(0, self.refresh)
+
+    @property
+    def current(self):
+        return self._tabs[self._active]
+
+    def roleNames(self):
+        return {self.EntryRole: b'entryInfo'}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.current.rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.current.rows):
+            return self.visible_row(self.current.rows[index.row()])
+        return None
+
+    @staticmethod
+    def visible_row(row):
+        return {key: value for key, value in row.items() if not key.startswith('_')}
+
+    @Property(str, notify=pathChanged)
+    def path(self): return display(self.current.path)
+
+    @Property('QVariantList', notify=pathChanged)
+    def crumbs(self):
+        parts = Path(self.current.path).parts
+        return [dict(label=display(part), depth=index) for index, part in enumerate(parts)]
+
+    @Property('QVariantList', notify=tabsChanged)
+    def tabs(self):
+        return [dict(id=t.identity, title=display(Path(t.path).name or '/'), path=display(t.path)) for t in self._tabs]
+
+    @Property(int, notify=changed)
+    def activeTab(self): return self._active
+
+    @Property(bool, constant=True)
+    def diagnostics(self): return bool(os.environ.get('LUMA_FILES_STATE_LOG'))
+
+    @Property(bool, notify=changed)
+    def closingReady(self): return self._closing and not self._readers
+
+    @Property(bool, notify=changed)
+    def busy(self): return self.current.loading
+
+    @Property(int, notify=changed)
+    def generation(self): return self._generation
+
+    @Property(str, notify=changed)
+    def error(self): return self.current.error
+
+    @Property(bool, notify=changed)
+    def showHidden(self): return self.current.hidden
+
+    @Property(int, notify=changed)
+    def sortIndex(self): return self.current.sort
+
+    @Property(bool, notify=changed)
+    def descending(self): return self.current.descending
+
+    @Property(bool, notify=changed)
+    def canBack(self): return self.current.position > 0
+
+    @Property(bool, notify=changed)
+    def canForward(self): return self.current.position + 1 < len(self.current.history)
+
+    @Property('QVariantList', notify=changed)
+    def places(self):
+        return [{**item, 'path': display(item['path'])} for item in self._places]
+
+    @Property(int, notify=changed)
+    def selectedRow(self):
+        return self.current.selected_row
+
+    @Property(str, notify=changed)
+    def status(self):
+        tab = self.current
+        selected = tab.rows[tab.selected_row] if 0 <= tab.selected_row < len(tab.rows) else None
+        text = f'{len(tab.rows)} items' if selected is None else selected['name'] + ' · ' + selected['kind'] + ' · ' + selected['size_label']
+        if selected is not None:
+            text += ' · Not accessible' if not selected['readable'] else (' · Read-only' if selected['read_only'] else '')
+        return text + (' · Read-only folder' if tab.read_only else '') + (
+            ' · Refresh to check for changes' if not tab.watching and not tab.loading and not tab.error else '')
+
+    def publish(self, path=False, tabs=False):
+        self.events = self.events[-32:]
+        if path: self.pathChanged.emit()
+        if tabs: self.tabsChanged.emit()
+        self.changed.emit()
+        self.record()
+
+    def cancel(self):
+        self._refresh.stop()
+        if self._process:
+            old, self._process = self._process, None
+            old.kill()
+            self.events.append(dict(event='cancel', generation=self._generation))
+        self.current.loading = False
+        self.current.watching = False
+
+    @Slot()
+    def refresh(self):
+        if self._closing: return
+        self.cancel()
+        tab = self.current
+        tab.loading, tab.error = True, ''
+        self._generation += 1
+        generation = self._generation
+        process = QProcess(self)
+        self._readers.add(process)
+        self._process = process
+        pending, buffer = [], bytearray()
+        complete = False
+        def live(): return self._process is process and self._generation == generation
+        def fail(message):
+            nonlocal complete
+            if not live(): return
+            complete = True
+            self.beginResetModel()
+            tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
+            tab.selected_row, tab.read_only, tab.watching = -1, False, False
+            self.endResetModel()
+            process.kill()
+            self.publish()
+        def receive():
+            nonlocal complete
+            if not live(): return
+            buffer.extend(bytes(process.readAllStandardOutput()))
+            cursor = 0
+            while (end := buffer.find(b'\n', cursor)) >= 0:
+                if end-cursor > 8*1024*1024:
+                    fail('This folder could not be read. Please try again.')
+                    return
+                line = bytes(buffer[cursor:end])
+                cursor = end+1
+                try:
+                    message = json.loads(line)
+                    if message['event'] == 'rows':
+                        pending.extend(message['rows'])
+                    elif message['event'] == 'error':
+                        fail(message['message'])
+                        return
+                    elif message['event'] == 'done':
+                        complete = True
+                        self.beginResetModel()
+                        tab.rows, tab.read_only, tab.loading = pending, message['read_only'], False
+                        if tab.selected not in {row['_name'] for row in pending}:
+                            tab.selected = pending[0]['_name'] if pending else None
+                        tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
+                        self._places = message['places']
+                        self.endResetModel()
+                        tab.watching = message['watching']
+                        self.events.append(dict(event='loaded', generation=generation, count=len(pending)))
+                        self.publish()
+                    elif message['event'] == 'changed':
+                        # Coalesce with a bounded delay; continuous writes
+                        # must not keep restarting a trailing debounce forever.
+                        if not self._refresh.isActive(): self._refresh.start()
+                except (ValueError, KeyError, TypeError):
+                    fail('This folder could not be read. Please try again.')
+                    return
+            del buffer[:cursor]
+            if len(buffer) > 8*1024*1024:
+                fail('This folder could not be read. Please try again.')
+        def finished(code, _status):
+            if live():
+                receive()
+                if not complete: fail('This folder could not be read. Please try again.')
+                self._process = None
+                tab.watching = False
+                self.publish()
+            retire()
+        def retire():
+            self._readers.discard(process)
+            if shiboken6.isValid(process): process.deleteLater()
+            if self.closingReady:
+                self.changed.emit()
+                QTimer.singleShot(0, self.closeReady.emit)
+        def error(_error):
+            if not complete: fail('Could not load this folder. Refresh to try again.')
+            if _error == QProcess.FailedToStart and process.state() == QProcess.NotRunning:
+                if live(): self._process = None
+                retire()
+        process.readyReadStandardOutput.connect(receive)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(error)
+        request = dict(path=tab.path, initial=self.initial, hidden=tab.hidden,
+                       sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending, parent_pid=os.getpid())
+        def started():
+            if not live():
+                process.kill()
+                return
+            process.write(json.dumps(request).encode()+b'\n')
+            process.closeWriteChannel()
+            self.events.append(dict(event='reader_started', generation=generation, pid=process.processId()))
+            self.publish()
+        process.started.connect(started)
+        process.start(sys.executable, [str(Path(__file__).with_name('scan.py'))])
+        self.publish()
+
+    def navigate(self, path, history=True):
+        if self._closing: return
+        self.cancel()
+        if history:
+            self.current.history = self.current.history[:self.current.position+1]+[path]
+            self.current.history = self.current.history[-512:]
+            self.current.position = len(self.current.history)-1
+        self.beginResetModel()
+        self.current.rows, self.current.selected, self.current.error = [], None, ''
+        self.current.selected_row, self.current.read_only = -1, False
+        self.current.loading = True
+        self.endResetModel()
+        self.publish(path=True, tabs=True)
+        self.refresh()
+
+    @Slot(str)
+    def go(self, path):
+        if '\0' in path:
+            self.current.error = 'The folder path is not valid.'
+            self.publish()
+            return
+        if path == self.path:
+            self.refresh()
+            return
+        if not path: return
+        raw = os.path.expanduser(path)
+        if not os.path.isabs(raw): raw = os.path.join(self.current.path, raw)
+        self.navigate(os.path.abspath(raw))
+
+    @Slot()
+    def back(self):
+        if self.canBack:
+            self.current.position -= 1
+            self.navigate(self.current.path, history=False)
+
+    @Slot()
+    def forward(self):
+        if self.canForward:
+            self.current.position += 1
+            self.navigate(self.current.path, history=False)
+
+    @Slot()
+    def up(self): self.go(str(Path(self.current.path).parent))
+
+    @Slot(int)
+    def crumb(self, depth):
+        parts = Path(self.current.path).parts
+        if 0 <= depth < len(parts): self.go(str(Path(*parts[:depth+1])))
+
+    @Slot(int)
+    def place(self, index):
+        if 0 <= index < len(self._places): self.go(self._places[index]['path'])
+
+    @Slot(int)
+    def select(self, index):
+        if 0 <= index < len(self.current.rows):
+            self.current.selected = self.current.rows[index]['_name']
+            self.current.selected_row = index
+            self.publish()
+
+    @Slot(int)
+    def step(self, distance):
+        if self.current.rows: self.select(max(0, min(len(self.current.rows)-1, self.selectedRow+distance)))
+
+    @Slot(int)
+    def activate(self, index):
+        if 0 <= index < len(self.current.rows):
+            row = self.current.rows[index]
+            if row['directory']: self.go(row['_path'])
+
+    @Slot(bool)
+    def setHidden(self, value):
+        if self.current.hidden != value:
+            self.current.hidden = value
+            self.refresh()
+
+    @Slot(int)
+    def setSort(self, index):
+        if 0 <= index < 4:
+            self.current.sort = index
+            self.refresh()
+
+    @Slot(bool)
+    def setDescending(self, value):
+        self.current.descending = value
+        self.refresh()
+
+    @Slot()
+    def newTab(self):
+        if self._closing: return
+        if len(self._tabs) >= 16:
+            self.current.error = 'You can have up to 16 tabs open.'
+            self.publish()
+            return
+        path = self.current.path
+        self.cancel()
+        self.beginResetModel()
+        self._tabs.append(Tab(self._next_id, [path], loading=True))
+        self._next_id += 1
+        self._active = len(self._tabs)-1
+        self.endResetModel()
+        self.publish(path=True, tabs=True)
+        self.refresh()
+
+    @Slot(int)
+    def switchTab(self, index):
+        if 0 <= index < len(self._tabs) and index != self._active:
+            self.cancel()
+            self.beginResetModel()
+            self._active = index
+            self.current.loading = True
+            self.endResetModel()
+            self.publish(path=True)
+            self.refresh()
+
+    @Slot(int)
+    def cycleTab(self, direction): self.switchTab((self._active+direction) % len(self._tabs))
+
+    @Slot(result=bool)
+    def closeTab(self):
+        if len(self._tabs) == 1: return False
+        self.cancel()
+        self.beginResetModel()
+        self._tabs.pop(self._active)
+        self._active = min(self._active, len(self._tabs)-1)
+        self.current.loading = True
+        self.endResetModel()
+        self.publish(path=True, tabs=True)
+        self.refresh()
+        return True
+
+    @Slot()
+    def shutdown(self):
+        if self._closing: return
+        self._closing = True
+        self.cancel()
+        for process in tuple(self._readers):
+            if shiboken6.isValid(process): process.kill()
+        if self.closingReady:
+            self.changed.emit()
+            QTimer.singleShot(0, self.closeReady.emit)
+
+    @Slot('QVariantMap')
+    def recordUi(self, ui):
+        if os.environ.get('LUMA_FILES_STATE_LOG'):
+            ui['scale'] = self.window.devicePixelRatio()
+            ui['nativeFocused'] = QGuiApplication.focusWindow() is self.window
+            focused = QGuiApplication.focusWindow()
+            ui['focusWindow'] = None if focused is None else dict(title=focused.title(),
+                pointer=str(shiboken6.getCppPointer(focused)[0]), objectName=focused.objectName())
+            if ui == self.ui: return
+            self.ui = ui
+            self.record()
+
+    def record(self):
+        destination = os.environ.get('LUMA_FILES_STATE_LOG')
+        if not destination: return
+        path = Path(destination)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(dict(path=self.path, tabs=self.tabs, active=self._active, busy=self.busy,
+            hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
+            read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, rows=[self.visible_row(r) for r in self.current.rows],
+            places=self.places, worker_pid=self._process.processId() if self._process else None,
+            generation=self._generation, events=self.events[-32:], ui=self.ui), ensure_ascii=True))
+        temporary.replace(path)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--directory', default=str(Path.home()))
+    args = parser.parse_args()
+    app = QGuiApplication(sys.argv)
+    app.setApplicationName('Luma Files')
+    app.setApplicationDisplayName('Files')
+    app.setDesktopFileName('org.luma.Files')
+    appearance = Appearance(app)
+    outputs = OutputObserver(app)
+    browser = Browser(args.directory)
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty('theme', appearance)
+    engine.rootContext().setContextProperty('browser', browser)
+    engine.rootContext().setContextProperty('outputs', outputs)
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
+    if not engine.rootObjects(): return 1
+    browser.window = engine.rootObjects()[0]
+    app.aboutToQuit.connect(browser.cancel)
+    try:
+        return app.exec()
+    finally:
+        # Destroy QML while its Python context objects are still alive.
+        shiboken6.delete(engine)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

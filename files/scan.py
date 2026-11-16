@@ -1,0 +1,163 @@
+"""Filesystem reads for Files, in a disposable process outside its UI loop."""
+import datetime
+import ctypes
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import sys
+import time
+
+
+def display(value):
+    # Keep undecodable Linux names in internal paths, replace only for display.
+    text = os.fsencode(str(value)).decode('utf-8', 'replace')
+    return ''.join(({'\n': '\\n', '\r': '\\r', '\t': '\\t'}.get(c, f'\\x{ord(c):02x}')
+                    if ord(c)<32 or ord(c)==127 else c)for c in text)
+
+
+def access(path, mode):
+    return os.access(path, mode, effective_ids=True)
+
+
+def size_label(size):
+    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
+        if size < 1024 or unit == 'TiB':
+            return f'{size:d} B' if unit == 'B' else f'{size:.1f} {unit}'
+        size /= 1024
+
+
+def places(initial):
+    home = str(Path.home())
+    result = [dict(label='Home', path=home, mount=False)]
+    for label in ('Documents', 'Downloads'):
+        path = str(Path(home) / label)
+        if os.path.isdir(path):
+            result.append(dict(label=label, path=path, mount=False))
+    if initial != home:
+        result.append(dict(label=Path(initial).name or '/', path=initial, mount=False))
+    root_place = dict(label='Filesystem', path='/', mount=True, read_only=False)
+    result.append(root_place)
+    pseudo = {'proc', 'sysfs', 'devtmpfs', 'devpts', 'tmpfs', 'cgroup', 'cgroup2',
+              'mqueue', 'securityfs', 'debugfs', 'tracefs', 'pstore', 'configfs', 'fusectl', 'bpf', 'autofs'}
+    try:
+        lines = Path('/proc/self/mountinfo').read_text().splitlines()
+        seen = {'/'}
+        for line in lines:
+            left, right = line.split(' - ', 1)
+            fields, filesystem = left.split(), right.split()[0]
+            path = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), fields[4])
+            if path == '/':
+                root_place['read_only'] = 'ro' in fields[5].split(',')
+                continue
+            if (path.startswith(('/proc/', '/sys/', '/dev/')) or
+                    (path.startswith('/run/') and not path.startswith('/run/media/'))):
+                continue
+            if path in seen or filesystem in pseudo or not os.path.isdir(path):
+                continue
+            seen.add(path)
+            result.append(dict(label=Path(path).name or path, path=path, mount=True,
+                               read_only='ro' in fields[5].split(',')))
+    except (OSError, ValueError, IndexError):
+        pass
+    for item in result:
+        item['available'] = access(item['path'], os.R_OK | os.X_OK)
+        item['label'] = display(item['label'])
+    return result
+
+
+def scan(request):
+    path = request['path']
+    entries = []
+    with os.scandir(path) as source:
+        for entry in source:
+            if not request['hidden'] and entry.name.startswith('.'):
+                continue
+            row = dict(_name=entry.name, _path=entry.path, name=display(entry.name),
+                       directory=False, link=False, unavailable=False, size=0, modified=0,
+                       size_label='—', modified_label='—', kind='File', read_only=True, readable=False)
+            try:
+                own = entry.stat(follow_symlinks=False)
+                row['link'] = stat.S_ISLNK(own.st_mode)
+                try:
+                    target = entry.stat() if row['link'] else own
+                except OSError as error:
+                    target = own
+                    row['unavailable'] = True
+                    row['link_error'] = error.errno
+                row.update(directory=stat.S_ISDIR(target.st_mode), size=target.st_size,
+                           modified=target.st_mtime_ns, read_only=not access(entry.path, os.W_OK))
+                row['readable'] = access(entry.path, os.R_OK | (os.X_OK if row['directory'] else 0))
+                row['kind'] = ('Folder' if row['directory'] else 'File') + (' link' if row['link'] else '')
+                if row['unavailable']:
+                    row['kind'] = ('Broken link' if row.get('link_error') in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+                                   else 'Inaccessible link' if row.get('link_error') in (errno.EACCES, errno.EPERM)
+                                   else 'Unavailable link')
+                row['size_label'] = '—' if row['directory'] else size_label(row['size'])
+                row['modified_label'] = datetime.datetime.fromtimestamp(target.st_mtime).strftime('%Y-%m-%d %H:%M')
+            except (OSError, OverflowError, ValueError):
+                row.update(unavailable=True, kind='Unavailable')
+            entries.append(row)
+    key = request['sort']
+    def order(row):
+        value = row['name'].casefold() if key == 'name' else row[key]
+        return value, row['name'].casefold(), row['_name']
+    # Keep folders first for both ascending and descending order.
+    entries = sorted([r for r in entries if r['directory']], key=order, reverse=request['descending']) + sorted(
+        [r for r in entries if not r['directory']], key=order, reverse=request['descending'])
+    return entries
+
+
+def emit(message):
+    print(json.dumps(message, ensure_ascii=True), flush=True)
+
+
+def watch(path):
+    # Watch setup can itself touch slow filesystems; keep it in this worker.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.inotify_init1.argtypes = [ctypes.c_int]
+    libc.inotify_init1.restype = ctypes.c_int
+    libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    libc.inotify_add_watch.restype = ctypes.c_int
+    fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    if fd < 0: return None
+    if libc.inotify_add_watch(fd, os.fsencode(path), 0x00000fce) < 0:
+        os.close(fd)
+        return None
+    return fd
+
+
+def main():
+    request = json.loads(sys.stdin.readline())
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    libc.prctl.restype = ctypes.c_int
+    if libc.prctl(1, 9, 0, 0, 0) != 0 or os.getppid()!=request.get('parent_pid', os.getppid()):
+        return 1
+    watched = None
+    try:
+        watched = watch(request['path'])
+        entries = scan(request)
+        emit(dict(event='begin', count=len(entries)))
+        for index in range(0, len(entries), 256):
+            emit(dict(event='rows', rows=entries[index:index+256]))
+        emit(dict(event='done', read_only=not access(request['path'], os.W_OK),
+                  watching=watched is not None, places=places(request['initial'])))
+        del entries
+        while watched is not None:
+            select.select([watched], [], [])
+            if not os.read(watched, 65536): break
+            emit(dict(event='changed'))
+            time.sleep(.1)
+    except OSError as error:
+        emit(dict(event='error', message=error.strerror or str(error), errno=error.errno))
+    finally:
+        if watched is not None: os.close(watched)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

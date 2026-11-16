@@ -169,7 +169,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
-                    text: "Applies to Luma’s Dock, menus, Notes, and System Settings."
+                    text: "Applies to Luma’s Dock, menus, Notes, Files, and System Settings."
                     color: theme.tokens.colors.muted
                 }
                 Label {

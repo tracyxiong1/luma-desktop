@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Exercise actual Linux directory watches and parent-death reader cleanup."""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def identity(pid):
+    try:
+        f=Path('/proc',str(pid),'stat').read_text().rsplit(') ',1)[1].split()
+        return dict(pid=pid,start_ticks=f[19],parent=int(f[1]),state=f[0])
+    except FileNotFoundError:return None
+
+
+def main():
+    run=ROOT/'.local/verification'/f'files-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    run.mkdir(parents=True,exist_ok=False)
+    result=dict(scope='actual scan.py process and Linux inotify/parent-death, no GUI or Core acceptance',checks=[])
+    processes=[]
+    reader_pid=None
+    try:
+        libc=ctypes.CDLL(None,use_errno=True)
+        libc.prctl.argtypes=[ctypes.c_int,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong,ctypes.c_ulong]
+        libc.prctl.restype=ctypes.c_int
+        assert libc.prctl(36,1,0,0,0)==0
+        with tempfile.TemporaryDirectory(prefix='fixture-',dir=run)as temporary:
+            folder=Path(temporary);(folder/'original.txt').write_text('original')
+            request=dict(path=str(folder),initial=str(folder),sort='name',hidden=False,descending=False,parent_pid=os.getpid())
+            process=subprocess.Popen([sys.executable,str(ROOT/'files/scan.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            processes.append(process)
+            process.stdin.write(json.dumps(request).encode()+b'\n');process.stdin.close()
+            buffer=bytearray()
+            def message():
+                deadline=time.monotonic()+10
+                while b'\n'not in buffer:
+                    assert time.monotonic()<deadline,'reader message timed out'
+                    if select.select([process.stdout],[],[],.1)[0]:
+                        data=os.read(process.stdout.fileno(),65536)
+                        assert data,'reader ended unexpectedly'
+                        buffer.extend(data)
+                line,_,remaining=buffer.partition(b'\n');buffer[:]=remaining
+                return json.loads(line)
+            events=[]
+            while True:
+                event=message();events.append(event)
+                if event['event']=='done':break
+            assert events[-1]['watching']and any(row['name']=='original.txt'for e in events if e['event']=='rows'for row in e['rows'])
+            (folder/'created.txt').write_text('created')
+            assert message()['event']=='changed'
+            result['checks'].append(dict(name='actual live reader emits a real filesystem change after its completed listing',passed=True,identity=identity(process.pid),events=events))
+            process.terminate();assert process.wait(timeout=5)==-signal.SIGTERM
+            # A separate actual parent owns the next reader. This verifier
+            # adopts and reaps the orphan to verify its exact exit signal.
+            wrapper=run/'parent.py'
+            wrapper.write_text('''import json,os,signal,subprocess,sys
+from pathlib import Path
+p=subprocess.Popen([sys.executable,READER],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+request=REQUEST
+request['parent_pid']=os.getpid()
+p.stdin.write(json.dumps(request).encode()+b'\\n');p.stdin.flush()
+while True:
+    value=json.loads(p.stdout.readline())
+    if value['event']=='done':break
+ticks=Path('/proc',str(p.pid),'stat').read_text().rsplit(') ',1)[1].split()[19]
+Path(READY).write_text(json.dumps(dict(pid=p.pid,start_ticks=ticks,parent=os.getpid())))
+signal.pause()
+'''.replace('READER',repr(str(ROOT/'files/scan.py'))).replace('REQUEST',repr(request)).replace('READY',repr(str(run/'parent-ready.json'))))
+            parent=subprocess.Popen([sys.executable,str(wrapper)],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            processes.append(parent)
+            deadline=time.monotonic()+10
+            while not(run/'parent-ready.json').exists():
+                assert parent.poll()is None,parent.communicate()
+                assert time.monotonic()<deadline,'actual parent setup timed out'
+                time.sleep(.02)
+            original=json.loads((run/'parent-ready.json').read_text());reader_pid=original['pid']
+            assert identity(reader_pid)['start_ticks']==original['start_ticks']and identity(reader_pid)['parent']==parent.pid
+            parent_before=identity(parent.pid)
+            fd=os.pidfd_open(parent.pid)
+            try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+            finally:os.close(fd)
+            assert parent.wait(timeout=5)==-signal.SIGKILL
+            deadline=time.monotonic()+5
+            while True:
+                done,status=os.waitpid(reader_pid,os.WNOHANG)
+                if done:break
+                assert time.monotonic()<deadline,'reader survived actual parent death'
+                time.sleep(.01)
+            assert os.WIFSIGNALED(status)and os.WTERMSIG(status)==signal.SIGKILL
+            assert identity(reader_pid)is None
+            result['checks'].append(dict(name='actual parent SIGKILL causes its original reader to exit by configured SIGKILL and be reaped',passed=True,parent=parent_before,reader=original,wait_status=status))
+            reader_pid=None
+        result['passed']=True
+    except BaseException:
+        result['error']=traceback.format_exc();print(result['error'],flush=True)
+    finally:
+        for process in processes:
+            if process.poll()is None:process.kill()
+            process.wait(timeout=5)
+        if reader_pid and identity(reader_pid):
+            os.kill(reader_pid,signal.SIGKILL)
+            try:os.waitpid(reader_pid,0)
+            except ChildProcessError:pass
+        result['sources']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in [Path(__file__),ROOT/'files/scan.py']}
+        result['cleanup']=all(p.poll()is not None for p in processes)and not any(run.glob('fixture-*'))
+        result['passed']=result.get('passed',False)and result['cleanup']
+        (run/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(run,flush=True)
+    return 0 if result['passed']else 1
+
+
+if __name__=='__main__':raise SystemExit(main())
