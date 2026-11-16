@@ -310,6 +310,33 @@ impl LaunchIntents {
             reply["foreground_state"] = json!(l.foreground);
         }
     }
+    fn owner_is_managed(&self, worker: u64, pid: i32, start: u64) -> bool {
+        self.instances.values().any(|instance| {
+            instance.worker == worker
+                && instance
+                    .process
+                    .iter()
+                    .chain(instance.children.iter())
+                    .any(|process| process.pid == pid && process.start == start)
+        })
+    }
+    fn owner_instance(&self, worker: u64, pid: i32, start: u64) -> Option<(u64, Option<u64>)> {
+        let mut matches = self.instances.iter().filter(|(_, instance)| {
+            instance.worker == worker
+                && !instance.retired
+                && instance
+                    .process
+                    .iter()
+                    .chain(instance.children.iter())
+                    .any(|process| process.pid == pid && process.start == start)
+        });
+        let (id, instance) = matches.next()?;
+        // Ambiguous ownership still needs the original explicit worker bind.
+        matches
+            .next()
+            .is_none()
+            .then_some((*id, instance.workspace))
+    }
     pub(crate) fn instance_for_pid(&self, pid: i32, birth: u64) -> Option<u64> {
         self.instances
             .iter()
@@ -468,6 +495,47 @@ impl Luma {
     }
     /// Called before any root/transient automatic first-map activation. Unknown
     /// post-startup windows map in the background until the worker proves identity.
+    /// This only withholds presentation; it never binds an instance or grants
+    /// foreground authority. Caller supplies an actual verified X11 owner.
+    pub(crate) fn launch_owner_admitted(
+        &self,
+        window: &Window,
+        worker: u64,
+        pid: i32,
+        start: u64,
+    ) -> bool {
+        if !self.launch_intents.owner_is_managed(worker, pid, start) {
+            return true;
+        }
+        let bound = self
+            .launch_window_instance(window)
+            .and_then(|id| self.launch_intents.instances.get(&id))
+            .is_some_and(|instance| {
+                instance.worker == worker
+                    && !instance.retired
+                    && instance
+                        .process
+                        .iter()
+                        .chain(instance.children.iter())
+                        .any(|process| process.pid == pid && process.start == start)
+            });
+        bound
+            || self
+                .launch_intents
+                .owner_instance(worker, pid, start)
+                .is_some_and(|(id, _)| self.workspace_owner_resolved(window, id))
+    }
+    pub(crate) fn resolve_launch_owner_workspace(
+        &mut self,
+        window: &Window,
+        worker: u64,
+        pid: i32,
+        start: u64,
+    ) {
+        if let Some((instance, home)) = self.launch_intents.owner_instance(worker, pid, start) {
+            self.resolve_owner_workspace(window, instance, home);
+        }
+    }
     pub(crate) fn launch_workspace(&self, w: &Window) -> Option<u64> {
         let instance = self.launch_window_instance(w)?;
         self.launch_intents
@@ -973,6 +1041,7 @@ impl Luma {
                 self.launch_intents.windows.insert(w.clone(), id);
                 self.bind_launch_workspace(&w);
                 self.promote_launch_instance(id);
+                self.enforce_modal_focus();
                 Ok(json!({"bound":true,"window":window.to_string()}))
             }
             "retire_instance" => self.launch_intents.retire_instance(worker, v),
@@ -1229,6 +1298,38 @@ mod tests {
         assert!(!l.consume_foreground(1, Some(origin(1))));
         assert_eq!(l.check_target(&target), Err("worker_unavailable"));
     }
+    #[test]
+    fn presentation_classification_uses_verified_worker_and_process_birth() {
+        let (mut ledger, _) = ledger();
+        let instance = ledger.instances.get(&1).unwrap();
+        let process = instance.process.as_ref().unwrap().clone();
+        assert!(ledger.owner_is_managed(instance.worker, process.pid, process.start));
+        assert!(!ledger.owner_is_managed(instance.worker + 1, process.pid, process.start));
+        assert!(!ledger.owner_is_managed(instance.worker, process.pid, process.start + 1));
+        ledger
+            .instances
+            .get_mut(&1)
+            .unwrap()
+            .children
+            .push(Process {
+                pid: 124,
+                start: 457,
+                handle: 2,
+            });
+        assert!(ledger.owner_is_managed(1, 124, 457));
+        assert_eq!(ledger.owner_instance(1, 124, 457), Some((1, None)));
+        let (mut duplicate, _) = self::ledger();
+        ledger
+            .instances
+            .insert(2, duplicate.instances.remove(&1).unwrap());
+        assert_eq!(ledger.owner_instance(1, process.pid, process.start), None);
+        ledger.instances.remove(&2);
+        ledger.instances.get_mut(&1).unwrap().retired = true;
+        assert_eq!(ledger.owner_instance(1, 124, 457), None);
+        // Retirement cannot reclassify this same proven process as unmanaged.
+        assert!(ledger.owner_is_managed(1, 124, 457));
+    }
+
     #[test]
     fn birth_floor_and_retirement_prevent_new_connection_pid_matching() {
         let (mut l, _) = ledger();

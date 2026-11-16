@@ -194,6 +194,7 @@ impl Luma {
         window.alive()
             && self.window_ids.contains_key(window)
             && self.mapped_windows.contains(window)
+            && self.window_workspace_admitted(window)
             && self.on_current_workspace(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)
@@ -568,6 +569,7 @@ impl Luma {
         let next = parent
             .filter(|p| {
                 self.mapped_windows.contains(p)
+                    && self.window_workspace_admitted(p)
                     && self.on_current_workspace(p)
                     && self.space.element_location(p).is_some()
             })
@@ -576,6 +578,7 @@ impl Luma {
                     .elements()
                     .rfind(|w| {
                         self.mapped_windows.contains(*w)
+                            && self.window_workspace_admitted(w)
                             && self.on_current_workspace(w)
                             && !self.is_shell(w)
                             && !w.x11_surface().is_some_and(|x| x.is_override_redirect())

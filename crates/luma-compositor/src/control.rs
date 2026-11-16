@@ -350,6 +350,7 @@ impl Control {
                                     Err(reason) => reply["reason"] = json!(reason),
                                 }
                             }
+                            state.enforce_workspace_admission();
                         }
                         "cancel_launch_foreground" => {
                             match state.cancel_launch_foreground(peer.id, peer.pid, &request) {
@@ -595,6 +596,7 @@ impl Luma {
             return ActionState::Cancelled;
         }
         if !self.remote_input.allows_input()
+            || !self.window_workspace_admitted(window)
             || !self.mapped_windows.contains(window)
             || window
                 .x11_surface()

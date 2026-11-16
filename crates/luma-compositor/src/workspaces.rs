@@ -16,6 +16,7 @@ pub struct Workspaces {
     focused: HashMap<u64, u64>,
     // First-map active instance and desktop, awaiting the new window identity.
     pending_owner: HashMap<u64, Option<(u64, u64)>>,
+    resolved_owner: HashMap<u64, u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceOperation {
@@ -34,6 +35,7 @@ impl Default for Workspaces {
             members: HashMap::new(),
             focused: HashMap::new(),
             pending_owner: HashMap::new(),
+            resolved_owner: HashMap::new(),
         }
     }
 }
@@ -56,6 +58,7 @@ impl Workspaces {
     }
     pub fn forget(&mut self, window: u64) {
         self.pending_owner.remove(&window);
+        self.resolved_owner.remove(&window);
         if self.members.remove(&window).is_some() {
             self.bump();
         }
@@ -221,6 +224,55 @@ impl Luma {
                 self.workspaces.pending_owner.remove(id);
             }
         }
+    }
+    pub(crate) fn workspace_owner_resolved(&self, window: &Window, instance: u64) -> bool {
+        self.window_ids
+            .get(window)
+            .and_then(|id| self.workspaces.resolved_owner.get(id))
+            == Some(&instance)
+    }
+    /// Resolve only placement from an independently proven owner and the held
+    /// process ledger. This does not publish metadata or grant focus authority.
+    pub(crate) fn resolve_owner_workspace(
+        &mut self,
+        window: &Window,
+        instance: u64,
+        home: Option<u64>,
+    ) {
+        let Some(id) = self.window_ids.get(window).copied() else {
+            return;
+        };
+        let parent = self
+            .window_parents
+            .get(window)
+            .and_then(|parent| self.window_workspace(parent));
+        let original = self.workspaces.pending_owner.remove(&id);
+        let destination = parent.or_else(|| {
+            original.map(|active| {
+                active
+                    .filter(|(original_instance, desktop)| {
+                        *original_instance == instance && self.workspaces.contains(*desktop)
+                    })
+                    .map(|(_, desktop)| desktop)
+                    .or(home)
+                    .or_else(|| self.workspaces.window(id))
+                    .unwrap_or(self.workspaces.active)
+            })
+        });
+        if let Some(desktop) = destination {
+            self.workspaces.assign(id, desktop);
+        }
+        self.workspaces.resolved_owner.insert(id, instance);
+        // Descendants with proven parents inherit this exact scene; their own
+        // owner still has to pass the presentation check independently.
+        for member in self.window_group(window) {
+            if let Some(member_id) = self.window_ids.get(&member).copied() {
+                if let Some(desktop) = self.workspaces.window(id) {
+                    self.workspaces.assign(member_id, desktop);
+                }
+            }
+        }
+        self.needs_redraw = true;
     }
     pub(crate) fn bind_launch_workspace(&mut self, window: &Window) {
         let root = self.window_group_root(window);

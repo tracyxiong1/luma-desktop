@@ -60,6 +60,7 @@ impl Luma {
                 self.window_parents.get(*child) == Some(&target)
                     && self.trusted_transient_relation(child, &target)
                     && self.mapped_windows.contains(*child)
+                    && self.window_workspace_admitted(child)
                     && self.modal_hint(child)
                     && self.window_has_buffer(child)
                     && !visited.contains(*child)

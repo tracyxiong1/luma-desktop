@@ -15,16 +15,18 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
     if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
+    if args.first_map_admission and not(args.x11_launch and args.owner_binding_race):parser.error('first-map admission requires original X11 worker binding scheduling')
+    if args.owner_proof_admission and not args.first_map_admission:parser.error('owner-proof scheduling requires first-map admission')
     run=ROOT/'.local/verification'/f'workspaces-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources=[Path(__file__),ROOT/'scripts/bootstrap-compat.sh',ROOT/'dependencies/compat-packages.txt',ROOT/'dependencies/compat-packages.sha256',*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
-    process=session=remote=actor=None
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    process=session=remote=actor=unmanaged_process=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
         for k in ['DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE']:env.pop(k,None)
@@ -42,7 +44,9 @@ from application_service import ApplicationService
 _original = ApplicationService.worker_request
 _gate = Path(GATE_PATH)
 def request(self, command, **values):
-    if command == 'worker_bind_window' and 'owner_binding' in values and (_gate/'arm').exists():
+    held = False
+    if command == GATE_COMMAND and (command == 'worker_bind_window_owner' or 'owner_binding' in values) and (_gate/'arm').exists():
+        held = True
         (_gate/'arm').unlink()
         (_gate/'held.json').write_text(json.dumps(dict(command=command, values=values, held_ns=time.monotonic_ns())))
         deadline=time.monotonic()+6
@@ -50,10 +54,12 @@ def request(self, command, **values):
         explicit=(_gate/'release').exists()
         (_gate/'released.json').write_text(json.dumps(dict(explicit=explicit, released_ns=time.monotonic_ns())))
         if not explicit:raise RuntimeError('Original owner bind scheduling was not explicitly released')
-    return _original(self, command, **values)
+    reply = _original(self, command, **values)
+    if held:(_gate/'completed.json').write_text(json.dumps(dict(command=command, values=values, reply=reply, completed_ns=time.monotonic_ns())))
+    return reply
 ApplicationService.worker_request=request
 runpy.run_path(RUN_SESSION, run_name='__main__')
-'''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))).replace('GATE_PATH',repr(str(run/'owner-gate'))).replace('RUN_SESSION',repr(str(ROOT/'scripts/run-session.py'))))
+'''.replace('GATE_COMMAND',repr('worker_bind_window_owner'if args.owner_proof_admission else'worker_bind_window')).replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))).replace('GATE_PATH',repr(str(run/'owner-gate'))).replace('RUN_SESSION',repr(str(ROOT/'scripts/run-session.py'))))
             result['private_source_sha256']={str(wrapper.relative_to(ROOT)):digest(wrapper)}
             command=['bash','-c','source "$1"; shift; exec dbus-run-session -- /usr/bin/python3 "$@"','luma-owner-scheduler',str(ROOT/'scripts/env.sh'),str(wrapper)]
         process=subprocess.Popen([*command,'--with-demo',*flags,'--output-dir',str(run)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
@@ -94,7 +100,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 ev('key','ctrl+a');ev('type','--clearmodifiers',name)
                 wait(lambda:len(read('shell-state.json').get('filtered_catalog',[]))==1,'actual Launcher unique result')
                 ev('key','Return')
-            def fixture_entry(identity,name,source,env,arguments=()):
+            def fixture_argv(source,env,arguments=()):
                 argv=read_entry('org.luma.Settings.desktop',run/'data/applications/org.luma.Settings.desktop',os.environ).argv(os.environ)
                 argv[argv.index(str(ROOT/'settings/main.py'))]=str(ROOT/'tests/clients'/source)
                 argv.extend(arguments)
@@ -103,7 +109,9 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     argv[at]='LD_LIBRARY_PATH='+str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu')+':'+argv[at].split('=',1)[1]
                     env=dict(env,QT_QPA_PLATFORM='xcb',DISPLAY=session['xwayland_display'],XAUTHORITY=session['xwayland_authority'])
                 for key,value in env.items():argv.insert(1,key+'='+str(value))
-                install_fixture_entry(run/'data',identity,name,argv,visible=True,app_ids=['org.luma.LauncherProbe'if source=='launcher_probe.py'else'org.luma.ModalProbe'])
+                return argv
+            def fixture_entry(identity,name,source,env,arguments=()):
+                install_fixture_entry(run/'data',identity,name,fixture_argv(source,env,arguments),visible=True,app_ids=['org.luma.LauncherProbe'if source=='launcher_probe.py'else'org.luma.ModalProbe'])
             def action_reply(operation):
                 reply=wait(lambda:(value if (value:=read('shell-state.json').get('workspace_actions',{}).get('last',{})).get('event')=='reply'and value.get('action',{}).get('operation')==operation else None),'original workspace action reply')
                 assert reply['status']=='accepted'and reply['consumed']is True and reply['action_state']=='applied',reply
@@ -302,13 +310,71 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     result['x11_fixture_loaded_libraries']=libraries
                 menu();choose('New Desktop');wait(lambda:spaces()['active']=='3','closed desktop identifier is never reused');action_reply('create')
                 record('created desktop IDs are monotonic across close and recreate')
+                if args.first_map_admission:(run/'owner-gate/arm').touch()
                 (delayed/'command.json').write_text(json.dumps(dict(sequence=1,command='show')))
-                late=wait(lambda:next((w for w in state()['windows']if w['pid']==result['delayed_pid']and w['mapped']),None),'original accepted process creates a real late window')
+                late=wait(lambda:next((w for w in state()['windows']if (w['pid']==result['delayed_pid']or(args.owner_proof_admission and w['backend']=='x11'and w['title']=='Luma Launcher Probe 0'))and w['mapped']),None),'original accepted process creates a real late window')
+                if args.first_map_admission:
+                    held=wait(lambda:read('owner-gate/held.json'),'actual late first-map instance binding held')
+                    assert held['values']['window']==str(late['id'])and held['values']['pid']==result['delayed_pid']
+                    result['first_map_held']=held
+                    snapshot('first-map-before-instance-bind')
+                    time.sleep(.15)
+                    capture(session['display'],session['xauthority'],run/'first-map-held.png',session['host_window'])
+                    pixels=json.loads(subprocess.check_output(['/usr/bin/python3','-c',
+                        'from PIL import Image;import sys,json;im=Image.open(sys.argv[1]);print(json.dumps(im.crop(tuple(map(int,sys.argv[2:]))).getcolors()))',
+                        str(run/'first-map-held.png'),str(late['x']+50),str(late['y']+90),str(late['x']+150),str(late['y']+150)],text=True))
+                    result['first_map_pixels']=pixels;result['first_map_window']=window(late['id'])
+                    ev('mousemove',late['x']+120,late['y']+80,'click',1)
+                    ev('type','--clearmodifiers','not-for-hidden-window');time.sleep(.1)
+                    result['first_map_client']=delay_state()
+                    isolated=not window(late['id'])['visible']and pixels==[[6000,[26,26,26]]]and delay_state()['windows'][0]['text']==''
+                    (run/'owner-gate/release').touch()
+                    result['first_map_release']=wait(lambda:read('owner-gate/released.json'),'original first-map instance bind explicitly released')
+                    assert result['first_map_release']['explicit']
+                    result['first_map_completed']=wait(lambda:read('owner-gate/completed.json'),'original held call returns its actual acknowledgement')
+                    assert isolated,'unverified background first-map must not render or receive actual pointer input'
+                    record('actual background first-map remains unpresented and unclickable before original instance bind')
+                    for name in ['held.json','released.json','completed.json','release']:(run/'owner-gate'/name).unlink(missing_ok=True)
                 if args.x11_launch:
                     result['late_x11_window']=wait(lambda:(w if (w:=window(late['id'])).get('x11_owner')and w.get('launch_instance_generation')else None),'actual original XRes-owned X11 late window')
+                if args.owner_proof_admission:
+                    assert result['first_map_window']['x11_owner']is None
+                    acknowledgement=result['first_map_completed']['reply'];assert acknowledgement['binding_state']=='pending'
+                    observations=[json.loads(line)for line in(run/'application-authority.jsonl').read_text().splitlines()]
+                    proof=next((row for row in observations if row.get('command')=='worker_poll_window_owner'and row.get('request',{}).get('pending_id')==acknowledgement['pending_id']and row.get('reply',{}).get('binding_state')=='bound'),None)
+                    assert proof and proof['reply']['owner_binding']==result['late_x11_window']['x11_owner']['binding'],'original unextended owner proof must actually bind, without replacing the held call'
+                    result['first_map_original_proof']=proof
                 wait(lambda:window(late['id'])['workspace']=='1','late window remains on original accepted launch desktop')
                 assert spaces()['active']=='3'and not window(late['id'])['visible']and not window(late['id'])['active']
                 snapshot('late-original-workspace');record('accepted no-window launch maps later onto its original desktop without stealing current input')
+                if args.first_map_admission:
+                    unmanaged=run/'unmanaged-client';unmanaged.mkdir()
+                    argv=fixture_argv('launcher_probe.py',dict(LUMA_APPLICATION_STATE_DIR=unmanaged,
+                        XDG_RUNTIME_DIR=session['runtime'],DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+                        XDG_DATA_HOME=run/'data',XDG_CONFIG_HOME=run/'config',XDG_STATE_HOME=run/'state',XDG_CACHE_HOME=run/'cache'))
+                    direct_env=dict(env);direct_env.pop('LUMA_CONTROL_TOKEN',None)
+                    with(run/'unmanaged.log').open('wb')as output:
+                        unmanaged_process=subprocess.Popen(argv,env=direct_env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
+                    result['unmanaged_pid']=unmanaged_process.pid
+                    unowned=wait(lambda:next((w for w in state()['windows']if w['pid']==unmanaged_process.pid and w['mapped']and w['visible']and w.get('x11_owner')),None),'actual unmanaged X11 root admitted after real owner proof')
+                    assert unowned['launch_instance_generation']is None and unowned['workspace']=='3'
+                    result['unmanaged_window']=unowned
+                    activate_window_menu(control,run,unowned['id'],ev)
+                    ev('type','--clearmodifiers','unmanaged-live')
+                    wait(lambda:json.loads((unmanaged/'probe.json').read_text())['windows'][0]['text']=='unmanaged-live','actual unmanaged original window receives input')
+                    ev('key','ctrl+q');wait(lambda:unmanaged_process.poll()==0,'unmanaged application exits normally')
+                    wait(lambda:not any(w['id']==unowned['id']for w in state()['windows']),'original unmanaged window retires')
+                    record('unmanaged real X11 application remains visible and editable after verified owner admission')
+                    reference=next(w for w in state()['windows']if w['title']=='Luma X11 Probe')
+                    activate_window_menu(control,run,reference['id'],ev)
+                    w=window(reference['id']);box=read('x11-geometry.json')['combo']
+                    ev('mousemove',round(w['x']-w['geometry_offset']['x']+box[0]+box[2]/2),round(w['y']-w['geometry_offset']['y']+box[1]+box[3]/2),'click',1)
+                    popup=wait(lambda:next((w for w in state()['windows']if w['role']=='popup'and w['backend']=='x11'and w['mapped']and w.get('x11_owner')),None),'actual owner-verified X11 dropdown popup')
+                    result['x11_dropdown_popup']=popup;snapshot('x11-dropdown-admission')
+                    assert popup['visible'],'verified managed X11 dropdown must remain presented'
+                    ev('key','Down','Return');wait(lambda:read('x11-state.json').get('selection')=='Second','actual X11 dropdown selects original option')
+                    record('real managed X11 dropdown remains presented and receives original input')
+                    ev('keydown','Super_L','key','Right','keyup','Super_L');wait(lambda:spaces()['active']=='3','return to original empty late-launch desktop')
                 menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','final close restores remaining desktop');action_reply('close')
                 activate_window_menu(control,run,late['id'],ev);ev('type','--clearmodifiers','late-live')
                 wait(lambda:delay_state()['windows'][0]['text']=='late-live','original late app accepts input after actual Dock activation')
@@ -320,7 +386,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 wait(lambda:spaces()['active']=='4'and window(late['id'])['active'],'original moved application has real focus')
                 if args.owner_binding_race:(run/'owner-gate/arm').touch()
                 ev('key','ctrl+n')
-                additional=wait(lambda:next((w for w in state()['windows']if w['pid']==result['delayed_pid']and w['id']!=late['id']and w['mapped']),None),'actual active application creates a new independent root')
+                additional=wait(lambda:next((w for w in state()['windows']if (w['pid']==result['delayed_pid']or(args.owner_proof_admission and w['backend']=='x11'and w['title']=='Luma Launcher Probe 1'))and w['id']!=late['id']and w['mapped']),None),'actual active application creates a new independent root')
                 if args.owner_binding_race:
                     held=wait(lambda:read('owner-gate/held.json'),'actual original worker bind held after real XRes proof')
                     assert held['values']['window']==str(additional['id'])and held['values']['pid']==result['delayed_pid']
@@ -435,6 +501,9 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             except Exception as e:result['observation_error']=str(e)
     finally:
         if args.owner_binding_race and (run/'owner-gate').exists():(run/'owner-gate/release').touch(exist_ok=True)
+        if unmanaged_process:
+            if unmanaged_process.poll()is None:os.killpg(unmanaged_process.pid,signal.SIGTERM)
+            unmanaged_process.wait(timeout=8);result['unmanaged_exit']=unmanaged_process.returncode
         if actor:actor.close();result['atspi_exit']=actor.process.returncode
         if remote and remote.socket:
             with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
@@ -444,7 +513,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
         if session:
             ids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
             if result.get('original_settings'):ids.append(result['original_settings']['pid'])
-            ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid']if key in result)
+            ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid','unmanaged_pid']if key in result)
             n=session['display'][1:].split('.')[0];port=True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0

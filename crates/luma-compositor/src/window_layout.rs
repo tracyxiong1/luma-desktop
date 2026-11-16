@@ -222,6 +222,7 @@ impl Luma {
     pub fn foreground_fullscreen(&self) -> Option<Window> {
         let mut top = self.space.elements().rfind(|w| {
             !self.is_shell(w)
+                && self.window_workspace_admitted(w)
                 && self.on_current_workspace(w)
                 && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                 && self.mapped_windows.contains(*w)
@@ -240,7 +241,8 @@ impl Luma {
     }
 
     pub fn window_is_presented(&self, window: &Window) -> bool {
-        self.on_current_workspace(window)
+        self.window_workspace_admitted(window)
+            && self.on_current_workspace(window)
             && self.mapped_windows.contains(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)

@@ -213,6 +213,31 @@ fn fields(v: &Value, allowed: &[&str]) -> Result<(), &'static str> {
     Ok(())
 }
 impl Luma {
+    pub(crate) fn window_workspace_admitted(&self, window: &Window) -> bool {
+        if window.x11_surface().is_none() {
+            return true;
+        }
+        if !window.alive()
+            || !self
+                .xwm
+                .as_ref()
+                .is_some_and(|x| x.lifecycle_tracking_trusted())
+        {
+            return false;
+        }
+        self.window_owners
+            .bindings
+            .get(window)
+            .is_some_and(|binding| {
+                binding.owner.xwayland == self.xwayland_generation
+                    && self.launch_owner_admitted(
+                        window,
+                        binding.owner.worker,
+                        binding.owner.pid,
+                        binding.owner.start,
+                    )
+            })
+    }
     pub(crate) fn trusted_transient_relation(&self, child: &Window, parent: &Window) -> bool {
         // Wayland set_parent can reference only this client's role objects.
         // Xwayland shares one wl_client across all X11 clients, so never use
@@ -243,6 +268,15 @@ impl Luma {
         for w in windows {
             let old = self.window_parents.get(&w).cloned();
             let parent = self.refresh_window_parent(&w);
+            if let Some((worker, pid, start)) = self
+                .window_owners
+                .bindings
+                .get(&w)
+                .filter(|b| b.owner.xwayland == self.xwayland_generation)
+                .map(|b| (b.owner.worker, b.owner.pid, b.owner.start))
+            {
+                self.resolve_launch_owner_workspace(&w, worker, pid, start);
+            }
             if parent != old && !w.x11_surface().is_some_and(|x| x.is_override_redirect()) {
                 if let Some(parent) = parent {
                     self.center_transient(&w, &parent);
@@ -260,7 +294,19 @@ impl Luma {
                 }
             }
         }
+        self.enforce_workspace_admission();
         self.enforce_modal_focus();
+    }
+    pub(crate) fn enforce_workspace_admission(&mut self) {
+        if self
+            .active_window
+            .as_ref()
+            .is_some_and(|window| !self.window_workspace_admitted(window))
+        {
+            self.workspace_scene_boundary();
+            self.restore_workspace_focus();
+        }
+        self.needs_redraw = true;
     }
     pub(crate) fn window_owner_peer_closed(&mut self, peer: u64) {
         if self.window_owners.worker_peer == Some(peer) {
