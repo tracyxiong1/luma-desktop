@@ -79,7 +79,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 构建依赖由脚本解包到项目目录。当前 XWayland 构建禁用 glamor/GLX/DRI3，
 只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
 
-顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部菜单交互尚未接入，应用与桌面操作继续使用原Dock入口。
+顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部栏的 Desktops 按钮可打开桌面菜单；键盘可用 Super+F6 进入 Dock，方向键选择 Menus，再按 Space 打开顶部桌面菜单。支持创建、切换与关闭桌面，Tab 选择动作、Space 执行、Escape 关闭。当前键盘入口仍经过 Dock，完整菜单栏与系统状态服务尚未交付。菜单位置需要最新项目 Qt 补丁，已有环境先运行 `scripts/bootstrap-qt-wayland.sh`；[实际菜单验证](docs/verification/2026-11-16-m1-top-menu.md)记录两种原生窗口归属及窄屏结果。
 
 启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
 编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
