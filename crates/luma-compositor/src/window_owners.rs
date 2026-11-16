@@ -13,6 +13,7 @@ const MAX_OWNERS: usize = 1024;
 const MAX_CHALLENGES: usize = 128;
 const CHALLENGE_TTL: Duration = Duration::from_secs(2);
 
+mod native;
 mod pending;
 use pending::PendingOwner;
 
@@ -144,6 +145,7 @@ impl Challenge {
 pub struct WindowOwners {
     worker_peer: Option<u64>,
     bindings: HashMap<Window, OwnerBinding>,
+    native_bindings: HashMap<Window, native::NativeOwner>,
     challenges: HashMap<Window, Challenge>,
     next_binding: u64,
     next_challenge: u64,
@@ -156,6 +158,7 @@ impl Default for WindowOwners {
         Self {
             worker_peer: None,
             bindings: HashMap::new(),
+            native_bindings: HashMap::new(),
             challenges: HashMap::new(),
             next_binding: 1,
             next_challenge: 1,
@@ -168,12 +171,14 @@ impl Default for WindowOwners {
 impl WindowOwners {
     fn prune(&mut self) {
         self.bindings.retain(|w, _| w.alive());
+        self.native_bindings.retain(|w, _| w.alive());
         self.challenges
             .retain(|w, c| w.alive() && c.created.elapsed() < CHALLENGE_TTL);
         self.prune_owner_proofs(Instant::now());
     }
     pub(crate) fn remove(&mut self, w: &Window) {
         self.bindings.remove(w);
+        self.native_bindings.remove(w);
         self.challenges.remove(w);
         for p in self.pending.values_mut().filter(|p| &p.window == w) {
             p.fail("window_retired", Instant::now());
@@ -186,7 +191,7 @@ impl WindowOwners {
             .is_some_and(|(a, b)| a.owner.xwayland == xwayland && a.owner == b.owner)
     }
     pub(crate) fn snapshot(&self) -> Value {
-        json!({"verified_windows":self.bindings.len(),"pending_challenges":self.challenges.len(),
+        json!({"verified_native_windows":self.native_bindings.len(),"verified_windows":self.bindings.len(),"pending_challenges":self.challenges.len(),
             "max_windows":MAX_OWNERS,"max_challenges":MAX_CHALLENGES,
             "pending_proofs":self.pending.values().filter(|p| p.stage.active()).count(),
             "proof_results":self.pending.values().filter(|p| !p.stage.active()).count(),
@@ -215,7 +220,22 @@ fn fields(v: &Value, allowed: &[&str]) -> Result<(), &'static str> {
 impl Luma {
     pub(crate) fn window_workspace_admitted(&self, window: &Window) -> bool {
         if window.x11_surface().is_none() {
-            return true;
+            return self.is_shell(window)
+                || self.native_connection_instance_admitted(window)
+                || self
+                    .window_owners
+                    .native_bindings
+                    .get(window)
+                    .is_some_and(|owner| {
+                        self.launch_window_client_generation(window) == Some(owner.client)
+                            && self.window_pid(window) == Some(owner.pid)
+                            && self.launch_owner_admitted(
+                                window,
+                                owner.worker,
+                                owner.pid,
+                                owner.start,
+                            )
+                    });
         }
         if !window.alive()
             || !self
@@ -312,6 +332,7 @@ impl Luma {
         if self.window_owners.worker_peer == Some(peer) {
             self.window_owners.worker_peer = None;
             self.window_owners.bindings.clear();
+            self.window_owners.native_bindings.clear();
             self.window_owners.challenges.clear();
             self.window_owners.pending.clear();
             self.schedule_owner_proof_maintenance();

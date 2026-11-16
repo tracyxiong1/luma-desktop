@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     run = ROOT/'.local/verification'/f'application-service-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), *[ROOT/'scripts'/name for name in ('application_service.py',
+    sources = [Path(__file__), *[ROOT/'scripts'/name for name in ('native_window_owners.py', 'application_service.py',
         'application_process.py', 'application_exec_gate.py', 'application_journal.py', 'application_model.py', 'desktop_catalog.py')],
         ROOT/'tests/clients/application_process_tree.py']
     result = dict(scope='real private application socket without a compositor; real exec-gate pipes and owned processes; no GUI or accepted-Core-claim assertion',

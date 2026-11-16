@@ -497,6 +497,11 @@ impl Luma {
     /// post-startup windows map in the background until the worker proves identity.
     /// This only withholds presentation; it never binds an instance or grants
     /// foreground authority. Caller supplies an actual verified X11 owner.
+    pub(crate) fn native_connection_instance_admitted(&self, window: &Window) -> bool {
+        self.launch_window_instance(window)
+            .and_then(|id| self.launch_intents.instances.get(&id))
+            .is_some_and(|instance| !instance.retired && instance.process.is_some())
+    }
     pub(crate) fn launch_owner_admitted(
         &self,
         window: &Window,

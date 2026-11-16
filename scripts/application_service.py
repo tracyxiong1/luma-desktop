@@ -20,6 +20,7 @@ import time
 
 from application_model import process_start
 from application_process import OwnedApplicationProcess
+from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog
@@ -156,7 +157,7 @@ class Peer:
     deadline: float = field(default_factory=lambda: time.monotonic()+3)
 
 
-class ApplicationService:
+class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
                  owned_processes=()):
         self.model = model
@@ -194,6 +195,7 @@ class ApplicationService:
         # process and must not enter LaunchSlot/children or signal/reap a client.
         self.window_owners, self.owner_processes, self.owner_failures = {}, {}, {}
         self.pending_window_owner = None
+        self.native_owners, self.native_owner_failures = {}, {}
         self.selector = selectors.DefaultSelector()
         self.server = None
         self.core_state = {'applications': [], 'windows': []}
@@ -226,6 +228,7 @@ class ApplicationService:
         self.audit('worker_unavailable', reason=str(reason)[:256])
 
     def clear_window_owners(self):
+        self.clear_native_owners()
         # Do not release an observed process while an uncertain Core owner can
         # still exist. fail_worker closes the peer before taking this branch.
         if self.worker_control is not None and not self.worker_failed:
@@ -1170,6 +1173,8 @@ class ApplicationService:
     def bind_windows(self):
         if self.worker_control is None:
             return
+        self.bind_native_window_owners()
+        if self.worker_control is None:return
         self.bind_x11_window_owners()
         if self.worker_control is None:
             return

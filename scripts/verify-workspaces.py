@@ -15,17 +15,19 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--wayland-child-admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
     if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
     if args.first_map_admission and not(args.x11_launch and args.owner_binding_race):parser.error('first-map admission requires original X11 worker binding scheduling')
     if args.owner_proof_admission and not args.first_map_admission:parser.error('owner-proof scheduling requires first-map admission')
+    if args.wayland_child_admission and (args.x11_launch or args.owner_binding_race):parser.error('native child scheduling uses its own original Wayland bind gate')
+    if args.native_owner_admission and not args.wayland_child_admission:parser.error('native owner scheduling requires the actual child scenario')
     run=ROOT/'.local/verification'/f'workspaces-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources=[Path(__file__),ROOT/'scripts/bootstrap-compat.sh',ROOT/'dependencies/compat-packages.txt',ROOT/'dependencies/compat-packages.sha256',*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
-        *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
+        *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
@@ -34,7 +36,7 @@ def main():
         if args.toolkits:flags.extend(['--with-gtk','--with-chromium','--with-x11'])
         elif args.x11_launch:flags.append('--with-x11')
         command=[str(ROOT/'scripts/run-session.sh')]
-        if args.owner_binding_race:
+        if args.owner_binding_race or args.wayland_child_admission:
             prepared=run.with_name(run.name+'-source');prepared.mkdir(parents=True,exist_ok=False)
             wrapper=prepared/'private-owner-binding.py'
             wrapper.write_text('''import json, runpy, sys, time
@@ -45,7 +47,7 @@ _original = ApplicationService.worker_request
 _gate = Path(GATE_PATH)
 def request(self, command, **values):
     held = False
-    if command == GATE_COMMAND and (command == 'worker_bind_window_owner' or 'owner_binding' in values) and (_gate/'arm').exists():
+    if command == GATE_COMMAND and (command == 'worker_bind_window_owner' or 'owner_binding' in values or NATIVE_CHILD and 'client_generation' in values) and (_gate/'arm').exists():
         held = True
         (_gate/'arm').unlink()
         (_gate/'held.json').write_text(json.dumps(dict(command=command, values=values, held_ns=time.monotonic_ns())))
@@ -55,11 +57,26 @@ def request(self, command, **values):
         (_gate/'released.json').write_text(json.dumps(dict(explicit=explicit, released_ns=time.monotonic_ns())))
         if not explicit:raise RuntimeError('Original owner bind scheduling was not explicitly released')
     reply = _original(self, command, **values)
+    if held and command == 'worker_bind_native_window_owner':
+        from desktop_catalog import EntryError
+        checks=[]
+        repeated=_original(self, command, **values)
+        assert repeated['owner_binding']==reply['owner_binding']
+        checks.append(dict(case='same original fields keep the original binding', passed=True, reply=repeated))
+        for field,value in [('client_generation',str(int(values['client_generation'])+1)),('pid',values['pid']+1),('start_ticks',str(int(values['start_ticks'])+1)),('process_handle_generation',str(int(values['process_handle_generation'])+1)),('unexpected',True)]:
+            changed=dict(values);changed[field]=value
+            try:_original(self, command, **changed)
+            except EntryError as error:checks.append(dict(case=field, passed=True, request=changed, reason=str(error)))
+            else:raise AssertionError('Actual Core accepted changed native owner '+field)
+        try:_original(self, 'worker_retire_native_window_owner', window=values['window'],client_generation=str(int(values['client_generation'])+1),owner_binding=reply['owner_binding'])
+        except EntryError as error:checks.append(dict(case='stale retirement', passed=True, reason=str(error)))
+        else:raise AssertionError('Actual Core accepted stale native owner retirement')
+        (_gate/'validation.json').write_text(json.dumps(checks))
     if held:(_gate/'completed.json').write_text(json.dumps(dict(command=command, values=values, reply=reply, completed_ns=time.monotonic_ns())))
     return reply
 ApplicationService.worker_request=request
 runpy.run_path(RUN_SESSION, run_name='__main__')
-'''.replace('GATE_COMMAND',repr('worker_bind_window_owner'if args.owner_proof_admission else'worker_bind_window')).replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))).replace('GATE_PATH',repr(str(run/'owner-gate'))).replace('RUN_SESSION',repr(str(ROOT/'scripts/run-session.py'))))
+'''.replace('NATIVE_CHILD',repr(args.wayland_child_admission)).replace('GATE_COMMAND',repr('worker_bind_native_window_owner'if args.native_owner_admission else'worker_bind_window_owner'if args.owner_proof_admission else'worker_bind_window')).replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))).replace('GATE_PATH',repr(str(run/'owner-gate'))).replace('RUN_SESSION',repr(str(ROOT/'scripts/run-session.py'))))
             result['private_source_sha256']={str(wrapper.relative_to(ROOT)):digest(wrapper)}
             command=['bash','-c','source "$1"; shift; exec dbus-run-session -- /usr/bin/python3 "$@"','luma-owner-scheduler',str(ROOT/'scripts/env.sh'),str(wrapper)]
         process=subprocess.Popen([*command,'--with-demo',*flags,'--output-dir',str(run)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
@@ -67,7 +84,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return(run/'session.json').exists()
         wait(ready,'private workspace session starts',40);session=json.loads((run/'session.json').read_text())
-        if args.owner_binding_race:(run/'owner-gate').mkdir()
+        if args.owner_binding_race or args.wayland_child_admission:(run/'owner-gate').mkdir()
         result['compositor_build']=session['compositor_build'];result['qt_build']=session['qt_build'];result['running_core_sha256']=digest(Path('/proc',str(session['compositor_pid']),'exe'))
         def read(name):
             p=run/name
@@ -152,7 +169,71 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 ev('key','F11')
                 wait(lambda:window(nid)['fullscreen']and not window(nid)['layout_pending'],'original Qt Quick Notes commits fullscreen')
             assert spaces()['active']=='1'and window(nid)['workspace']=='1'
-            if args.toolkits:
+            if args.wayland_child_admission:
+                parent_dir=run/'native-parent';parent_dir.mkdir()
+                fixture_entry('org.luma.NativeParent.desktop','Native Parent Probe','launcher_probe.py',{'LUMA_APPLICATION_STATE_DIR':parent_dir},['--no-window'])
+                launch('Native Parent Probe')
+                parent_state=lambda:json.loads((parent_dir/'probe.json').read_text())
+                wait(lambda:(parent_dir/'probe.json').exists(),'real accepted native parent without windows')
+                result['native_parent_pid']=parent_state()['pid']
+                (parent_dir/'command.json').write_text(json.dumps(dict(sequence=1,command='spawn_child')))
+                child=wait(lambda:next(iter(parent_state().get('children',[])),None),'real native parent spawns its own child process')
+                child_dir=Path(child['directory']);child_state=lambda:json.loads((child_dir/'probe.json').read_text())
+                wait(lambda:(child_dir/'probe.json').exists(),'child actual QApplication establishes original native connection')
+                result['native_child_pid']=child['pid'];assert child_state()['pid']==child['pid']and child['pid']!=result['native_parent_pid']
+                menu();choose('New Desktop');wait(lambda:spaces()['active']=='2','actual new desktop after child connected without a window');action_reply('create')
+                (run/'owner-gate/arm').touch();(child_dir/'command.json').write_text(json.dumps(dict(sequence=1,command='show')))
+                original=wait(lambda:next((w for w in state()['windows']if w['pid']==child['pid']and w['mapped']),None),'actual native child first map')
+                held=wait(lambda:read('owner-gate/held.json'),'original native child worker binding held after process ancestry proof')
+                assert held['values']['pid']==child['pid']and held['values']['window']==str(original['id'])and held['values']['client_generation']==original['client_generation']
+                result['native_child_held']=held;result['native_child_before_binding']=window(original['id'])
+                snapshot('native-child-held');time.sleep(.15);capture(session['display'],session['xauthority'],run/'native-child-held.png',session['host_window'])
+                pixels=json.loads(subprocess.check_output(['/usr/bin/python3','-c','from PIL import Image;import json,sys;im=Image.open(sys.argv[1]);print(json.dumps(im.crop(tuple(map(int,sys.argv[2:]))).getcolors()))',str(run/'native-child-held.png'),str(original['x']+50),str(original['y']+90),str(original['x']+150),str(original['y']+150)],text=True))
+                ev('mousemove',original['x']+120,original['y']+80,'click',1);ev('type','--clearmodifiers','not-for-native-child');time.sleep(.1)
+                result['native_child_pixels']=pixels;result['native_child_client_before_binding']=child_state()
+                isolated=not window(original['id'])['visible']and pixels==[[6000,[26,26,26]]]and child_state()['windows'][0]['text']==''
+                (run/'owner-gate/release').touch();result['native_child_completed']=wait(lambda:read('owner-gate/completed.json'),'original native child bind actually completes')
+                if args.native_owner_admission:
+                    assert result['native_child_completed']['reply']['owner_binding']
+                    result['native_owner_validation']=read('owner-gate/validation.json')
+                    assert len(result['native_owner_validation'])==7 and all(row['passed']for row in result['native_owner_validation'])
+                    record('original worker native owner keeps exact binding and rejects changed connection, process and retirement')
+                else:assert result['native_child_completed']['reply']['bound']is True
+                assert isolated,'unbound native child must not render on the other desktop or receive its real click input'
+                wait(lambda:window(original['id'])['workspace']=='1'and not window(original['id'])['visible'],'actual native child proof resolves original accepted scene')
+                wait(lambda:window(original['id'])['launch_instance_generation']is not None,'original native child instance binding completes')
+                audit=[json.loads(line)for line in(run/'application-authority.jsonl').read_text().splitlines()]
+                worker_generation=next(row['worker_generation']for row in audit if row['command']=='worker_register')
+                owner_row=next(row for row in audit if row['command']=='worker_bind_native_window_owner'and row['request']['window']==str(original['id']))
+                result['native_child_owner']=owner_row
+                before_native=state()['window_owners']['verified_native_windows']
+                bind_rejected=control.request('worker_bind_native_window_owner',worker_generation=worker_generation,**owner_row['request'])
+                retire_rejected=control.request('worker_retire_native_window_owner',worker_generation=worker_generation,window=str(original['id']),client_generation=original['client_generation'],owner_binding=owner_row['reply']['owner_binding'])
+                assert bind_rejected['status']=='rejected'and retire_rejected['status']=='rejected'and state()['window_owners']['verified_native_windows']==before_native
+                result['ordinary_native_owner_rejections']=[bind_rejected,retire_rejected]
+                record('ordinary peer cannot replay real native owner registration or retirement')
+                record('native child original first map remains hidden and unclickable until original binding')
+                activate_window_menu(control,run,original['id'],ev);ev('type','--clearmodifiers','native-child-live')
+                wait(lambda:child_state()['windows'][0]['text']=='native-child-live','original native child accepts actual Dock activation and real text')
+                ev('key','ctrl+q');wait(lambda:parent_state()['children'][0]['exit_code']==0,'original child exits and parent reaps it')
+                (parent_dir/'command.json').write_text(json.dumps(dict(sequence=2,command='exit')))
+                wait(lambda:not Path('/proc',str(result['native_parent_pid'])).exists(),'original parent exits normally')
+                record('native child and accepted parent preserve real process identity and exit normally')
+                ev('keydown','Super_L','key','Right','keyup','Super_L');wait(lambda:spaces()['active']=='2','actual empty desktop for independently launched native client')
+                unmanaged=run/'unmanaged-native';unmanaged.mkdir()
+                argv=fixture_argv('launcher_probe.py',dict(LUMA_APPLICATION_STATE_DIR=unmanaged,QT_QPA_PLATFORM='wayland',WAYLAND_DISPLAY=session['wayland_display'],XDG_RUNTIME_DIR=session['runtime'],DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],XDG_DATA_HOME=run/'data',XDG_CONFIG_HOME=run/'config',XDG_STATE_HOME=run/'state',XDG_CACHE_HOME=run/'cache'))
+                direct_env=dict(env);direct_env.pop('LUMA_CONTROL_TOKEN',None)
+                with(run/'unmanaged-native.log').open('wb')as output:unmanaged_process=subprocess.Popen(argv,env=direct_env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
+                result['unmanaged_pid']=unmanaged_process.pid
+                independent=wait(lambda:next((w for w in state()['windows']if w['pid']==unmanaged_process.pid and w['mapped']and w['visible']),None),'real unmanaged native client admitted through original worker proof')
+                assert independent['launch_instance_generation']is None and independent['workspace']=='2'
+                result['unmanaged_native_window']=independent
+                activate_window_menu(control,run,independent['id'],ev);ev('type','--clearmodifiers','unmanaged-native-live')
+                wait(lambda:json.loads((unmanaged/'probe.json').read_text())['windows'][0]['text']=='unmanaged-native-live','independent native client remains editable')
+                ev('key','ctrl+q');wait(lambda:unmanaged_process.poll()==0,'independent native client exits normally')
+                record('independent unmanaged native client remains visible, editable and exits normally')
+                snapshot('native-child-final');result['passed']=True
+            elif args.toolkits:
                 titles={'qt':'Luma Notes','gtk':'Luma GTK Probe','chromium':'Luma Chromium Probe','x11':'Luma X11 Probe'}
                 targets=wait(lambda:(found if all(found.values())else None)if (found:={kind:next((w for w in state()['windows']if w['title']==title and w['mapped']and w['buffer']),None)for kind,title in titles.items()})else None,'four real toolkit roots')
                 result['toolkit_originals']=targets
@@ -500,7 +581,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as e:result['observation_error']=str(e)
     finally:
-        if args.owner_binding_race and (run/'owner-gate').exists():(run/'owner-gate/release').touch(exist_ok=True)
+        if (args.owner_binding_race or args.wayland_child_admission)and(run/'owner-gate').exists():(run/'owner-gate/release').touch(exist_ok=True)
         if unmanaged_process:
             if unmanaged_process.poll()is None:os.killpg(unmanaged_process.pid,signal.SIGTERM)
             unmanaged_process.wait(timeout=8);result['unmanaged_exit']=unmanaged_process.returncode
@@ -513,7 +594,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
         if session:
             ids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
             if result.get('original_settings'):ids.append(result['original_settings']['pid'])
-            ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid','unmanaged_pid']if key in result)
+            ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid','unmanaged_pid','native_parent_pid','native_child_pid']if key in result)
             n=session['display'][1:].split('.')[0];port=True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0

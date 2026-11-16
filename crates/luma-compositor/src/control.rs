@@ -306,6 +306,18 @@ impl Control {
                         "shell_action" => {
                             state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
+                        "worker_bind_native_window_owner" | "worker_retire_native_window_owner" => {
+                            match state.native_window_owner_command(peer.id, peer.pid, &request) {
+                                Ok(extra) => {
+                                    reply["status"] = json!("accepted");
+                                    reply
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .extend(extra.as_object().unwrap().clone());
+                                }
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "worker_window_owner_challenge"
                         | "worker_bind_window_owner"
                         | "worker_poll_window_owner"

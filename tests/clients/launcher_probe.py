@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 
 from qt_bootstrap import prepare_python_qt
 
@@ -25,7 +26,7 @@ application.setDesktopFileName('org.luma.LauncherProbe')
 application.setApplicationName('Launcher Probe')
 application.setQuitOnLastWindowClosed(False)
 directory = Path(os.environ['LUMA_APPLICATION_STATE_DIR'])
-windows, shortcuts = [], []
+windows, shortcuts, children = [], [], []
 sequence = 0
 
 
@@ -36,6 +37,7 @@ def record():
                  runtime=os.environ.get('XDG_RUNTIME_DIR'), wayland_display=os.environ.get('WAYLAND_DISPLAY'),
                  data_home=os.environ.get('XDG_DATA_HOME'), config_home=os.environ.get('XDG_CONFIG_HOME'),
                  state_home=os.environ.get('XDG_STATE_HOME'), bus=os.environ.get('DBUS_SESSION_BUS_ADDRESS'),
+                 children=[dict(pid=process.pid, directory=str(path), exit_code=process.poll()) for process,path in children],
                  windows=[dict(index=index, visible=window.isVisible(), text=window.text.text())
                           for index, window in enumerate(windows)])
     temporary = directory/'probe.json.tmp'
@@ -81,6 +83,12 @@ def tick():
                     windows[0].show(); windows[0].raise_(); windows[0].activateWindow()
                 else:
                     new_window()
+            elif command['command'] == 'spawn_child':
+                path = directory / f'child-{len(children)}'
+                path.mkdir()
+                child_env = dict(os.environ, LUMA_APPLICATION_STATE_DIR=str(path))
+                process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--no-window'], env=child_env)
+                children.append((process, path))
             elif command['command'] == 'exit':
                 application.exit(command.get('code', 0))
     record()
@@ -94,4 +102,11 @@ if not args.no_window:
     QTimer.singleShot(args.delay_ms, new_window)
 if args.exit_after_ms:
     QTimer.singleShot(args.exit_after_ms, lambda: application.exit(args.exit_code))
-sys.exit(application.exec())
+try:
+    code = application.exec()
+finally:
+    for process, _path in children:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=5)
+sys.exit(code)
