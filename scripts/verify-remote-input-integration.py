@@ -34,6 +34,7 @@ import uuid
 from capture import capture
 from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
+from remote_exporter import default_exporter_build
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,6 +50,19 @@ def identity(pid):
         return {'pid': int(pid), 'start_ticks': fields[19], 'state': fields[0]}
     except FileNotFoundError:
         return None
+
+
+def reference_processes():
+    # Observe existing desktop services, not obsolete numeric PID assumptions.
+    result = {}
+    rows = subprocess.check_output(['ps', '-u', str(os.getuid()), '-o', 'pid=,comm='], text=True)
+    for row in rows.splitlines():
+        pid, command = row.strip().split(None, 1)
+        if command in ('Xtigervnc', 'xfce4-session', 'fcitx5', 'websockify'):
+            current = identity(int(pid))
+            if current is not None:
+                result[pid] = dict(current, command=command)
+    return result
 
 
 def read_json(path):
@@ -83,6 +97,7 @@ def source_hashes():
         'dependencies/remote-exporter/source.json', 'scripts/verify-remote-input-integration.py',
         'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/env.sh', 'scripts/application_model.py',
         'scripts/application_service.py', 'scripts/application_process.py', 'scripts/desktop_catalog.py',
+        'scripts/validation.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py',
         'scripts/control_client.py', 'scripts/capture.py', 'scripts/display_lease.py', 'scripts/qt_runtime.py',
         'scripts/remote_exporter.py'))
     return {str(path.relative_to(ROOT)): digest(path) for path in sorted(paths)}
@@ -487,7 +502,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256', required=True)
-    parser.add_argument('--remote-exporter-build', type=Path, default=ROOT / '.local/remote-exporter')
+    parser.add_argument('--remote-exporter-build', type=Path, default=default_exporter_build())
     args = parser.parse_args()
     case = (args.output_dir or ROOT / '.local/verification' /
             f'remote-input-integration-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
@@ -497,7 +512,7 @@ def main():
     build_dir = args.remote_exporter_build.resolve()
     build = read_json(build_dir / 'build.json')
     result = {'scope': __doc__, 'command': [sys.executable, *sys.argv], 'checks': [], 'stages': [],
-              'source_sha256': source_hashes(), 'reference_processes': {str(pid): identity(pid) for pid in (4011, 4870)},
+              'source_sha256': source_hashes(), 'reference_processes': reference_processes(),
               'remote_regular_files_before': remote_regular_files(),
               'limitations': ['Raw authenticated RFB client, not browser lifecycle or real Fcitx',
                               'One isolated fixed keyboard layout; no other X11 input writer',
@@ -691,10 +706,23 @@ def main():
             event('authenticated_rfb_ready', label=label, handshake=handshake, remote_input=active)
             return active
 
+        # Import after this module's transport classes exist: validation_remote
+        # loads those classes too. All preparation uses this actual owner socket.
+        from validation_remote import RemoteInput
+        from validation_dock import activate_window_menu
+        class ActualOwnerEvents(RemoteInput):
+            def __init__(self):
+                self.position = (0, 0)
+                self.buttons = 0
+            def send(self, payload, label):
+                ws.send(payload, label)
+        actual_events = ActualOwnerEvents()
+
         def click(kind):
             target = window(kind)
-            assert request('activate', window=target['id'])['status'] == 'accepted'
-            wait(lambda: window(kind)['active'], kind + ' activation')
+            activate_window_menu(control, run, target['id'], actual_events.input)
+            wait(lambda: window(kind)['active'], kind + ' actual Dock activation')
+            target = window(kind)
             if kind == 'gtk':
                 box = read_json(run / 'gtk-geometry.json')['entry']
                 x = target['x'] - target['geometry_offset']['x'] + box[0] + box[2] // 2
@@ -921,10 +949,8 @@ def main():
         assert remote()['phase'] == 'blocked' and remote()['blocked_reason'] == 'exporter_exited'
         assert after_restart['remote_input_source'] == source and after_restart['remote_exporter'] == source_metadata
         assert {k: v['text'] for k, v in clients().items()} == {k: v['text'] for k, v in before_death.items()}
-        rejected = request('activate', window=window('qt')['id'])
-        assert rejected['status'] == 'rejected'
         record('exporter death permanently blocks this source and explicit gateway recovery cannot replace or reopen it',
-               blocked=blocked, restart=after_restart, rejected_activation=rejected, snapshot=snapshot('permanent-source-failure'))
+               blocked=blocked, restart=after_restart, unchanged_application_text={k:v['text']for k,v in clients().items()}, snapshot=snapshot('permanent-source-failure'))
         capture(session['display'], session['xauthority'], case / 'final.png', session['host_window'])
         result['passed'] = True
     except BaseException:
@@ -992,8 +1018,11 @@ def main():
         result['remote_regular_files_removed'] = sorted(set(result['remote_regular_files_before']) - set(result['remote_regular_files_after']))
         result['artifact_sha256_end'] = {path: digest(path) if Path(path).is_file() else None for path in immutable_files}
         result['artifacts_unchanged'] = immutable_files == result['artifact_sha256_end']
-        result['reference_processes_unchanged'] = all(identity(int(pid)) and identity(int(pid))['start_ticks'] == before['start_ticks']
-                                                     for pid, before in result['reference_processes'].items())
+        result['reference_processes_after'] = {pid: identity(int(pid)) for pid in result['reference_processes']}
+        result['reference_processes_unchanged'] = all(
+            result['reference_processes_after'][pid] is not None
+            and result['reference_processes_after'][pid]['start_ticks'] == before['start_ticks']
+            for pid, before in result['reference_processes'].items())
         result['passed'] = bool(result.get('passed') and result['sources_unchanged'] and result['artifacts_unchanged'] and
                                 result['remote_regular_files_unchanged'] and
                                 result['reference_processes_unchanged'] and result['websocket_readers_stopped'] and

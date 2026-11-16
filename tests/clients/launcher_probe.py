@@ -85,6 +85,10 @@ def tick():
                     new_window()
             elif command['command'] == 'title':
                 windows[command.get('index', 0)].setWindowTitle(command['title'])
+            elif command['command'] == 'layout':
+                window = windows[command.get('index', 0)]
+                {'normal': window.showNormal, 'maximize': window.showMaximized,
+                 'fullscreen': window.showFullScreen}[command['layout']]()
             elif command['command'] == 'new_window':
                 new_window()
             elif command['command'] == 'destroy_windows':

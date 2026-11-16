@@ -412,6 +412,30 @@ class PopupAuthority(QObject):
             todo.extend(item.childItems())
         return None
 
+    def completed_owner_popup(self, owner):
+        # A completed action can disable its own button (Fill -> already filled).
+        # Match the exact opening and original C++ item/target, without asking
+        # whether that item would still permit a new action. This grants no input.
+        entry = self.popups.get(owner.popup)
+        if (entry is None or self.menu_opening(entry.popup) is not entry
+                or (entry.generation, entry.handle) != (owner.generation, owner.opening)):
+            return None
+        content = entry.popup.property('contentItem')
+        if not isinstance(content, QQuickItem) or not shiboken6.isValid(content):
+            return None
+        native = content.window()
+        if native is None or not shiboken6.isValid(native) or native.type() != Qt.Popup:
+            return None
+        todo = [content]
+        while todo:
+            item = todo.pop()
+            if (item.property(ACTION_ITEM_ID) == owner.item
+                    and item.property('windowTarget') == owner.window
+                    and item.window() == native):
+                return entry.popup
+            todo.extend(item.childItems())
+        return None
+
     def menu_context(self, owner):
         popup = self.owner_popup(owner)
         if popup is None:

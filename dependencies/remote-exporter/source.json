@@ -207,6 +207,11 @@
       "file": "patches/0003-modifier-owner-reset.patch",
       "sha256": "f75f1433c32d8b77f2d2bc7f1c571de5e959d83737fbd46aefc5fa830c56201a",
       "size": 9938
+    },
+    {
+      "file": "patches/0004-preserve-explicit-shift-tab.patch",
+      "sha256": "3d815056ff6a43ab1cafb5ffd5cd34741b2f6b482ce603f6573e7b3082d60169",
+      "size": 1990
     }
   ],
   "source_packages": [

@@ -15,7 +15,8 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--menu-entry',action='store_true');parser.add_argument('--bar-navigation',action='store_true');parser.add_argument('--bar-atspi',action='store_true');parser.add_argument('--bar-pointer',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--top-menu',action='store_true');parser.add_argument('--menu-entry',action='store_true');parser.add_argument('--bar-navigation',action='store_true');parser.add_argument('--bar-atspi',action='store_true');parser.add_argument('--bar-pointer',action='store_true');parser.add_argument('--bar-state',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    if args.bar_state:args.bar_navigation=True
     if args.bar_pointer:args.top_menu=True
     if args.bar_atspi and(not args.bar_navigation or args.remote_input):parser.error('bar accessibility scenario requires Native bar navigation')
     if args.bar_navigation:args.menu_entry=True
@@ -34,7 +35,7 @@ def main():
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,top_menu=args.top_menu,menu_entry=args.menu_entry,bar_navigation=args.bar_navigation,bar_atspi=args.bar_atspi,bar_pointer=args.bar_pointer,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,top_menu=args.top_menu,menu_entry=args.menu_entry,bar_navigation=args.bar_navigation,bar_atspi=args.bar_atspi,bar_pointer=args.bar_pointer,bar_state=args.bar_state,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
@@ -354,6 +355,18 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         assert menu_ui('bar')['window']==str(target)
                         assert all(row['window']==str(target)for row in menu_ui('bar')['actions'])
                         result.setdefault('window_menu_openings',[]).append(dict(mode=mode,ui=menu_ui('bar'),state=state()))
+                        if args.bar_state:
+                            selected=window(target);pending=selected['layout_pending'];full=selected['fullscreen'];minimized=selected['minimized']
+                            horizontal=selected['maximized_horizontal'];vertical=selected['maximized_vertical']
+                            expected={'Activate Window':True,'Minimize':not minimized and not pending,
+                                'Fill':not minimized and not pending and not full and not(horizontal and vertical),
+                                'Restore from Fill':not minimized and not pending and not full and(horizontal or vertical),
+                                'Full Screen':not minimized and not pending and not full,
+                                'Exit Full Screen':not minimized and not pending and full}
+                            actual={row['name']:row['enabled']for row in menu_ui('bar')['actions']}
+                            result.setdefault('bar_action_states',[]).append(dict(window=selected,expected=expected,actual=actual,ui=menu_ui('bar')))
+                            assert actual==expected,(actual,expected,selected)
+
                         from PIL import Image
                         target_path=run/('bar-window-'+str(len(result['window_menu_openings']))+'.png')
                         box=next(row['geometry']for row in menu_ui('bar')['actions']if row['name']=='Activate Window')
@@ -371,6 +384,27 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         reply=wait(lambda:(v if(v:=(read('shell-state.json')['window_actions'].get('last')or{})).get('event')=='reply'and v.get('operation')==operation else None),'original window menu reply '+operation)
                         assert reply['status']=='accepted'and reply['consumed']is True and reply['window']==str(nid)and reply['action_state']in('submitted','applied','deferred'),reply
                         result.setdefault('bar_window_replies',[]).append(reply)
+                    if args.bar_state:
+                        window_menu()
+                        for label in ['Restore from Fill','Exit Full Screen']:
+                            row=next(row for row in menu_ui('bar')['actions']if row['name']==label)
+                            assert not row['enabled']and row['visible'],row
+                            before=read('shell-state.json')['window_actions']
+                            at=row['geometry'];scale=state()['outputs'][0]['scale']
+                            ev('mousemove',round((at['x']+at['width']/2)*scale),round((at['y']+at['height']/2)*scale),'click',1)
+                            if args.bar_atspi:
+                                node=actor.node(label,'push button');assert 'enabled'not in node['states'],node
+                                pressed=actor.request('press',path=node['path'])
+                            else:node=pressed=None
+                            ev('key','Tab')
+                            wait(lambda:menu_ui('bar')['visible']and menu_ui('bar')['focused_action']=='Minimize','real Tab after disabled click skips unavailable operations')
+                            after=read('shell-state.json')['window_actions']
+                            assert after['last']==before['last']and after['pending']==0 and after['inflight']==0,(before,after)
+                            assert not window(nid)['maximized']and not window(nid)['fullscreen']
+                            result.setdefault('bar_disabled_controls',[]).append(dict(label=label,before=before,after=after,atspi_node=node,atspi_press=pressed,ui=menu_ui('bar')))
+                            ev('key','shift+Tab');wait(lambda:menu_ui('bar')['focused_action']=='Activate Window','actual ShiftTab returns through enabled action chain')
+                        return_note()
+                        record('floating-window Restore and Exit Full Screen are disabled, real clicks and explicit AT send no action, keyboard focus skips them')
                     opened=open_top('bar');opening=opened['ui']['opening']
                     for key,page in [('Right','window'),('Left','desktops'),('Right','window')]:
                         ev('key',key);wait(lambda:menu_ui('bar')['page']==page and bool(menu_ui('bar')['focused_action']),'actual open-menu '+key+' selects '+page)
@@ -407,10 +441,32 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     target=wait(lambda:next((w for w in state()['windows']if w['pid']==probe['pid']and w['active']),None),'actual probe receives original foreground')
                     wait(lambda:read('shell-state.json')['top_panel']['window']==str(target['id']),'bar displays original active probe before pinning target')
                     window_menu(target=target['id']);opening=menu_ui('bar')['opening']
+                    probe_sequence=0
+                    if args.bar_state:
+                        for _ in range(12):
+                            if menu_ui('bar')['focused_action']=='Fill':break
+                            ev('key','Tab')
+                            time.sleep(.04)
+                        assert menu_ui('bar')['focused_action']=='Fill'
+                        ev('keydown','space');wait(lambda:read('shell-state.json')['window_actions']['pending']==1,'real original Fill held before client state changes')
+                        held=read('shell-state.json')['window_actions'];probe_sequence+=1
+                        (directory/'command.json').write_text(json.dumps(dict(sequence=probe_sequence,command='layout',layout='maximize')))
+                        wait(lambda:window(target['id'])['maximized']and not window(target['id'])['layout_pending'],'original client commits its own actual maximization request while Shell action remains held')
+                        wait(lambda:read('shell-state.json')['window_actions']['pending']==0 and menu_ui('bar')['focused_action']=='Activate Window','disabled original Fill cancels its captured press and selects available action')
+                        ev('keyup','space')
+                        after=read('shell-state.json')['window_actions']
+                        assert after['last']==held['last']and after['inflight']==0,(held,after)
+                        assert menu_ui('bar')['opening']==opening and menu_ui('bar')['window']==str(target['id'])and not window(nid)['maximized']
+                        result['bar_state_cancel']=dict(held=held,after=after,target=window(target['id']),ui=menu_ui('bar'))
+                        probe_sequence+=1
+                        (directory/'command.json').write_text(json.dumps(dict(sequence=probe_sequence,command='layout',layout='normal')))
+                        wait(lambda:not window(target['id'])['maximized']and not window(target['id'])['layout_pending']and any(row['name']=='Fill'and row['enabled']for row in menu_ui('bar')['actions']),'original client restores and original menu availability updates again')
+                        record('real client state change disables original held Fill, cancels its capture without action and preserves exact target and opening')
+
                     ev('key','Tab');wait(lambda:menu_ui('bar')['focused_action']=='Minimize','real probe Minimize focus')
                     ev('keydown','space');wait(lambda:read('shell-state.json')['window_actions']['pending']==1,'real probe held Window intention')
                     original=read('shell-state.json')['window_actions']
-                    (directory/'command.json').write_text(json.dumps(dict(sequence=1,command='destroy_windows')))
+                    (directory/'command.json').write_text(json.dumps(dict(sequence=probe_sequence+1,command='destroy_windows')))
                     wait(lambda:not any(w['id']==target['id']and w['mapped']for w in state()['windows']),'original client actually destroys its original native window')
                     wait(lambda:menu_ui('bar')['focused_action']=='No selected window'and all(not row['enabled']for row in menu_ui('bar')['actions']),'withdrawn target has no enabled action and a real focusable empty state')
                     ev('keyup','space');wait(lambda:read('shell-state.json')['window_actions']['pending']==0,'withdrawal cancels original held Window action')
@@ -421,7 +477,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     ev('key','Left');wait(lambda:menu_ui('bar')['page']=='desktops','empty window page can still navigate to real Desktops page')
                     ev('key','Escape');wait(lambda:not menu_ui('bar')['visible'],'withdrawn original menu closes normally')
                     activate_window_menu(control,run,nid,ev);wait(lambda:window(nid)['active'],'real Dock returns to original Notes after another target withdraws')
-                    (directory/'command.json').write_text(json.dumps(dict(sequence=2,command='exit')))
+                    (directory/'command.json').write_text(json.dumps(dict(sequence=probe_sequence+2,command='exit')))
                     wait(lambda:not Path('/proc',str(probe['pid'])).exists(),'withdrawn probe exits through its original client command')
                     record('actual target withdrawal cancels held action, pins old identity without retargeting Notes and preserves empty-page keyboard navigation')
                     if args.bar_atspi:

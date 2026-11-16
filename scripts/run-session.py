@@ -23,7 +23,7 @@ from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILIT
 from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
 from qt_runtime import prepare as prepare_qt
-from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure
+from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -166,7 +166,7 @@ def main():
     remote_mode.add_argument("--remote-input-source",
                              help="test-only 32-hex source with a parent supervisor, without exporter/gateway")
     parser.add_argument("--remote-exporter-build", type=Path,
-                        help="locked exporter build; default: .local/remote-exporter")
+                        help="locked exporter build; default: selected .local/remote-exporter-current, else .local/remote-exporter")
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
     args = parser.parse_args()
@@ -191,7 +191,7 @@ def main():
                          'usr/lib/python3/dist-packages/websockify/__init__.py'):
             if not (ROOT / '.local/remote' / required).is_file():
                 raise RuntimeError('Run scripts/bootstrap-remote.sh before --with-remote')
-        exporter_build = ExporterBuild(args.remote_exporter_build or ROOT / '.local/remote-exporter')
+        exporter_build = ExporterBuild(args.remote_exporter_build or default_exporter_build())
     ime_versions = {}
     if args.with_ime:
         expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())

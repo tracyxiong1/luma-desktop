@@ -21,6 +21,33 @@ def start_ticks(pid):
     return Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1].split()[19]
 
 
+def default_exporter_build():
+    selected = ROOT / '.local/remote-exporter-current'
+    return selected if os.path.lexists(selected) else ROOT / '.local/remote-exporter'
+
+
+def activate_build(directory):
+    # Keep historical build directories at their original paths; ELF library
+    # paths and old source manifests remain reviewable. Select only a fully
+    # checked immutable build, and never replace a user file/directory.
+    import secrets
+    build = ExporterBuild(directory)
+    selected = ROOT / '.local/remote-exporter-current'
+    if os.path.lexists(selected) and not selected.is_symlink():
+        raise RuntimeError('Refusing to replace a non-symlink exporter selection')
+    pending = selected.with_name(selected.name + '-' + secrets.token_hex(8))
+    try:
+        pending.symlink_to(build.directory)
+        os.replace(pending, selected)
+    finally:
+        if pending.is_symlink():
+            pending.unlink()
+    if selected.resolve() != build.directory:
+        raise RuntimeError('Exporter selection did not resolve to the checked build')
+    return dict(selected=str(selected), directory=str(build.directory),
+                binary_sha256=build.binary_sha256, build_manifest_sha256=build.manifest_sha256)
+
+
 class SourceFailure(RuntimeError):
     def __init__(self, reason, message):
         super().__init__(message)
@@ -43,8 +70,12 @@ class ExporterBuild:
         lock = json.loads((DEPENDENCY / 'source.json').read_text())
         if manifest.get('passed') is not True or manifest.get('inputs_unchanged') is not True:
             raise RuntimeError('Remote exporter build did not pass its source checks')
-        if len(lock['patches']) != 3 or Path(lock['patches'][-1]['file']).name != '0003-modifier-owner-reset.patch':
-            raise RuntimeError('Remote exporter requires the locked three-patch build')
+        if [Path(row['file']).name for row in lock['patches']] != [
+                '0001-private-terminal-fence-prototype.patch',
+                '0002-initialize-unix-peer-address-length.patch',
+                '0003-modifier-owner-reset.patch',
+                '0004-preserve-explicit-shift-tab.patch']:
+            raise RuntimeError('Remote exporter requires the locked four-patch build')
         inputs = [DEPENDENCY / 'source.json', DEPENDENCY / 'build.py',
                   ROOT / 'scripts/bootstrap-remote-exporter.sh']
         for patch in lock['patches']:
@@ -206,3 +237,11 @@ class RemoteSupervisor:
                 pass
             finally:
                 client.socket.close()
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Select a checked local exporter build for future sessions')
+    parser.add_argument('--activate-build', type=Path, required=True)
+    arguments = parser.parse_args()
+    print(json.dumps(activate_build(arguments.activate_build), indent=2))

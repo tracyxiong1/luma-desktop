@@ -1,0 +1,47 @@
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -2369,6 +2369,9 @@
+ #define RIGHTSHIFT 2
+ #define ALTGR 4
+ static char mod_state = 0;
++/* One admitted RFB owner, one physical Tab. Retain the exact down keycode
++ * until its real up even if Shift is released first; terminal reset clears it. */
++static KeyCode luma_shift_tab_keycode = 0;
+ 
+ static char modifiers[0x100];
+ static KeyCode keycodes[0x100];
+@@ -3395,6 +3398,26 @@
+ 		INPUT_UNLOCK;
+ 		return;
+ 	}
++
++        /* RFB Tab + an explicitly held Shift is a shortcut, not a request
++         * to rewrite the XKB modifiers to the unshifted Tab keysym level.
++         * The fixed, fenced XKB source owns all injected state here. */
++        if (use_modifier_tweak && use_xkb_modtweak && keysym == XK_Tab &&
++            getenv("LUMA_FENCE_PROTO") && !strcmp(getenv("LUMA_FENCE_PROTO"), "1") &&
++            getenv("LUMA_FENCE_MODIFIERS") && !strcmp(getenv("LUMA_FENCE_MODIFIERS"), "1") &&
++            (luma_shift_tab_keycode || (down &&
++                (track_mod_state(XK_Shift_L, FALSE, FALSE) == 1 ||
++                 track_mod_state(XK_Shift_R, FALSE, FALSE) == 1)))) {
++            X_LOCK;
++            k = luma_shift_tab_keycode;
++            if (down && !k) k = luma_shift_tab_keycode = XKeysymToKeycode(dpy, XK_Tab);
++            if (k) XTestFakeKeyEvent_wr(dpy, cd->kbd_id, k, (Bool) down, CurrentTime);
++            if (!down) luma_shift_tab_keycode = 0;
++            XFlush_wr(dpy);
++            X_UNLOCK;
++            INPUT_UNLOCK;
++            return;
++        }
+ 
+ 	if (use_modifier_tweak) {
+ 		modifier_tweak_keyboard(down, keysym, client);
+@@ -3523,6 +3546,7 @@
+     rfbLog("LUMA_MODIFIER reset old_mod=%d old_duplicate=0x%lx/%d old_skipped=%d xkb=%d\n",
+         (int)mod_state, (unsigned long)last_keysym, last_down, skipped_last_down, use_xkb_modtweak);
+     mod_state = 0;
++    luma_shift_tab_keycode = 0;
+     skipped_last_down = 0;
+     last_down = FALSE;
+     last_keysym = max_keyrepeat_last_keysym = NoSymbol;

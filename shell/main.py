@@ -739,8 +739,8 @@ class Desktop(QObject):
                                                        message.get('reason') or '')
                         # Signal handlers can destroy/reopen the popup. Resolve
                         # its exact original owner again after that dispatch.
-                        popup = self._popups.owner_popup(action.owner)
-                        if accepted and popup is not None:
+                        popup = self._popups.completed_owner_popup(action.owner) if accepted else None
+                        if popup is not None:
                             QMetaObject.invokeMethod(popup, 'close', Qt.DirectConnection)
                     self.record_state()
                 elif command == 'launch_action':
