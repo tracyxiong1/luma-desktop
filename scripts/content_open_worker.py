@@ -7,6 +7,7 @@ import sys
 from desktop_catalog import EntryError, read_entry, resolve_entry_path
 from content_handlers import resolve
 from application_content import ContentIntent
+from mime_preferences import snapshot
 
 parent=os.getppid()
 if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:raise SystemExit(1)
@@ -42,6 +43,8 @@ def main():
         handlers.sort(key=lambda row:(not row['default'],row['name'].casefold(),row['desktop_id']))
         reply=dict(status='ready',content=content.public(),handlers=handlers,
             mime_types=list(dict.fromkeys(result['mime_type']for result in results)))
+        try:reply['preference_snapshot']=snapshot(os.environ)
+        except Exception as error:reply['preference_error']=str(error)[:256]
     except Exception as error:reply=dict(status='error',message=str(error)[:256])
     print(json.dumps(reply,ensure_ascii=True),flush=True)
 

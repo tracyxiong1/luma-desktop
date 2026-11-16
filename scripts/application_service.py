@@ -25,7 +25,7 @@ from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
-from application_content import ContentIntent,create_sealed_content
+from application_content import ContentIntent,create_sealed_content,entry_plan
 
 MAX_MESSAGE = 16384
 MAX_OUTPUT = 1048576
@@ -318,16 +318,7 @@ class ApplicationService(NativeWindowOwners):
         return identity
 
     def entry_plan(self, entry, content=None):
-        argv = tuple(entry.argv(self.environment,content.uris if content is not None else ()))
-        cwd = entry.directory or str(Path.home())
-        # The parsed values are the actual command to execute, fixed at prepare.
-        # Re-reading the file alone could race with the catalogue parser.
-        value = dict(desktop_id=entry.desktop_id, path=str(entry.path), name=entry.name,
-            command=entry.command, icon=entry.icon, app_ids=entry.app_ids,
-            argv=argv, cwd=cwd)
-        if content is not None:value.update(schema='luma.application-content-plan.v1',content=content.public())
-        encoded = json.dumps(value,sort_keys=True,ensure_ascii=content is not None).encode()
-        return hashlib.sha256(encoded).hexdigest(), argv, cwd
+        return entry_plan(entry,self.environment,content)
 
     def plan_entry(self, desktop_id, content):
         if content is None:return self.catalog.get(desktop_id)

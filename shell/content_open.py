@@ -15,6 +15,7 @@ import shiboken6
 from application_content import ContentIntent
 from actions import ActionError
 from desktop_catalog import normalize_uri
+from default_applications import DefaultApplications
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -26,6 +27,7 @@ class ContentOpen(QObject):
         self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
+        self.defaults=DefaultApplications(self)
         self.server=QLocalServer(self);self.server.setSocketOptions(QLocalServer.UserAccessOption)
         self.server.setMaxPendingConnections(8)
         self.server.newConnection.connect(self.connection)
@@ -62,12 +64,15 @@ class ContentOpen(QObject):
     @Property(str,notify=changed)
     def requestKey(self):return self.identity
     @Property(bool,notify=changed)
-    def busy(self):return bool(self.process or self.awaiting or self.pending or self.accepted_instance)
+    def busy(self):return bool(self.process or self.awaiting or self.pending or self.accepted_instance or self.defaults.busy)
     @Property(bool,notify=changed)
     def ready(self):
         # The original button stays live while its prepared request is pending.
         # Disabling it would withdraw the owner before Core can accept input.
-        return bool(self.target.get('entry_fingerprint'))and not(self.process or self.awaiting or self.accepted_instance)
+        return bool(self.target.get('entry_fingerprint'))and not(self.process or self.awaiting or self.accepted_instance or self.defaults.busy)
+
+    @Property(QObject,constant=True)
+    def defaultApplications(self):return self.defaults
 
     @Slot(QObject)
     def bindWindow(self,window):
@@ -93,7 +98,7 @@ class ContentOpen(QObject):
             try:pid,uid,_=struct.unpack('3i',raw.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
             finally:raw.detach()
             allowed=uid==os.getuid()and any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==pid and row.get('exit_code')is None for row in self.desktop._directory.launches)
-            if self.peer or len(self.workers)>=4 or not allowed:
+            if self.peer or self.defaults.busy or len(self.workers)>=4 or not allowed:
                 peer.disconnected.connect(peer.deleteLater)
                 peer.write(b'{"status":"error","message":"The application chooser is busy or the caller is unavailable."}\n');peer.disconnectFromServer();continue
             self.peer=peer;self.peer_pid=pid;self.incoming=bytearray()
@@ -140,6 +145,7 @@ class ContentOpen(QObject):
                 result=json.loads(self.output)
                 if code or status!=QProcess.NormalExit or result.get('status')!='ready':raise ValueError(result.get('message','Could not inspect these files.'))
                 self.content=ContentIntent.parse(result['content']);self.rows=result['handlers']
+                self.defaults.bind(result)
                 if len(self.content.encoded())>12000:raise ValueError('This file selection is too large. Choose fewer files.')
                 self.send('Choose an application in Open With.')
                 if self.rows:self.choose(0)
@@ -153,7 +159,7 @@ class ContentOpen(QObject):
 
     @Slot(int)
     def choose(self,index):
-        if self.process or self.pending or self.accepted_instance or not 0<=index<len(self.rows):return
+        if self.process or self.pending or self.accepted_instance or self.defaults.busy or not 0<=index<len(self.rows):return
         self.index=index;self.awaiting=secrets.token_hex(16)
         try:self.desktop._directory.command('describe_content',action_id=self.awaiting,desktop_id=self.rows[index]['desktop_id'],content=self.content.public())
         except ActionError as error:self.awaiting='';self.publish(str(error));return
@@ -208,6 +214,7 @@ class ContentOpen(QObject):
     @Slot()
     def cancel(self):
         self.identity='';self.timer.stop();self.observer.stop()
+        self.defaults.reset()
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
         if self.process:self.process.kill();self.process=None
@@ -224,4 +231,4 @@ class ContentOpen(QObject):
     def recordUi(self,value):
         if self.ui!=value:self.ui=value;self.desktop.record_state()
 
-    def snapshot(self):return dict(request=self.identity,files=self.files,handlers=self.rows,selected=self.index,message=self._message,busy=self.busy,worker_pid=self.process.processId()if self.process else None,pending=self.pending,accepted_instance=self.accepted_instance,ui=self.ui)
+    def snapshot(self):return dict(request=self.identity,files=self.files,handlers=self.rows,selected=self.index,message=self._message,busy=self.busy,worker_pid=self.process.processId()if self.process else None,pending=self.pending,accepted_instance=self.accepted_instance,ui=self.ui,defaults=self.defaults.state())

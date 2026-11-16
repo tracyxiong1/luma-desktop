@@ -21,6 +21,7 @@ Window {
         onTriggered: {
             const p = openButton.mapToItem(root.contentItem, 0, 0)
             const c = cancelButton.mapToItem(root.contentItem, 0, 0)
+            const d = defaultButton.mapToItem(root.contentItem, 0, 0)
             const handlers = []
             for (let item of applications.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("content-handler-") === 0) {
@@ -28,7 +29,7 @@ Window {
                     handlers.push({index:item.index,x:point.x,y:point.y,width:item.width,height:item.height})
                 }
             }
-            root.controller.recordUi({handlers:handlers,request:root.controller.requestKey,open: {x:p.x,y:p.y,width:openButton.width,height:openButton.height,enabled:openButton.enabled},cancel:{x:c.x,y:c.y,width:cancelButton.width,height:cancelButton.height},visible:root.visible,filesText:root.controller.files})
+            root.controller.recordUi({defaults:{x:d.x,y:d.y,width:defaultButton.width,height:defaultButton.height,enabled:defaultButton.enabled},handlers:handlers,request:root.controller.requestKey,open: {x:p.x,y:p.y,width:openButton.width,height:openButton.height,enabled:openButton.enabled},cancel:{x:c.x,y:c.y,width:cancelButton.width,height:cancelButton.height},visible:root.visible,filesText:root.controller.files})
         }
     }
     ColumnLayout {
@@ -68,8 +69,20 @@ Window {
             ScrollBar.vertical: ScrollBar {}
         }
         Label { Layout.fillWidth: true; text: root.controller.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
+        Label {
+            Layout.fillWidth: true
+            text: root.controller.defaultApplications.fileTypes ? "Default for: " + root.controller.defaultApplications.fileTypes : ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            ToolTip.visible: typeHover.hovered
+            ToolTip.text: text
+            HoverHandler { id: typeHover }
+            color: theme.tokens.colors.text
+        }
+        Label { Layout.fillWidth: true; visible: text.length > 0; text: root.controller.defaultApplications.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
         RowLayout {
             Layout.alignment: Qt.AlignRight
+            Button { id: defaultButton; text: "Set as Default"; enabled: root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
             Button { id: cancelButton; text: "Cancel"; onClicked: root.controller.cancel() }
             Button {
                 id: openButton

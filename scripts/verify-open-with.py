@@ -22,7 +22,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');parser.add_argument('--default-applications',action='store_true');args=parser.parse_args()
     run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     desktop=run/'desktop';home=run/'home';home.mkdir();fixture=home/'Documents';fixture.mkdir();source=fixture/'literal 中文.txt';source.write_text('original content')
     probe=run/'probe.py';probe.write_text('''import sys,os,json
@@ -39,8 +39,8 @@ w=QLabel('Original managed document application');w.resize(420,200);w.setWindowT
 shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit)
 raise SystemExit(app.exec())
 '''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))))
-    sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
-    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
+    sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
+    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications)
     process=None;session=None;control=None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def check(name,**values):result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
@@ -86,7 +86,7 @@ raise SystemExit(app.exec())
         w=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible']),None),'Files visible')
         listing=f['ui']['listing'];ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24),'click',1);ev('key','ctrl+o')
         def chooser():
-            value=read(desktop/'shell-state.json').get('content_open',{});own(value.get('worker_pid'));return value
+            value=read(desktop/'shell-state.json').get('content_open',{});own(value.get('worker_pid'));own(value.get('defaults',{}).get('worker_pid'));return value
         def dialog():return next((w for w in state()['windows']if w.get('shell_panel')=='content_dialog'and w['visible']),None)
         c=wait(lambda:chooser()if chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'actual content confirmation ready',20)
         assert str(source.as_uri())in c['files'] or str(source)in c['files']
@@ -138,6 +138,35 @@ raise SystemExit(app.exec())
         d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==alternative),None),'actual alternative row')
         ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         wait(lambda:chooser().get('selected')==alternative and not chooser().get('busy')and chooser()['handlers'][alternative].get('entry_fingerprint'),'selected alternative frozen')
+        if args.default_applications:
+            count_before=len(read(desktop/'application-service-state.json')['launches'])
+            prefs=config/'mimeapps.list';old_preferences=prefs.read_bytes()
+            wait(lambda:chooser().get('ui',{}).get('defaults',{}).get('enabled'),'actual Set as Default enabled')
+            click_dialog('defaults')
+            wait(lambda:chooser().get('defaults',{}).get('message')=='Default application saved.'and not chooser().get('busy'),'actual preference save reply',15)
+            capture(session['display'],session['xauthority'],run/'default-saved.png',session['host_window'])
+            assert len(read(desktop/'application-service-state.json')['launches'])==count_before
+            from mime_preferences import parse
+            saved=parse(prefs.read_bytes());assert saved.get('Default Applications','text/plain').startswith('org.luma.AlternateProbe.desktop;')
+            assert saved.get('Added Associations','text/plain').startswith('org.luma.AlternateProbe.desktop;')
+            check('real Set as Default saves the chosen MIME default and association without spawning an application',preferences=prefs.read_text(),previous=old_preferences.decode())
+            click_dialog('cancel');wait(lambda:not chooser().get('request'),'saved chooser closes')
+            c=focus_selection(True)
+            assert c['handlers'][c['selected']]['desktop_id']=='org.luma.AlternateProbe.desktop'and c['handlers'][c['selected']]['default']
+            check('a fresh actual lookup selects the persisted default after reopening the original Files selection')
+            # Change the original file outside the chooser, then attempt the
+            # other application's default using the old displayed snapshot.
+            primary=next(i for i,row in enumerate(c['handlers'])if row['desktop_id']=='org.luma.OpenProbe.desktop')
+            d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==primary),None),'original app row')
+            ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
+            wait(lambda:chooser().get('selected')==primary and not chooser().get('busy')and chooser().get('ui',{}).get('defaults',{}).get('enabled'),'other app ready for default change')
+            prefs.write_bytes(prefs.read_bytes()+b'# external preference edit\n');externally_edited=prefs.read_bytes()
+            click_dialog('defaults')
+            wait(lambda:'changed since'in chooser().get('defaults',{}).get('message',''),'actual stale preference error',15)
+            assert prefs.read_bytes()==externally_edited
+            check('an actual external MIME configuration edit refuses stale Set as Default and keeps the external bytes')
+            click_dialog('cancel');wait(lambda:not chooser().get('request'),'conflicting chooser closes')
+            c=focus_selection(True);assert c['handlers'][c['selected']]['desktop_id']=='org.luma.AlternateProbe.desktop'
         old_instances={row['instance']for row in read(desktop/'application-service-state.json')['launches']};click_dialog('open')
         multiple=wait(lambda:next((row for row in read(desktop/'application-service-state.json')['launches']if row['desktop_id']=='org.luma.AlternateProbe.desktop'and row['instance']not in old_instances and row.get('pid')),None),'separate actual multiple document instance',15)
         observed=wait(lambda:read(desktop/'applications'/multiple['instance']/'probe.json'),'multiple literal argv')
@@ -160,7 +189,9 @@ raise SystemExit(app.exec())
             return latest['shell_pid']if latest.get('shell_pid')!=old_shell and value.get('application_service_ready')and not value.get('content_open',{}).get('request')else None
         new_shell=wait(replacement,'actual new registered Shell after SIGKILL',20)
         assert _transport.identity(new_shell)and _transport.identity(original_files['pid'])['start_ticks']==original_files['start_ticks']
-        c=focus_selection(True);click_dialog('cancel');wait(lambda:not chooser().get('request'),'new Shell chooser can cancel')
+        c=focus_selection(True)
+        if args.default_applications:assert c['handlers'][c['selected']]['desktop_id']=='org.luma.AlternateProbe.desktop'and c['handlers'][c['selected']]['default']
+        click_dialog('cancel');wait(lambda:not chooser().get('request'),'new Shell chooser can cancel')
         check('actual Shell SIGKILL withdraws the original request and its replacement reclaims the stale endpoint while the original Files stays alive',old_shell=old_shell,new_shell=new_shell)
         w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
         ev('mousemove',w['x']+20,w['y']+15,'click',1);ev('key','ctrl+q')

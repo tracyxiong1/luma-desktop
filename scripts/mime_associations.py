@@ -16,7 +16,7 @@ def config_roots(environment):
 
 
 class Associations:
-    def __init__(self,entries,environment,is_a):
+    def __init__(self,entries,environment,is_a,*,overrides=None):
         self.entries=entries;self.is_a=is_a;self.nodes=[];self.errors=[]
         roots=data_roots(environment);self.levels={}
         for identifier,entry in entries.items():
@@ -27,7 +27,9 @@ class Associations:
             for filename in [*(d+'-mimeapps.list'for d in desktops),'mimeapps.list']:
                 path=directory/filename;parser=ConfigParser(interpolation=None,delimiters=('=',),strict=True);parser.optionxform=str
                 try:
-                    with path.open('rb')as stream:data=stream.read(262145)
+                    if overrides is not None and path in overrides:data=overrides[path]
+                    else:
+                        with path.open('rb')as stream:data=stream.read(262145)
                     if len(data)>262144:raise EntryError('MIME association file exceeds 256 KiB')
                     parser.read_string(data.decode('utf-8'))
                     if parser.defaults():raise EntryError('MIME association defaults group is unsupported')
