@@ -224,6 +224,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 复现专项可运行 `python3 scripts/verify-shell-accessibility.py --with-ime`、
 `python3 scripts/verify-shell-accessibility.py --with-ime --rapid-reopen-only 40` 和
 `python3 scripts/verify-popup-focus.py`。
+文件/URI 参数与只读 MIME 处理器查询已有[底层实现和运行证据](docs/verification/2026-11-16-m2-content-handlers.md)，尚未接入 Files 打开或门户交互；完整 A05 继续开放。
+
 当前仅支持直接 Exec 启动与原始进程组；Terminal、D-Bus 激活、启动令牌、固定项和完整目录/应用兼容尚未验收。
 先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
 Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前仅验证 US 布局及 Super 先按的顺序。
