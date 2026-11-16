@@ -204,7 +204,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 根窗口 Escape 返回原应用；从 Dock 打开的弹窗先 Escape 回 Dock，再 Escape 返回应用。
 Dock 的 **D1/D2…** 按钮打开工作区菜单，可创建、切换桌面，将当前应用窗口及其模态子窗口移到指定桌面，或关闭当前桌面。关闭后窗口迁移到左邻桌面；关闭第一个桌面时迁移到右邻，最后一个桌面不能关闭。当前上限为 16 个桌面，编号在会话内单调增加。
 **Super+←/→** 循环切换桌面，**Super+Shift+←/→** 移动活动窗口的完整模态树并留在原桌面。Dock 和应用切换器激活其他桌面的窗口时会进入目标桌面；全屏时可先按 Super+F6 进入 Dock。
-当前策略为单输出上的全局工作区，窗口状态保留在当前会话中。真实 Qt/GTK/Chromium/XWayland 指定操作已验证；多屏、工作区持久化、总览和完整故障/输入矩阵仍待实现或验收。运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径。
+当前策略为单输出上的全局工作区，窗口状态保留在当前会话中。真实 Qt/GTK/Chromium/XWayland 指定操作已验证；多屏、工作区持久化、总览和完整故障/输入矩阵仍待实现或验收。运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
 运行脚本新建的私有 Xvfb 会话已验证[窗口外松键后首次恢复](docs/verification/2026-11-06-m1-native-host-keys.md)；共享宿主、物理多键盘和 Orca 未验收，I06 保持部分失败。
 复现专项可运行 `python3 scripts/verify-shell-accessibility.py --with-ime`、
