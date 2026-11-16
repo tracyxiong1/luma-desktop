@@ -3,7 +3,7 @@
 use crate::Luma;
 use serde_json::{json, Value};
 use smithay::desktop::Window;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const MAX_WORKSPACES: usize = 16;
 
@@ -14,7 +14,8 @@ pub struct Workspaces {
     next: u64,
     members: HashMap<u64, u64>,
     focused: HashMap<u64, u64>,
-    pending_owner: HashSet<u64>,
+    // First-map active instance and desktop, awaiting the new window identity.
+    pending_owner: HashMap<u64, Option<(u64, u64)>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceOperation {
@@ -32,7 +33,7 @@ impl Default for Workspaces {
             next: 2,
             members: HashMap::new(),
             focused: HashMap::new(),
-            pending_owner: HashSet::new(),
+            pending_owner: HashMap::new(),
         }
     }
 }
@@ -130,6 +131,11 @@ impl Workspaces {
             }
         }
         self.focused.remove(&id);
+        for (_, desktop) in self.pending_owner.values_mut().flatten() {
+            if *desktop == id {
+                *desktop = successor;
+            }
+        }
         if self.active == id {
             self.active = successor;
         }
@@ -182,7 +188,16 @@ impl Luma {
             && active_client_workspace.is_none()
             && self.launch_window_instance(window).is_none()
         {
-            self.workspaces.pending_owner.insert(id);
+            let original_active = self.active_window.as_ref().and_then(|active| {
+                if !self.on_current_workspace(active)
+                    || self.window_group_root(active) == self.window_group_root(window)
+                {
+                    return None;
+                }
+                self.launch_window_instance(active)
+                    .zip(self.window_workspace(active))
+            });
+            self.workspaces.pending_owner.insert(id, original_active);
         }
         let destination = parent
             .and_then(|parent| self.window_workspace(parent))
@@ -212,14 +227,18 @@ impl Luma {
         let Some(id) = self.window_ids.get(&root).copied() else {
             return;
         };
-        if !self.workspaces.pending_owner.remove(&id) {
+        let Some(original_active) = self.workspaces.pending_owner.remove(&id) else {
             return;
-        }
-        // X11 ownership can arrive after first map. Apply the same verified
-        // active-client policy here, while retaining the accepted launch home
-        // for a dormant application. Explicit user placement removed pending.
-        let Some(desktop) = self
-            .active_client_workspace(window)
+        };
+        // Identity arrives asynchronously. A later focus change cannot retarget
+        // the first-map scene; only the verified original active instance may
+        // select its captured desktop. Explicit user placement removed pending.
+        let Some(desktop) = original_active
+            .filter(|(instance, desktop)| {
+                self.launch_window_instance(window) == Some(*instance)
+                    && self.workspaces.contains(*desktop)
+            })
+            .map(|(_, desktop)| desktop)
             .or_else(|| self.launch_workspace(window))
         else {
             return;

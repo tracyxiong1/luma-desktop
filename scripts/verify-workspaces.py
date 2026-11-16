@@ -15,25 +15,53 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
+    if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
     run=ROOT/'.local/verification'/f'workspaces-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources=[Path(__file__),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
+    sources=[Path(__file__),ROOT/'scripts/bootstrap-compat.sh',ROOT/'dependencies/compat-packages.txt',ROOT/'dependencies/compat-packages.sha256',*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
-        *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
+        *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
         for k in ['DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE']:env.pop(k,None)
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         if args.toolkits:flags.extend(['--with-gtk','--with-chromium','--with-x11'])
-        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        elif args.x11_launch:flags.append('--with-x11')
+        command=[str(ROOT/'scripts/run-session.sh')]
+        if args.owner_binding_race:
+            prepared=run.with_name(run.name+'-source');prepared.mkdir(parents=True,exist_ok=False)
+            wrapper=prepared/'private-owner-binding.py'
+            wrapper.write_text('''import json, runpy, sys, time
+from pathlib import Path
+sys.path.insert(0, ROOT_SCRIPTS)
+from application_service import ApplicationService
+_original = ApplicationService.worker_request
+_gate = Path(GATE_PATH)
+def request(self, command, **values):
+    if command == 'worker_bind_window' and 'owner_binding' in values and (_gate/'arm').exists():
+        (_gate/'arm').unlink()
+        (_gate/'held.json').write_text(json.dumps(dict(command=command, values=values, held_ns=time.monotonic_ns())))
+        deadline=time.monotonic()+6
+        while not (_gate/'release').exists() and time.monotonic()<deadline:time.sleep(.005)
+        explicit=(_gate/'release').exists()
+        (_gate/'released.json').write_text(json.dumps(dict(explicit=explicit, released_ns=time.monotonic_ns())))
+        if not explicit:raise RuntimeError('Original owner bind scheduling was not explicitly released')
+    return _original(self, command, **values)
+ApplicationService.worker_request=request
+runpy.run_path(RUN_SESSION, run_name='__main__')
+'''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))).replace('GATE_PATH',repr(str(run/'owner-gate'))).replace('RUN_SESSION',repr(str(ROOT/'scripts/run-session.py'))))
+            result['private_source_sha256']={str(wrapper.relative_to(ROOT)):digest(wrapper)}
+            command=['bash','-c','source "$1"; shift; exec dbus-run-session -- /usr/bin/python3 "$@"','luma-owner-scheduler',str(ROOT/'scripts/env.sh'),str(wrapper)]
+        process=subprocess.Popen([*command,'--with-demo',*flags,'--output-dir',str(run)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return(run/'session.json').exists()
         wait(ready,'private workspace session starts',40);session=json.loads((run/'session.json').read_text())
+        if args.owner_binding_race:(run/'owner-gate').mkdir()
         result['compositor_build']=session['compositor_build'];result['qt_build']=session['qt_build'];result['running_core_sha256']=digest(Path('/proc',str(session['compositor_pid']),'exe'))
         def read(name):
             p=run/name
@@ -70,6 +98,10 @@ def main():
                 argv=read_entry('org.luma.Settings.desktop',run/'data/applications/org.luma.Settings.desktop',os.environ).argv(os.environ)
                 argv[argv.index(str(ROOT/'settings/main.py'))]=str(ROOT/'tests/clients'/source)
                 argv.extend(arguments)
+                if args.x11_launch and source=='launcher_probe.py':
+                    at=next(i for i,value in enumerate(argv)if value.startswith('LD_LIBRARY_PATH='))
+                    argv[at]='LD_LIBRARY_PATH='+str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu')+':'+argv[at].split('=',1)[1]
+                    env=dict(env,QT_QPA_PLATFORM='xcb',DISPLAY=session['xwayland_display'],XAUTHORITY=session['xwayland_authority'])
                 for key,value in env.items():argv.insert(1,key+'='+str(value))
                 install_fixture_entry(run/'data',identity,name,argv,visible=True,app_ids=['org.luma.LauncherProbe'if source=='launcher_probe.py'else'org.luma.ModalProbe'])
             def action_reply(operation):
@@ -259,10 +291,21 @@ def main():
                 wait(lambda:(delayed/'probe.json').exists(),'actual accepted process runs with no window')
                 delay_state=lambda:json.loads((delayed/'probe.json').read_text())
                 assert delay_state()['windows']==[];result['delayed_pid']=delay_state()['pid']
+                if args.x11_launch:
+                    libraries={}
+                    for line in Path('/proc',str(result['delayed_pid']),'maps').read_text().splitlines():
+                        fields=line.split(maxsplit=5)
+                        if len(fields)==6 and any(name in fields[5]for name in ('libqxcb.so','libQt6XcbQpa.so','libxcb-cursor.so')):
+                            library=Path(fields[5]);assert library.is_file()and library.stat().st_ino==int(fields[4])
+                            libraries[str(library)]=digest(library)
+                    assert any('libqxcb.so'in name for name in libraries)and any('libxcb-cursor.so'in name for name in libraries)
+                    result['x11_fixture_loaded_libraries']=libraries
                 menu();choose('New Desktop');wait(lambda:spaces()['active']=='3','closed desktop identifier is never reused');action_reply('create')
                 record('created desktop IDs are monotonic across close and recreate')
                 (delayed/'command.json').write_text(json.dumps(dict(sequence=1,command='show')))
                 late=wait(lambda:next((w for w in state()['windows']if w['pid']==result['delayed_pid']and w['mapped']),None),'original accepted process creates a real late window')
+                if args.x11_launch:
+                    result['late_x11_window']=wait(lambda:(w if (w:=window(late['id'])).get('x11_owner')and w.get('launch_instance_generation')else None),'actual original XRes-owned X11 late window')
                 wait(lambda:window(late['id'])['workspace']=='1','late window remains on original accepted launch desktop')
                 assert spaces()['active']=='3'and not window(late['id'])['visible']and not window(late['id'])['active']
                 snapshot('late-original-workspace');record('accepted no-window launch maps later onto its original desktop without stealing current input')
@@ -275,12 +318,37 @@ def main():
                 wait(lambda:window(late['id'])['workspace']=='4','existing application root moves away from its launch desktop')
                 activate_window_menu(control,run,late['id'],ev)
                 wait(lambda:spaces()['active']=='4'and window(late['id'])['active'],'original moved application has real focus')
+                if args.owner_binding_race:(run/'owner-gate/arm').touch()
                 ev('key','ctrl+n')
                 additional=wait(lambda:next((w for w in state()['windows']if w['pid']==result['delayed_pid']and w['id']!=late['id']and w['mapped']),None),'actual active application creates a new independent root')
-                wait(lambda:window(additional['id'])['workspace']=='4','new active-app root follows the active desktop instead of old launch home')
+                if args.owner_binding_race:
+                    held=wait(lambda:read('owner-gate/held.json'),'actual original worker bind held after real XRes proof')
+                    assert held['values']['window']==str(additional['id'])and held['values']['pid']==result['delayed_pid']
+                    result['owner_bind_held']=held;result['new_root_before_switch']=window(additional['id'])
+                    assert spaces()['active']=='4'and window(additional['id'])['workspace']=='4'
+                    if args.owner_binding_transition=='close':
+                        menu();choose('Close current Desktop');action_reply('close')
+                        wait(lambda:spaces()['active']=='1'and not any(x['id']=='4'for x in spaces()['entries']),'actual source desktop closes while original bind is held')
+                    else:
+                        ev('keydown','Super_L','key','Left','keyup','Super_L')
+                        wait(lambda:spaces()['active']=='1','actual desktop switch while original bind is held')
+                    snapshot('held-bind-after-desktop-switch')
+                    (run/'owner-gate/release').touch()
+                    result['owner_bind_release']=wait(lambda:read('owner-gate/released.json'),'original worker bind explicitly resumes')
+                    assert result['owner_bind_release']['explicit']
+                if args.x11_launch:
+                    result['new_root_x11_window']=wait(lambda:(w if (w:=window(additional['id'])).get('x11_owner')and w.get('launch_instance_generation')else None),'actual new X11 root has original worker and XRes proof')
+                expected_desktop='1'if args.owner_binding_race and args.owner_binding_transition=='close'else'4'
+                wait(lambda:window(additional['id'])['workspace']==expected_desktop,'new active-app root retains original scene or its explicit closed-desktop successor')
+                if args.owner_binding_race:
+                    assert spaces()['active']=='1'
+                    if args.owner_binding_transition=='switch':assert not window(additional['id'])['visible']and not window(additional['id'])['active']
+                    result['new_root_after_binding']=window(additional['id'])
+                    record('actual original X11 bind retains first-map context across '+args.owner_binding_transition)
                 activate_window_menu(control,run,additional['id'],ev);ev('type','--clearmodifiers','new-root-live')
                 wait(lambda:delay_state()['windows'][1]['text']=='new-root-live','actual independent root input on moved application desktop')
-                menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','multi-root application desktop closes')
+                if not(args.owner_binding_race and args.owner_binding_transition=='close'):
+                    menu();choose('Close current Desktop');wait(lambda:spaces()['active']=='1','multi-root application desktop closes')
                 assert all(window(id)['workspace']=='1'for id in [late['id'],additional['id']])
                 activate_window_menu(control,run,additional['id'],ev)
                 record('new root of an active moved application follows that desktop and survives multi-root migration')
@@ -366,6 +434,7 @@ def main():
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as e:result['observation_error']=str(e)
     finally:
+        if args.owner_binding_race and (run/'owner-gate').exists():(run/'owner-gate/release').touch(exist_ok=True)
         if actor:actor.close();result['atspi_exit']=actor.process.returncode
         if remote and remote.socket:
             with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
@@ -382,7 +451,8 @@ def main():
             result['cleanup']=process.returncode==0 and all(not Path('/proc',str(pid)).exists()for pid in ids)and not Path(session['runtime']).exists()and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()and port and (actor is None or result['atspi_exit']==0)
             result['checks'].append(dict(name='owned workspace session, display, actor and ports cleanup',passed=result['cleanup']))
         result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
-        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
+        result['private_sources_unchanged']=all(digest(ROOT/name)==value for name,value in result.get('private_source_sha256',{}).items())
+        result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']and result['private_sources_unchanged']
         run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
 
