@@ -17,6 +17,6 @@ python3 scripts/bootstrap-fonts.py
 
 默认构建也执行此步骤。下载缓存位于 `.local/downloads/fonts`，完整验证后才发布到 `.local/font-builds/<lock-sha256>` 并原子选择 `.local/fonts-current`。已有 profile 会重新校验；损坏缓存或成员被拒绝，普通选择文件不会被覆盖。旧 profile 保留。首次构建需要网络和 `dpkg-deb`；字体二进制不提交 Git。
 
-会话启动时解析选择的真实目录，并通过 `LUMA_FONT_PROFILE` 固定后续自有应用及 Shell 重启的字体来源。`Appearance` 在 QML 初始化前加载共享 UI/editor/code 三个字体角色。Qt 从再次核对哈希的字节注册字体，避免绝对文件路径注册后同名宿主 emoji 仍被选中的实际问题。Qt 的 [emoji 字体 API](https://doc.qt.io/qt-6/qfontdatabase.html#setApplicationEmojiFontFamilies)配置进程内 emoji 优先族；其他文字由角色的有序 family 列表和 Qt shaping 处理。
+会话启动时解析选择的真实目录，并通过 `LUMA_FONT_PROFILE` 固定后续自有应用及 Shell 重启的字体来源。`Appearance` 在 QML 初始化前加载共享 UI/editor/code 三个字体角色。先枚举 Qt 字体族以完成宿主字体数据库初始化，再从校验后的 profile 注册静态字体文件，避免延迟初始化覆盖同名字体。较小的 Inter 可变字体继续从核对哈希的字节注册，保留 Qt/fontconfig 文件路径未登记的命名字重实例；指定 600 字重的实际笔画已验证。Qt 的 [emoji 字体 API](https://doc.qt.io/qt-6/qfontdatabase.html#setApplicationEmojiFontFamilies)配置进程内 emoji 优先族；其他文字由角色的有序 family 列表和 Qt shaping 处理。
 
-字体缺失或损坏时不加载未匹配字节，应用保持可读回退，诊断记录 `degraded`；此状态不计字体验证通过。每进程只初始化一次，外观切换不重新加载字体。当前仅有指定 Qt 6.11.3 样例的功能验证；新字体的 Unicode 数据版本不代表 Qt 已支持该版本全部组合、全部文字或第三方应用。内存字体注册的资源成本、多字重、完整 RTL 编辑和读屏仍需补验。
+字体缺失或损坏时不加载未匹配字节，应用保持可读回退，诊断记录 `degraded`；此状态不计字体验证通过。每进程只初始化一次，外观切换不重新加载字体。当前指定 Qt 6.11.3 样例已有字重/斜体栅格、RTL 对齐与编辑、双向段落选区、长文档换行与光标滚动验证，见[加载与编辑记录](../../docs/verification/2026-11-16-m1-text-editing.md)。五组交错的当前主机 offscreen 局部测量中，配置中位数由约 430 ms 降至 229 ms，配置加指定混排后的 PSS 增量由约 67 MiB 降至 12 MiB；此测量不代表完整桌面启动、长期资源或 GPU 验收。新字体的 Unicode 数据版本不代表 Qt 已支持同版本全部组合、全部文字或第三方应用；完整 RTL/字重/读屏、多屏及实际硬件矩阵仍待验收。

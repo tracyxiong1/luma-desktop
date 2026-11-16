@@ -18,20 +18,30 @@ def configure(app, tokens):
     try:
         profile = validate(Path(os.environ.get('LUMA_FONT_PROFILE', str(CURRENT))))
         diagnostics['profile'] = profile
+        # Initialize the host family database before adding application faces.
+        # Otherwise Qt's later lazy initialization can replace same-family
+        # application handles with older host faces (observed for emoji).
+        QFontDatabase.families()
         for name in profile['files']:
             if Path(name).suffix not in ('.ttf', '.ttc', '.otf'):
                 continue
-            # Qt/fontconfig can resolve an absolute filename registration to
-            # a host face with the same family (observed with older emoji).
-            # Memory registration gives the locked bytes their own engine.
-            data = (Path(profile['directory']) / name).read_bytes()
-            if dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest()) != profile['files'][name]:
-                raise ValueError('Font asset changed during registration: ' + name)
-            identifier = QFontDatabase.addApplicationFontFromData(data)
+            path = Path(profile['directory']) / name
+            # Qt's file/fontconfig path does not enumerate Inter's variable
+            # named instances here: a requested 600 can paint as 400. Keep
+            # the small variable fonts in memory, large static collections
+            # file-backed; both modes retain the complete pinned faces.
+            mode = 'memory' if name.startswith('inter/') else 'file'
+            if mode == 'memory':
+                data = path.read_bytes()
+                if dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest()) != profile['files'][name]:
+                    raise ValueError('Font asset changed during registration: ' + name)
+                identifier = QFontDatabase.addApplicationFontFromData(data)
+            else:
+                identifier = QFontDatabase.addApplicationFont(str(path))
             if identifier < 0:
                 raise ValueError('Qt could not register font: ' + name)
             ids.append(identifier)
-            diagnostics['registered'].append(dict(path=name, families=QFontDatabase.applicationFontFamilies(identifier)))
+            diagnostics['registered'].append(dict(path=name, mode=mode, families=QFontDatabase.applicationFontFamilies(identifier)))
         expected = {family for role in tokens['typography'].values() for family in role['families']}
         registered = {f for item in diagnostics['registered'] for f in item['families']}
         if not expected.issubset(registered):

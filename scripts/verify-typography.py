@@ -24,16 +24,18 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--editing', action='store_true')
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f'typography-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json',
         *[ROOT/'scripts'/name for name in ('font_profile.py', 'typography.py', 'appearance.py',
           'bootstrap-fonts.py', 'run-session.py', 'qt_runtime.py', 'validation_remote.py',
           'application_model.py', 'application_service.py', 'desktop_catalog.py', 'capture.py')],
-        *[ROOT/'tests/clients'/name for name in ('typography_probe.py', 'typography_probe.qml', 'qt_bootstrap.py')]]
+        *[ROOT/'tests/clients'/name for name in ('typography_probe.py', 'typography_probe.qml', 'typography_editing.qml', 'qt_bootstrap.py')]]
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='native Qt text fixture via original Launcher/worker and real input',
         input_mode='RFB' if args.remote_input else 'Native XTEST', gpu_validation=False, checks=[],
+        editing=args.editing,
         references=_transport.reference_processes(), sources={str(p.relative_to(ROOT)): digest(p) for p in sources})
     process = session = remote = app_pid = None
     def read(name):
@@ -70,6 +72,8 @@ def main():
             argv = read_entry('org.luma.Settings.desktop', run/'data/applications/org.luma.Settings.desktop', os.environ).argv(os.environ)
             argv[argv.index(str(ROOT/'settings/main.py'))] = str(ROOT/'tests/clients/typography_probe.py')
             argv.insert(1, 'LUMA_TYPOGRAPHY_STATE='+str(run/'typography.json'))
+            if args.editing:
+                argv.append('--editing')
             install_fixture_entry(run/'data', 'org.luma.TypographyProbe.desktop', 'Typography Probe', argv,
                                   visible=True, app_ids=['org.luma.TypographyProbe'])
             wait(lambda: read('shell-state.json').get('application_service_ready') and
@@ -102,7 +106,22 @@ def main():
                     assert layout['family'] == 'Noto Sans Mono CJK SC'
                 else:
                     assert layout['family'] == 'Inter Variable'
+                    assert layout['weight']=={'regular':400, 'semibold':600, 'bold':700,
+                        'italic':400, 'bold-italic':700}[layout['style']], layout
+                    assert layout['italic']==('italic' in layout['style']), layout
             record('locked application fonts shape all mixed samples at 14/18/28 px without missing glyphs; code CJK uses two columns')
+            for role in ('ui', 'editor', 'code'):
+                styles = {item['style']: item for item in text['layouts'] if item['role']==role and item['size']==18}
+                assert styles['semibold']['ink'] > styles['regular']['ink'], (role, styles)
+                if role == 'code':
+                    # The pinned static Mono CJK profile has 400 and 700;
+                    # a requested 600 may resolve to its nearest bold face.
+                    assert styles['bold']['ink'] >= styles['semibold']['ink'], (role, styles)
+                else:
+                    assert styles['bold']['ink'] > styles['semibold']['ink'], (role, styles)
+                assert styles['italic']['raster_sha256'] != styles['regular']['raster_sha256']
+                assert styles['bold-italic']['raster_sha256'] != styles['bold']['raster_sha256']
+            record('semibold and bold increase actual raster ink; italic and bold-italic produce distinct glyph rasters')
             result['initial_text'] = text
             scales = (1, 1.25, 1.5, 2) if remote else (1,)
             for scale in scales:
@@ -140,6 +159,63 @@ def main():
             wait(lambda: read('typography.json')['ui']['text']=='still-editable', 'real replacement input')
             result['final_text'] = read('typography.json')
             record('original sample remains editable after selection and output changes')
+            if args.editing:
+                scale = state()['outputs'][0]['scale']
+                def editor(name): return read('typography.json')['ui']['editors'][name]
+                def focus(name):
+                    w, box = window(), editor(name)
+                    if name == 'wrapped':
+                        box = read('typography.json')['ui']['viewport']
+                    ev('mousemove', round((w['x']-w['geometry_offset']['x']+box['x']+30)*scale),
+                        round((w['y']-w['geometry_offset']['y']+box['y']+15)*scale), 'click', 1)
+                    wait(lambda: editor(name)['focused'], 'actual '+name+' editor focus')
+                for name, initial, right_to_left in [('rtl', 'العربية שלום 123', True),
+                        ('mixed', 'ABC العربية 123 שלום XYZ', False)]:
+                    focus(name)
+                    assert editor(name)['text']==initial and editor(name)['rtl']==right_to_left
+                    assert editor(name)['alignment']==(2 if right_to_left else 1), editor(name)
+                    ev('key', 'ctrl+Home')
+                    wait(lambda: editor(name)['cursor']==0, 'actual document start')
+                    direction = 'Left' if right_to_left else 'Right'
+                    selected = initial[0]
+                    ev('keydown', 'Shift_L', 'key', direction, 'keyup', 'Shift_L')
+                    wait(lambda: editor(name)['selected']==selected, 'direction-aware first character selection')
+                    result.setdefault('direction_selections', []).append(dict(name=name, ui=editor(name), window=window()))
+                    capture(session['display'], session['xauthority'], run/(name+'-selection.png'), session['host_window'])
+                    ev('key', 'ctrl+Home');ev('key', 'ctrl+shift+End')
+                    wait(lambda: editor(name)['selected']==initial, 'cross-direction full document selection')
+                    ev('type', '--clearmodifiers', 'replacement')
+                    wait(lambda: editor(name)['text']=='replacement' and not editor(name)['rtl'], 'real Latin replacement changes natural direction')
+                    ev('key', 'ctrl+z')
+                    wait(lambda: editor(name)['text']==initial and editor(name)['rtl']==right_to_left, 'undo restores original direction and content')
+                    # Match the browser's shifted DOM key ("Z" -> XK_Z),
+                    # rather than asking RFB for lowercase z under Shift.
+                    ev('key', 'ctrl+shift+Z')
+                    wait(lambda: editor(name)['text']=='replacement', 'redo restores actual replacement')
+                    ev('key', 'ctrl+z')
+                    wait(lambda: editor(name)['text']==initial, 'final undo restores original paragraph')
+                    record('real '+name+' paragraph alignment, visual selection, replacement and undo/redo preserve the original text')
+                focus('wrapped')
+                original_document = editor('wrapped')['text']
+                assert editor('wrapped')['lineCount'] > 10 and editor('wrapped')['contentWidth'] <= editor('wrapped')['width'], editor('wrapped')
+                ev('key', 'ctrl+End')
+                wait(lambda: editor('wrapped')['cursor']==len(original_document), 'long document end')
+                def cursor_visible():
+                    ui = read('typography.json')['ui']
+                    box, view = ui['editors']['wrapped'], ui['viewport']
+                    y = box['y'] + box['cursorRectangle']['y']
+                    return view['y']-1 <= y and y+box['cursorRectangle']['height'] <= view['y']+view['height']+1
+                wait(cursor_visible, 'end cursor follows actual scrolling viewport')
+                result['wrapped_end'] = read('typography.json')['ui']
+                capture(session['display'], session['xauthority'], run/'wrapped-end.png', session['host_window'])
+                ev('type', '--clearmodifiers', '--', '-tail')
+                wait(lambda: editor('wrapped')['text']==original_document+'-tail', 'actual long document edit')
+                ev('key', 'ctrl+z')
+                wait(lambda: editor('wrapped')['text']==original_document, 'long document undo')
+                ev('key', 'ctrl+Home')
+                wait(lambda: editor('wrapped')['cursor']==0 and cursor_visible(), 'start cursor follows original viewport')
+                result['wrapped_start'] = read('typography.json')['ui']
+                record('wrapped mixed text and long unbroken word fit the real viewport; document end/start and undo remain usable')
             result['passed'] = True
     except BaseException:
         result['error'] = traceback.format_exc()
