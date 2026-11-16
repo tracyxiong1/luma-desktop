@@ -5,6 +5,7 @@ records and directly started processes. It does no desktop/session D-Bus calls.
 """
 from dataclasses import dataclass, field
 from collections import deque
+from configparser import Error as ConfigError
 import hashlib
 import json
 import os
@@ -23,7 +24,8 @@ from application_process import OwnedApplicationProcess
 from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
-from desktop_catalog import EntryError, scan_catalog
+from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
+from application_content import ContentIntent,create_sealed_content
 
 MAX_MESSAGE = 16384
 MAX_OUTPUT = 1048576
@@ -116,6 +118,7 @@ class LaunchSlot:
     application_ids: list = field(default_factory=list)
     window_ids: list = field(default_factory=list)
     bound_windows: set = field(default_factory=set)
+    content: ContentIntent | None = None
 
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
@@ -139,11 +142,14 @@ class LaunchPlan:
     shell_generation: str
     plan_sequence: str
     created: float = field(default_factory=time.monotonic)
+    content: ContentIntent | None = None
 
     def public(self):
-        return {key: getattr(self, key) for key in ('request_id', 'plan_id', 'worker_generation',
+        value = {key: getattr(self, key) for key in ('request_id', 'plan_id', 'worker_generation',
             'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'core_epoch',
             'shell_generation', 'plan_sequence')}
+        if self.content is not None:value['content_fingerprint']=self.content.digest
+        return value
 
 
 @dataclass
@@ -311,15 +317,24 @@ class ApplicationService(NativeWindowOwners):
             raise EntryError('Application process ended during identity capture')
         return identity
 
-    def entry_plan(self, entry):
-        argv = tuple(entry.argv(self.environment))
+    def entry_plan(self, entry, content=None):
+        argv = tuple(entry.argv(self.environment,content.uris if content is not None else ()))
         cwd = entry.directory or str(Path.home())
         # The parsed values are the actual command to execute, fixed at prepare.
         # Re-reading the file alone could race with the catalogue parser.
-        encoded = json.dumps(dict(desktop_id=entry.desktop_id, path=str(entry.path), name=entry.name,
+        value = dict(desktop_id=entry.desktop_id, path=str(entry.path), name=entry.name,
             command=entry.command, icon=entry.icon, app_ids=entry.app_ids,
-            argv=argv, cwd=cwd), sort_keys=True, ensure_ascii=False).encode()
+            argv=argv, cwd=cwd)
+        if content is not None:value.update(schema='luma.application-content-plan.v1',content=content.public())
+        encoded = json.dumps(value,sort_keys=True,ensure_ascii=content is not None).encode()
         return hashlib.sha256(encoded).hexdigest(), argv, cwd
+
+    def plan_entry(self, desktop_id, content):
+        if content is None:return self.catalog.get(desktop_id)
+        path=resolve_entry_path(desktop_id,self.environment)
+        if path is None:return None
+        try:return read_entry(desktop_id,path,self.environment,for_handlers=True)
+        except(ConfigError,UnicodeError)as error:raise EntryError('The content application entry could not be read')from error
 
     def entry_fingerprint(self, entry):
         try:
@@ -363,6 +378,15 @@ class ApplicationService(NativeWindowOwners):
             self.reply(peer, request)
         elif command == 'launch':
             self.reply(peer, request, False, 'Launch requires a prepared plan and compositor acceptance')
+        elif command == 'describe_content':
+            try:
+                content=ContentIntent.parse(request.get('content'))
+                self.refresh();entry=self.plan_entry(request.get('desktop_id'),content)
+                if entry is None:raise EntryError('This content application is no longer installed')
+                fingerprint,_,_=self.entry_plan(entry,content)
+                self.reply(peer,request,desktop_id=entry.desktop_id,entry_fingerprint=fingerprint,
+                    content_fingerprint=content.digest,mode='new')
+            except(EntryError,OSError,RuntimeError)as error:self.reply(peer,request,False,str(error)[:256])
         elif command in ('prepare_launch', 'commit_launch'):
             try:
                 values = self.prepare_launch(request) if command == 'prepare_launch' else self.commit_launch(request)
@@ -471,6 +495,7 @@ class ApplicationService(NativeWindowOwners):
             raise EntryError('The application execution worker is unavailable')
         if request.get('core_epoch') != self.journal.core_epoch:
             raise EntryError('Application prepare core epoch changed')
+        content=ContentIntent.parse(request['content'])if'content'in request else None
         previous = self.journal_call('action', shell_generation, request_id)
         if previous is not None:
             if (previous['desktop_id'] != desktop_id
@@ -480,12 +505,13 @@ class ApplicationService(NativeWindowOwners):
             if (previous['terminal'] or previous['worker_generation'] != self.worker_generation
                     or plan is None or previous['phase'] == 'prepare_failed'):
                 raise EntryError('launch_plan_retired')
+            if content!=plan.content:raise EntryError('Application content conflicts with its original prepared target')
             return plan.public()
         self.refresh()
-        entry = self.catalog.get(desktop_id)
+        entry = self.plan_entry(desktop_id,content)
         if entry is None:
             raise EntryError('This application is no longer in the application directory')
-        fingerprint, argv, cwd = self.entry_plan(entry)
+        fingerprint, argv, cwd = self.entry_plan(entry,content)
         if request.get('expected_entry_fingerprint', fingerprint) != fingerprint:
             raise EntryError('This application entry changed; choose it again')
         self.reclaim_plans(force=True)
@@ -498,7 +524,9 @@ class ApplicationService(NativeWindowOwners):
         # Selection is among held process instances. Display membership cannot
         # introduce a new process or grant a window authority.
         available.sort(key=lambda slot: (bool(slot.bound_windows), slot.started), reverse=True)
-        slot = available[0] if available else None
+        # A document request must reach the application, not merely activate an
+        # existing window. D-Bus Open/reuse is a separate future contract.
+        slot = available[0] if available and content is None else None
         if slot is None:
             if len(self.slots) >= MAX_LAUNCHES:
                 raise EntryError('The session has reached its 64 application-instance limit')
@@ -511,10 +539,10 @@ class ApplicationService(NativeWindowOwners):
         if not fresh:
             raise EntryError('launch_plan_retired')
         if slot is None:
-            slot = LaunchSlot(desktop_id, record['instance'], entry.name, fingerprint, argv, cwd, entry.app_ids)
+            slot = LaunchSlot(desktop_id, record['instance'], entry.name, fingerprint, argv, cwd, entry.app_ids,content=content)
             self.slots[slot.instance] = slot
         plan = LaunchPlan(request_id, record['plan_id'], self.worker_generation, slot.instance,
-            desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'])
+            desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'],content=content)
         # Keep the exact reserved row hot even when the Core reply is lost. It
         # must not become a new preparation under a different sequence.
         self.plans[plan.plan_id] = plan
@@ -606,14 +634,16 @@ class ApplicationService(NativeWindowOwners):
 
     def spawn(self, slot, plan, claim):
         go_read = go_write = status_read = status_write = None
+        content_fd=None
         registered = False
         try:
             self.refresh()
-            entry = self.catalog.get(plan.desktop_id)
-            if entry is None or self.entry_plan(entry)[0] != plan.entry_fingerprint:
+            entry = self.plan_entry(plan.desktop_id,plan.content)
+            if entry is None or self.entry_plan(entry,plan.content)[0] != plan.entry_fingerprint:
                 raise EntryError('The prepared application command changed before execution')
             if slot.fingerprint != plan.entry_fingerprint:
                 raise EntryError('The reserved application command no longer matches its plan')
+            if slot.content!=plan.content:raise EntryError('The reserved application content no longer matches its plan')
             directory = self.run/'applications'/slot.instance
             directory.mkdir(parents=True, mode=0o700)
             environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=slot.instance,
@@ -622,13 +652,16 @@ class ApplicationService(NativeWindowOwners):
             go_read, go_write = os.pipe2(os.O_CLOEXEC)
             status_read, status_write = os.pipe2(os.O_CLOEXEC)
             command = [sys.executable, str(Path(__file__).with_name('application_exec_gate.py')),
-                       '--go-fd', str(go_read), '--status-fd', str(status_write), '--', *slot.argv]
+                       '--go-fd', str(go_read), '--status-fd', str(status_write)]
+            if plan.content is not None:
+                content_fd=create_sealed_content(plan.content,slot.argv);command.extend(['--content-fd',str(content_fd)])
+            command.extend(['--',*slot.argv])
             slot.execution_state = 'spawning'
             slot.state, slot.detail = 'starting', 'Starting…'
             with (directory/'output.log').open('wb') as log:
                 slot.process = OwnedApplicationProcess(subprocess.Popen(command, cwd=slot.cwd,
                     env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                    pass_fds=(go_read, status_write)), reap_authorized=False)
+                    pass_fds=(go_read,status_write,*(()if content_fd is None else(content_fd,)))), reap_authorized=False)
             self.children.append(slot.process)
             os.close(go_read); go_read = None
             os.close(status_write); status_write = None
@@ -665,7 +698,7 @@ class ApplicationService(NativeWindowOwners):
                 if self.worker_control is not None:
                     self.retire(slot)
         finally:
-            for fd in (go_read, go_write, status_read, status_write):
+            for fd in (go_read, go_write, status_read, status_write,content_fd):
                 if fd is not None:
                     os.close(fd)
 

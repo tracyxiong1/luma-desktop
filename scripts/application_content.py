@@ -1,0 +1,111 @@
+"""Immutable document intent for a prepared application launch.
+
+Parsing is pure: filesystem validation belongs in the disposable exec gate,
+never in the compositor or the application worker's event loop.
+"""
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+import stat
+
+from desktop_catalog import EntryError,normalize_uri
+
+FIELDS=('dev','ino','mode','size','mtime','ctime')
+
+
+def file_identity(value):
+    if not isinstance(value,dict)or set(value)!=set(FIELDS):raise EntryError('Invalid content source identity')
+    if any(type(value[k])is not int or not(-(2**63)if k in ('mtime','ctime')else 0)<=value[k]<2**64 for k in FIELDS):raise EntryError('Invalid content source identity value')
+    return tuple(value[k]for k in FIELDS)
+
+
+def current_identity(info):return (info.st_dev,info.st_ino,info.st_mode,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+
+@dataclass(frozen=True)
+class ContentSource:
+    uri: str
+    own: tuple|None
+    target: tuple|None
+
+
+@dataclass(frozen=True)
+class ContentIntent:
+    sources: tuple
+
+    @classmethod
+    def parse(cls,value):
+        if not isinstance(value,dict)or set(value)!={'version','sources'}or type(value['version'])is not int or value['version']!=1:
+            raise EntryError('Unsupported application content intent')
+        sources=value['sources']
+        if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose between one and 64 content items')
+        frozen=[]
+        for item in sources:
+            if not isinstance(item,dict):raise EntryError('Invalid application content item')
+            uri,path=normalize_uri(item.get('uri'))
+            if path is None:
+                if set(item)!={'uri'}:raise EntryError('External URI items cannot claim local file identities')
+                frozen.append(ContentSource(uri,None,None))
+            else:
+                if set(item)!={'uri','identity','target_identity'}:raise EntryError('Local content items require both source identities')
+                own,target=file_identity(item['identity']),file_identity(item['target_identity'])
+                if not(stat.S_ISREG(own[2])or stat.S_ISLNK(own[2]))or not stat.S_ISREG(target[2]):
+                    raise EntryError('Application content must refer to regular files')
+                if not stat.S_ISLNK(own[2])and own!=target:raise EntryError('Regular file source identities do not match')
+                frozen.append(ContentSource(uri,own,target))
+        intent=cls(tuple(frozen))
+        if len(intent.encoded())>65536:raise EntryError('Application content intent exceeds 64 KiB')
+        return intent
+
+    @property
+    def uris(self):return tuple(source.uri for source in self.sources)
+
+    def public(self):
+        return dict(version=1,sources=[dict(uri=s.uri,**({}if s.own is None else dict(identity=dict(zip(FIELDS,s.own)),target_identity=dict(zip(FIELDS,s.target)))))for s in self.sources])
+
+    def encoded(self):return json.dumps(self.public(),sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()
+
+    @property
+    def digest(self):return hashlib.sha256(self.encoded()).hexdigest()
+
+    def validate_files(self):
+        """Check immediately before exec; this does not reserve the later open."""
+        for source in self.sources:
+            _,path=normalize_uri(source.uri)
+            if path is None:continue
+            if current_identity(os.lstat(path))!=source.own or current_identity(os.stat(path))!=source.target:
+                raise EntryError('The selected application content changed before execution')
+            if not os.access(path,os.R_OK,effective_ids=True):raise EntryError('The selected application content is no longer readable')
+
+
+def argv_digest(command):
+    return hashlib.sha256(json.dumps(list(command),ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
+
+
+def create_sealed_content(intent,command):
+    """An inherited sealed memfd keeps intent data outside command text/env."""
+    import fcntl
+    fd=os.memfd_create('luma-application-content',os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
+    try:
+        data=json.dumps(dict(schema='luma.application-content-gate.v1',content=intent.public(),argv_sha256=argv_digest(command)),ensure_ascii=True,separators=(',',':')).encode()
+        if len(data)>65536:raise EntryError('Application content descriptor exceeds 64 KiB')
+        cursor=0
+        while cursor<len(data):cursor+=os.write(fd,data[cursor:])
+        os.lseek(fd,0,os.SEEK_SET)
+        fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL)
+        return fd
+    except BaseException:os.close(fd);raise
+
+
+def read_sealed_content(fd,command):
+    import fcntl
+    expected=fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL
+    if fcntl.fcntl(fd,fcntl.F_GET_SEALS)&expected!=expected:raise EntryError('Application content descriptor is not sealed')
+    data=os.pread(fd,65537,0)
+    if len(data)>65536:raise EntryError('Application content descriptor exceeds its limit')
+    value=json.loads(data)
+    if (not isinstance(value,dict)or set(value)!={'schema','content','argv_sha256'}
+            or value['schema']!='luma.application-content-gate.v1'or value['argv_sha256']!=argv_digest(command)):
+        raise EntryError('Application content descriptor does not match its execution command')
+    return ContentIntent.parse(value['content'])

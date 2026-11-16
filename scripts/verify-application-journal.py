@@ -19,6 +19,7 @@ import sys
 from application_journal import ApplicationJournal, JournalConflict, JournalError, U64_MAX
 from application_model import SessionApplications, install_fixture_entry, process_start
 from application_service import ApplicationService, LaunchPlan, LaunchSlot, MAX_PLANS, MAX_LAUNCHES
+from application_content import current_identity, FIELDS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,7 +35,9 @@ def expect_error(kind, callback):
 def main():
     out = ROOT/'.local/verification'/f'application-journal-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     out.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), ROOT/'scripts/application_journal.py', ROOT/'scripts/application_service.py']
+    sources = [Path(__file__), *[ROOT/'scripts'/name for name in ('application_journal.py',
+        'application_service.py','application_content.py','application_exec_gate.py','desktop_catalog.py',
+        'application_model.py','application_process.py','native_window_owners.py')]]
     result = dict(scope='real private SQLite files, WAL transactions, reopen, storage failure and bounded local cache fixtures; no Core/GUI/authorization claim',
                   checks=[], source_sha256={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
     journals = []
@@ -199,97 +202,116 @@ def main():
             result['checks'].append(dict(name='local cache fixture: 400 completed Shows and 200 empty slots reclaim around oldest pending; lost finish reply retained; terminal commit never reclaims execution', passed=True,
                 scope='explicit local finish-response fixture only, not real Core acceptance or Popen',max_hot=maxima))
 
-        with tempfile.TemporaryDirectory(prefix='luma-journal-gate-') as temporary:
-            base = Path(temporary)
-            (base/'control.token').write_text('local-fixture-only')
-            run = out/'gate'; run.mkdir()
-            marker = run/'target.json'
-            program = run/'target.py'
-            program.write_text('import os,json,time\nfrom pathlib import Path\np=Path("/proc/self/stat").read_text().rsplit(") ",1)[1].split()\nPath(os.environ["JOURNAL_GATE_MARKER"]).write_text(json.dumps({"pid":os.getpid(),"start_ticks":p[19]}))\ntime.sleep(10)\n')
-            environment = dict(os.environ, XDG_DATA_HOME=str(run/'data'),XDG_DATA_DIRS=str(run/'empty-data'),
-                               JOURNAL_GATE_MARKER=str(marker))
-            install_fixture_entry(run/'data','org.luma.JournalGate.desktop','Journal Gate',
-                                  [sys.executable,str(program)],visible=True)
-            service = ApplicationService(SessionApplications(environment=environment),base,run,environment)
-            service.worker_generation = worker
-            class LocalControl:
-                epoch = core
-                def close(self): pass
-            service.worker_control = LocalControl()
-            service.journal = opened(base/'private'/'gate.sqlite3')
-            calls = []
-            def local_ack(command, **values):
-                calls.append(dict(command=command, **values))
-                if command == 'worker_prepare_plan':
-                    row = service.journal.plan(values['plan_id'])
-                    assert row['phase'] == 'reserved' and row['shell_generation'] == values['shell_generation']
-                    return dict(plan_id=values['plan_id'],plan_sequence=values['plan_sequence'],instance_generation='1')
-                if command == 'worker_claim_launch':
-                    row = service.journal.plan(values['plan_id'])
-                    assert row['phase'] == 'claim_requested'
-                    return dict(launch_id='1',claim_id='1',instance=row['instance'],instance_generation='1',execution_mode='spawn_once')
-                if command == 'worker_register_instance':
-                    row = service.journal.instance(values['instance'])
-                    assert row['spawn_attempted'] == 1 and row['phase'] == 'gated' and not marker.exists()
-                    assert row['pid'] == values['pid'] and row['start_ticks'] == process_start(row['pid']) == values['start_ticks']
-                    return dict(registered=True,instance_generation='1')
-                if command == 'worker_instance_status':
-                    return {}
-                if command == 'retire_instance':
-                    return dict(retired_generation='1')
-                if command == 'worker_finish_plan':
-                    return dict(plan_id=values['plan_id'],plan_sequence=values['plan_sequence'],launch_id='1',
-                                retired=True,already_retired=False,state='retired')
-                raise AssertionError(command)
-            service.worker_request = local_ack
-            prepared = service.prepare_launch(dict(request_id='a'*32,desktop_id='org.luma.JournalGate.desktop',
-                                                   core_epoch=core,shell_generation='1'))
-            assert prepared['core_epoch'] == core and prepared['shell_generation'] == '1'
-            original_popen, original_write = subprocess.Popen, os.write
-            def checked_popen(*args, **kwargs):
-                row = service.journal.instance(prepared['instance'])
-                assert row['spawn_attempted'] == 1 and row['phase'] == 'spawn_attempted' and not marker.exists()
-                calls.append(dict(command='actual_Popen',phase=row['phase']))
-                return original_popen(*args,**kwargs)
-            def checked_write(fd, data):
-                if data == b'GO\n':
+        for scenario in ('normal','content','content-changed'):
+            with tempfile.TemporaryDirectory(prefix='luma-journal-gate-') as temporary:
+                base = Path(temporary)
+                (base/'control.token').write_text('local-fixture-only')
+                run = out/('gate-'+scenario); run.mkdir()
+                marker = run/'target.json'
+                program = run/'target.py'
+                program.write_text('import os,json,time,sys\nfrom pathlib import Path\np=Path("/proc/self/stat").read_text().rsplit(") ",1)[1].split()\nPath(os.environ["JOURNAL_GATE_MARKER"]).write_text(json.dumps({"pid":os.getpid(),"start_ticks":p[19],"argv":sys.argv[1:]}))\ntime.sleep(10)\n')
+                environment = dict(os.environ, XDG_DATA_HOME=str(run/'data'),XDG_DATA_DIRS=str(run/'empty-data'),
+                                   JOURNAL_GATE_MARKER=str(marker))
+                entry_path = install_fixture_entry(run/'data','org.luma.JournalGate.desktop','Journal Gate',
+                                      [sys.executable,str(program)],visible=True)
+                content_fields={}
+                if scenario!='normal':
+                    document=run/'literal 中文.txt';document.write_text('original')
+                    raw_name=os.fsencode(run)+b'/raw-\xff.txt'
+                    fd=os.open(raw_name,os.O_WRONLY|os.O_CREAT,0o600);os.write(fd,b'raw');os.close(fd)
+                    documents=[document,Path(os.fsdecode(raw_name))]
+                    content_fields=dict(content=dict(version=1,sources=[dict(uri=p.as_uri(),
+                        identity=dict(zip(FIELDS,current_identity(p.lstat()))),
+                        target_identity=dict(zip(FIELDS,current_identity(p.stat()))))for p in documents]))
+                    entry_path.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line
+                        for line in entry_path.read_text().splitlines())+'\n')
+                service = ApplicationService(SessionApplications(environment=environment),base,run,environment)
+                service.worker_generation = worker
+                class LocalControl:
+                    epoch = core
+                    def close(self): pass
+                service.worker_control = LocalControl()
+                service.journal = opened(base/'private'/'gate.sqlite3')
+                calls = []
+                def local_ack(command, **values):
+                    calls.append(dict(command=command, **values))
+                    if command == 'worker_prepare_plan':
+                        row = service.journal.plan(values['plan_id'])
+                        assert row['phase'] == 'reserved' and row['shell_generation'] == values['shell_generation']
+                        return dict(plan_id=values['plan_id'],plan_sequence=values['plan_sequence'],instance_generation='1')
+                    if command == 'worker_claim_launch':
+                        row = service.journal.plan(values['plan_id'])
+                        assert row['phase'] == 'claim_requested'
+                        return dict(launch_id='1',claim_id='1',instance=row['instance'],instance_generation='1',execution_mode='spawn_once')
+                    if command == 'worker_register_instance':
+                        row = service.journal.instance(values['instance'])
+                        assert row['spawn_attempted'] == 1 and row['phase'] == 'gated' and not marker.exists()
+                        assert row['pid'] == values['pid'] and row['start_ticks'] == process_start(row['pid']) == values['start_ticks']
+                        if scenario=='content-changed':document.write_text('changed after prepare, before GO')
+                        return dict(registered=True,instance_generation='1')
+                    if command == 'worker_instance_status':
+                        return {}
+                    if command == 'retire_instance':
+                        return dict(retired_generation='1')
+                    if command == 'worker_finish_plan':
+                        return dict(plan_id=values['plan_id'],plan_sequence=values['plan_sequence'],launch_id='1',
+                                    retired=True,already_retired=False,state='retired')
+                    raise AssertionError(command)
+                service.worker_request = local_ack
+                prepared = service.prepare_launch(dict(request_id='a'*32,desktop_id='org.luma.JournalGate.desktop',
+                                                       core_epoch=core,shell_generation='1',**content_fields))
+                assert prepared['core_epoch'] == core and prepared['shell_generation'] == '1'
+                original_popen, original_write = subprocess.Popen, os.write
+                def checked_popen(*args, **kwargs):
                     row = service.journal.instance(prepared['instance'])
-                    assert row['phase'] == 'go_requested' and not marker.exists()
-                    assert any(call['command']=='worker_register_instance' for call in calls)
-                    calls.append(dict(command='actual_GO',pid=row['pid'],phase=row['phase']))
-                return original_write(fd,data)
-            try:
-                subprocess.Popen, os.write = checked_popen, checked_write
+                    assert row['spawn_attempted'] == 1 and row['phase'] == 'spawn_attempted' and not marker.exists()
+                    calls.append(dict(command='actual_Popen',phase=row['phase']))
+                    return original_popen(*args,**kwargs)
+                def checked_write(fd, data):
+                    if data == b'GO\n':
+                        row = service.journal.instance(prepared['instance'])
+                        assert row['phase'] == 'go_requested' and not marker.exists()
+                        assert any(call['command']=='worker_register_instance' for call in calls)
+                        calls.append(dict(command='actual_GO',pid=row['pid'],phase=row['phase']))
+                    return original_write(fd,data)
+                try:
+                    subprocess.Popen, os.write = checked_popen, checked_write
+                    service.commit_launch(dict(plan_id=prepared['plan_id'],worker_generation=worker,
+                                               instance=prepared['instance'],launch_id='1'))
+                finally:
+                    subprocess.Popen, os.write = original_popen, original_write
+                    owned.extend(service.children)
+                slot = service.slots[prepared['instance']]
+                deadline = time.monotonic()+3
+                while time.monotonic()<deadline:
+                    service.read_exec_status(slot)
+                    if slot.execution_state=='exec_failed' or(marker.exists()and slot.execution_state=='executed'):break
+                    time.sleep(.01)
+                if scenario=='content-changed':
+                    assert slot.execution_state=='exec_failed' and not marker.exists()
+                    assert 'changed before execution' in slot.detail
+                    observed=dict(pid=slot.identity.pid,start_ticks=slot.identity.start_ticks,execution_state=slot.execution_state,detail=slot.detail)
+                else:
+                    assert marker.exists() and slot.execution_state=='executed'
+                    observed = json.loads(marker.read_text())
+                    assert observed == dict(pid=slot.identity.pid,start_ticks=slot.identity.start_ticks,
+                        argv=[str(p)for p in documents]if scenario=='content'else[])
+                service.reclaim_plans(force=True)
+                assert not service.plans and len(service.slots)==1
+                original_count = sum(c['command']=='actual_Popen' for c in calls)
                 service.commit_launch(dict(plan_id=prepared['plan_id'],worker_generation=worker,
                                            instance=prepared['instance'],launch_id='1'))
-            finally:
-                subprocess.Popen, os.write = original_popen, original_write
-                owned.extend(service.children)
-            deadline = time.monotonic()+3
-            while not marker.exists() and time.monotonic()<deadline:
-                time.sleep(.01)
-            assert marker.exists()
-            slot = service.slots[prepared['instance']]
-            observed = json.loads(marker.read_text())
-            assert observed == dict(pid=slot.identity.pid,start_ticks=slot.identity.start_ticks)
-            service.read_exec_status(slot)
-            assert slot.execution_state == 'executed'
-            service.reclaim_plans(force=True)
-            assert not service.plans and len(service.slots)==1
-            original_count = sum(c['command']=='actual_Popen' for c in calls)
-            service.commit_launch(dict(plan_id=prepared['plan_id'],worker_generation=worker,
-                                       instance=prepared['instance'],launch_id='1'))
-            assert sum(c['command']=='actual_Popen' for c in calls) == original_count == 1
-            slot.process.stop(grace=0)
-            assert service.retire(slot)
-            slot.process.finish()
-            service.reclaim_slots()
-            assert not service.slots and slot.process.closed and not Path('/proc',str(observed['pid'])).exists()
-            assert service.journal.instance(prepared['instance'])['retired'] == 1
-            service.selector.close(); service.journal.close()
-            (run/'call-order.json').write_text(json.dumps(calls,indent=2)+'\n')
-            result['checks'].append(dict(name='real gate and journal: durable attempt before Popen, PID before local register ACK, durable GO intent before same-PID exec; terminal commit no second spawn',
-                passed=True,scope='Core replies are explicit local stubs solely for worker I/O ordering; not input/authorization validation',observed=observed,cleanup=True))
+                assert sum(c['command']=='actual_Popen' for c in calls) == original_count == 1
+                slot.process.stop(grace=0)
+                assert service.retire(slot)
+                slot.process.finish()
+                service.reclaim_slots()
+                assert not service.slots and slot.process.closed and not Path('/proc',str(observed['pid'])).exists()
+                assert service.journal.instance(prepared['instance'])['retired'] == 1
+                service.selector.close(); service.journal.close()
+                (run/'call-order.json').write_text(json.dumps(calls,indent=2)+'\n')
+                result['checks'].append(dict(name='real gate and journal: durable attempt before Popen, PID before local register ACK, durable GO intent before same-PID exec; terminal commit no second spawn',
+                    passed=True,scenario=scenario,scope='Core replies are explicit local stubs solely for worker I/O ordering; not input/authorization validation',observed=observed,cleanup=True))
         result['passed'] = True
     except Exception as error:
         result.update(passed=False,error=str(error),traceback=traceback.format_exc())

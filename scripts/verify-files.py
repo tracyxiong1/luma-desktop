@@ -39,7 +39,8 @@ def main():
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
         *[ROOT/'scripts'/name for name in ('appearance.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
-          'run-session.py', 'application_model.py', 'application_service.py', 'desktop_catalog.py',
+          'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
+          'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
           'validation_remote.py', 'validation_dock.py', 'preview_runtime.py', 'preview_fixtures.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
     sources.append(ROOT/'dependencies/preview/source.json')
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
