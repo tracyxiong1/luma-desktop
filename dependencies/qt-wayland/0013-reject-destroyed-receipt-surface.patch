@@ -1,0 +1,17 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -85,8 +85,12 @@
+     } else {
+         pending.present = true;
+         pending.receipt = {};
+-        pending.receipt.value = (quint64(hi) << 32) | lo;
+-        pending.receipt.surface = QWaylandSurface::fromWlSurface(surface);
++        // libwayland may decode a queued object argument as null after this
++        // client destroyed its proxy. Keep a non-authorizing pending slot so
++        // the late metadata cannot be inherited by a later native event.
++        auto target = surface ? QWaylandSurface::fromWlSurface(surface) : nullptr;
++        pending.receipt.surface = target;
++        pending.receipt.value = target ? (quint64(hi) << 32) | lo : 0;
+         pending.serial = serial; pending.code = code; pending.state = state;
+         pending.receipt.serial = serial; pending.receipt.code = code;
+         pending.receipt.state = state; pending.receipt.keyboard = qstrcmp(kind, "key") == 0;

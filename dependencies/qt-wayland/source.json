@@ -75,6 +75,11 @@
       "path": "dependencies/qt-wayland/0012-release-gil-during-native-notify.patch",
       "sha256": "1292846c5486c0cf18cbc518e15b96570ae7a06d44f5a3c14731921d0533e768",
       "bytes": 1194
+    },
+    {
+      "path": "dependencies/qt-wayland/0013-reject-destroyed-receipt-surface.patch",
+      "sha256": "0a46918f4de9f79901779d384aacf49c0935fd9667c97a8e11253f09a9073435",
+      "bytes": 1022
     }
   ],
   "protocol": {
@@ -104,8 +109,8 @@
       "bytes": 67513
     },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
-      "sha256": "8072f0767cde073c2b629af20a44855d4911ac5b9f20c4a87c1c9c1d203da2c0",
-      "bytes": 39927
+      "sha256": "25f6d6ce62204d949de1180d6c0b367a0b566a235eb5f2b4f5919f7eda5ce9b6",
+      "bytes": 40219
     },
     "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
       "sha256": "932ace807e51fefc33cc836bbe88a629fe1a7a02be3b1f9b3ff5cd1ed7e411f6",

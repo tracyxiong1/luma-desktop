@@ -55,3 +55,9 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 ## Python 通知与 QML 加载线程
 
 补丁 0012 提供 `luma_input_deliver_notify_v1`，只接受当前 QGuiApplication 并调用其原生基类 `notify`。Shell 与 Files 的 Python 输入桥通过 `ctypes.CDLL` 调用，让 Python 在等待 Qt 分发期间释放 GIL；否则同步创建 QML 组件时，主线程等待加载线程、加载线程等待进入 Python 的 `notify`，可能互相阻塞。GUI 线程仍在原通知前后执行原凭据 begin/end；其他线程只转发通知，不取得输入凭据。此入口不签发凭据，也不改变 Core 的动作授权。
+
+## 已销毁表面的迟到凭据
+
+补丁 0013 处理输入凭据排队期间，客户端先销毁原 `wl_surface` 的情况。libwayland 随后可能把事件的对象参数解码为空；Qt 私有 `fromWlSurface` 不接受空参数。桥接回调先检查目标，仅在原 Qt surface 仍存在时保留非零凭据。缺少目标时保留一次无授权的 pending 项，后续原生事件不能继承旧凭据，重复元数据仍按碰撞处理。
+
+使用 `python3 scripts/verify-receipt-surface-retirement.py` 验证真实 Core 输入先于原客户端表面销毁、原 libwayland 队列迟到分发与进程退出。添加 `--recreate-surface` 验证同进程新 Core 窗口和新输入；`--remote-input` 使用真实 RFB 输入。夹具暂停、销毁和重建的均为它自己启动的 Files，不调用伪造输入凭据或 Core 接受接口。
