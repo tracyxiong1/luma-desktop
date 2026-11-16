@@ -29,6 +29,8 @@ def main():
     parser.add_argument('--large-directory', action='store_true')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--close-error', action='store_true')
+    parser.add_argument('--tasks', action='store_true')
+    parser.add_argument('--tasks-narrow', action='store_true')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
@@ -242,6 +244,87 @@ if sys.argv[0].endswith('/files/scan.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.tasks:
+                if args.tasks_narrow:
+                    assert remote, '--tasks-narrow requires --remote-input'
+                    remote.configure_output(640,480,1.5)
+                    wait(lambda:files()['ui']['scale']==1.5 and window()['width']<=640 and window()['height']<=state()['outputs'][0]['work_area']['height'] and not window()['layout_pending'],'actual narrow task work area')
+                    loaded(fixture)
+                wait(lambda:not files().get('task_busy',True),'initial task history worker settles')
+                def task_start(operation,name,destination_path=None):
+                    loaded(fixture)
+                    choose(name,False)
+                    click(operation+'Task')
+                    wait(lambda:files()['ui'].get('operationVisible'),'actual file task dialog')
+                    if destination_path is not None:
+                        click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path));ev('key','Return')
+                    else:
+                        wait(lambda:files()['ui'].get('operationAccept',{}).get('width',0)>0,'actual task confirmation button')
+                        click('operationAccept')
+                def task_done(destination_path,operation):
+                    def done():
+                        value=files();task=value.get('task',{})
+                        if value.get('task_message'):raise AssertionError(value['task_message'])
+                        return value if not value.get('task_busy',True) and task.get('state')=='completed' and task.get('operation')==operation and task.get('destination')==str(destination_path) else None
+                    value=wait(done,'actual '+operation+' completion')
+                    loaded(fixture)
+                    return value['task']
+                def undone(task_id):
+                    wait(lambda:not files().get('task_busy',True) and any(t['id']==task_id and t['state']=='undone'for t in files().get('task_history',[])),'actual Undo completes')
+                    loaded(fixture)
+                copied=fixture/'task-copy.txt'
+                task_start('copy','a.txt',copied);copy_result=task_done(copied,'copy')
+                assert copied.read_bytes()==(fixture/'a.txt').read_bytes()
+                record('actual Copy dialog publishes original selected bytes through independent task worker')
+                wait(lambda:any(r['name']=='task-copy.txt'for r in files()['rows']),'copied item appears in actual listing')
+                task_start('rename','task-copy.txt','task-renamed.txt');renamed=fixture/'task-renamed.txt';task_done(renamed,'rename')
+                assert renamed.exists() and not copied.exists()
+                record('actual Rename dialog changes the selected item and updates the original listing')
+                wait(lambda:any(r['name']=='task-renamed.txt'for r in files()['rows']),'renamed item appears')
+                moved=fixture/'Empty/task-moved.txt'
+                task_start('move','task-renamed.txt',moved);move_result=task_done(moved,'move')
+                assert moved.exists() and not renamed.exists()
+                click('undoTask');undone(move_result['id'])
+                assert renamed.read_text()=='abc' and not moved.exists()
+                record('actual Move and Undo restore the original selected item across directories')
+                conflict=fixture/'conflict.txt';conflict.write_text('previous destination')
+                wait(lambda:any(r['name']=='conflict.txt'for r in files()['rows']),'real conflict fixture is listed')
+                task_start('copy','a.txt',conflict)
+                wait(lambda:files()['ui'].get('conflictVisible'),'actual conflict choice dialog')
+                capture(session['display'],session['xauthority'],run/'task-conflict.png',session['host_window'])
+                click('replaceTask');replacement=task_done(conflict,'copy')
+                assert conflict.read_text()=='abc'
+                click('undoTask');undone(replacement['id'])
+                assert conflict.read_text()=='previous destination'
+                record('actual conflict Replace retains old destination and real Undo restores its bytes')
+                wait(lambda:any(r['name']=='task-renamed.txt'for r in files()['rows']),'item ready for Trash')
+                # Trash confirmation is accepted via its real standard button.
+                task_start('trash','task-renamed.txt')
+                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('operation')=='trash' and files().get('task',{}).get('state')=='completed','actual Trash completion')
+                trash_result=files()['task'];assert not renamed.exists()
+                click('undoTask');undone(trash_result['id']);assert renamed.read_text()=='abc'
+                record('actual Trash confirmation and Undo preserve the original file bytes')
+                task_start('copy','a.txt',conflict)
+                wait(lambda:files()['ui'].get('conflictVisible'),'second original conflict')
+                click('cancelConflict')
+                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='cancelled','real conflict Cancel settles')
+                assert conflict.read_text()=='previous destination' and (fixture/'a.txt').read_text()=='abc'
+                record('real conflict Cancel preserves both original items')
+                # The dialog retains the original selected identity, even if
+                # another process changes that item before the user submits.
+                loaded(fixture);choose('a.txt',False);click('copyTask')
+                wait(lambda:files()['ui'].get('operationVisible'),'original selection captured in actual dialog')
+                (fixture/'a.txt').write_text('later edit')
+                refused=fixture/'stale-selection.txt'
+                click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(refused));ev('key','Return')
+                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='failed' and 'selected item changed' in files().get('task_message',''),'actual stale selection failure')
+                assert not refused.exists() and (fixture/'a.txt').read_text()=='later edit'
+                record('actual dialog refuses a changed original selection and preserves later file edits')
+                click('taskHistory')
+                wait(lambda:files()['ui'].get('historyVisible') and files()['ui'].get('historyCount',0)==7==len(files().get('task_history',[])) and not files().get('task_busy',True),'actual persisted task history rows')
+                ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'actual History close')
+                record('actual History displays persisted completed, undone, cancelled and failed tasks')
+                result['file_tasks']=files()
             if args.large_directory:
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Many'));ev('key','Return')
                 many=loaded(fixture/'Many')

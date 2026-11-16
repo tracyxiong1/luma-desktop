@@ -20,6 +20,7 @@ ApplicationWindow {
     }
     Connections { target: outputs; function onChanged() { root.fitToOutput(); } }
     onClosing: close => {
+        if (fileTasks.busy && !browser.closingReady) { close.accepted = false; closeTask.open(); return; }
         if (!browser.closingReady) { close.accepted = false; browser.shutdown(); }
     }
     Connections { target: browser; function onCloseReady() { root.close(); } }
@@ -37,6 +38,84 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
     Shortcut { sequence: "F5"; onActivated: browser.refresh() }
     Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    function taskDialog(operation) {
+        if (!fileTasks.prepare(operation)) return;
+        operationDialog.operation = operation;
+        destination.text = fileTasks.suggestion;
+        operationDialog.open();
+        if (operation !== "trash") Qt.callLater(() => { destination.forceActiveFocus(); destination.selectAll(); });
+    }
+    Shortcut { sequence: "F2"; onActivated: root.taskDialog("rename") }
+    Dialog {
+        id: operationDialog
+        property string operation: "copy"
+        anchors.centerIn: parent
+        width: Math.min(500, root.width - 24)
+        modal: true
+        title: operation === "trash" ? "Move to Trash" : operation.charAt(0).toUpperCase() + operation.slice(1)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: fileTasks.submit(destination.text)
+        contentItem: ColumnLayout {
+            Label { Layout.fillWidth: true; text: fileTasks.draftName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+            Label { Layout.fillWidth: true; text: operationDialog.operation === "trash" ? "You can undo this task from its history." : operationDialog.operation === "rename" ? "New name" : "Destination path, including the file name"; wrapMode: Text.WordWrap }
+            TextField { id: destination; objectName: "task-destination"; Layout.fillWidth: true; visible: operationDialog.operation !== "trash"; Accessible.name: "Task destination"; selectByMouse: true; onAccepted: operationDialog.accept() }
+        }
+    }
+    Dialog {
+        id: conflictDialog
+        anchors.centerIn: parent
+        width: Math.min(500, root.width - 24)
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: "Destination already exists"
+        contentItem: ColumnLayout {
+            Label { Layout.fillWidth: true; text: fileTasks.conflictName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+            Label { Layout.fillWidth: true; text: "Replace keeps the existing item in Trash for undo."; wrapMode: Text.WordWrap }
+            RowLayout {
+                Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both") }
+                Button { id: replaceTask; text: "Replace"; onClicked: fileTasks.choose("replace") }
+                Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip") }
+                Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel") }
+            }
+        }
+    }
+    Connections { target: fileTasks; function onChanged() { if (fileTasks.conflict) conflictDialog.open(); else conflictDialog.close(); } }
+    Dialog {
+        id: closeTask
+        anchors.centerIn: parent
+        width: Math.min(450, root.width - 24)
+        modal: true
+        title: "Cancel the file task and close?"
+        standardButtons: Dialog.Yes | Dialog.No
+        contentItem: Label { text: "Files will wait for the worker to stop safely. A task already being committed may finish."; wrapMode: Text.WordWrap }
+        onAccepted: browser.shutdown()
+    }
+    Dialog {
+        id: historyDialog
+        anchors.centerIn: parent
+        width: Math.min(650, root.width - 24)
+        height: Math.min(450, root.height - 24)
+        modal: true
+        title: "File task history"
+        standardButtons: Dialog.Close
+        contentItem: ListView {
+            id: historyList
+            clip: true
+            spacing: 8
+            model: fileTasks.history
+            delegate: ColumnLayout {
+                required property var modelData
+                width: ListView.view.width
+                Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
+                Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
+            }
+            ScrollBar.vertical: ScrollBar {}
+        }
+    }
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -103,6 +182,28 @@ ApplicationWindow {
                 ToolButton { id: newTab; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
                 ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: if (!browser.closeTab()) root.close() }
             }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 2
+            Button { id: copyTask; text: "Copy…"; enabled: !fileTasks.busy && browser.selectedRow >= 0; onClicked: root.taskDialog("copy") }
+            Button { id: moveTask; text: "Move…"; enabled: copyTask.enabled; onClicked: root.taskDialog("move") }
+            Button { id: renameTask; text: "Rename…"; enabled: copyTask.enabled; onClicked: root.taskDialog("rename") }
+            Button { id: trashTask; text: "Trash…"; enabled: copyTask.enabled; onClicked: root.taskDialog("trash") }
+            Button { id: undoTask; text: "Undo"; enabled: fileTasks.canUndo; onClicked: fileTasks.undoLatest() }
+            Item { Layout.fillWidth: true }
+            ToolButton { id: taskHistory; text: "History"; onClicked: { fileTasks.reloadHistory(); historyDialog.open(); } }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: fileTasks.busy || !!fileTasks.message
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: fileTasks.message || fileTasks.progress; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
+                Button { id: cancelTask; visible: fileTasks.busy; text: "Cancel"; enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing"; onClicked: fileTasks.cancel() }
+            }
+            ProgressBar { Layout.fillWidth: true; visible: fileTasks.busy; indeterminate: fileTasks.indeterminate; value: fileTasks.fraction }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -270,6 +371,7 @@ ApplicationWindow {
     Timer {
         interval: 80; repeat: true; running: browser.diagnostics
         function box(item) {
+            if (!item) return {};
             let point = item.mapToItem(root.contentItem, 0, 0);
             return {x: point.x, y: point.y, width: item.width, height: item.height, focused: item.activeFocus};
         }
@@ -295,6 +397,11 @@ ApplicationWindow {
             sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             tabs: box(tabs), listingFocused: listing.activeFocus, contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
+            copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
+            undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
+            historyVisible: historyDialog.visible, historyCount: historyList.count,
+            operationVisible: operationDialog.visible, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
+            conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
             visibleRows: rows, visiblePlaces: locations, crumbs: crumbs});
         }
     }

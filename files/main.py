@@ -17,6 +17,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from appearance import Appearance
 from output_observer import OutputObserver
 from scan import display
+from tasks import FileTasks
 import shiboken6
 
 
@@ -60,6 +61,9 @@ class Browser(QAbstractListModel):
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(150)
         self._refresh.timeout.connect(self.refresh)
+        self.tasks = FileTasks(self)
+        self.tasks.changed.connect(self.record)
+        self.tasks.settled.connect(self.taskSettled)
         QTimer.singleShot(0, self.refresh)
 
     @property
@@ -100,7 +104,7 @@ class Browser(QAbstractListModel):
     def diagnostics(self): return bool(os.environ.get('LUMA_FILES_STATE_LOG'))
 
     @Property(bool, notify=changed)
-    def closingReady(self): return self._closing and not self._readers
+    def closingReady(self): return self._closing and not self._readers and not self.tasks.busy
 
     @Property(bool, notify=changed)
     def busy(self): return self.current.loading
@@ -392,9 +396,16 @@ class Browser(QAbstractListModel):
         return True
 
     @Slot()
+    def taskSettled(self):
+        if self.closingReady:
+            self.changed.emit()
+            QTimer.singleShot(0, self.closeReady.emit)
+
+    @Slot()
     def shutdown(self):
         if self._closing: return
         self._closing = True
+        self.tasks.shutdown()
         self.cancel()
         for process in tuple(self._readers):
             if shiboken6.isValid(process): process.kill()
@@ -423,7 +434,7 @@ class Browser(QAbstractListModel):
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
-            generation=self._generation, events=self.events[-32:], ui=self.ui), ensure_ascii=True))
+            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, task_message=self.tasks.message, task_busy=self.tasks.busy, ui=self.ui), ensure_ascii=True))
         temporary.replace(path)
 
 
@@ -441,6 +452,7 @@ def main():
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty('theme', appearance)
     engine.rootContext().setContextProperty('browser', browser)
+    engine.rootContext().setContextProperty('fileTasks', browser.tasks)
     engine.rootContext().setContextProperty('outputs', outputs)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
     if not engine.rootObjects(): return 1

@@ -10,7 +10,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签；最后一个标签关闭应用。
 - Ctrl+H 切换隐藏项；工具栏可按名称、大小、修改时间或类型排序，并反向排列。文件夹保持在前。
 
-每标签保留路径历史、排序、隐藏项和选中名称。当前上限为 16 个标签、每标签 512 条历史；名称排序使用 casefold，不是完整的本地化自然排序。常规文件当前提供选择和元数据浏览；复制/移动/重命名/回收站、预览、默认应用与 URI 打开分别属于 A02/A03/A05，尚未交付。
+每标签保留路径历史、排序、隐藏项和选中名称。当前上限为 16 个标签、每标签 512 条历史；名称排序使用 casefold，不是完整的本地化自然排序。常规文件支持选择、元数据浏览和下述单项文件任务；预览、默认应用与 URI 打开仍待 A03/A05。
 
 ## 读取与更新
 
@@ -37,3 +37,21 @@ python3 scripts/verify-files-reader.py
 验证使用本项目独立会话和临时目录。`--held-read` 的私有 Python 启动模块只在实际 worker 的原 os.scandir 前暂停一次，不生成目录结果；记录原进程出生身份，检验 UI 编辑和取消。它不等同真实 NFS 或块设备故障。`--recovery` 通过实际 Settings 切换外观并替换本轮 Shell。
 
 产品默认不写目录诊断，也不运行界面诊断计时器。仅显式设置 `LUMA_FILES_STATE_LOG` 时记录模型和只读 UI 快照；路径/代次/busy 标记用于避免把旧焦点或旧几何当作当前状态。详细结果与未决范围见[验证记录](../docs/verification/2026-11-16-m2-files-browser.md)。
+
+## 文件任务与撤销
+
+选中一个项目后使用 Copy、Move、Rename 或 Trash；F2 打开重命名。复制和移动的目标填写包含文件名的绝对路径。确认框固定打开时的原项目和身份，期间切换标签或外部修改不会悄悄改为操作其他项目。
+
+文件任务在独立 `task_worker.py` 进程执行。界面显示进度与取消；冲突可选择 Keep both、Replace、Skip 或 Cancel。Replace 将原目标保存在回收站；Undo 可撤销最近可用任务，History 可查看最近 100 条记录并选择其他可撤销任务。撤销前核对输出身份和递归内容摘要；输出被修改、原位置被占用或所需回收站项目缺失时保留现有文件并报告错误。
+
+任务记录保存在 `$XDG_STATE_HOME/luma/file-tasks`，本项目会话中使用独立 state 目录。每次移动先持久化两端位置和身份，再执行不可覆盖的原子 rename。复制先写私有暂存目录；跨文件系统移动在发布副本后将原件移入原卷回收站。正常取消清理未发布暂存数据，提交阶段等待完成；关闭活动任务需要确认并等待 worker 安全退出。进程中断后不自动重放写操作，History 显示 needs_attention 和记录位置。
+
+回收站采用 [freedesktop Trash Specification](https://specifications.freedesktop.org/trash/latest/) 的 files/info 存储、URL 转义路径和删除日期。当前没有永久删除或自动清空回收站入口。
+
+当前为单项任务基础。批量任务、ACL/完整扩展属性与硬链接/稀疏文件语义、网络/慢介质、磁盘满/掉电、恶意并发路径替换、完整挂载和恢复交互、容量与历史回收策略仍待完善和验证。内容摘要会读取整个文件树；大规模或网络文件系统成本未验收。普通用户的并发内容变化可拒绝任务或撤销，不声明为针对同用户恶意进程的文件系统隔离边界。
+
+```bash
+python3 scripts/verify-file-tasks.py
+python3 scripts/verify-files.py --tasks --large-directory --held-read --recovery
+python3 scripts/verify-files.py --tasks --large-directory --held-read --recovery --remote-input
+```

@@ -1,0 +1,424 @@
+"""Journaled file operations in an isolated worker. Never overwrite implicitly."""
+import ctypes
+import datetime
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import stat
+import sys
+import time
+import urllib.parse
+import uuid
+
+
+class Cancelled(Exception): pass
+
+
+def stat_identity(s):
+    return dict(dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,size=s.st_size,
+                mtime=s.st_mtime_ns,ctime=s.st_ctime_ns)
+
+
+def sync_directory(path):
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def absolute_item(path):
+    # Resolve parent aliases without following a selected symlink itself.
+    path=Path(os.path.abspath(path))
+    if not path.name:raise ValueError("The filesystem root cannot be a task item")
+    return str(path.parent.resolve(strict=True)/path.name)
+
+
+def identity(path):
+    return stat_identity(os.lstat(path))
+
+
+def exists(path): return os.path.lexists(path)
+
+
+def rename_new(source, target):
+    libc=ctypes.CDLL(None,use_errno=True)
+    libc.renameat2.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    libc.renameat2.restype=ctypes.c_int
+    if libc.renameat2(-100,os.fsencode(source),-100,os.fsencode(target),1):
+        error=ctypes.get_errno()
+        raise OSError(error,os.strerror(error),str(target))
+
+
+def secure_dir(path):
+    path=Path(path)
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    value=os.lstat(path)
+    if not stat.S_ISDIR(value.st_mode)or value.st_uid!=os.getuid()or value.st_mode&0o077:
+        raise OSError('The task or Trash folder must be private and owned by you.')
+    return path
+
+
+def save(path, value):
+    temporary=path.with_name('.'+path.name+'.tmp-'+uuid.uuid4().hex)
+    try:
+        fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,'w')as output:
+            json.dump(value,output,ensure_ascii=True);output.write('\n');output.flush();os.fsync(output.fileno())
+        os.replace(temporary,path)
+        fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class Channel:
+    def __init__(self): self.buffer=bytearray();self.cancelled=False;self.choices=[];self.pending=[]
+    def emit(self, **values):
+        try:print(json.dumps(values,ensure_ascii=True),flush=True)
+        except BrokenPipeError:self.cancelled=True
+    def read(self, block=False):
+        while select.select([0],[],[],.1 if block else 0)[0]:
+            data=os.read(0,65536)
+            if not data:self.cancelled=True;break
+            self.buffer.extend(data)
+            if len(self.buffer)>65536:raise ValueError('File task request is too large')
+            if not block:break
+            if b'\n'in self.buffer:break
+        messages=[]
+        while b'\n'in self.buffer:
+            line,_,rest=self.buffer.partition(b'\n');self.buffer[:]=rest;messages.append(json.loads(line))
+        return messages
+    def poll(self):
+        messages=self.pending+self.read();self.pending=[]
+        for message in messages:
+            if message.get('command')=='cancel':self.cancelled=True
+            elif message.get('command')=='choice':self.choices.append(message['choice'])
+        if self.cancelled:raise Cancelled()
+    def choice(self):
+        while not self.choices:
+            self.poll();time.sleep(.02)
+        return self.choices.pop(0)
+
+
+def trash_location(source):
+    source=Path(source)
+    home=Path(os.environ.get('XDG_DATA_HOME',str(Path.home()/'.local/share')))
+    home.mkdir(parents=True,exist_ok=True)
+    if os.stat(home).st_dev==os.lstat(source).st_dev:
+        return secure_dir(home/'Trash'),None
+    # Find this actual device's top directory, resolving parent aliases.
+    top=source.parent.resolve()
+    device=os.stat(top).st_dev
+    while top.parent!=top and os.stat(top.parent).st_dev==device:top=top.parent
+    shared=top/'.Trash'
+    if exists(shared):
+        s=os.lstat(shared)
+        if stat.S_ISDIR(s.st_mode)and s.st_mode&stat.S_ISVTX:
+            try:return secure_dir(shared/str(os.getuid())),top
+            except OSError:pass
+    return secure_dir(top/('.Trash-'+str(os.getuid()))),top
+
+
+def to_trash(source, mutate=rename_new, prepared=None):
+    root,top=trash_location(source)
+    files=secure_dir(root/'files');infos=secure_dir(root/'info')
+    original=os.path.abspath(source)
+    original_info=original if top is None else os.path.relpath(original,top)
+    if top is not None and (original_info=='..'or original_info.startswith('../')):
+        raise ValueError('The original location is outside this volume')
+    name=Path(source).name
+    while True:
+        key=name+'.'+uuid.uuid4().hex
+        # Leave room for .trashinfo on filesystems with 255-byte names.
+        if len(os.fsencode(key))>240:key=uuid.uuid4().hex
+        info=infos/(key+'.trashinfo');target=files/key
+        try:fd=os.open(info,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);break
+        except FileExistsError:continue
+    text='[Trash Info]\nPath='+urllib.parse.quote_from_bytes(os.fsencode(original_info),safe='/')+'\nDeletionDate='+datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')+'\n'
+    try:
+        with os.fdopen(fd,'w')as out:out.write(text);out.flush();os.fsync(out.fileno())
+        item=dict(path=str(target),info=str(info),original=original)
+        sync_directory(infos)
+        if prepared:prepared(item)
+        mutate(source,target)
+    except BaseException:
+        if not exists(target):info.unlink(missing_ok=True)
+        raise
+    item['identity']=identity(target)
+    return item
+
+
+def restore_trash(item, destination, mutate=rename_new):
+    if item.get('identity') and identity(item['path'])!=item['identity']:
+        raise ValueError("The item in Trash changed; it has been kept")
+    mutate(item['path'],destination)
+    Path(item['info']).unlink(missing_ok=True)
+    sync_directory(Path(item['info']).parent)
+
+
+def tree_digest(path, channel=None):
+    digest=hashlib.sha256()
+    def visit(current, relative):
+        if channel:channel.poll()
+        s=os.lstat(current)
+        digest.update(json.dumps([relative,stat.S_IFMT(s.st_mode),stat.S_IMODE(s.st_mode),s.st_size,s.st_mtime_ns],ensure_ascii=True).encode()+b'\n')
+        if stat.S_ISLNK(s.st_mode):digest.update(os.fsencode(os.readlink(current)))
+        elif stat.S_ISDIR(s.st_mode):
+            with os.scandir(current)as entries:
+                names=sorted(e.name for e in entries)
+            for name in names:visit(os.path.join(current,name),relative+'/'+name)
+        elif stat.S_ISREG(s.st_mode):
+            fd=os.open(current,os.O_RDONLY|os.O_NOFOLLOW)
+            with os.fdopen(fd,'rb')as source:
+                if stat_identity(os.fstat(source.fileno()))!=stat_identity(s):
+                    raise ValueError('The item changed while checking its contents')
+                while data:=source.read(1024*1024):
+                    if channel:channel.poll()
+                    digest.update(data)
+                if stat_identity(os.fstat(source.fileno()))!=stat_identity(s):
+                    raise ValueError('The item changed while checking its contents')
+        else:raise ValueError('This file type cannot be copied or undone yet')
+        if identity(current)!=stat_identity(s):
+            raise ValueError('The item changed while checking its contents')
+    visit(str(path),'')
+    return digest.hexdigest()
+
+
+class Task:
+    def __init__(self, request, channel, directory):
+        self.channel,self.directory=channel,directory
+        self.value=dict(version=1,id=request['id'],operation=request['operation'],state='preparing',
+            source=request.get('source'),destination=request.get('destination'),bytes_done=0,bytes_total=0,created_ns=time.time_ns(),undo_available=False,mutations=[])
+        self.path=directory/(self.value['id']+'.json')
+        if self.path.exists():raise ValueError('This task ID already exists; it will not be executed twice')
+        self.stage=None;self.stage_identity=None;self.last_progress=0
+        self.update('preparing')
+    def update(self, state=None, **values):
+        if state:self.value['state']=state
+        self.value.update(values)
+        save(self.path,self.value)
+        self.channel.emit(event='task',task=self.value)
+    def mutate(self, source, target):
+        # Persist intent before the syscall, including both recoverable locations.
+        step=dict(source=str(source),destination=str(target),identity=identity(source),state='prepared')
+        self.value['mutations'].append(step)
+        self.update()
+        rename_new(source,target)
+        sync_directory(Path(source).parent)
+        sync_directory(Path(target).parent)
+        step.update(state='applied',result_identity=identity(target))
+        self.update()
+
+    def trash(self, source, field):
+        return to_trash(source,self.mutate,lambda item:self.update(**{field:item}))
+
+    def progress(self, amount=0):
+        self.channel.poll();self.value['bytes_done']+=amount
+        if time.monotonic()-self.last_progress>.1:
+            self.channel.emit(event='task',task=self.value);self.last_progress=time.monotonic()
+    def inventory(self, path):
+        self.channel.poll();s=os.lstat(path)
+        if stat.S_ISLNK(s.st_mode):return 0
+        if stat.S_ISREG(s.st_mode):return s.st_size
+        if stat.S_ISDIR(s.st_mode):
+            with os.scandir(path)as entries:return sum(self.inventory(e.path)for e in entries)
+        raise ValueError('This file type cannot be copied yet')
+    def copy(self, source, target):
+        self.progress();before=identity(source);mode=before['mode']
+        if stat.S_ISLNK(mode):os.symlink(os.readlink(source),target)
+        elif stat.S_ISDIR(mode):
+            os.mkdir(target,0o700)
+            with os.scandir(source)as entries:
+                for entry in entries:self.copy(entry.path,os.path.join(target,entry.name))
+            shutil.copystat(source,target,follow_symlinks=False)
+            sync_directory(target)
+        elif stat.S_ISREG(mode):
+            fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW)
+            with os.fdopen(fd,'rb')as reader,open(target,'xb')as writer:
+                if identity(source)!=before or stat_identity(os.fstat(reader.fileno()))!=before:
+                    raise ValueError('The source changed while preparing the copy')
+                while data:=reader.read(1024*1024):writer.write(data);self.progress(len(data))
+                if stat_identity(os.fstat(reader.fileno()))!=before:
+                    raise ValueError('The source changed during the copy')
+                writer.flush();os.fsync(writer.fileno())
+            shutil.copystat(source,target,follow_symlinks=False)
+        else:raise ValueError('This file type cannot be copied yet')
+        if identity(source)!=before:raise ValueError('The source changed during the copy; no destination was published')
+    def resolve(self, source, target):
+        if not exists(target):return target,None
+        if os.path.samestat(os.lstat(source),os.lstat(target)):raise ValueError('The source and destination are the same item')
+        expected=identity(target)
+        self.update('waiting_conflict',conflict=dict(path=target,name=Path(target).name))
+        choice=self.channel.choice()
+        if choice=='cancel':raise Cancelled()
+        if choice=='skip':return None,None
+        if choice=='keep_both':
+            path=Path(target);index=2
+            while exists(path.with_name(f'{path.stem} ({index}){path.suffix}')):self.channel.poll();index+=1
+            return str(path.with_name(f'{path.stem} ({index}){path.suffix}')),None
+        if choice=='replace':return target,expected
+        raise ValueError('Unknown conflict choice')
+    def run(self, request):
+        operation=request['operation'];source=absolute_item(request['source'])
+        self.value['source']=source
+        expected=request.get('source_identity') or identity(source)
+        if expected is not None and identity(source)!=expected:raise ValueError('The selected item changed; select it again')
+        if operation=='trash':
+            self.channel.poll();self.update('committing')
+            item=self.trash(source,'trash');self.update(trash=item,destination=item['path'])
+            fingerprint=tree_digest(item['path'])
+            self.update('completed',fingerprint=fingerprint,output_identity=identity(item['path']),undo_available=True)
+            return
+        destination=absolute_item(request['destination'])
+        if source==destination:raise ValueError('Choose a different destination')
+        if stat.S_ISDIR(os.lstat(source).st_mode)and Path(os.path.realpath(destination)).is_relative_to(Path(os.path.realpath(source))):
+            raise ValueError('A folder cannot be copied or moved inside itself')
+        if not Path(destination).name:raise ValueError('Choose a valid destination name')
+        destination,replacement=self.resolve(source,destination)
+        if destination is None:self.update('skipped');return
+        self.value['destination']=destination
+        parent=Path(destination).parent;parent_identity=identity(parent)
+        self.channel.poll()
+        same_device=os.lstat(source).st_dev==os.stat(parent).st_dev
+        if operation=='copy'or not same_device:
+            if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
+            self.value['bytes_total']=self.inventory(source)
+            self.stage=parent/('.luma-task-'+self.value['id'])
+            self.stage.mkdir(mode=0o700);self.stage_identity=identity(self.stage)
+            self.update('running',stage=str(self.stage))
+            payload=self.stage/'payload';self.copy(source,payload)
+            fingerprint=tree_digest(payload,self.channel)
+        else:fingerprint=tree_digest(source,self.channel)
+        self.channel.poll()
+        if (identity(parent)['dev'],identity(parent)['ino'])!=(parent_identity['dev'],parent_identity['ino']):
+            raise ValueError('The destination folder changed')
+        if expected is not None and identity(source)!=expected:raise ValueError('The selected item changed before completion')
+        self.update('committing')
+        if replacement:
+            if identity(destination)!=replacement:raise ValueError('The destination changed while you were choosing')
+            backup=self.trash(destination,'replaced');self.update(replaced=backup)
+        try:
+            if operation=='copy'or not same_device:self.mutate(payload,destination)
+            else:self.mutate(source,destination)
+            self.update(published=True,output_identity=identity(destination),fingerprint=fingerprint)
+            if operation=='move'and not same_device:
+                if expected is not None and identity(source)!=expected:
+                    raise ValueError('The copy finished, but the original changed and was kept')
+                self.update(source_trash=self.trash(source,'source_trash'))
+        except BaseException:
+            # Keep both locations and the journal for explicit recovery after partial commit.
+            raise
+        self.update('completed',undo_available=True)
+    def cleanup(self):
+        if self.stage and exists(self.stage):
+            current=identity(self.stage)
+            if (current['dev'],current['ino'])!=(self.stage_identity['dev'],self.stage_identity['ino']):
+                raise ValueError('The staging folder changed; it has been kept')
+            def writable(function,path,error):
+                if os.path.isdir(path) and not os.path.islink(path):
+                    os.chmod(path,0o700);function(path)
+                else:raise error[1]
+            # Only private, unpublished staging data is removed.
+            for root,dirs,_ in os.walk(self.stage,followlinks=False):
+                os.chmod(root,0o700)
+            shutil.rmtree(self.stage,onerror=writable)
+            self.update(stage_removed=True)
+
+
+def history(directory):
+    rows=[]
+    for path in sorted(directory.glob('*.json'),key=lambda p:p.stat().st_mtime_ns,reverse=True)[:100]:
+        try:
+            if path.stat().st_size>1024*1024:continue
+            value=json.loads(path.read_text())
+            if not isinstance(value,dict) or not {'id','operation','state'}<=value.keys():continue
+            if value.get('state') in ('preparing','running','waiting_conflict','committing','undoing'):
+                value.update(state='needs_attention',interrupted=True,undo_available=False,
+                    message='The worker stopped before completion. Inspect the recorded locations before recovery.')
+            rows.append(value)
+        except (OSError,ValueError):continue
+    return rows
+
+
+def undo(request, channel, directory):
+    task_id=request['target_id']
+    if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
+    path=directory/(task_id+'.json');value=json.loads(path.read_text())
+    if value['state']!='completed'or not value.get('undo_available'):raise ValueError('This task cannot be undone')
+    output=value['destination']
+    current=identity(output)
+    # A later task's rename and undo legitimately update ctime. The same inode,
+    # remaining metadata and full content digest still identify this result.
+    if any(current[k]!=v for k,v in value['output_identity'].items() if k!='ctime') or tree_digest(output,channel)!=value['fingerprint']:
+        raise ValueError('The result changed since the task completed; it has been kept')
+    operation=value['operation'];source=value['source']
+    if operation!='copy'and exists(source):raise FileExistsError('The original location is occupied; nothing was overwritten')
+    for key in ('replaced','source_trash','trash'):
+        item=value.get(key)
+        if item and (not exists(item['path']) or not Path(item['info']).is_file() or
+                     (item.get('identity') and identity(item['path'])!=item['identity'])):
+            raise ValueError('A required item in Trash changed or is missing; nothing was overwritten')
+    channel.poll()
+    task=object.__new__(Task)
+    task.channel,task.directory,task.path,task.value=channel,directory,path,value
+    task.update('undoing',undo_available=False)
+    try:
+        if operation=='copy':value['undo_trash']=task.trash(output,'undo_trash')
+        elif operation=='trash':restore_trash(value['trash'],source,task.mutate)
+        elif value.get('source_trash'):
+            restore_trash(value['source_trash'],source,task.mutate)
+            value['undo_trash']=task.trash(output,'undo_trash')
+        else:task.mutate(output,source)
+        if value.get('replaced'):restore_trash(value['replaced'],output,task.mutate)
+        task.update('undone')
+    except BaseException as error:
+        task.update('needs_attention',message=str(error))
+        raise
+
+
+def main():
+    channel=Channel();request=None;task=None
+    while request is None:
+        messages=channel.read(block=True)
+        if messages:request=messages[0];channel.pending=messages[1:]
+        elif channel.cancelled:return 1
+    directory=secure_dir(Path(os.environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'luma/file-tasks')
+    lock=(directory/'.lock').open('a')
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if request['operation']=='history':channel.emit(event='history',tasks=history(directory));return 0
+        signal.signal(signal.SIGTERM,lambda *_:setattr(channel,'cancelled',True))
+        libc=ctypes.CDLL(None,use_errno=True)
+        if libc.prctl(1,signal.SIGTERM,0,0,0):raise OSError('Could not supervise the file worker parent')
+        if os.getppid()!=request['parent_pid']:raise Cancelled()
+        if request['operation']=='undo':undo(request,channel,directory)
+        else:
+            if request['operation']not in('copy','move','rename','trash'):raise ValueError('Unknown file operation')
+            if str(uuid.UUID(request['id']))!=request['id']:raise ValueError('Invalid task ID')
+            task=Task(request,channel,directory);task.run(request)
+    except BaseException as error:
+        state='cancelled'if isinstance(error,Cancelled)else'failed'
+        if task:
+            if task.value.get('mutations'):state='needs_attention'
+            task.update(state,message='Cancelled'if isinstance(error,Cancelled)else str(error),undo_available=False)
+        else:channel.emit(event='error',message='Cancelled'if isinstance(error,Cancelled)else str(error))
+    finally:
+        if task:
+            try:task.cleanup()
+            except BaseException as error:task.update('needs_attention',message='Staging cleanup: '+str(error),undo_available=False)
+        lock.close()
+    channel.emit(event='history',tasks=history(directory))
+    return 0
+
+
+if __name__=='__main__':
+    try:raise SystemExit(main())
+    except Exception as error:
+        Channel().emit(event='error',message=str(error))
+        raise SystemExit(1)

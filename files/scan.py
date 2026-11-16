@@ -81,6 +81,8 @@ def scan(request):
                        size_label='—', modified_label='—', kind='File', read_only=True, readable=False)
             try:
                 own = entry.stat(follow_symlinks=False)
+                row['_identity'] = dict(dev=own.st_dev,ino=own.st_ino,mode=own.st_mode,size=own.st_size,
+                                        mtime=own.st_mtime_ns,ctime=own.st_ctime_ns)
                 row['link'] = stat.S_ISLNK(own.st_mode)
                 try:
                     target = entry.stat() if row['link'] else own
