@@ -1,14 +1,16 @@
 """Desktop-entry discovery and conservative Exec expansion, without a shell.
 
-Only application launching is supported: file/URL field codes are removed.
-D-Bus activation and terminal programs have visible unsupported states.
+File-free launches remove file/URL field codes. Explicit URI launches expand
+them without a shell. D-Bus activation and terminals remain unsupported.
 """
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
+import re
 import unicodedata
+from urllib.parse import urlsplit, unquote_to_bytes, quote_from_bytes
 
 MAX_FILES = 4096
 MAX_ENTRIES = 512
@@ -138,9 +140,30 @@ def tokenize_exec(value):
     return result
 
 
-def expand_exec(value, name, icon, path):
+def normalize_uri(uri):
+    try:length=len(uri.encode('utf-8'))if isinstance(uri,str)else 0
+    except UnicodeError as error:raise EntryError('URIs must be valid UTF-8')from error
+    if (not isinstance(uri,str) or not uri or length>16384
+            or any(ord(c)<=32 or ord(c)==127 for c in uri)
+            or re.search(r'%(?![0-9a-fA-F]{2})',uri)):
+        raise EntryError('Invalid or oversized URI')
+    try:parts=urlsplit(uri)
+    except ValueError as error:raise EntryError('Invalid URI')from error
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9+.-]*',parts.scheme):raise EntryError('An absolute URI is required')
+    if parts.scheme.lower()!='file':return uri,None
+    if parts.netloc.lower()not in ('','localhost')or parts.query or parts.fragment:
+        raise EntryError('Only local file URIs without a query or fragment are supported')
+    raw=unquote_to_bytes(parts.path)
+    if not raw.startswith(b'/')or b'\0'in raw:raise EntryError('Invalid local file URI')
+    return 'file://'+quote_from_bytes(raw,safe='/'),os.fsdecode(raw)
+
+
+def expand_exec(value, name, icon, path, uris=()):
+    if not isinstance(uris,(tuple,list))or len(uris)>64:raise EntryError('At most 64 URI arguments are supported')
+    targets=[normalize_uri(uri)for uri in uris]
+    if sum(len(uri.encode())for uri,_ in targets)>65536:raise EntryError('URI arguments exceed 64 KiB')
     arguments, file_codes = [], 0
-    for token, quoted in tokenize_exec(value):
+    for token_index,(token, quoted) in enumerate(tokenize_exec(value)):
         expanded, index = [], 0
         while index < len(token):
             if token[index] != '%':
@@ -153,12 +176,16 @@ def expand_exec(value, name, icon, path):
             if code == '%':
                 expanded.append('%')
                 continue
+            if token_index==0:raise EntryError('The executable cannot contain field codes')
             if quoted:
                 raise EntryError('Field codes inside quoted arguments are unsupported')
             if code in 'fFuU':
                 file_codes += 1
                 if token != '%'+code or file_codes > 1:
                     raise EntryError('File field codes require one separate argument')
+                if code in 'fu'and len(targets)>1:raise EntryError('This application accepts one file or URI at a time')
+                if code in 'fF'and any(local is None for _,local in targets):raise EntryError('This application accepts local files only')
+                arguments.extend(local if code in 'fF'else uri for uri,local in targets)
             elif code == 'i':
                 if token != '%i':
                     raise EntryError('The icon field code requires a separate argument')
@@ -171,6 +198,7 @@ def expand_exec(value, name, icon, path):
         value = ''.join(expanded)
         if value or not token:
             arguments.append(value)
+    if targets and not file_codes:raise EntryError('This application does not declare file or URI arguments')
     if not arguments or not arguments[0] or '=' in arguments[0]:
         raise EntryError('Invalid application executable')
     return arguments
@@ -194,11 +222,12 @@ class DesktopEntry:
     directory: str
     app_ids: tuple[str, ...]
     unsupported: str
+    mime_types: tuple[str, ...] = ()
 
-    def argv(self, environment):
+    def argv(self, environment, uris=()):
         if self.unsupported:
             raise EntryError(self.unsupported)
-        argv = expand_exec(self.command, self.name, self.icon, self.path)
+        argv = expand_exec(self.command, self.name, self.icon, self.path, uris)
         executable = find_executable(argv[0], environment)
         if executable is None:
             raise EntryError('Application executable is missing or is not executable')
@@ -212,7 +241,7 @@ class DesktopEntry:
                 'unsupported': self.unsupported}
 
 
-def read_entry(identity, path, environment):
+def read_entry(identity, path, environment, *, for_handlers=False):
     with path.open('rb') as source:
         raw = source.read(MAX_FILE_BYTES+1)
     if len(raw) > MAX_FILE_BYTES:
@@ -223,7 +252,8 @@ def read_entry(identity, path, environment):
     if parser.defaults() or 'Desktop Entry' not in parser:
         raise EntryError('Missing Desktop Entry group')
     values = parser['Desktop Entry']
-    if values.get('Type') != 'Application' or any(values.get(key) == 'true' for key in ('Hidden', 'NoDisplay')):
+    if (values.get('Type') != 'Application' or values.get('Hidden')=='true'
+            or(not for_handlers and values.get('NoDisplay')=='true')):
         return None
     for key in ('Hidden', 'NoDisplay', 'DBusActivatable', 'Terminal'):
         if key in values and values[key] not in ('true', 'false'):
@@ -239,7 +269,7 @@ def read_entry(identity, path, environment):
             visible = True; break
         if desktop and desktop in excluded:
             visible = False; break
-    if not visible:
+    if not visible and not for_handlers:
         return None
     if values.get('TryExec') and find_executable(unescape(values['TryExec']), environment) is None:
         return None
@@ -263,15 +293,16 @@ def read_entry(identity, path, environment):
                                and not any(unicodedata.category(character)=='Cc' for character in hint)))
     return DesktopEntry(identity, path, name, localized(values, 'Comment', environment)[:512],
                         unescape(values.get('Icon', '')), values.get('Exec', ''),
-                        unescape(values.get('Path', '')), tuple(hints), unsupported)
+                        unescape(values.get('Path', '')), tuple(hints), unsupported,
+                        tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)))
 
 
-def scan_catalog(environment):
+def scan_catalog(environment, *, for_handlers=False):
     entries, errors = {}, []
     try:
         for identity, path in desktop_paths(environment):
             try:
-                entry = read_entry(identity, path, environment)
+                entry = read_entry(identity, path, environment, for_handlers=for_handlers)
                 if entry is not None:
                     if len(entries) >= MAX_ENTRIES:
                         raise EntryError('Application directory exceeds the 512-entry limit')
