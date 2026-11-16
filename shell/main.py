@@ -282,6 +282,8 @@ class Desktop(QObject):
         self.pending = {}
         self.buffer = bytearray()
         self._switcher_ui = {}
+        self._menu_window = None
+        self._top_panel_ui = {}
         self._root_window = None
         self._root_identity = None
         self._root_focused = False
@@ -466,6 +468,32 @@ class Desktop(QObject):
                     selected=None, entries=[], truncated=False)
 
     @Property(int, notify=changed)
+    def outputWidth(self):
+        outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []
+        return outputs[0]['width'] if outputs else 1280
+
+    @Property('QVariantMap', notify=changed)
+    def menuInfo(self):
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        windows = {w['id']: w for w in state.get('windows', []) if w['role']=='application' and w['mapped']}
+        active = next((w for w in windows.values() if w['active']), None)
+        if active:
+            self._menu_window = active['id']
+        window = windows.get(self._menu_window)
+        if not window or not window['visible'] or window['minimized']:
+            window = None
+        application = next((a for a in state.get('applications', []) if window and a['id']==window['application']), None)
+        return dict(name=(application['name'] if application else window['title']) if window else 'Desktop',
+                    window=str(window['id']) if window else '',
+                    desktop=state.get('workspaces', {}).get('active', '1'))
+
+    @Slot('QVariantMap')
+    def recordTopPanel(self, value):
+        if value != self._top_panel_ui:
+            self._top_panel_ui = value
+            self.record_state()
+
+    @Property(int, notify=changed)
     def outputHeight(self):
         outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []
         return outputs[0]['height'] if outputs else 800
@@ -619,7 +647,7 @@ class Desktop(QObject):
                 workspace_actions=self._workspace_actions.snapshot(),
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
-                popup_authority=self._popups.snapshot())
+                popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui)
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
 

@@ -79,6 +79,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 构建依赖由脚本解包到项目目录。当前 XWayland 构建禁用 glamor/GLX/DRI3，
 只用于软件渲染功能检查。源归档、开发包和构建工具版本均在 `dependencies/` 中固定。
 
+顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部菜单交互尚未接入，应用与桌面操作继续使用原Dock入口。
+
 启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
 编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
 启动时使用 `--max-output-size 3200x2400`。远程会话的设置页只读，尺寸仍通过浏览器显示选项调整。

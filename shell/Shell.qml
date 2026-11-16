@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: shellWindow
+    TopPanel { bridge: desktop }
     visible: desktop.ready
     width: 520
     height: 88

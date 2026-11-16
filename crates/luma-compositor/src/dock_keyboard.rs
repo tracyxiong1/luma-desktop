@@ -63,7 +63,7 @@ impl Luma {
         self.capture_shell_input_origin() == Some(saved.origin)
             && self.focus_choice_order() == saved.order
             && saved.surface.alive()
-            && self.is_shell(&saved.shell)
+            && self.is_dock(&saved.shell)
             && self.mapped_windows.contains(&saved.shell)
             && saved
                 .shell
@@ -147,7 +147,7 @@ impl Luma {
             .filter(|saved| {
                 self.shell_identity.current() == Some(saved.origin.shell)
                     && saved.surface.alive()
-                    && self.is_shell(&saved.shell)
+                    && self.is_dock(&saved.shell)
             })
             .and_then(|saved| saved.target.clone())
     }
@@ -180,7 +180,7 @@ impl Luma {
             && !self.switcher.active
             && self.dock_seat_ready()
             && self.space.elements().any(|w| {
-                self.is_shell(w)
+                self.is_dock(w)
                     && self.mapped_windows.contains(w)
                     && self.space.element_location(w).is_some()
                     && self.window_has_buffer(w)
@@ -207,7 +207,7 @@ impl Luma {
             .space
             .elements()
             .find(|w| {
-                self.is_shell(w)
+                self.is_dock(w)
                     && self.mapped_windows.contains(w)
                     && self.space.element_location(w).is_some()
                     && self.window_has_buffer(w)

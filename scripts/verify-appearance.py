@@ -30,7 +30,7 @@ def main():
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
-        *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
+        *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml', ROOT/'shell/TopPanel.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
         'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
@@ -225,7 +225,8 @@ def main():
                 root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
                 pixels(f'{index}-notes-dock-'+scheme,dict(window=(current['x']+10,current['y']+70,'window'),
                     header=(current['x']+40,current['y']+20,'header'),editor=(current['x']+40,current['y']+240,'surface'),
-                    dock=(root['x']+8,root['y']+root['height']/2,'dock')),scheme)
+                    dock=(root['x']+8,root['y']+root['height']/2,'dock'),
+                    top_panel=(state()['outputs'][0]['width']-8,14,'header')),scheme)
                 assert (run/'input.txt').read_text()==expected_note
                 ev('type','--clearmodifiers','--','-'+scheme);expected_note+='-'+scheme
                 wait(lambda:(run/'input.txt').read_text()==expected_note,'same original Notes retains and appends actual text across live appearance change')

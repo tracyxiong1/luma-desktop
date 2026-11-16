@@ -83,6 +83,8 @@ def tick():
                     windows[0].show(); windows[0].raise_(); windows[0].activateWindow()
                 else:
                     new_window()
+            elif command['command'] == 'title':
+                windows[command.get('index', 0)].setWindowTitle(command['title'])
             elif command['command'] == 'new_window':
                 new_window()
             elif command['command'] == 'destroy_windows':

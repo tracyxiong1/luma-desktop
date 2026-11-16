@@ -8,6 +8,7 @@ use smithay::{
 
 use crate::Luma;
 
+pub const MENU_BAR_HEIGHT: i32 = 28;
 pub const DOCK_HEIGHT: i32 = 88;
 pub const DOCK_MARGIN: i32 = 16;
 
@@ -47,7 +48,8 @@ impl Luma {
 
     pub fn work_area(&self) -> Option<Rectangle<i32, Logical>> {
         let mut rect = self.output_rect()?;
-        rect.size.h = (rect.size.h - DOCK_HEIGHT - 2 * DOCK_MARGIN).max(1);
+        rect.loc.y += MENU_BAR_HEIGHT;
+        rect.size.h = (rect.size.h - MENU_BAR_HEIGHT - DOCK_HEIGHT - 2 * DOCK_MARGIN).max(1);
         Some(rect)
     }
 

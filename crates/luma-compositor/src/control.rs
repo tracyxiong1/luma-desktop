@@ -432,6 +432,15 @@ impl Control {
                                     })
                                 })
                                 .unwrap_or(Value::Null);
+                            let location = state
+                                .seat
+                                .get_pointer()
+                                .map(|pointer| pointer.current_location());
+                            reply["pointer_window"] = json!(location.and_then(|point| {
+                                state
+                                    .window_under(point)
+                                    .and_then(|(window, _)| state.window_ids.get(window).copied())
+                            }));
                             reply["pointer_grabbed"] =
                                 json!(state.seat.get_pointer().is_some_and(|p| p.is_grabbed()));
                             reply["pointer_buttons_pressed"] =
@@ -590,6 +599,26 @@ impl Luma {
             && self.window_pid(window) == self.shell_pid
     }
 
+    pub(crate) fn is_menu_bar(&self, window: &Window) -> bool {
+        // This is a layout hint inside the authenticated Shell process, never
+        // proof of Shell identity for another client's title or app_id.
+        self.is_shell(window)
+            && window.toplevel().is_some_and(|top| {
+                with_states(top.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .is_some_and(|data| {
+                            data.lock().unwrap().title.as_deref() == Some("Luma Menu Bar")
+                        })
+                })
+            })
+    }
+
+    pub(crate) fn is_dock(&self, window: &Window) -> bool {
+        self.is_shell(window) && !self.is_menu_bar(window)
+    }
+
     pub fn activate(&mut self, window: &Window) {
         self.activate_with_authority(window, None);
     }
@@ -681,20 +710,32 @@ impl Luma {
             .cloned()
             .collect();
         for window in shells {
-            let size = (
-                520.min(geometry.size.w - 32).max(1),
-                crate::window_layout::DOCK_HEIGHT,
-            );
+            let bar = self.is_menu_bar(&window);
+            let size = if bar {
+                (
+                    geometry.size.w.max(1),
+                    crate::window_layout::MENU_BAR_HEIGHT,
+                )
+            } else {
+                (
+                    520.min(geometry.size.w - 32).max(1),
+                    crate::window_layout::DOCK_HEIGHT,
+                )
+            };
             if let Some(top) = window.toplevel() {
                 top.with_pending_state(|s| s.size = Some(size.into()));
                 crate::gtk_shell::send_pending_configure(top);
             }
             self.space.map_element(
                 window.clone(),
-                (
-                    (geometry.size.w - size.0) / 2,
-                    geometry.size.h - size.1 - crate::window_layout::DOCK_MARGIN,
-                ),
+                if bar {
+                    (geometry.loc.x, geometry.loc.y)
+                } else {
+                    (
+                        (geometry.size.w - size.0) / 2,
+                        geometry.size.h - size.1 - crate::window_layout::DOCK_MARGIN,
+                    )
+                },
                 false,
             );
             self.space.raise_element(&window, false);
@@ -751,7 +792,8 @@ impl Luma {
                     json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
-                "role": if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
+                "role": if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
+                "shell_panel": if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),

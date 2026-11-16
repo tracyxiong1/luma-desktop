@@ -15,7 +15,7 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--child-admission','--wayland-child-admission',dest='wayland_child_admission',action='store_true');parser.add_argument('--native-owner-admission',action='store_true');parser.add_argument('--retired-instance-bind',action='store_true');parser.add_argument('--retirement-backend',choices=['wayland','x11'],default='wayland');parser.add_argument('--capacity',action='store_true');parser.add_argument('--pointer',action='store_true');parser.add_argument('--hidden-output',action='store_true');parser.add_argument('--atspi-actions',action='store_true');parser.add_argument('--toolkits',action='store_true');parser.add_argument('--top-panel',action='store_true');parser.add_argument('--shell-recovery',action='store_true');parser.add_argument('--x11-launch',action='store_true');parser.add_argument('--owner-binding-race',action='store_true');parser.add_argument('--first-map-admission',action='store_true');parser.add_argument('--owner-proof-admission',action='store_true');parser.add_argument('--owner-binding-transition',choices=['switch','close'],default='switch');args=parser.parse_args()
     if args.shell_recovery and not args.toolkits:parser.error('Shell recovery uses the actual four-toolkit workspace scenario')
     if args.atspi_actions and args.remote_input:parser.error('mutating native accessibility uses the native source')
     if args.owner_binding_race and not args.x11_launch:parser.error('owner binding scheduling requires the actual X11 launch fixture')
@@ -30,7 +30,7 @@ def main():
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
+    result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
     try:
         env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
@@ -184,7 +184,90 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 ev('key','F11')
                 wait(lambda:window(nid)['fullscreen']and not window(nid)['layout_pending'],'original Qt Quick Notes commits fullscreen')
             assert spaces()['active']=='1'and window(nid)['workspace']=='1'
-            if args.wayland_child_admission:
+            if args.top_panel:
+                def panels():
+                    now=state()
+                    bar=next((w for w in now['windows']if w.get('shell_panel')=='menu_bar'and w['mapped']and w['buffer']),None)
+                    dock=next((w for w in now['windows']if w.get('shell_panel')=='dock'and w['mapped']and w['buffer']),None)
+                    return (bar,dock)if bar and dock else None
+                bar,dock_window=wait(panels,'actual independent top panel and original Dock mapped')
+                assert bar['role']=='panel'and dock_window['role']=='shell'and bar['pid']==dock_window['pid']==session['shell_pid']
+                output=state()['outputs'][0]
+                assert bar['x']==0 and bar['y']==0 and bar['width']==output['width']and bar['height']==28
+                assert output['work_area']['y']==28 and output['work_area']['height']==output['height']-148
+                wait(lambda:read('shell-state.json').get('top_panel',{}).get('window')==str(nid),'top panel reflects actually active original Notes')
+                result['original_panels']=dict(bar=bar,dock=dock_window,ui=read('shell-state.json')['top_panel'])
+                record('authenticated Shell has distinct bar and Dock with top work-area reservation and real current application')
+                activate_window_menu(control,run,nid,ev,operation='maximize')
+                wait(lambda:window(nid)['maximized']and not window(nid)['layout_pending'],'actual Notes work-area fill commits')
+                assert window(nid)['y']==28 and window(nid)['height']==output['work_area']['height']
+                activate_window_menu(control,run,nid,ev)
+                ev('type','--clearmodifiers','--','-filled');wait(lambda:(run/'input.txt').read_text()=='desktop-one-filled','original maximized Notes editor input')
+                record('actual work-area fill leaves the bar and Dock uncovered and original editor usable')
+                wait(lambda:bar['id']in control.request('metrics')['presented_windows'],'actual top panel is presented before the pointer probe')
+                ev('mousemove',20,14)
+                wait(lambda:control.request('metrics')['pointer_window']is None,'actual visible panel region does not intercept pointer hit testing')
+                before=control.request('metrics')['shell_input']['issued']
+                ev('click',1)
+                result['panel_pointer_probe']=dict(before=before,after=control.request('metrics')['shell_input']['issued'],
+                    pointer_window=control.request('metrics')['pointer_window'],presented=control.request('metrics')['presented_windows'])
+                assert result['panel_pointer_probe']['before']==result['panel_pointer_probe']['after']and result['panel_pointer_probe']['pointer_window']is None
+                activate_window_menu(control,run,nid,ev);ev('type','--clearmodifiers','--','-panel-click')
+                wait(lambda:(run/'input.txt').read_text()=='desktop-one-filled-panel-click','original Notes resumes after the actual passive bar region click')
+                record('actually presented passive bar has no pointer hit and creates no Shell input receipt')
+                ev('key','F11');wait(lambda:window(nid)['fullscreen']and not window(nid)['layout_pending'],'actual Notes fullscreen commit')
+                wait(lambda:not window(bar['id'])['visible']and not window(dock_window['id'])['visible'],'existing fullscreen scene hides both actual Shell panels')
+                result['fullscreen_panels']=dict(bar=window(bar['id']),dock=window(dock_window['id']),note=window(nid))
+                record('actual fullscreen client keeps the full output and hides bar and Dock under the existing scene policy')
+                ev('key','F11');wait(lambda:not window(nid)['fullscreen']and not window(nid)['layout_pending'],'original Notes exits fullscreen')
+                menu();choose('New Desktop');action_reply('create');wait(lambda:spaces()['active']=='2','real new desktop')
+                wait(lambda:read('shell-state.json')['top_panel']['name']=='Desktop','empty actual workspace has no stale foreground app label')
+                directory=run/'panel-probe';directory.mkdir()
+                name='Long application '+('verified desktop name '*5)
+                fixture_entry('org.luma.PanelProbe.desktop',name,'launcher_probe.py',dict(LUMA_APPLICATION_STATE_DIR=directory))
+                launch(name)
+                probe=wait(lambda:(json.loads((directory/'probe.json').read_text())if(directory/'probe.json').exists()else None),'actual long-name worker-owned application')
+                result['panel_probe_pid']=probe['pid']
+                test=wait(lambda:next((w for w in state()['windows']if w['pid']==probe['pid']and w['active']),None),'actual probe receives foreground through real Launcher')
+                wait(lambda:read('shell-state.json')['top_panel']['window']==str(test['id']),'bar follows actual new application')
+                (directory/'command.json').write_text(json.dumps(dict(sequence=1,command='title',title='Luma Menu Bar')))
+                wait(lambda:window(test['id'])['title']=='Luma Menu Bar','ordinary original client changes its own real title')
+                assert window(test['id'])['role']=='application'and window(test['id'])['shell_panel']is None
+                record('ordinary process cannot obtain panel role or reserved placement by copying the trusted bar title')
+                if remote:
+                    remote.configure_output(640,480,1.5)
+                else:
+                    launch('System Settings')
+                    settings_window=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None),'actual Settings launched for narrow output')
+                    result['original_settings']=settings_window
+                    wait(lambda:read('display-settings.json').get('model',{}).get('ready'),'actual display controls ready')
+                    def click_setting(key):
+                        ui=read('display-settings.json')['ui'];box=ui[key];w=next(w for w in state()['windows']if w['id']==settings_window['id'])
+                        ev('mousemove',round(w['x']+box['x']+box['width']/2),round(w['y']+box['y']+box['height']/2),'click',1)
+                    click_setting('scale');ev('key','Home','key','Down','key','Down','key','Return')
+                    for key,value in [('width',640),('height',480)]:
+                        click_setting(key);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
+                        wait(lambda:read('display-settings.json')['model']['draft'][key]==value,'actual original Settings draft '+key)
+                    click_setting('apply')
+                wait(lambda:state()['outputs'][0]['width']==640 and state()['outputs'][0]['scale']==1.5 and not any(w['layout_pending']for w in state()['windows']if w['mapped']),'real narrow fractional output layouts commit')
+                activate_window_menu(control,run,test['id'],ev)
+                wait(lambda:read('shell-state.json')['top_panel']['window']==str(test['id'])and read('shell-state.json')['top_panel']['truncated'],'actual long app name elides on narrow bar')
+                bar,dock_window=panels();ui=read('shell-state.json')['top_panel']
+                assert bar['width']==640 and bar['buffer']['width']==960 and bar['buffer']['height']==42 and ui['compact']
+                assert ui['application_geometry']['x']+ui['application_geometry']['width']<=ui['clock_geometry']['x']
+                observed_clock=time.time()
+                assert ui['clock']in{time.strftime('%H:%M',time.localtime(observed_clock)),time.strftime('%H:%M',time.localtime(observed_clock-2))}
+                result['narrow_panel']=dict(bar=bar,dock=dock_window,ui=ui,output=state()['outputs'][0],clock_observed_epoch=observed_clock)
+                record('actual 640-wide fractional bar elides the long app name, retains clock and uses native scaled buffers')
+                ev('key','ctrl+q');wait(lambda:not any(w['pid']==probe['pid']for w in state()['windows']),'original worker-owned probe closes normally')
+                activate_window_menu(control,run,nid,ev)
+                wait(lambda:spaces()['active']=='1'and read('shell-state.json')['top_panel']['window']==str(nid),'original Dock cross-desktop activation restores Notes and bar state')
+                ev('type','--clearmodifiers','--','-panel-final')
+                wait(lambda:(run/'input.txt').read_text()=='desktop-one-filled-panel-click-panel-final','original Notes keeps all actual text after bar and output changes')
+                record('real Dock keyboard routing retains original application and actual input across desktop and output changes')
+                snapshot('top-panel-final');capture(session['display'],session['xauthority'],run/'top-panel.png',session['host_window'])
+                result['passed']=True
+            elif args.wayland_child_admission:
                 parent_dir=run/'native-parent';parent_dir.mkdir()
                 fixture_entry('org.luma.NativeParent.desktop','Native Parent Probe','launcher_probe.py',{'LUMA_APPLICATION_STATE_DIR':parent_dir},['--no-window'])
                 launch('Native Parent Probe')
@@ -705,7 +788,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             latest=json.loads((run/'session.json').read_text())
             if latest.get('shell_pid'):ids.append(latest['shell_pid'])
             result['final_shell_pid']=latest.get('shell_pid')
-            ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid','unmanaged_pid','native_parent_pid','native_child_pid']if key in result)
+            ids.extend(result[key]for key in ['delayed_pid','modal_pid','closed_source_pid','unmanaged_pid','native_parent_pid','native_child_pid','panel_probe_pid']if key in result)
             n=session['display'][1:].split('.')[0];port=True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0

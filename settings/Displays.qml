@@ -9,7 +9,7 @@ ApplicationWindow {
     width: 740
     height: 600
     minimumWidth: 580
-    minimumHeight: 360
+    minimumHeight: 300
     color: theme.tokens.colors.window
     property string section: "displays"
     readonly property var displayState: displays.model
