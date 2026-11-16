@@ -74,7 +74,7 @@ ApplicationWindow {
                 focus: true
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
-                font.pixelSize: theme.tokens.font.editor
+                font: theme.editorFont
                 wrapMode: TextEdit.Wrap
                 onTextChanged: probe.record(text)
                 onPreeditTextChanged: probe.preedit(preeditText)

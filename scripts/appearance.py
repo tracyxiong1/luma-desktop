@@ -6,7 +6,9 @@ from pathlib import Path
 import tempfile
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QPalette, QFont
+
+from typography import configure
 
 TOKENS_PATH = Path(__file__).resolve().parents[1] / 'ui/tokens.json'
 
@@ -24,6 +26,7 @@ class Appearance(QObject):
             raise ValueError('Unsupported Luma token schema')
         if set(self.source['colors']['light']) != set(self.source['colors']['dark']):
             raise ValueError('Appearance palettes must expose identical roles')
+        self.fonts, self.typography_state = configure(app, self.source)
         self.path = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'luma/appearance.json'
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._scheme, self._error, self.revision = 'light', '', 0
@@ -38,6 +41,18 @@ class Appearance(QObject):
     @Property(str, notify=changed)
     def error(self):
         return self._error
+
+    @Property(QFont, constant=True)
+    def uiFont(self):
+        return self.fonts['ui']
+
+    @Property(QFont, constant=True)
+    def editorFont(self):
+        return self.fonts['editor']
+
+    @Property(QFont, constant=True)
+    def codeFont(self):
+        return self.fonts['code']
 
     @Property('QVariantMap', notify=changed)
     def tokens(self):
@@ -114,6 +129,7 @@ class Appearance(QObject):
             temporary = destination.with_suffix('.tmp')
             temporary.write_text(json.dumps(dict(pid=os.getpid(), scheme=self._scheme, revision=self.revision,
                 token_sha256=self.digest, error=self._error, colors=self.tokens['colors'],
+                typography=self.typography_state,
                 palette={role: self.app.palette().color(getattr(QPalette.ColorRole, role)).name()
                          for role in ('Window', 'WindowText', 'Base', 'Text', 'Button', 'ButtonText', 'Highlight')})))
             temporary.replace(destination)

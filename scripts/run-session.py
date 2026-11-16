@@ -23,6 +23,7 @@ from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILIT
 from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
 from qt_runtime import prepare as prepare_qt
+from font_profile import CURRENT as FONT_PROFILE
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -215,6 +216,9 @@ def main():
     env.pop(WORKER_PID, None)
     env.pop(WORKER_CAPABILITY, None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
+    # Resolve once for this session, including future Shell/worker restarts.
+    # Font registration remains local to Luma Qt applications.
+    env['LUMA_FONT_PROFILE'] = str(FONT_PROFILE.resolve())
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
                XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
@@ -637,6 +641,7 @@ def main():
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,
                     "qt_build": qt_build,
+                    "font_profile": env['LUMA_FONT_PROFILE'],
                     "shell_qt_build": shell_qt_build,
                     "gtk_pid": gtk.pid if gtk else None, "chromium_pid": chromium.pid if chromium else None,
                     "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,

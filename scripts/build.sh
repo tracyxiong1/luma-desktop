@@ -3,6 +3,7 @@ set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$LUMA_ROOT"
 /usr/bin/python3 scripts/bootstrap-smithay.py
+/usr/bin/python3 scripts/bootstrap-fonts.py
 cargo build --locked "$@"
 /usr/bin/python3 scripts/qt_runtime.py
 python -m compileall -q shell
