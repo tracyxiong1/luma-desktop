@@ -1,0 +1,198 @@
+"""Durable batch admission; all file mutations still use v2 Task receipts."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import time
+import uuid
+
+import task_worker as w
+
+
+@contextmanager
+def transaction(db):
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback();raise
+
+
+def connect(directory):
+    folder=w.secure_dir(directory.parent/'file-queue');path=folder/'queue.sqlite3'
+    try:
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
+    except FileExistsError:pass
+    info=os.lstat(path)
+    if not stat.S_ISREG(info.st_mode)or info.st_uid!=os.getuid()or info.st_mode&0o077:
+        raise ValueError('The queue database must be a private file owned by you')
+    db=sqlite3.connect(path,timeout=5,isolation_level=None)
+    db.row_factory=sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON');db.execute('PRAGMA synchronous=FULL')
+    with transaction(db):
+        db.execute('CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, created INTEGER NOT NULL, operation TEXT NOT NULL, state TEXT NOT NULL, message TEXT NOT NULL DEFAULT "")')
+        db.execute('CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES batches(id), position INTEGER NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(batch,position))')
+        db.execute('CREATE INDEX IF NOT EXISTS items_batch ON items(batch,position)')
+    return db
+
+
+def valid_id(value):
+    if str(uuid.UUID(value))!=value:raise ValueError('Invalid batch ID')
+    return value
+
+
+def summary(db,batch_id):
+    row=db.execute('SELECT * FROM batches WHERE id=?',(batch_id,)).fetchone()
+    if row is None:raise ValueError('This batch does not exist')
+    value=dict(row)
+    counts=dict(db.execute('SELECT state,count(*) FROM items WHERE batch=? GROUP BY state',(batch_id,)))
+    value.update(total=sum(counts.values()),counts=counts,remaining=counts.get('queued',0),
+                 finished=sum(n for state,n in counts.items()if state not in ('queued','running')))
+    return value
+
+
+def history(directory,idle=False):
+    with connect(directory) as db:
+        rows=[summary(db,row[0])for row in db.execute('SELECT id FROM batches ORDER BY created DESC,id DESC LIMIT 100').fetchall()]
+        if idle:
+            for row in rows:
+                with transaction(db):
+                    for item in db.execute('SELECT id,state FROM items WHERE batch=? AND state IN ("running","needs_attention","completed")',(row['id'],)).fetchall():
+                        try:receipt=json.loads((directory/(item['id']+'.json')).read_text())
+                        except (OSError,ValueError):continue
+                        new=receipt.get('state')
+                        if new in ('completed','failed','cancelled','skipped','undone','recovered') and new!=item['state']:
+                            db.execute('UPDATE items SET state=? WHERE id=?',(new,item['id']))
+                row.update(summary(db,row['id']))
+                if row['state'] in ('running','needs_attention','partial','completed'):
+                    if row['counts'].get('running') or row['counts'].get('needs_attention'):row['state']='needs_attention'
+                    elif row['remaining']:row['state']='needs_attention'
+                    elif row['counts'].get('completed')==row['total']:row['state']='completed'
+                    elif row['counts'].get('undone')==row['total']:row['state']='undone'
+                    else:row['state']='partial'
+        return rows
+
+
+def enqueue(request,channel,directory):
+    batch_id=valid_id(request['id']);items=request['items'];operation=request['file_operation']
+    if operation not in ('copy','move','rename','trash'):raise ValueError('Unknown batch operation')
+    if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
+    if operation=='rename' and len(items)!=1:raise ValueError('Rename one item at a time')
+    rows=[];seen=set()
+    for index,item in enumerate(items):
+        channel.poll();source=os.path.abspath(item['source'])
+        if source in seen:raise ValueError('The same item appears more than once')
+        seen.add(source)
+        expected=item.get('source_identity')
+        if not expected:raise ValueError('Refresh the source folder before submitting this batch')
+        # This check is repeated at execution; admission does not grant a later
+        # replacement of the selected item permission to run.
+        if not Path(source).name or '\0' in source:raise ValueError('Invalid source path')
+        child=dict(id=str(uuid.uuid4()),operation=operation,source=source,source_identity=expected)
+        if operation!='trash':
+            try:
+                child['destination']=w.absolute_item(item['destination'])
+                child['target_parent_identity']=w.identity(Path(child['destination']).parent)
+            except OSError as error:
+                child['destination']=item['destination'];child['preflight_error']=str(error)
+        rows.append((child['id'],batch_id,index,json.dumps(child,ensure_ascii=True),'queued'))
+    with connect(directory) as db:
+        with transaction(db):
+            db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',(batch_id,time.time_ns(),operation,'queued'))
+            db.executemany('INSERT INTO items VALUES(?,?,?,?,?)',rows)
+        channel.emit(event='batch_accepted',batch=summary(db,batch_id))
+
+
+def cancel(request,channel,directory):
+    batch_id=valid_id(request['target_id'])
+    with connect(directory) as db:
+        with transaction(db):
+            value=summary(db,batch_id)
+            if value['state'] not in ('queued','running','needs_attention','partial'):return
+            if value['state']=='running':raise ValueError('Cancel this batch through its active Files window')
+            db.execute('UPDATE items SET state="cancelled" WHERE batch=? AND state="queued"',(batch_id,))
+            db.execute('UPDATE batches SET state="cancelled" WHERE id=?',(batch_id,))
+        channel.emit(event='batch',batch=summary(db,batch_id))
+
+
+def resume(request,channel,directory):
+    batch_id=valid_id(request['target_id'])
+    with connect(directory) as db:
+        with transaction(db):
+            value=summary(db,batch_id)
+            if value['state'] not in ('queued','running','needs_attention','partial') or not value['remaining']:
+                raise ValueError('This batch has no unstarted items to resume')
+            for row in db.execute('SELECT id FROM items WHERE batch=? AND state="running"',(batch_id,)).fetchall():
+                path=directory/(row['id']+'.json');state='needs_attention'
+                try:
+                    receipt=json.loads(path.read_text())
+                    if receipt['state'] in ('completed','failed','cancelled','skipped','undone','recovered'):state=receipt['state']
+                except (OSError,ValueError,KeyError):pass
+                db.execute('UPDATE items SET state=? WHERE id=?',(state,row['id']))
+            db.execute('UPDATE batches SET state="queued",message="Only unstarted items will run; interrupted items remain in task history." WHERE id=?',(batch_id,))
+        channel.emit(event='batch_resumed',batch=summary(db,batch_id))
+
+
+def run(request,channel,directory):
+    batch_id=valid_id(request['target_id'])
+    with connect(directory) as db:
+        with transaction(db):
+            value=summary(db,batch_id)
+            if value['state']!='queued':raise ValueError('This batch is already started; review its history before resuming')
+            db.execute('UPDATE batches SET state="running" WHERE id=?',(batch_id,))
+        try:
+            while True:
+                channel.poll()
+                with transaction(db):
+                    row=db.execute('SELECT * FROM items WHERE batch=? AND state="queued" ORDER BY position LIMIT 1',(batch_id,)).fetchone()
+                    if row is None:break
+                    db.execute('UPDATE items SET state="running" WHERE id=?',(row['id'],))
+                channel.emit(event='batch',batch=summary(db,batch_id))
+                child=json.loads(row['request']);task=None
+                try:
+                    task=w.Task(child,channel,directory);task.run(child)
+                except BaseException as error:
+                    if isinstance(error,w.Cancelled):channel.cancelled=True
+                    if task:
+                        state='needs_attention' if task.value.get('mutations') else ('cancelled' if isinstance(error,w.Cancelled) else 'failed')
+                        task.update(state,message='Cancelled' if isinstance(error,w.Cancelled) else str(error),undo_available=False)
+                    else:
+                        # An existing child receipt must never be executed again.
+                        channel.emit(event='error',message=str(error))
+                finally:
+                    if task:
+                        try:task.cleanup()
+                        except BaseException as error:task.update('needs_attention',message='Staging cleanup: '+str(error),undo_available=False)
+                state=task.value['state'] if task else 'needs_attention'
+                with transaction(db):db.execute('UPDATE items SET state=? WHERE id=?',(state,row['id']))
+                channel.emit(event='batch',batch=summary(db,batch_id))
+                if state=='needs_attention':
+                    with transaction(db):db.execute('UPDATE batches SET state="needs_attention" WHERE id=?',(batch_id,))
+                    return
+            value=summary(db,batch_id);states=value['counts']
+            state='completed' if states.get('completed',0)==value['total'] else ('skipped' if states.get('skipped',0)==value['total'] else ('partial' if states.get('completed') else 'failed'))
+            with transaction(db):db.execute('UPDATE batches SET state=? WHERE id=?',(state,batch_id))
+        except w.Cancelled:
+            with transaction(db):
+                db.execute('UPDATE items SET state="cancelled" WHERE batch=? AND state="queued"',(batch_id,))
+                db.execute('UPDATE batches SET state="cancelled" WHERE id=?',(batch_id,))
+        finally:channel.emit(event='batch',batch=summary(db,batch_id))
+
+
+def details(request,channel,directory):
+    batch_id=valid_id(request['target_id'])
+    with connect(directory) as db:
+        value=summary(db,batch_id);items=[]
+        rows=db.execute('SELECT * FROM items WHERE batch=? ORDER BY position',(batch_id,)).fetchall()
+        for row in rows:
+            channel.poll();child=json.loads(row['request']);state=row['state'];receipt={}
+            try:receipt=json.loads((directory/(row['id']+'.json')).read_text())
+            except (OSError,ValueError):pass
+            actual=receipt.get('state')
+            if actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):state=actual
+            items.append(dict(id=row['id'],position=row['position'],source=child['source'],destination=child.get('destination',''),
+                state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',can_recover=state=='needs_attention'))
+        channel.emit(event='batch_details',batch=dict(value,items=items))

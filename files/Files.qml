@@ -38,8 +38,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
     Shortcut { sequence: "F5"; onActivated: browser.refresh() }
     Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    property int operationOpening: 0
     function taskDialog(operation) {
         if (!fileTasks.prepare(operation)) return;
+        operationOpening += 1;
         operationDialog.operation = operation;
         destination.text = fileTasks.suggestion;
         operationDialog.open();
@@ -48,6 +50,7 @@ ApplicationWindow {
     Shortcut { sequence: "F2"; onActivated: root.taskDialog("rename") }
     Dialog {
         id: operationDialog
+        height: Math.min(230, root.height - 24)
         property string operation: "copy"
         anchors.centerIn: parent
         width: Math.min(500, root.width - 24)
@@ -56,8 +59,8 @@ ApplicationWindow {
         standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: fileTasks.submit(destination.text)
         contentItem: ColumnLayout {
-            Label { Layout.fillWidth: true; text: fileTasks.draftName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-            Label { Layout.fillWidth: true; text: operationDialog.operation === "trash" ? "You can undo this task from its history." : operationDialog.operation === "rename" ? "New name" : "Destination path, including the file name"; wrapMode: Text.WordWrap }
+            Label { Layout.fillWidth: true; text: fileTasks.draftName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideMiddle }
+            Label { Layout.fillWidth: true; text: operationDialog.operation === "trash" ? "You can undo this task from its history." : operationDialog.operation === "rename" ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items" : "Destination path, including the file name"; wrapMode: Text.WordWrap }
             TextField { id: destination; objectName: "task-destination"; Layout.fillWidth: true; visible: operationDialog.operation !== "trash"; Accessible.name: "Task destination"; selectByMouse: true; onAccepted: operationDialog.accept() }
         }
     }
@@ -147,6 +150,65 @@ ApplicationWindow {
         if (fileTasks.recoveryPlan.target_id && !fileTasks.busy) recoveryDialog.open();
         else recoveryDialog.close();
     } }
+    Dialog {
+        id: queueDialog
+        anchors.centerIn: parent
+        width: Math.min(650, root.width - 24)
+        height: Math.min(430, root.height - 24)
+        modal: true
+        title: "File task queue"
+        standardButtons: Dialog.Close
+        contentItem: ListView {
+            id: queueList
+            clip: true
+            spacing: 10
+            model: fileTasks.batches
+            delegate: ColumnLayout {
+                required property var modelData
+                width: ListView.view.width
+                objectName: "queue-row-" + modelData.id
+                Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"; textFormat: Text.PlainText }
+                RowLayout {
+                    Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
+                    Button { objectName: "cancel-batch-" + modelData.id; text: "Cancel batch"; visible: modelData.state === "queued" || modelData.state === "running"; onClicked: fileTasks.cancelBatch(modelData.id) }
+                    Button { objectName: "resume-batch-" + modelData.id; text: "Resume unstarted"; visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
+                }
+                Label { Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+            }
+            ScrollBar.vertical: ScrollBar {}
+        }
+    }
+    Dialog {
+        id: batchDetailsDialog
+        anchors.centerIn: parent
+        width: Math.min(650, root.width - 24)
+        height: Math.min(430, root.height - 24)
+        modal: true
+        title: "Batch item results"
+        standardButtons: Dialog.Close
+        onRejected: fileTasks.dismissBatch()
+        contentItem: ListView {
+            id: batchDetailsList
+            clip: true
+            spacing: 8
+            model: fileTasks.batchDetails.items || []
+            delegate: ColumnLayout {
+                required property var modelData
+                width: ListView.view.width
+                Label { text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " "); textFormat: Text.PlainText }
+                RowLayout {
+                    Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
+                    Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                }
+                Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+            }
+            ScrollBar.vertical: ScrollBar {}
+        }
+    }
+    Connections { target: fileTasks; function onChanged() { if (fileTasks.batchDetails.id) batchDetailsDialog.open(); else batchDetailsDialog.close(); } }
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -217,12 +279,13 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             spacing: 2
-            Button { id: copyTask; text: "Copy…"; enabled: !fileTasks.busy && browser.selectedRow >= 0; onClicked: root.taskDialog("copy") }
+            Button { id: copyTask; text: "Copy…"; enabled: browser.selectedCount > 0; onClicked: root.taskDialog("copy") }
             Button { id: moveTask; text: "Move…"; enabled: copyTask.enabled; onClicked: root.taskDialog("move") }
-            Button { id: renameTask; text: "Rename…"; enabled: copyTask.enabled; onClicked: root.taskDialog("rename") }
+            Button { id: renameTask; text: "Rename…"; enabled: browser.selectedCount === 1; onClicked: root.taskDialog("rename") }
             Button { id: trashTask; text: "Trash…"; enabled: copyTask.enabled; onClicked: root.taskDialog("trash") }
             Button { id: undoTask; text: "Undo"; enabled: fileTasks.canUndo; onClicked: fileTasks.undoLatest() }
             Item { Layout.fillWidth: true }
+            ToolButton { id: queueButton; text: "Queue" + (fileTasks.queuedCount ? " (" + fileTasks.queuedCount + ")" : ""); onClicked: { fileTasks.reloadQueue(); queueDialog.open(); } }
             ToolButton { id: taskHistory; text: "History"; onClicked: { fileTasks.reloadHistory(); historyDialog.open(); } }
         }
         ColumnLayout {
@@ -286,7 +349,10 @@ ApplicationWindow {
                     implicitHeight: 36
                     contentWidth: trail.implicitWidth
                     clip: true
-                    onContentWidthChanged: contentX = Math.max(0, contentWidth - width)
+                    boundsBehavior: Flickable.StopAtBounds
+                    function revealEnd() { cancelFlick(); contentX = Math.max(0, contentWidth - width); }
+                    onContentWidthChanged: Qt.callLater(revealEnd)
+                    onWidthChanged: Qt.callLater(revealEnd)
                     Row {
                         id: trail
                         Repeater {
@@ -334,11 +400,13 @@ ApplicationWindow {
                     model: browser
                     currentIndex: browser.selectedRow
                     ScrollBar.vertical: ScrollBar {}
-                    Keys.onDownPressed: browser.step(1)
-                    Keys.onUpPressed: browser.step(-1)
+                    Keys.onDownPressed: event => { browser.stepModified(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { browser.stepModified(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Home) { browser.select(0); event.accepted = true; }
-                        else if (event.key === Qt.Key_End) { browser.select(count - 1); event.accepted = true; }
+                        if (event.key === Qt.Key_Home) { browser.pick(0,event.modifiers); event.accepted = true; }
+                        else if (event.key === Qt.Key_End) { browser.pick(count - 1,event.modifiers); event.accepted = true; }
+                        else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) { browser.selectAll(); event.accepted = true; }
+                        else if (event.key === Qt.Key_Escape) { browser.clearSelection(); event.accepted = true; }
                         else event.accepted = false;
                     }
                     Keys.onReturnPressed: browser.activate(browser.selectedRow)
@@ -352,13 +420,18 @@ ApplicationWindow {
                         property alias nameLabel: fileName
                         width: ListView.view.width
                         height: 48
-                        highlighted: browser.selectedRow === index
+                        highlighted: entryInfo.selected
                         Accessible.name: entryInfo.name + ", " + entryInfo.kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
                         onClicked: { browser.select(index); listing.forceActiveFocus(); }
-                        onDoubleClicked: browser.activate(index)
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton
+                            onClicked: mouse => { browser.pick(index,mouse.modifiers); listing.forceActiveFocus(); }
+                            onDoubleClicked: mouse => { browser.pick(index,mouse.modifiers); browser.activate(index); }
+                        }
                         background: Rectangle {
                             color: row.highlighted ? theme.tokens.colors.selection : (row.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
-                            border.width: row.visualFocus ? 2 : 0
+                            border.width: row.visualFocus || (listing.activeFocus && browser.selectedRow === row.index) ? 2 : 0
                             border.color: theme.tokens.colors.focus
                         }
                         contentItem: RowLayout {
@@ -404,7 +477,7 @@ ApplicationWindow {
         function box(item) {
             if (!item) return {};
             let point = item.mapToItem(root.contentItem, 0, 0);
-            return {x: point.x, y: point.y, width: item.width, height: item.height, focused: item.activeFocus};
+            return {x: point.x, y: point.y, width: item.width, height: item.height, focused: item.activeFocus, enabled: item.enabled};
         }
         onTriggered: {
             let rows = [];
@@ -426,24 +499,37 @@ ApplicationWindow {
             for (let row of historyList.contentItem.children) {
                 if (row.objectName && row.objectName.indexOf("history-row-") === 0) {
                     for (let item of row.children) {
-                        if (item.objectName && item.objectName.indexOf("review-recovery-") === 0 && item.visible)
+                        if (item.objectName && item.objectName.indexOf("review-recovery-") === 0 && item.visible && item.enabled)
                             recoveryButtons.push({id: row.modelData.id, geometry: box(item)});
+                    }
+                }
+            }
+            let batchButtons = [];
+            for (let row of queueList.contentItem.children) {
+                if (row.objectName && row.objectName.indexOf("queue-row-") === 0) {
+                    for (let container of row.children) {
+                        if (!container.children) continue;
+                        for (let item of container.children) {
+                            if (item.objectName && item.visible && item.enabled && (item.objectName.indexOf("cancel-batch-") === 0 || item.objectName.indexOf("resume-batch-") === 0 || item.objectName.indexOf("details-batch-") === 0))
+                                batchButtons.push({name: item.objectName, geometry: box(item)});
+                        }
                     }
                 }
             }
             browser.recordUi({address: box(address), addressText: address.text, back: box(back), forward: box(forward),
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
-            sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
+            breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             tabs: box(tabs), listingFocused: listing.activeFocus, contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
-            copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
+            queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,
+            selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,
-            operationVisible: operationDialog.visible, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
+            operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
             visibleRows: rows, visiblePlaces: locations, crumbs: crumbs});
         }

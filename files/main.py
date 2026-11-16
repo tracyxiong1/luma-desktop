@@ -32,6 +32,8 @@ class Tab:
     rows: list = field(default_factory=list)
     selected: str | None = None
     selected_row: int = -1
+    selection: set = field(default_factory=set)
+    anchor: str | None = None
     error: str = ''
     loading: bool = False
     read_only: bool = False
@@ -78,7 +80,8 @@ class Browser(QAbstractListModel):
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.current.rows):
-            return self.visible_row(self.current.rows[index.row()])
+            row=self.current.rows[index.row()]
+            return dict(self.visible_row(row),selected=row['_name'] in self.current.selection)
         return None
 
     @staticmethod
@@ -138,10 +141,17 @@ class Browser(QAbstractListModel):
     def selectedRow(self):
         return self.current.selected_row
 
+    @Property(int, notify=changed)
+    def selectedCount(self): return len(self.current.selection)
+
+    @Property('QVariantList', notify=changed)
+    def selectedRows(self): return [i for i,row in enumerate(self.current.rows)if row['_name'] in self.current.selection]
+
     @Property(str, notify=changed)
     def status(self):
         tab = self.current
         selected = tab.rows[tab.selected_row] if 0 <= tab.selected_row < len(tab.rows) else None
+        if len(tab.selection)>1:return f'{len(tab.selection)} selected · {len(tab.rows)} items'
         text = f'{len(tab.rows)} items' if selected is None else selected['name'] + ' · ' + selected['kind'] + ' · ' + selected['size_label']
         if selected is not None:
             text += ' · Not accessible' if not selected['readable'] else (' · Read-only' if selected['read_only'] else '')
@@ -212,6 +222,9 @@ class Browser(QAbstractListModel):
                         tab.rows, tab.read_only, tab.loading = pending, message['read_only'], False
                         if tab.selected not in {row['_name'] for row in pending}:
                             tab.selected = pending[0]['_name'] if pending else None
+                        tab.selection.intersection_update(row['_name'] for row in pending)
+                        if tab.anchor is None and tab.selected is not None:
+                            tab.selection={tab.selected};tab.anchor=tab.selected
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
                         self._places = message['places']
                         self.endResetModel()
@@ -274,6 +287,7 @@ class Browser(QAbstractListModel):
         self.beginResetModel()
         self.current.rows, self.current.selected, self.current.error = [], None, ''
         self.current.selected_row, self.current.read_only = -1, False
+        self.current.selection.clear();self.current.anchor=None
         self.current.loading = True
         self.endResetModel()
         self.publish(path=True, tabs=True)
@@ -317,16 +331,49 @@ class Browser(QAbstractListModel):
     def place(self, index):
         if 0 <= index < len(self._places): self.go(self._places[index]['path'])
 
-    @Slot(int)
-    def select(self, index):
-        if 0 <= index < len(self.current.rows):
-            self.current.selected = self.current.rows[index]['_name']
-            self.current.selected_row = index
-            self.publish()
+    def selection_changed(self):
+        if self.current.rows:self.dataChanged.emit(self.index(0,0),self.index(len(self.current.rows)-1,0),[self.EntryRole])
+        self.publish()
 
     @Slot(int)
-    def step(self, distance):
-        if self.current.rows: self.select(max(0, min(len(self.current.rows)-1, self.selectedRow+distance)))
+    def select(self,index):self.pick(index,0)
+
+    @Slot(int,int)
+    def pick(self,index,modifiers):
+        tab=self.current
+        if not 0<=index<len(tab.rows):return
+        name=tab.rows[index]['_name']
+        shift=bool(modifiers & Qt.ShiftModifier.value);control=bool(modifiers & Qt.ControlModifier.value)
+        if shift:
+            anchor=next((i for i,row in enumerate(tab.rows)if row['_name']==tab.anchor),tab.selected_row)
+            names={row['_name'] for row in tab.rows[max(0,min(anchor,index)):max(anchor,index)+1]}
+            tab.selection=tab.selection|names if control else names
+        elif control:
+            if name in tab.selection:tab.selection.remove(name)
+            else:tab.selection.add(name)
+            tab.anchor=name
+        else:tab.selection={name};tab.anchor=name
+        tab.selected,tab.selected_row=name,index
+        self.selection_changed()
+
+    @Slot(int,int)
+    def stepModified(self,distance,modifiers):
+        if not self.current.rows:return
+        index=max(0,min(len(self.current.rows)-1,self.selectedRow+distance))
+        if modifiers & Qt.ControlModifier.value and not modifiers & Qt.ShiftModifier.value:
+            self.current.selected_row=index;self.current.selected=self.current.rows[index]['_name'];self.publish()
+        else:self.pick(index,modifiers)
+
+    @Slot(int)
+    def step(self,distance):self.stepModified(distance,0)
+
+    @Slot()
+    def selectAll(self):
+        self.current.selection={row['_name']for row in self.current.rows};self.selection_changed()
+
+    @Slot()
+    def clearSelection(self):
+        self.current.selection.clear();self.selection_changed()
 
     @Slot(int)
     def activate(self, index):
@@ -432,9 +479,9 @@ class Browser(QAbstractListModel):
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(path=self.path, tabs=self.tabs, active=self._active, busy=self.busy,
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
-            read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, rows=[self.visible_row(r) for r in self.current.rows],
+            read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, selected_rows=self.selectedRows, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
-            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, ui=self.ui), ensure_ascii=True))
+            generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, ui=self.ui), ensure_ascii=True))
         temporary.replace(path)
 
 

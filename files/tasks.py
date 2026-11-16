@@ -19,19 +19,36 @@ class FileTasks(QObject):
         self.process=None
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
         self._recovery={};self._request_operation=''
+        self._sidecars={};self._pending=[];self._accepted=set();self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
     @Property(bool,notify=changed)
-    def busy(self):return self.process is not None
+    def busy(self):return self.process is not None or bool(self._sidecars) or bool(self._pending)
 
     @Property(bool,notify=changed)
-    def mutating(self):return self.busy and self._request_operation not in ('history','inspect_recovery')
+    def mutating(self):return bool(self._pending) or any(op=='enqueue_batch'for op in self._sidecars.values()) or (self.process is not None and self._request_operation not in ('history','inspect_recovery'))
 
     @Property('QVariantMap',notify=changed)
     def recoveryPlan(self):
         return dict(target_id=self._recovery.get('target_id',''),can_apply=self._recovery.get('can_apply',False),
                     message=display(self._recovery.get('message','')),
                     actions=[display(a['label']) for a in self._recovery.get('actions',[])])
+
+    @Property('QVariantList',notify=changed)
+    def batches(self):
+        return [dict(row,can_resume=row['state'] in ('queued','needs_attention','partial') and row['remaining']>0)for row in self._batches]
+
+    @Property('QVariantMap',notify=changed)
+    def batchDetails(self):return self._batch_details
+
+    @Slot(str)
+    def reviewBatch(self,batch_id):self.sidecar(dict(operation='batch_details',target_id=batch_id))
+
+    @Slot()
+    def dismissBatch(self):self._batch_details={};self.changed.emit()
+
+    @Property(int,notify=changed)
+    def queuedCount(self):return len(self._pending)
 
     @Property(str,notify=changed)
     def message(self):return display(self._message)
@@ -45,7 +62,7 @@ class FileTasks(QObject):
         if not task:return ''
         total=task.get('bytes_total',0)
         count=f" · {task.get('bytes_done',0)} / {total} bytes" if total else ''
-        return task.get('operation','').title()+' · '+task.get('state','')+count
+        return task.get('operation','').title()+' · '+task.get('state','').replace('_',' ')+count
 
     @Property(float,notify=changed)
     def fraction(self):return min(1,self._task.get('bytes_done',0)/max(1,self._task.get('bytes_total',0)))
@@ -54,7 +71,7 @@ class FileTasks(QObject):
     def indeterminate(self):return not self._task.get('bytes_total',0)
 
     @Property(bool,notify=changed)
-    def conflict(self):return self.busy and self.state=='waiting_conflict'
+    def conflict(self):return self.process is not None and self._request_operation=='run_batch' and self.state=='waiting_conflict'
 
     @Property(str,notify=changed)
     def conflictName(self):return display(self._task.get('conflict',{}).get('name',''))
@@ -70,39 +87,128 @@ class FileTasks(QObject):
                 for t in self._history]
 
     @Property(str,notify=changed)
-    def draftName(self):return display(Path(self._draft.get('source','')).name)
+    def draftName(self):return str(len(self._draft.get('items',[])))+' selected items' if self.draftBatch else display(Path(self._draft.get('source','')).name)
+
+    @Property(bool,notify=changed)
+    def draftBatch(self):return len(self._draft.get('items',[]))>1
 
     @Property(str,notify=changed)
     def suggestion(self):
         source=self._draft.get('source','')
+        if self.draftBatch:return display(self._draft['folder'])
         if self._draft.get('operation')=='rename':return display(Path(source).name)
         path=Path(source)
         return display(str(path.with_name(path.stem+' copy'+path.suffix))) if source else ''
 
     @Slot(str,result=bool)
     def prepare(self,operation):
-        if self.busy or self.closing:return False
-        row=self.browser.current.selected_row
-        if not 0<=row<len(self.browser.current.rows):return False
-        selected=self.browser.current.rows[row]
-        if not selected.get('_identity'):
-            self._message='Refresh this folder and select the item again.';self.changed.emit();return False
-        self._draft=dict(operation=operation,source=selected['_path'],source_identity=selected['_identity'])
+        if self.closing:return False
+        rows=[r for r in self.browser.current.rows if r['_name'] in self.browser.current.selection]
+        if not rows:return False
+        if len(rows)>4096:
+            self._message='Select at most 4096 items per batch.';self.changed.emit();return False
+        if operation=='rename'and len(rows)!=1:
+            self._message='Rename one item at a time.';self.changed.emit();return False
+        if any(not row.get('_identity')for row in rows):
+            self._message='Refresh this folder and select the items again.';self.changed.emit();return False
+        items=[dict(source=r['_path'],source_identity=r['_identity'])for r in rows]
+        self._draft=dict(operation=operation,source=items[0]['source'],items=items,folder=self.browser.current.path)
         self._message='';self.changed.emit();return True
 
     @Slot(str)
     def submit(self,destination):
-        if not self._draft or self.busy or self.closing:return
-        request=dict(self._draft)
-        if request['operation']=='rename':
-            if not destination or destination in ('.','..') or '/' in destination or '\x00' in destination:
+        if not self._draft or self.closing:return
+        operation=self._draft['operation'];items=[dict(i)for i in self._draft['items']]
+        if operation=='rename':
+            if not destination or destination in ('.','..')or '/' in destination or '\x00' in destination:
                 self._message='Enter a file name without a slash.';self.changed.emit();return
-            request['destination']=str(Path(request['source']).with_name(destination))
-        elif request['operation']!='trash':
-            if not os.path.isabs(destination) or '\x00' in destination:
-                self._message='Enter an absolute destination path including the file name.';self.changed.emit();return
-            request['destination']=destination
-        self._draft={};self.launch(request)
+            items[0]['destination']=str(Path(items[0]['source']).with_name(destination))
+        elif operation!='trash':
+            if not os.path.isabs(destination)or '\x00' in destination:
+                self._message='Enter an absolute destination '+('folder.'if len(items)>1 else 'path including the file name.');self.changed.emit();return
+            for item in items:
+                item['destination']=str(Path(destination)/Path(item['source']).name) if len(items)>1 else destination
+        self._draft={};batch_id=str(uuid.uuid4());self._pending.append(batch_id)
+        request=dict(operation='enqueue_batch',id=batch_id,file_operation=operation,items=items)
+        def admitted(events):
+            accepted=any(e.get('event')=='batch_accepted'for e in events)
+            if accepted:self._accepted.add(batch_id)
+            else:
+                if batch_id in self._pending:self._pending.remove(batch_id)
+            if accepted and (self.closing or batch_id in self._cancel_after_accept):self.cancelBatch(batch_id)
+            self._pump()
+        self.sidecar(request,admitted)
+
+    def _pump(self):
+        if self.closing or self.process is not None:return
+        if self._pending and self._pending[0]in self._accepted:
+            self._running_batch=self._pending[0]
+            self.launch(dict(operation='run_batch',target_id=self._running_batch))
+
+    @Slot(str)
+    def cancelBatch(self,batch_id):
+        if batch_id==self._running_batch and self.process is not None:
+            self.cancel();return
+        if batch_id in self._pending:self._pending.remove(batch_id)
+        if batch_id not in self._accepted and batch_id not in {b['id']for b in self._batches}:
+            self._cancel_after_accept.add(batch_id);return
+        self.sidecar(dict(operation='cancel_batch',target_id=batch_id),lambda _:self._pump())
+
+    @Slot(str)
+    def resumeBatch(self,batch_id):
+        if not self.busy and not self.closing:self.launch(dict(operation='resume_batch',target_id=batch_id))
+
+    @Slot()
+    def reloadQueue(self):
+        if not self.busy and not self.closing:self.launch(dict(operation='history'))
+        else:self.sidecar(dict(operation='queue_history'))
+
+    def sidecar(self,request,callback=None):
+        process=QProcess(self);self._sidecars[process]=request['operation'];buffer=bytearray();events=[]
+        request=dict(dict(id=str(uuid.uuid4()),parent_pid=os.getpid()),**request)
+        def read():
+            buffer.extend(bytes(process.readAllStandardOutput()))
+            while b'\n'in buffer:
+                line,_,rest=buffer.partition(b'\n');buffer[:]=rest
+                try:event=json.loads(line)
+                except ValueError:continue
+                events.append(event);self.handle_event(event)
+            if len(buffer)>8*1024*1024:
+                self._message='The queue reply exceeded its limit.';process.terminate();buffer.clear()
+            self.changed.emit()
+        def done(code,status):
+            if process not in self._sidecars:return
+            read();self._sidecars.pop(process,None)
+            if code:self._message='The queue worker stopped. Check Queue before retrying.'
+            if callback:callback(events)
+            process.deleteLater();self.changed.emit();self.settled.emit();self._pump()
+        def failed(error):
+            if error==QProcess.FailedToStart:done(1,None)
+        process.readyReadStandardOutput.connect(read);process.finished.connect(done);process.errorOccurred.connect(failed)
+        process.started.connect(lambda:process.write(json.dumps(request,ensure_ascii=True).encode()+b'\n'))
+        process.start(sys.executable,[str(Path(__file__).with_name('task_worker.py'))]);self.changed.emit()
+
+    def handle_event(self,event):
+        kind=event.get('event')
+        if kind=='task':self._task=event['task'];self._message=self._task.get('message','')
+        elif kind=='history':
+            self._history=event['tasks']
+            if not self._message and any(t['state']=='needs_attention' for t in self._history):
+                self._message='Some tasks need attention. Open History to inspect their recorded locations.'
+        elif kind=='recovery_plan':self._recovery=event['plan']
+        elif kind=='error':self._message=event['message']
+        elif kind=='batches':self._batches=event['batches']
+        elif kind=='batch_details':
+            self._batch_details=dict(event['batch'])
+            self._batch_details['items']=[dict(item,source=display(item['source']),destination=display(item['destination']),message=display(item['message']))for item in event['batch']['items']]
+        elif kind in ('batch','batch_accepted','batch_resumed'):
+            value=event['batch'];self._batches=[value]+[b for b in self._batches if b['id']!=value['id']]
+            if kind=='batch' and value['state'] in ('partial','failed','needs_attention') and not self._message:
+                self._message='Some batch items need review. Open Queue for individual results.'
+            if kind=='batch_resumed':
+                self._accepted.add(value['id'])
+                if self.closing:self.cancelBatch(value['id'])
+                elif value['id']not in self._pending:self._pending.append(value['id'])
 
     @Slot(str)
     def reviewRecovery(self,task_id):
@@ -141,18 +247,24 @@ class FileTasks(QObject):
 
     @Slot()
     def cancel(self):
-        if self.process:self.send(dict(command='cancel'))
+        if self.process and self._request_operation=='run_batch':self.send(dict(command='cancel'))
+        elif self._pending:self.cancelBatch(self._pending[0])
+        elif self.process:self.send(dict(command='cancel'))
 
     def shutdown(self):
         self.closing=True;self.cancel()
+        for batch_id in list(self._pending):
+            if batch_id!=self._running_batch:self.cancelBatch(batch_id)
 
     def send(self,value):
-        if self.process:self.process.write(json.dumps(value,ensure_ascii=True).encode()+b'\n')
+        if self.process and self.process.state()==QProcess.Running:self.process.write(json.dumps(value,ensure_ascii=True).encode()+b'\n')
 
     def launch(self,request):
-        if self.busy or self.closing:return
+        if self.process is not None or self.closing:return
         process=QProcess(self);self.process=process;self._message='';self._request_operation=request['operation']
-        if request['operation'] not in ('history','inspect_recovery'):self._task=dict(operation=request['operation'],state='preparing')
+        if request['operation'] not in ('history','inspect_recovery'):
+            operation=next((b['operation']for b in self._batches if b['id']==request.get('target_id')),request['operation'])
+            self._task=dict(operation=operation,state='preparing')
         request=dict(dict(id=str(uuid.uuid4()),parent_pid=os.getpid()),**request)
         buffer=bytearray();errors=bytearray();received=False
         def read():
@@ -164,14 +276,7 @@ class FileTasks(QObject):
                 except ValueError:
                     self._message='The file worker returned an invalid reply.';continue
                 received=True
-                if event.get('event')=='task':
-                    self._task=event['task'];self._message=self._task.get('message','')
-                elif event.get('event')=='history':
-                    self._history=event['tasks']
-                    if not self._message and any(t['state']=='needs_attention' for t in self._history):
-                        self._message='Some tasks need attention. Open History to inspect their recorded locations.'
-                elif event.get('event')=='recovery_plan':self._recovery=event['plan']
-                elif event.get('event')=='error':self._message=event['message']
+                self.handle_event(event)
             if len(buffer)>8*1024*1024:
                 self._message='The file worker reply exceeded its limit.';self.cancel();buffer.clear()
             self.changed.emit()
@@ -180,20 +285,34 @@ class FileTasks(QObject):
         def finished(code,status):
             if self.process is not process:return
             read();stderr();self.process=None
+            if request['operation']=='run_batch':
+                batch_id=request['target_id']
+                if batch_id in self._pending:self._pending.remove(batch_id)
+                self._running_batch=None
             if code or not received:
                 self._message='The file worker stopped. Check task history before trying again.'
             if errors:self._message='The file worker reported an error. Check task history.'
-            process.deleteLater();self.changed.emit();self.settled.emit()
+            process.deleteLater()
+            if not self.closing:self.browser.refresh()
+            self.changed.emit();self.settled.emit()
             if not self.closing:
-                self.browser.refresh()
-                if code and request['operation']!='history':QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
+                if code and request['operation']!='history':self.launch(dict(operation='history'))
+                else:QTimer.singleShot(0,self._pump)
         def failed(error):
             if error==QProcess.FailedToStart:
-                self._message='Could not start the file worker.'
-                self.process=None;process.deleteLater();self.changed.emit();self.settled.emit()
+                self._message='Could not start the file worker. Queued items remain available in Queue.'
+                self.process=None
+                if request['operation']=='run_batch':
+                    if request['target_id'] in self._pending:self._pending.remove(request['target_id'])
+                    self._running_batch=None
+                process.deleteLater();self.changed.emit();self.settled.emit()
+                if not self.closing:QTimer.singleShot(0,self._pump)
         process.readyReadStandardOutput.connect(read)
         process.readyReadStandardError.connect(stderr)
-        process.started.connect(lambda:self.send(request))
+        def started():
+            self.send(request)
+            if self.closing:self.cancel()
+        process.started.connect(started)
         process.finished.connect(finished);process.errorOccurred.connect(failed)
         process.start(sys.executable,[str(Path(__file__).with_name('task_worker.py'))])
         self.changed.emit()

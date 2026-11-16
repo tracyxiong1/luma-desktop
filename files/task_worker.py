@@ -87,7 +87,7 @@ class Channel:
             data=os.read(0,65536)
             if not data:self.cancelled=True;break
             self.buffer.extend(data)
-            if len(self.buffer)>65536:raise ValueError('File task request is too large')
+            if len(self.buffer)>8*1024*1024:raise ValueError('File task request is too large')
             if not block:break
             if b'\n'in self.buffer:break
         messages=[]
@@ -276,6 +276,7 @@ class Task:
         if choice=='replace':return target,expected
         raise ValueError('Unknown conflict choice')
     def run(self, request):
+        if request.get('preflight_error'):raise ValueError(request['preflight_error'])
         operation=request['operation'];source=absolute_item(request['source'])
         self.value['source']=source
         expected=request.get('source_identity') or identity(source)
@@ -295,6 +296,9 @@ class Task:
         if destination is None:self.update('skipped');return
         self.value['destination']=destination
         parent=Path(destination).parent;parent_identity=identity(parent)
+        expected_parent=request.get('target_parent_identity')
+        if expected_parent and any(parent_identity[k]!=expected_parent[k] for k in ('dev','ino')):
+            raise ValueError('The queued destination folder changed; no file was published')
         self.channel.poll()
         same_device=os.lstat(source).st_dev==os.stat(parent).st_dev
         if operation=='copy'or not same_device:
@@ -400,21 +404,41 @@ def main():
         if messages:request=messages[0];channel.pending=messages[1:]
         elif channel.cancelled:return 1
     directory=secure_dir(Path(os.environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'luma/file-tasks')
+    signal.signal(signal.SIGTERM,lambda *_:setattr(channel,'cancelled',True))
+    libc=ctypes.CDLL(None,use_errno=True)
+    if libc.prctl(1,signal.SIGTERM,0,0,0):raise OSError('Could not supervise the file worker parent')
+    if os.getppid()!=request['parent_pid']:raise Cancelled()
+    if request['operation'] in ('enqueue_batch','cancel_batch','queue_history','batch_details'):
+        import file_queue
+        try:
+            if request['operation']=='enqueue_batch':file_queue.enqueue(request,channel,directory)
+            elif request['operation']=='cancel_batch':file_queue.cancel(request,channel,directory)
+            elif request['operation']=='batch_details':file_queue.details(request,channel,directory)
+        except Exception as error:channel.emit(event='error',message=str(error))
+        channel.emit(event='batches',batches=file_queue.history(directory))
+        return 0
     lock=(directory/'.lock').open('a');locked=False
     try:
-        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:raise ValueError('Another file task is running. Wait for it to finish, then refresh History.')
+        while True:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+            except BlockingIOError:
+                if request['operation']!='run_batch':raise ValueError('Another file task is running. Wait for it to finish, then refresh History.')
+                try:channel.poll()
+                except Cancelled:
+                    import file_queue
+                    file_queue.cancel(request,channel,directory);return 0
+                time.sleep(.05)
         locked=True
         if request['operation']=='history':return 0
-        signal.signal(signal.SIGTERM,lambda *_:setattr(channel,'cancelled',True))
-        libc=ctypes.CDLL(None,use_errno=True)
-        if libc.prctl(1,signal.SIGTERM,0,0,0):raise OSError('Could not supervise the file worker parent')
-        if os.getppid()!=request['parent_pid']:raise Cancelled()
         if request['operation'] in ('inspect_recovery','recover'):
             from recovery import inspect, apply
             if request['operation']=='inspect_recovery':channel.emit(event='recovery_plan',plan=inspect(request,channel,directory))
             else:apply(request,channel,directory)
         elif request['operation']=='undo':undo(request,channel,directory)
+        elif request['operation'] in ('run_batch','resume_batch'):
+            import file_queue
+            if request['operation']=='run_batch':file_queue.run(request,channel,directory)
+            else:file_queue.resume(request,channel,directory)
         else:
             if request['operation']not in('copy','move','rename','trash'):raise ValueError('Unknown file operation')
             if str(uuid.UUID(request['id']))!=request['id']:raise ValueError('Invalid task ID')
@@ -429,7 +453,10 @@ def main():
         if task:
             try:task.cleanup()
             except BaseException as error:task.update('needs_attention',message='Staging cleanup: '+str(error),undo_available=False)
-        if locked:channel.emit(event='history',tasks=history(directory))
+        if locked:
+            channel.emit(event='history',tasks=history(directory))
+            import file_queue
+            channel.emit(event='batches',batches=file_queue.history(directory,idle=True))
         lock.close()
     return 0
 

@@ -32,6 +32,7 @@ def main():
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
+    parser.add_argument('--batch-tasks', action='store_true')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
@@ -107,7 +108,7 @@ if sys.argv[0].endswith('/files/scan.py'):
     os.scandir=_scan
 '''.replace('GATE',repr(str(gate))).replace('TARGET',repr(str(fixture/'Held'))))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
-        if args.task_recovery:
+        if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery requires --tasks'
             if not args.held_read:
                 gate=run/'task-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
@@ -147,7 +148,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             argv=read_entry('org.luma.Files.desktop',run/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
             argv.insert(1,'LUMA_FILES_STATE_LOG='+str(run/'files-state.json'))
-            if args.held_read or args.task_recovery:argv.insert(1,'PYTHONPATH='+str(gate))
+            if args.held_read or args.task_recovery or args.batch_tasks:argv.insert(1,'PYTHONPATH='+str(gate))
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
             wait(lambda:read('shell-state.json').get('application_service_ready')and read('shell-state.json').get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher controls')
@@ -191,7 +192,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             capture(session['display'],session['xauthority'],run/'files-list.png',session['host_window'])
             record('original Files worker lists the real private directory, Unicode, symlinks, hidden filtering and actual mount sidebar')
             def click(name):
-                ui=files()['ui'];box=ui[name];w=window();scale=state()['outputs'][0]['scale']
+                box=wait(lambda:files()['ui'].get(name) if files()['ui'].get(name,{}).get('enabled',False) else None,'actual enabled control '+name)
+                w=window();scale=state()['outputs'][0]['scale']
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
             def list_focus():
@@ -204,7 +206,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 rows=files()['rows'];index=next(i for i,r in enumerate(rows)if r['name']==name)
                 list_focus();ev('key','Home')
                 for _ in range(index):ev('key','Down')
-                wait(lambda:files()['selected']==index,'actual row selection '+name)
+                wait(lambda:0<=files()['selected']<len(files()['rows']) and files()['rows'][files()['selected']]['name']==name,'actual row selection '+name)
                 if open_folder:ev('key','Return')
             choose('<b>literal.txt',False)
             wait(lambda:any(r['name']=='<b>literal.txt'and r['textFormat']==0 for r in files()['ui']['visibleRows']),'actual file label uses literal plain text')
@@ -227,8 +229,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             box=location['geometry'];w=window()
             ev('mousemove',round((w['x']+box['x']+box['width']/2)*scale),round((w['y']+box['y']+box['height']/2)*scale),'click',1)
             loaded(fixture)
-            choose('Alpha')
-            wait(lambda:files()['ui']['crumbs']and files()['ui']['crumbs'][-1]['label']=='Alpha','actual updated breadcrumb controls')
+            choose('Alpha');loaded(fixture/'Alpha')
+            wait(lambda:not files()['ui'].get('breadcrumbsMoving',True) and files()['ui']['crumbs']and files()['ui']['crumbs'][-1]['label']=='Alpha','actual updated breadcrumb controls')
             crumb=next(c for c in files()['ui']['crumbs']if c['depth']==len(fixture.parts)-1)
             box=crumb['geometry'];w=window()
             ev('mousemove',round((w['x']+box['x']+box['width']/2)*scale),round((w['y']+box['y']+box['height']/2)*scale),'click',1)
@@ -281,8 +283,9 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 def task_start(operation,name,destination_path=None):
                     loaded(fixture)
                     choose(name,False)
+                    opening=files()['ui'].get('operationOpening',0)
                     click(operation+'Task')
-                    wait(lambda:files()['ui'].get('operationVisible'),'actual file task dialog')
+                    wait(lambda:files()['ui'].get('operationVisible') and files()['ui'].get('operationKind')==operation and files()['ui'].get('operationOpening',0)>opening,'actual new file task dialog')
                     if destination_path is not None:
                         click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path));ev('key','Return')
                     else:
@@ -394,6 +397,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     assert held['parent']==app_pid and files()['task_busy'] and held['pid']==files()['task_worker_pid']
                     info=_transport.identity(held['pid']);assert info['start_ticks']==held['start_ticks']
                     assert str(ROOT/'files/task_worker.py').encode()in Path('/proc',str(held['pid']),'cmdline').read_bytes()
+                    wait(lambda:files().get('task',{}).get('id') and files().get('task_worker_pid')==held['pid'],'actual child receipt from held batch runner')
                     interrupted_id=files()['task']['id'];(task_gate/'arm').unlink()
                     fd=os.pidfd_open(held['pid'])
                     try:signal.pidfd_send_signal(fd,signal.SIGKILL)
@@ -424,6 +428,141 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     record('actual original task worker SIGKILL preserves Files; real History review and confirmation restore previous locations')
                     result['recovered_files']=files()
 
+            if args.batch_tasks:
+                batch_folder=fixture/'Batch';batch_folder.mkdir()
+                out=batch_folder/'Out';out.mkdir()
+                for i,name in enumerate(('01-one.txt','02-two.txt','03-three.txt')):(batch_folder/name).write_text('batch original '+str(i))
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(batch_folder));ev('key','Return');loaded(batch_folder)
+                if files()['sort']!=0:
+                    click('sort');wait(lambda:files()['ui'].get('sortPopupVisible'),'actual sort popup before choosing Name')
+                    ev('key','Home');ev('key','Return')
+                    wait(lambda:files()['sort']==0 and not files()['ui'].get('sortPopupVisible'),'actual Name choice closes popup')
+                if files()['descending']:
+                    click('descending');wait(lambda:not files()['descending'],'actual ascending batch order')
+                loaded(batch_folder)
+                wait(lambda:files()['sort']==0 and not files()['descending'] and not files()['busy'] and not files()['ui'].get('sortPopupVisible'),'actual batch name order')
+                def selected_names():return [files()['rows'][i]['name']for i in files().get('selected_rows',[])]
+                choose('01-one.txt',False);ev('key','shift+Down')
+                wait(lambda:selected_names()==['01-one.txt','02-two.txt'],'actual Shift range selection')
+                def row_click(name,modifier=None):
+                    value=files();index=next(i for i,r in enumerate(value['rows'])if r['name']==name)
+                    distance=index-value['selected']
+                    for _ in range(abs(distance)):ev('key','ctrl+Down'if distance>0 else'ctrl+Up')
+                    wait(lambda:files()['selected']==index and files()['ui']['contentY']<=index*48 and files()['ui']['contentY']+files()['ui']['listing']['height']>=(index+1)*48,'actual focused row scrolled into viewport')
+                    value=files();box=value['ui']['listing'];w=window();scale=state()['outputs'][0]['scale']
+                    if modifier:ev('keydown',modifier)
+                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+60)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+index*48-value['ui']['contentY']+24)*scale),'click',1)
+                    if modifier:ev('keyup',modifier)
+                row_click('03-three.txt','Control_L');wait(lambda:len(files()['selected_rows'])==3,'real Ctrl-click adds disjoint item')
+                row_click('02-two.txt','Control_L');wait(lambda:selected_names()==['01-one.txt','03-three.txt'],'real Ctrl-click toggles middle item')
+                ev('key','ctrl+a');wait(lambda:len(files()['selected_rows'])==len(files()['rows']),'real Select All')
+                ev('key','Escape');wait(lambda:not files()['selected_rows'],'real selection clear')
+                record('actual Shift range, Ctrl-click add/toggle, Select All and Escape update the original file selection')
+                names=['01-one.txt','02-two.txt','03-three.txt']
+                def select_three():
+                    wait(lambda:all(any(r['name']==n for r in files()['rows'])for n in names),'actual restored batch source rows')
+                    loaded(batch_folder);choose('01-one.txt',False);ev('key','shift+End')
+                    wait(lambda:selected_names()==names,'original three selected items')
+                def submit_batch(operation,destination_path=None):
+                    opening=files()['ui'].get('operationOpening',0)
+                    click(operation+'Task');wait(lambda:files()['ui'].get('operationVisible') and files()['ui'].get('operationKind')==operation and files()['ui'].get('operationOpening',0)>opening,'real new batch confirmation')
+                    if destination_path is None:click('operationAccept')
+                    else:click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path));ev('key','Return')
+                def batch_settled(total=3,state_name='completed'):
+                    return wait(lambda:files() if not files()['task_busy'] and any(b['total']==total and b['state']==state_name for b in files()['batches']) else None,'real batch settles with individual results')
+                select_three();submit_batch('copy',out);batch_settled()
+                assert all((out/n).read_bytes()==(batch_folder/n).read_bytes()for n in names)
+                copied_batch=next(b for b in files()['batches']if b['total']==3 and b['state']=='completed')
+                click('queueButton');wait(lambda:files()['ui'].get('queueVisible'),'actual queue view')
+                def batch_button(prefix,batch_id):
+                    button=wait(lambda:next((x for x in files()['ui']['batchButtons']if x['name']==prefix+batch_id),None),'actual queue button '+prefix)
+                    box=button['geometry'];w=window();scale=state()['outputs'][0]['scale']
+                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                batch_button('details-batch-',copied_batch['id'])
+                wait(lambda:files()['ui'].get('batchDetailsVisible') and files()['ui'].get('batchDetailsCount')==3,'actual per-item results')
+                capture(session['display'],session['xauthority'],run/'batch-items.png',session['host_window'])
+                ev('key','Escape');wait(lambda:not files()['ui'].get('batchDetailsVisible'),'actual batch detail close')
+                ev('key','Escape');wait(lambda:not files()['ui'].get('queueVisible'),'actual queue close')
+                record('actual three-item Copy preserves all source bytes and Queue Details displays all original item results')
+                for name in reversed(names):
+                    click('undoTask');wait(lambda:not files()['task_busy'] and not(out/name).exists(),'actual independent copied item Undo')
+                assert all((batch_folder/n).exists()for n in names)
+                select_three();submit_batch('move',out);batch_settled()
+                assert all((out/n).exists() and not(batch_folder/n).exists()for n in names)
+                for name in reversed(names):
+                    click('undoTask');wait(lambda:not files()['task_busy'] and(batch_folder/name).exists(),'actual independent moved item Undo')
+                select_three();submit_batch('trash');batch_settled()
+                assert all(not(batch_folder/n).exists()for n in names)
+                for name in reversed(names):
+                    click('undoTask');wait(lambda:not files()['task_busy'] and(batch_folder/name).exists(),'actual independent trashed item Undo')
+                record('actual three-item Move and Trash retain per-item Undo and restore each original file')
+                (out/names[0]).write_text('old first');(out/names[2]).write_text('old third')
+                select_three();submit_batch('copy',out)
+                wait(lambda:files()['ui'].get('conflictVisible') and files()['task'].get('conflict',{}).get('name')==names[0],'original first conflict');click('keepBoth')
+                wait(lambda:files()['ui'].get('conflictVisible') and files()['task'].get('conflict',{}).get('name')==names[2],'original later conflict');click('skipTask')
+                wait(lambda:not files()['task_busy'] and any(b['total']==3 and b['counts'].get('completed')==2 and b['counts'].get('skipped')==1 for b in files()['batches']),'actual mixed batch results')
+                assert(out/'01-one (2).txt').read_text()=='batch original 0'and(out/names[0]).read_text()=='old first'and(out/names[2]).read_text()=='old third'
+                record('real per-item Keep both and Skip preserve original conflicts and later batch items')
+                for cancel_queued in (True,False):
+                    (task_gate/'held.json').unlink(missing_ok=True);(task_gate/'arm').write_text('hold native publish')
+                    loaded(batch_folder);choose(names[0],False)
+                    active_target=out/('held-cancel.txt' if cancel_queued else 'held-fifo.txt')
+                    submit_batch('copy',active_target)
+                    held=wait(lambda:read('task-gate-control/held.json'),'actual first batch held after native publish')
+                    wait(lambda:files().get('task',{}).get('id') and files().get('task_worker_pid')==held['pid'],'held original child receipt')
+                    assert held['parent']==app_pid and _transport.identity(held['pid'])['start_ticks']==held['start_ticks']
+                    loaded(batch_folder);choose(names[1],False)
+                    queued_target=out/('cancelled-queued.txt'if cancel_queued else 'after-fifo.txt')
+                    submit_batch('copy',queued_target)
+                    queued=wait(lambda:next((b for b in files()['batches']if b['state']=='queued'),None),'second real batch durably queued during held mutation')
+                    assert not queued_target.exists()and _transport.identity(held['pid'])['start_ticks']==held['start_ticks']
+                    if cancel_queued:
+                        click('queueButton');wait(lambda:files()['ui'].get('queueVisible'),'real Queue cancel view')
+                        batch_button('cancel-batch-',queued['id'])
+                        wait(lambda:any(b['id']==queued['id']and b['state']=='cancelled'for b in files()['batches']),'real queued batch cancellation')
+                        ev('key','Escape');wait(lambda:not files()['ui'].get('queueVisible'),'close queue after cancel')
+                    (task_gate/'arm').unlink();fd=os.pidfd_open(held['pid'])
+                    try:signal.pidfd_send_signal(fd,signal.SIGCONT)
+                    finally:os.close(fd)
+                    wait(lambda:not files()['task_busy'],'real queue drains after releasing original native syscall')
+                    assert active_target.read_text()=='batch original 0'
+                    if cancel_queued:assert not queued_target.exists()
+                    else:assert queued_target.read_text()=='batch original 1'and any(b['id']==queued['id']and b['state']=='completed'for b in files()['batches'])
+                    result.setdefault('queue_held_workers',[]).append(held)
+                record('real admission while original worker is held supports queued cancellation and automatic FIFO execution without replay')
+                resume_out=batch_folder/'Resume';resume_out.mkdir()
+                wait(lambda:not files()['busy'] and any(r['name']=='Resume'for r in files()['rows']),'actual directory watch includes new Resume folder before selecting rows')
+                loaded(batch_folder)
+                (task_gate/'held.json').unlink(missing_ok=True);(task_gate/'arm').write_text('hold first original batch publication')
+                select_three();submit_batch('copy',resume_out)
+                held=wait(lambda:read('task-gate-control/held.json'),'first original item held before batch interruption')
+                wait(lambda:files().get('task',{}).get('id') and files().get('task_worker_pid')==held['pid'],'original child receipt before batch interruption')
+                assert held['parent']==app_pid and _transport.identity(held['pid'])['start_ticks']==held['start_ticks']
+                interrupted_batch=next(b for b in files()['batches']if b['state']=='running'and b['total']==3)
+                (task_gate/'arm').unlink();fd=os.pidfd_open(held['pid'])
+                try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+                finally:os.close(fd)
+                wait(lambda:not files()['task_busy'] and any(b['id']==interrupted_batch['id']and b['state']=='needs_attention'for b in files()['batches']),'actual interrupted batch and unstarted remainder')
+                assert(resume_out/names[0]).exists()and not(resume_out/names[1]).exists()and not(resume_out/names[2]).exists()
+                click('queueButton');wait(lambda:files()['ui'].get('queueVisible') and not files()['task_busy'],'real queue after interrupted runner')
+                batch_button('resume-batch-',interrupted_batch['id'])
+                wait(lambda:not files()['task_busy'] and any(b['id']==interrupted_batch['id']and b['counts'].get('completed')==2 and b['counts'].get('needs_attention')==1 for b in files()['batches']),'actual Resume unstarted completes only remaining original items')
+                assert all((resume_out/n).read_bytes()==(batch_folder/n).read_bytes()for n in names)
+                ev('key','Escape');wait(lambda:not files()['ui'].get('queueVisible'),'real queue closes after explicit resume')
+                record('real batch runner SIGKILL and Queue Resume unstarted preserve interrupted first item and execute only remaining items')
+                loaded(batch_folder);choose(names[0],False);submit_batch('copy',out/names[0])
+                wait(lambda:files()['ui'].get('conflictVisible'),'real conflict before original runner death')
+                victim=files()['task_worker_pid'];birth=_transport.identity(victim)
+                fields=Path('/proc',str(victim),'stat').read_text().rsplit(') ',1)[1].split();assert int(fields[1])==app_pid
+                fd=os.pidfd_open(victim)
+                try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+                finally:os.close(fd)
+                wait(lambda:not files()['task_busy'] and not files()['ui'].get('conflictVisible') and any(t['state']=='needs_attention' for t in files()['task_history']),'dead conflict runner is not replaced by stale prompt during history reload')
+                assert(out/names[0]).read_text()=='old first'and(batch_folder/names[0]).read_text()=='batch original 0'
+                result['dead_conflict_worker']=birth
+                record('actual conflict worker SIGKILL clears its old prompt and preserves original source and destination')
+                result['batch_tasks']=files()
+                ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture));ev('key','Return');loaded(fixture)
             if args.large_directory:
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Many'));ev('key','Return')
                 many=loaded(fixture/'Many')
