@@ -10,7 +10,7 @@ Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code �
 
 Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中文件后按 Space，使用翻页、缩放和 Retry；运行时准备与当前边界见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。该能力仍在分项验证中。
 
-独立会话可用 `--with-portal` 启动标准 FileChooser 前端和 Luma Qt Quick 打开／保存／目录选择窗口；已验证普通 Qt Widgets 消费端及原生/RFB 输入。配置、验证与沙箱/父窗口等剩余范围见[门户记录](docs/verification/2026-11-16-m2-file-chooser.md)。
+独立会话可用 `--with-portal` 启动标准 FileChooser 前端和 Luma Qt Quick 打开／保存／目录选择窗口；已验证普通 Qt Widgets 消费端及原生/RFB 输入。SaveFiles 可批量选择保存目录、审阅冲突后的名称并按原顺序返回位置，见[批量保存记录](docs/verification/2026-11-18-m2-save-files.md)。配置、验证与沙箱/父窗口等剩余范围见[门户记录](docs/verification/2026-11-16-m2-file-chooser.md)。
 
 System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开。交互、冲突和范围见[设置说明](settings/README.md)及[实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md)。
 
