@@ -12,6 +12,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 独立会话可用 `--with-portal` 启动标准 FileChooser 前端和 Luma Qt Quick 打开／保存／目录选择窗口；已验证普通 Qt Widgets 消费端及原生/RFB 输入。配置、验证与沙箱/父窗口等剩余范围见[门户记录](docs/verification/2026-11-16-m2-file-chooser.md)。
 
+System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开。交互、冲突和范围见[设置说明](settings/README.md)及[实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md)。
+
 ## 项目资料
 
 - [持续开发与交付 Handoff](HANDOFF.md)
