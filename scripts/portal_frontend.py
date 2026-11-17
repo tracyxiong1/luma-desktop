@@ -60,7 +60,7 @@ def prepare():
 def environment(base):
     directory=verify();result=dict(base)
     result['LD_LIBRARY_PATH']=str(directory/'usr/lib/x86_64-linux-gnu')+':'+result.get('LD_LIBRARY_PATH','')
-    result['PATH']=str(directory/'usr/bin')+':'+result.get('PATH',os.defpath)
+    result['PATH']=str(directory/'bin')+':'+str(directory/'usr/bin')+':'+result.get('PATH',os.defpath)
     result['XDG_DESKTOP_PORTAL_DIR']=str(ROOT/'portal')
     return result,directory
 

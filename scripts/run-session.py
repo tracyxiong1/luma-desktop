@@ -161,6 +161,7 @@ def main():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the isolated Luma FileChooser backend and locked standard frontend")
+    parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
@@ -172,6 +173,10 @@ def main():
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
     args = parser.parse_args()
+    if args.with_document_portal:
+        from portal_documents import namespace as document_namespace
+        document_namespace()
+        args.with_portal=True
     if args.remote_input_source is not None and not re.fullmatch(r'[0-9a-fA-F]{32}', args.remote_input_source):
         parser.error('--remote-input-source must be exactly 32 hexadecimal characters')
     if args.remote_exporter_build is not None and not args.with_remote:
@@ -256,6 +261,7 @@ def main():
     compositor = None
     xvfb = None
     backend_paths = None
+    portal_documents=None;document_state=None;portal_prefix=None
     worker_capability = secrets.token_hex(32)
 
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
@@ -529,6 +535,15 @@ def main():
             from portal_frontend import environment as portal_environment
             portal_env,portal_prefix=portal_environment(env)
             portal_permission=launch([str(portal_prefix/'usr/libexec/xdg-permission-store')], 'portal-permission', portal_env)
+            if args.with_document_portal:
+                from portal_documents import ready as documents_ready
+                portal_documents=launch([str(portal_prefix/'usr/libexec/xdg-document-portal'),'--verbose'], 'portal-documents', portal_env)
+                def document_ready():
+                    nonlocal document_state
+                    document_state=documents_ready(runtime,portal_documents)
+                    return document_state
+                wait_until(document_ready,children)
+                (run/'document-state.json').write_text(json.dumps(document_state,indent=2)+'\n')
             portal_backend=launch(['/usr/bin/python3','scripts/portal_backend.py','--state-log',str(run/'portal-state.json')], 'portal-backend', qt_env)
             wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
             portal_frontend=launch([str(portal_prefix/'usr/libexec/xdg-desktop-portal'),'--verbose'], 'portal-frontend', portal_env)
@@ -669,8 +684,10 @@ def main():
                     "portal_backend_pid": portal_backend.pid if portal_backend else None,
                     "portal_frontend_pid": portal_frontend.pid if portal_frontend else None,
                     "portal_permission_pid": portal_permission.pid if portal_permission else None,
+                    "portal_documents_pid": portal_documents.pid if portal_documents else None,
                     "portal_status": "running" if args.with_portal else "disabled",
-                    "portal_documents": "not_started",
+                    "portal_documents": "running" if portal_documents else "not_started",
+                    "portal_document_state": document_state,
                     "remote": remote_metadata, "remote_restarts": 0,
                     "remote_restart_requests": 0, "remote_restart_request_outcome": None,
                     "remote_status": initial_remote_status, "remote_error": initial_remote_error,
@@ -696,10 +713,16 @@ def main():
         remote_restarts = []
         remote_circuit_open = initial_remote_status in ('restart_limited', 'source_blocked')
         while True:
-            if args.with_portal and any(p.poll()is not None for p in (portal_backend,portal_frontend,portal_permission)):
+            if portal_documents and portal_documents.poll()is not None and manifest['portal_documents']!='failed':
+                manifest['portal_documents']='failed'
+                # A dead store must not turn later sandbox requests into a
+                # successful fallback with unexported host locations.
+                if portal_backend.poll()is None:portal_backend.kill()
+                save_manifest()
+            if args.with_portal and any(p.poll()is not None for p in (portal_backend,portal_frontend,portal_permission,portal_documents)if p is not None):
                 if manifest['portal_status']!='failed':
                     manifest['portal_status']='failed'
-                    manifest['portal_exits']={name:p.poll()for name,p in [('backend',portal_backend),('frontend',portal_frontend),('permission_store',portal_permission)]}
+                    manifest['portal_exits']={name:p.poll()for name,p in [('backend',portal_backend),('frontend',portal_frontend),('permission_store',portal_permission),('documents',portal_documents)]if p is not None}
                     save_manifest()
             for process in (xvfb, compositor):
                 if process.poll() is not None:
@@ -894,6 +917,10 @@ def main():
             except FileNotFoundError:
                 pass
         (run / 'remote-url').unlink(missing_ok=True)
+        if args.with_document_portal:
+            from portal_documents import unmount as unmount_documents
+            cleanup=unmount_documents(runtime,portal_prefix,document_state)
+            (run/'document-cleanup.json').write_text(json.dumps(cleanup,indent=2)+'\n')
         shutil.rmtree(runtime)
         for lease in display_leases:
             lease.close()

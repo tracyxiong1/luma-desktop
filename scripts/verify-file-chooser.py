@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real standard frontend -> Luma Qt Quick chooser -> client response checks."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -20,7 +21,18 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--document-portal',action='store_true');args=parser.parse_args()
+    if args.document_portal:
+        from portal_documents import namespace
+        from display_lease import user_key
+        os.environ.setdefault('LUMA_DISPLAY_LEASE_UID',user_key())
+        try:namespace()
+        except RuntimeError:
+            # EXTERNAL bus authentication uses the caller UID as seen by the
+            # bus daemon. Keep the validators and their daemon in the same
+            # mapping, without overriding or weakening authentication.
+            os.execv('/usr/bin/unshare',['unshare','--user','--map-root-user','--mount','--propagation','private',sys.executable,str(Path(__file__).resolve()),*sys.argv[1:]])
+        if ctypes.CDLL(None).prctl(36,1,0,0,0):raise RuntimeError('Cannot supervise the original sandbox descendants')
     run=ROOT/'.local/verification'/f'file-chooser-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True,mode=0o700);desktop=run/'desktop';home=run/'home';folder=home/'Source';folder.mkdir(parents=True)
     (folder/'01 <b>中文.txt').write_text('original literal filename');(folder/'02-other.txt').write_text('second original');(folder/'03-image.png').write_bytes(b'not an image')
@@ -29,14 +41,15 @@ def main():
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     original={str(p):sha(p)for p in folder.iterdir()if p.is_file()}
     sources=[Path(__file__),ROOT/'tests/clients/portal_qt.py',*sorted((ROOT/'files').glob('*.*')),*sorted((ROOT/'portal').glob('*')),*sorted((ROOT/'dependencies/portal').glob('*')),
-        *[ROOT/'scripts'/name for name in ('portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','run-session.py','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
-    result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; no sandbox document export acceptance',remote=args.remote_input,
+        *[ROOT/'scripts'/name for name in ('portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
+    result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
         checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
-    clients=[];session=None;launcher=None;remote=None;uis={};readers={}
+    clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def record(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
     try:
         command=[str(ROOT/'scripts/run-session.sh'),'--with-portal','--output-dir',str(desktop)]
+        if args.document_portal:command.append('--with-document-portal')
         if args.remote_input:command.append('--with-remote')
         launcher=subprocess.Popen(command,env=dict(os.environ,HOME=str(home)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -74,6 +87,12 @@ def main():
             def navigate(path):
                 click('address');wait(lambda:ui()['ui'].get('addressFocused')and ui()['ui'].get('active'),'actual address focus before typing');ev('key','ctrl+a');ev('type','--clearmodifiers',str(path));ev('key','Return');return settled(path)
             sequence=0
+            def adopt(handle):
+                nonlocal current
+                value=wait(lambda:next((v for v in read(desktop/'portal-state.json').get('requests',[])if v['handle']==handle and v['pid']),None),'original sandbox request reaches the real backend',20)
+                current=dict(handle=handle,pid=value['pid'],ui=desktop/(handle.rsplit('/',1)[-1]+'-chooser.json'))
+                uis[current['pid']]=_transport.identity(current['pid'])
+                wait(lambda:window()and window().get('buffer')and window().get('visible')and not window().get('layout_pending')and ui().get('ui',{}).get('visible'),'actual sandbox chooser frame',20)
             def request(method='OpenFile',**options):
                 nonlocal sequence,current
                 sequence+=1;options_path=run/f'options-{sequence}.json';options_path.write_text(json.dumps(options));client_state=run/f'client-{sequence}.json';close_file=run/f'close-{sequence}'
@@ -121,6 +140,10 @@ asyncio.run(probe())
             result['direct_backend_probe']=json.loads(denied.stdout)
             assert result['direct_backend_probe']['error_name']=='org.freedesktop.DBus.Error.AccessDenied'and not read(desktop/'portal-state.json')['requests']
             record('a direct arbitrary bus client cannot bypass the standard frontend to open a chooser')
+            if args.document_portal:
+                from document_portal_validation import Validation as DocumentValidation
+                document_suite=DocumentValidation(session=session,run=run,folder=folder,adopt=adopt,navigate=navigate,choose=choose,click=click,ui=ui,window=window,result=result,record=record,control=control)
+                document_suite.checks()
             filters=[['Text',[[0,'*.txt']]]]
             request(filters=[*filters,['Images',[[1,'image/png']]]],choices=[['flag','Read-only choice',[],'true'],['encoding','Encoding',[['utf8','UTF-8'],['latin1','Latin-1']],'utf8']]);value=navigate(folder)
             click('choice:flag');click('choice:encoding');ev('key','End');ev('key','Return');wait(lambda:ui()['choices']=={'flag':'false','encoding':'latin1'},'actual chooser extra options changed')
@@ -135,9 +158,10 @@ asyncio.run(probe())
             assert value['uris']==[(folder/'01 <b>中文.txt').as_uri()]and value['current_filter']==filters[0]and value['choices']==[['flag','false'],['encoding','latin1']]
             record('real standard OpenFile returns the selected literal Unicode file URI, actual filter and supplied choice through the Qt Quick window')
             request(multiple=True,filters=filters);navigate(folder);click('listing');ev('key','ctrl+a')
-            wait(lambda:sum(r['selected']for r in ui()['rows'])==4,'real multi-file Select All excludes folders');click('accept');value=response(0)
-            assert set(value['uris'])=={p.as_uri()for p in folder.iterdir()if p.name.endswith('.txt')}
-            record('real multi-file selection returns all four original text URIs including raw Linux filename bytes and excludes folders')
+            expected_text={p.as_uri()for p in folder.iterdir()if p.is_file()and p.name.endswith('.txt')}
+            wait(lambda:sum(r['selected']for r in ui()['rows'])==len(expected_text),'real multi-file Select All excludes folders');click('accept');value=response(0)
+            assert set(value['uris'])==expected_text
+            record('real multi-file selection returns all actual matching text URIs including raw Linux filename bytes and excludes folders')
             request(directory=True);navigate(folder);assert all(r['directory']for r in ui()['rows']);click('currentFolder');value=response(0);assert value['uris']==[folder.as_uri()]
             record('real directory mode shows folders and returns the explicitly chosen current folder')
             batch_names=['01 <b>中文.txt','fresh.txt','fresh.txt',os.fsdecode(b'04-raw-\xff.txt'),'existing.txt','Nested']
@@ -232,17 +256,19 @@ asyncio.run(probe())
             assert qt_result['result']==[str(folder/'02-other.txt')],qt_result
             result['qt_client']=qt_result;qt_click('close');assert qt_client.wait(timeout=5)==0
             record('ordinary Qt Widgets QFileDialog uses the standard portal frontend and returns the genuinely selected local file')
-            request();navigate(folder);backend_pid=session['portal_backend_pid'];result['backend_before_crash']=read(desktop/'portal-state.json')
-            fd=os.pidfd_open(backend_pid)
-            try:signal.pidfd_send_signal(fd,signal.SIGKILL)
-            finally:os.close(fd)
-            failed=wait(lambda:read(current['client_state'])if'response'in read(current['client_state'])else None,'frontend failure after original backend death',20)
-            assert failed['response']==2 and current['client'].wait(timeout=5)==0
-            wait(lambda:not window(),'backend death retires its original chooser')
-            wait(lambda:read(desktop/'session.json')['portal_status']=='failed','supervisor reports portal component failure')
-            assert _transport.identity(session['compositor_pid'])is not None and control.state()['state']['shell_connected']
-            result['portal_after_crash']=read(desktop/'session.json')['portal_status']
-            record('actual backend SIGKILL retires its chooser, returns frontend failure and leaves Core and Shell running with an explicit failed component state')
+            if document_suite:document_suite.fault()
+            else:
+                request();navigate(folder);backend_pid=session['portal_backend_pid'];result['backend_before_crash']=read(desktop/'portal-state.json')
+                fd=os.pidfd_open(backend_pid)
+                try:signal.pidfd_send_signal(fd,signal.SIGKILL)
+                finally:os.close(fd)
+                failed=wait(lambda:read(current['client_state'])if'response'in read(current['client_state'])else None,'frontend failure after original backend death',20)
+                assert failed['response']==2 and current['client'].wait(timeout=5)==0
+                wait(lambda:not window(),'backend death retires its original chooser')
+                wait(lambda:read(desktop/'session.json')['portal_status']=='failed','supervisor reports portal component failure')
+                assert _transport.identity(session['compositor_pid'])is not None and control.state()['state']['shell_connected']
+                result['portal_after_crash']=read(desktop/'session.json')['portal_status']
+                record('actual backend SIGKILL retires its chooser, returns frontend failure and leaves Core and Shell running with an explicit failed component state')
             result['passed']=True
     except BaseException:
         result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)
@@ -254,6 +280,9 @@ asyncio.run(probe())
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception:pass
     finally:
+        if document_suite:
+            try:document_suite.close()
+            except BaseException as error:result['document_cleanup_error']=repr(error)
         for p in clients:
             if p.poll()is None:p.kill()
             p.wait(timeout=5)
@@ -262,6 +291,21 @@ asyncio.run(probe())
         if launcher:
             if launcher.poll()is None:os.kill(session['session_pid']if session else launcher.pid,signal.SIGTERM)
             out,err=launcher.communicate(timeout=25);(run/'launcher.log').write_bytes(out+err);result['supervisor_exit']=launcher.returncode
+        if args.document_portal:
+            # Core and all Popen owners have exited. Reap only actual children
+            # adopted by this validator's subreaper, including killed UI readers.
+            reaped=[]
+            def reap_adopted():
+                children=Path('/proc/self/task/'+str(os.getpid())+'/children').read_text().split()
+                for value in children:
+                    pid=int(value);before=_transport.identity(pid)
+                    try:ended,status=os.waitpid(pid,os.WNOHANG)
+                    except ChildProcessError:continue
+                    if ended:reaped.append(dict(process=before,wait_status=status))
+                return not Path('/proc/self/task/'+str(os.getpid())+'/children').read_text().split()
+            try:wait(reap_adopted,'actual adopted portal/UI children reaped',10)
+            except AssertionError as error:result['document_cleanup_error']=str(error)
+            result['adopted_children_reaped']=reaped
         result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']}
         result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==v['start_ticks']for pid,v in result['references'].items())
         result['uis']=uis;result['readers']=readers
@@ -271,7 +315,8 @@ asyncio.run(probe())
         if session:
             n=session['display'][1:].split('.')[0];pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
             result['cleanup']=launcher.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and not Path('/tmp/.X11-unix/X'+n).exists()
-        result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','workers_retired','sources_unchanged','source_data_unchanged'))
+        result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','workers_retired','sources_unchanged','source_data_unchanged'))and not result.get('document_cleanup_error')
+        if args.document_portal:result['passed']=result['passed']and result.get('documents',{}).get('cleanup',{}).get('all_retired',False)
         (run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
 

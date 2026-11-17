@@ -1,33 +1,56 @@
-# FileChooser 门户运行依赖
+# 门户运行依赖
 
-Luma 的 FileChooser 后端采用独立纯 Python D-Bus 运行时，前端采用用户目录中的标准 xdg-desktop-portal。所有安装操作限制在本仓库 `.local` 下，不修改系统包、宿主总线或既有桌面服务。
+Luma 的 Qt Quick FileChooser 后端使用独立 Python D-Bus 运行时，前端和 Document Portal 使用用户目录中的标准 xdg-desktop-portal。准备过程只下载、校验并解包到仓库 `.local`，不安装系统包或修改宿主桌面服务。
 
 ## 准备和检查
 
 ```bash
 python3 scripts/bootstrap-portal.py
 python3 scripts/portal_frontend.py
+python3 scripts/portal_sandbox.py
 python3 scripts/bootstrap-portal.py --check
 python3 scripts/portal_frontend.py --check
+python3 scripts/portal_sandbox.py --check
 scripts/run-session.sh --with-portal
+scripts/run-session.sh --with-document-portal
 ```
 
-默认 bootstrap 准备这两部分，默认 build 校验已准备的文件。当前运行入口为显式 `--with-portal`；普通会话尚未默认启用。
+默认 bootstrap 准备依赖，默认 build 校验已准备的文件。`--with-portal` 启用普通 FileChooser；`--with-document-portal` 同时启用真实 FUSE 文档导出，并隐含 `--with-portal`。两者均为显式运行模式。
 
-`source.json` 锁定 dbus-next 0.2.3 的纯 Python wheel、下载地址、SHA-256 和 30 个文件。安装器先验证 wheel，再逐文件核对，发布只读的 `.local/portal-runtimes/<wheel-sha256>`。包内 MIT 许可证和元数据完整保留。该运行时独立于项目 venv 和封存 Qt。
+`source.json` 锁定 dbus-next 0.2.3 的纯 Python wheel、下载地址、SHA-256 和 30 个文件。安装器先验证 wheel，再逐文件核对，发布只读 `.local/portal-runtimes/<wheel-sha256>`；保留 MIT 许可证和元数据。
 
-`frontend.json` 锁定 Debian 12 amd64 的 xdg-desktop-portal 1.16.0-2，以及 libjson-glib、libpipewire、libfuse3 和 fuse3 共五个包的版本、归档摘要、74 个文件或符号链接。安装器通过当前 APT 源下载指定版本，只执行校验和用户目录解包；发布到 `.local/portal-builds/<lock-sha256>`。保留包内版权声明、文档和程序，去除 setuid 权限。现有文件被修改时校验失败，不自动覆盖。
+`frontend.json` 锁定 Debian 12 amd64 的 xdg-desktop-portal 1.16.0-2，以及 libjson-glib、libpipewire、libfuse3 和 fuse3 共五个包的版本、归档摘要、74 个文件或链接。前端、文档服务和 fusermount3 均来自该锁。发布目录为 `.local/portal-builds/<lock-sha256>`，去除 setuid 权限，保留包内版权和文档；修改已发布文件会导致检查失败。
 
-版本获取依赖 APT 源仍提供这些精确归档。安装器校验内容摘要，不将版本选择等同于最新性或完整安全验收。前端还使用宿主已有的 GLib/GIO、libc 等库；本轮实际版本与输入记录见验证文档。
+`sandbox.json` 为真实沙箱验证另锁定 bubblewrap `0.8.0-2+deb12u1` 和 xdg-dbus-proxy `0.1.4-3+deb12u1` 两个包与 18 个文件，发布只读 `.local/portal-sandboxes/<lock-sha256>`。sysctl 文件只作为包内容保留，不安装或应用。验证不使用宿主 PATH 中同名工具，不安装 Flatpak。
 
-## 当前接线
+精确归档仍需 APT 源提供；摘要校验不等于最新性或完整安全验收。程序还使用宿主 GLib/GIO、libc、libcap 等库，当前部署不构成完整密封运行时。
 
-会话在自身 D-Bus 上启动 permission store、Luma backend 和标准 frontend，并将门户实现目录固定为仓库的 `portal`。backend 支持 OpenFile 与 SaveFile，报告 FileChooser backend version 2；OpenFile 可选择文件、多文件、目录和多目录。过滤器及附加选择由 Qt Quick 窗口呈现，结果经标准前端返回。SaveFiles、多文件保存、OpenURI 和其他门户接口尚未实现。
+## 运行模式
 
-Document Portal 尚未接入；预检曾因 FUSE 挂载初始化失败而退出。系统存在 `/dev/fuse`，后续准备了用户目录的 fusermount3，但本轮没有验证沙箱文档导出。当前真实验证使用非沙箱客户端；不能据此承诺 Flatpak 文件授权。父窗口绑定、完整模态/激活语义、标准 Settings 门户、故障自动恢复和完整权限矩阵仍开放。
+普通模式在自身 D-Bus 上运行 permission store、FileChooser backend 和标准 frontend。backend 提供 OpenFile、SaveFile、SaveFiles，报告 version 2；包含过滤器、附加选择、多选和目录选择。变更方法只接受本会话标准 frontend 的实际 owner。
+
+文档模式通过 `run-session.sh` 进入私有用户／挂载命名空间，再创建本会话 D-Bus；已处于兼容的私有命名空间时复用该映射。内部 UID 0 仅映射当前调用用户，挂载传播为 private。它不授予宿主 root 权限；该模式需要可用的 user namespace、`/dev/fuse` 和 FUSE 挂载能力。普通应用应由该独立会话启动，以使用兼容的 D-Bus UID 映射与文档视图。直接运行 Python 入口而缺少所需命名空间会拒绝启动。
+
+启动器先等待原 Document Portal PID 的总线所有权、GetMountPoint 和实际 `fuse.portal` 挂载，再启动 FileChooser frontend。状态记录包含文档 PID、挂载身份和命名空间。文档服务意外死亡时标记 failed，停止原 FileChooser backend，使待处理及后续选择返回失败；Core/Shell 保持。当前没有自动重启文档服务。
+
+显示编号锁使用映射前的同一用户协调键，并跨命名空间继承 `LUMA_DISPLAY_LEASE_UID`。目录和文件的实际所有权检查仍使用当前命名空间 UID；协调键不作为身份凭据。原生会话、文档会话和浏览器夹具在 X socket 出现前也共享保留锁。
+
+会话退出时先结束并等待自有进程，再检查原挂载已移除；若仍存在，只对匹配原身份的私有 FUSE 挂载执行卸载。不会卸载宿主或身份已变化的挂载。导出授权与数据库属于该隔离会话的私有 XDG 数据目录，跨独立会话恢复仍未验收。
+
+## 实际授权验证
+
+```bash
+python3 scripts/verify-file-chooser.py --document-portal
+python3 scripts/verify-file-chooser.py --document-portal --remote-input
+python3 scripts/verify-display-lease-namespace.py
+```
+
+验证器使用真实 bubblewrap 根目录、PID/网络等命名空间、零有效 capabilities、只读 `/.flatpak-info`，以及只允许公共 Desktop/Documents 的真实过滤代理。原宿主路径不挂入客户端；客户端的文档目录只绑定 `by-app/<app-id>` 视图。标准 frontend 从代理原进程的实际根目录识别应用，不由测试注入授权结果。客户端经公共 FileChooser 请求，用户输入由真实 Qt 窗口／RFB 产生，再实际读取或创建返回的 FUSE 文件；另核对系统 Documents 的 Info/List 和撤销结果。
+
+这是 Flatpak 兼容元数据的实际隔离测试客户端，不是完整 Flatpak 安装或第三方应用验收。完整安装包身份、恶意同用户进程、所有沙箱和权限矩阵、跨会话持久恢复、父窗口／完整模态、AT/Orca 与资源预算仍开放。OpenURI、Settings、截图和录屏等其他门户尚未实现。
 
 ## 来源
 
-- [dbus-next PyPI 发行](https://pypi.org/project/dbus-next/0.2.3/)与[服务 API](https://python-dbus-next.readthedocs.io/en/latest/high-level-service/index.html)
-- [标准 FileChooser backend](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.impl.portal.FileChooser.html)与[Request](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.impl.portal.Request.html)
-- [Debian xdg-desktop-portal 包](https://packages.debian.org/bookworm/xdg-desktop-portal)
+- [dbus-next 发行](https://pypi.org/project/dbus-next/0.2.3/)与[服务 API](https://python-dbus-next.readthedocs.io/en/latest/high-level-service/index.html)
+- [FileChooser backend](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.impl.portal.FileChooser.html)与[Documents](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Documents.html)
+- [Debian xdg-desktop-portal 包](https://packages.debian.org/bookworm/xdg-desktop-portal)、[bubblewrap](https://packages.debian.org/bookworm/bubblewrap)和[xdg-dbus-proxy](https://packages.debian.org/bookworm/xdg-dbus-proxy)

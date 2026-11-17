@@ -12,13 +12,30 @@ import stat
 import time
 
 
+def user_key():
+    """Coordinate the same user across a root-mapped document namespace.
+
+    This is a lock directory key, never an identity credential. Directory and
+    file ownership are still checked against the actual namespace-local UID.
+    """
+    value=os.environ.get('LUMA_DISPLAY_LEASE_UID')
+    if value is None:
+        uid=os.getuid();value=str(uid)
+        for line in Path('/proc/self/uid_map').read_text().splitlines():
+            inside,outside,count=map(int,line.split())
+            if inside<=uid<inside+count:value=str(outside+uid-inside);break
+    if not value.isascii()or not value.isdigit()or len(value)>10 or int(value)>4294967294:
+        raise ValueError('Invalid display lease coordination key')
+    return str(int(value))
+
+
 class DisplayLease:
     def __init__(self, start, stop):
         if not 100 <= start < stop <= 400:
             raise ValueError('Luma display pools must stay in 100..399')
         self.fd = None
         self.number = None
-        directory = Path('/tmp') / f'luma-display-leases-{os.getuid()}'
+        directory = Path('/tmp') / ('luma-display-leases-'+user_key())
         directory.mkdir(mode=0o700, exist_ok=True)
         directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:

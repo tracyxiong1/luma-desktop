@@ -1,0 +1,94 @@
+{
+  "schema": "luma.portal-sandbox.v1",
+  "role": "isolated validation clients; not a Flatpak installation or full product sandbox",
+  "packages": [
+    {
+      "name": "bubblewrap",
+      "version": "0.8.0-2+deb12u1",
+      "archive": "bubblewrap_0.8.0-2+deb12u1_amd64.deb",
+      "sha256": "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb",
+      "bytes": 47320
+    },
+    {
+      "name": "xdg-dbus-proxy",
+      "version": "0.1.4-3+deb12u1",
+      "archive": "xdg-dbus-proxy_0.1.4-3+deb12u1_amd64.deb",
+      "sha256": "5b4c8488c0257859333dec4021498a1c3c7c6ff2bdaee4934edb8bf595528c48",
+      "bytes": 23848
+    }
+  ],
+  "files": {
+    "usr/bin/bwrap": {
+      "sha256": "85580dd52ed366ece8844e90fa75ac7c4de8802963071344e123221fb9f6f11e",
+      "executable": true
+    },
+    "usr/bin/xdg-dbus-proxy": {
+      "sha256": "e652f107f7210c64547ea0771194578e5a3a1dcbd112febdb3b4511ee0614ea1",
+      "executable": true
+    },
+    "usr/lib/sysctl.d/50-bubblewrap.conf": {
+      "sha256": "7f34e797bf48d7273c1145ef2d0031f481dfe242c34d48b5f99d49fe3dd359b9",
+      "executable": false
+    },
+    "usr/share/bash-completion/completions/bwrap": {
+      "sha256": "116f059c0639fad76b3540dd2343f28e01551acc10d88a8a934fa7cd9aad6fdb",
+      "executable": false
+    },
+    "usr/share/bug/bubblewrap": {
+      "sha256": "24e70c24df1d1dd865f1bcb537a14dff2d5cd8aff598855b7c527943ac738263",
+      "executable": true
+    },
+    "usr/share/doc/bubblewrap/README.Debian.gz": {
+      "sha256": "ee819920c9031e0fc8c0c81af8bea0ab939fed89b9793bca4682204bf1e61205",
+      "executable": false
+    },
+    "usr/share/doc/bubblewrap/README.md.gz": {
+      "sha256": "7926de2320d84a74ecab64ad3ef47444ad07065437ce863d03007df79045b646",
+      "executable": false
+    },
+    "usr/share/doc/bubblewrap/changelog.Debian.gz": {
+      "sha256": "de97c4746906e6e0f685cd6bb535e2c79ab3bfc0a2f090a75441ec0cce768821",
+      "executable": false
+    },
+    "usr/share/doc/bubblewrap/copyright": {
+      "sha256": "9b242e22dd0a8b04f14dcee7fd8f9befcb3322ee31fffd865166997f5108a901",
+      "executable": false
+    },
+    "usr/share/doc/bubblewrap/examples/bubblewrap-shell.sh": {
+      "sha256": "dd2ed261e8a29df26d4ca8e629d57e882b7fdf0f019cb495a26bc1a74ca17c51",
+      "executable": true
+    },
+    "usr/share/doc/bubblewrap/examples/flatpak-run.sh": {
+      "sha256": "571dbc8beb5a43236dd4142345ad74c6a536027820747ac9f6eea86925c23610",
+      "executable": true
+    },
+    "usr/share/doc/bubblewrap/examples/flatpak.bpf": {
+      "sha256": "8fd08d3d6db04338dd4ac9b710b14b23a21162154359c6ef5cf16810802eed66",
+      "executable": false
+    },
+    "usr/share/doc/bubblewrap/examples/userns-block-fd.py": {
+      "sha256": "b81332c2cae1c4de4f9c0f7f13e101731e47ade5871c4d739c029520bf0a0c13",
+      "executable": true
+    },
+    "usr/share/doc/xdg-dbus-proxy/changelog.Debian.gz": {
+      "sha256": "82d4e0f2153e0a1363ada6848c35ebc143c1542d46c831660660cb38aec08541",
+      "executable": false
+    },
+    "usr/share/doc/xdg-dbus-proxy/copyright": {
+      "sha256": "0aa3c9d0b94a24362069346f447be1337000c6bd7f51faaac78bf375ffec2dee",
+      "executable": false
+    },
+    "usr/share/man/man1/bwrap.1.gz": {
+      "sha256": "660b1133d5e9565d1509bab31d0aa3af2dae4911046cb33872114004081af53d",
+      "executable": false
+    },
+    "usr/share/man/man1/xdg-dbus-proxy.1.gz": {
+      "sha256": "ccab0d7e2d96dd1297daac3b12b0b62ffdea220152a575176aa4aeb54195d134",
+      "executable": false
+    },
+    "usr/share/zsh/vendor-completions/_bwrap": {
+      "sha256": "09311a3cddf1e7879801dbf68210b047644fa8d1c43064ff569da8eea3d879b9",
+      "executable": false
+    }
+  }
+}

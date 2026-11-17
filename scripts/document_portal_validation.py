@@ -1,0 +1,155 @@
+"""Actual sandbox file access after genuine Qt FileChooser acceptance."""
+import base64
+import json
+import os
+from pathlib import Path
+import signal
+from urllib.parse import urlsplit,unquote_to_bytes
+from portal_sandbox import Client
+from document_portal_control import documents,sender_pid
+from validation import wait
+from validation_remote import _transport
+from capture import capture
+
+
+def serial(value):
+    if isinstance(value,bytes):return list(value)
+    if isinstance(value,dict):return {k:serial(v)for k,v in value.items()}
+    if isinstance(value,(list,tuple)):return [serial(v)for v in value]
+    return value
+
+
+def descendants(roots):
+    result={};todo=list(roots)
+    while todo:
+        pid=todo.pop()
+        if pid in result:continue
+        original=_transport.identity(pid)
+        if original is None:continue
+        result[pid]=original
+        if len(result)>64:raise RuntimeError('Unexpected sandbox process tree')
+        try:todo.extend(map(int,Path('/proc',str(pid),'task',str(pid),'children').read_text().split()))
+        except FileNotFoundError:pass
+    return result
+
+
+class Validation:
+    def __init__(self,**context):
+        self.__dict__.update(context);self.clients=[];self.result['documents']=dict(calls=[],access=[],clients={})
+        try:
+            self.a=Client(self.session,self.run/'sandbox-a','org.luma.SandboxProbeA');self.clients.append(self.a)
+            self.b=Client(self.session,self.run/'sandbox-b','org.luma.SandboxProbeB');self.clients.append(self.b)
+        except BaseException:self.close();raise
+
+    def event(self,client,kind,identifier=None,handle=None):
+        def ready():
+            events=client.events()
+            if client.app.poll()is not None:raise RuntimeError((client.path/'app-stderr.log').read_text())
+            errors=[e for e in events if e['event']=='error'and e.get('id')==identifier]
+            if errors:raise RuntimeError(errors[-1])
+            return next((e for e in events if e['event']==kind and(identifier is None or e.get('id')==identifier)and(handle is None or e.get('handle')==handle)),None)
+        return wait(ready,'actual sandbox '+kind,20)
+
+    def access(self,client,kind,path,**values):
+        n=client.send(kind,path=path,**values);event=self.event(client,'access',n)
+        self.result['documents']['access'].append(dict(app_id=client.app_id,event=event));return event
+
+    def request(self,client,method='OpenFile',**options):
+        n=client.send('request',method=method,options=options)
+        handle=self.event(client,'request',n)['handle'];self.adopt(handle);self.navigate(self.folder)
+        assert self.ui()['app_id']==client.app_id,self.ui()
+        return handle
+
+    def response(self,client,handle,expected):
+        event=self.event(client,'response',handle=handle);assert event['response']==expected,event
+        wait(lambda:not self.window(),'original sandbox chooser removed');return event['results']
+
+    def call(self,member,signature='',body=[]):
+        reply=documents(self.session,member,signature,body)
+        self.result['documents']['calls'].append(dict(member=member,body=serial(body),reply=serial(reply)))
+        return reply
+
+    def doc_id(self,uri):
+        path=Path(os.fsdecode(unquote_to_bytes(urlsplit(uri).path)))
+        relative=path.relative_to(Path(self.session['runtime'])/'doc');assert len(relative.parts)==2,uri
+        return relative.parts[0]
+
+    def checks(self):
+        for client in self.clients:
+            ready=self.event(client,'ready');assert ready['permission_store_error']=='org.freedesktop.DBus.Error.ServiceUnknown',ready
+            assert int(ready['capabilities'].split(':')[1],16)==0,ready
+            assert ready['no_new_privileges'].split(':')[1].strip()=='1',ready
+            pid=sender_pid(self.session,ready['sender']);tree=descendants([client.proxy.pid]);assert pid in tree,(pid,tree)
+            metadata=Path('/proc',str(pid),'root/.flatpak-info').read_text();assert metadata==(client.path/'flatpak-info').read_text()
+            self.result['documents']['clients'][client.app_id]=dict(ready=ready,proxy_pid=pid,proxy_process=tree[pid],proxy_metadata=metadata)
+            assert not self.access(client,'read',str(self.folder/'01 <b>中文.txt'))['allowed']
+            assert not self.access(client,'writable','/.flatpak-info')['allowed']
+        self.record('two real private-root clients cannot read the host fixture or change their metadata, have zero effective capabilities and are denied the private permission-store bus name')
+        h=self.request(self.a);self.choose('01 <b>中文.txt')
+        capture(self.session['display'],self.session['xauthority'],self.run/'chooser-sandbox-open.png',self.session['host_window'])
+        self.click('accept');opened=self.response(self.a,h,0)
+        assert len(opened['uris'])==1,opened
+        self.open_uri=opened['uris'][0];doc=self.doc_id(self.open_uri);info=self.call('Info','s',[doc])
+        read=self.access(self.a,'read',self.open_uri);assert read['allowed']and base64.b64decode(read['data'])==(self.folder/'01 <b>中文.txt').read_bytes()
+        assert not self.access(self.b,'read',self.open_uri)['allowed']
+        assert not self.access(self.a,'read',str(self.folder/'01 <b>中文.txt'))['allowed']
+        writable=self.access(self.a,'writable',self.open_uri)
+        assert not writable['allowed'],dict(reason='a read-only OpenFile must not grant write access',info=serial(info),writable=writable)
+        assert 'write'not in info[1].get(self.a.app_id,[])and self.b.app_id not in info[1],info
+        self.record('a genuinely approved OpenFile exports a readable read-only FUSE URI for its exact application; the original host path and other application view stay inaccessible')
+        self.call('RevokePermissions','ssas',[doc,self.a.app_id,['read']])
+        assert not self.access(self.a,'read',self.open_uri)['allowed']
+        self.record('actual Document Portal read permission revocation denies a fresh open of the previously approved application URI')
+        h=self.request(self.a,'SaveFile',current_name='sandbox-created.txt');self.click('accept');saved=self.response(self.a,h,0)
+        assert len(saved['uris'])==1,saved
+        self.saved_uri=saved['uris'][0];self.doc_id(self.saved_uri);data=b'saved by the actual scoped portal client'
+        assert self.access(self.a,'write',self.saved_uri,data=base64.b64encode(data).decode())['allowed']
+        assert(self.folder/'sandbox-created.txt').read_bytes()==data
+        assert not self.access(self.b,'read',self.saved_uri)['allowed']
+        self.record('a genuinely approved SaveFile lets the original sandbox client exclusively create and sync its exported file while the other application cannot read that URI')
+        h=self.request(self.b);self.choose('02-other.txt');self.click('accept');other=self.response(self.b,h,0)['uris'][0]
+        assert self.access(self.b,'read',other)['allowed']and not self.access(self.a,'read',other)['allowed']
+        self.record('the second application receives its own actual export without exposing it through the first application mount')
+        h=self.request(self.a,'SaveFiles',files=[list(b'sandbox-batch.txt\0')]*2);self.click('currentFolder')
+        wait(lambda:self.ui()['ui'].get('overwriteReady'),'actual sandbox batch review');self.click('overwriteYes');batch=self.response(self.a,h,0)
+        assert len(batch['uris'])==2 and len(set(batch['uris']))==2,batch
+        for index,uri in enumerate(batch['uris']):
+            payload=('actual sandbox batch '+str(index)).encode();self.doc_id(uri)
+            assert self.access(self.a,'write',uri,data=base64.b64encode(payload).decode())['allowed']
+            expected='sandbox-batch.txt'if not index else'sandbox-batch (1).txt'
+            assert(self.folder/expected).read_bytes()==payload and not self.access(self.b,'read',uri)['allowed']
+        self.record('real SaveFiles approval exports two distinct ordered write locations which the original client creates through its actual FUSE view and the other app cannot open')
+        before=self.call('List','s',[self.a.app_id]);h=self.request(self.a);self.click('cancel');self.response(self.a,h,1)
+        assert self.call('List','s',[self.a.app_id])==before
+        self.record('actual Cancel adds no document grant for the original sandbox caller')
+        self.document_birth=_transport.identity(self.session['portal_documents_pid']);assert self.document_birth
+
+    def fault(self):
+        h=self.request(self.a);pid=self.session['portal_documents_pid'];fd=os.pidfd_open(pid)
+        try:
+            assert _transport.identity(pid)['start_ticks']==self.document_birth['start_ticks']
+            signal.pidfd_send_signal(fd,signal.SIGKILL)
+        finally:os.close(fd)
+        self.response(self.a,h,2)
+        wait(lambda:json.loads((self.run/'desktop/session.json').read_text())['portal_documents']=='failed','actual document component failure')
+        assert not self.access(self.a,'read',self.saved_uri)['allowed']
+        assert self.control.state()['state']['shell_connected']and _transport.identity(self.session['compositor_pid'])
+        self.record('actual original Document Portal SIGKILL fails the pending real chooser, blocks fresh exported-file access and leaves Core and Shell alive with explicit failed status')
+        n=self.a.send('request');h=self.event(self.a,'request',n)['handle'];event=self.event(self.a,'response',handle=h)
+        assert event['response']==2,event
+        self.record('a later sandbox request after document-store loss returns frontend failure and cannot fall back to a successful raw host location')
+
+    def close(self):
+        original=descendants([p.pid for c in self.clients for p in c.processes])
+        for client in reversed(self.clients):client.close()
+        def retired():
+            for pid,before in original.items():
+                value=_transport.identity(pid)
+                if value and value['start_ticks']==before['start_ticks']and value['state']=='Z':
+                    # Only an original descendant adopted by this validator's
+                    # subreaper may be reaped; never accept a zombie as gone.
+                    try:os.waitpid(pid,os.WNOHANG)
+                    except ChildProcessError:pass
+            return all(not(v:=_transport.identity(pid))or v['start_ticks']!=before['start_ticks']for pid,before in original.items())
+        wait(retired,'actual sandbox and proxy processes reaped',10)
+        self.result.setdefault('documents',{})['cleanup']=dict(processes=original,all_retired=True)

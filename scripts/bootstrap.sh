@@ -28,5 +28,6 @@ pkg-config --modversion wayland-server xkbcommon egl glesv2
 /usr/bin/python3 scripts/bootstrap-preview.py
 /usr/bin/python3 scripts/bootstrap-portal.py
 /usr/bin/python3 scripts/portal_frontend.py
+/usr/bin/python3 scripts/portal_sandbox.py
 scripts/bootstrap-qt-wayland.sh
 /usr/bin/python3 scripts/bootstrap-smithay.py

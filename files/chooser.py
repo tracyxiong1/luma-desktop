@@ -193,7 +193,7 @@ class Chooser(QObject):
         destination=os.environ.get('LUMA_CHOOSER_STATE_LOG')
         if not destination:return
         tab=self.browser.current
-        value=dict(mode=self.mode,path=tab.path,rows=[dict(row,selected=row['_name']in tab.selection)for row in tab.rows],generation=self.browser._generation,
+        value=dict(mode=self.mode,app_id=self.request.get('app_id'),path=tab.path,rows=[dict(row,selected=row['_name']in tab.selection)for row in tab.rows],generation=self.browser._generation,
             browser_busy=self.browser.busy,selected=self.browser.selectedRow,reader_pid=self.browser._process.processId()if self.browser._process else None,
             busy=self.busy,confirmation=self._confirmation,message=self.message,filter_index=self.filter_index,choices=self.choice_values,file_name=self.fileName,files=self.files,review_names=self.reviewNames,ui=self.ui)
         p=Path(destination);temporary=p.with_suffix('.tmp');temporary.write_text(json.dumps(value,ensure_ascii=True));temporary.replace(p)

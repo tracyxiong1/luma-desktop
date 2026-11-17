@@ -48,7 +48,7 @@ def identity(pid):
     try:
         fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
         return {'pid': int(pid), 'start_ticks': fields[19], 'state': fields[0]}
-    except FileNotFoundError:
+    except (FileNotFoundError,ProcessLookupError):
         return None
 
 
