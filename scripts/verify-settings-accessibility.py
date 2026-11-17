@@ -127,8 +127,11 @@ def main():
                 for _ in range(18):
                     view=settings()['ui']
                     if view['native_focused']and view[name]['focused']:
-                        box=view[name]
-                        assert name=='close'or(box['y']>=view['viewport']['y']and box['y']+box['height']<=view['window_height']),f'keyboard focus outside visible Settings viewport: {name}'
+                        def visible_focus():
+                            current=settings()['ui'];box=current[name]
+                            return (current['native_focused']and box['focused']and
+                                (name=='close'or(not current['scrolling']and box['y']>=current['viewport']['y']and box['y']+box['height']<=current['viewport']['y']+current['viewport']['height'])))
+                        wait(visible_focus,'actual focused Settings control scrolls inside the viewport: '+name,4)
                         return
                     ev('key','Tab');time.sleep(.06)
                 raise AssertionError('keyboard Tab never reaches '+name)

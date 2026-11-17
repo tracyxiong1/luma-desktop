@@ -23,7 +23,8 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');parser.add_argument('--default-applications',action='store_true');parser.add_argument('--direct-default',action='store_true');parser.add_argument('--double-click-default',action='store_true');parser.add_argument('--replay-default',action='store_true');parser.add_argument('--cancel-prepared-default',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');parser.add_argument('--default-applications',action='store_true');parser.add_argument('--direct-default',action='store_true');parser.add_argument('--double-click-default',action='store_true');parser.add_argument('--replay-default',action='store_true');parser.add_argument('--cancel-prepared-default',action='store_true');parser.add_argument('--settings-defaults',action='store_true');args=parser.parse_args()
+    if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     desktop=run/'desktop';home=run/'home';home.mkdir();fixture=home/'Documents';fixture.mkdir();source=fixture/'literal 中文.txt';source.write_text('original content')
@@ -42,8 +43,9 @@ shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit
 raise SystemExit(app.exec())
 '''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))))
     sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
+    if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
-    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default)
+    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults)
     process=None;session=None;control=None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def check(name,**values):result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
@@ -129,10 +131,13 @@ builtins.__import__=importing
         entry=install_fixture_entry(desktop/'data','org.luma.OpenProbe.desktop','Document Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
         entry.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in entry.read_text().splitlines())+'\nMimeType=text/plain;\n')
         config=desktop/'config';config.mkdir(exist_ok=True);(config/'mimeapps.list').write_text('[Default Applications]\ntext/plain=org.luma.OpenProbe.desktop;\n[Added Associations]\ntext/plain=org.luma.OpenProbe.desktop;\n')
+        if args.settings_defaults:
+            from default_applications_validation import verify
+            verify(desktop,run,home,probe_argv,ev,state,read,check,result,own,remote=remote)
         ui=wait(lambda:read(desktop/'shell-state.json')if read(desktop/'shell-state.json').get('application_service_ready')else None,'directory')
         dock=wait(lambda:next((w for w in state()['windows']if w.get('shell_panel')=='dock'and w['visible']),None),'Dock')
         button=ui['switcher_ui']['buttons']['launcher'];ev('mousemove',round(dock['x']+button['x']+button['width']/2),round(dock['y']+button['y']+button['height']/2),'click',1)
-        wait(lambda:read(desktop/'shell-state.json').get('catalog_popup_visible')and read(desktop/'shell-state.json').get('switcher_ui',{}).get('catalog_popup_native_focused'),'catalog popup original native focus');ev('type','--clearmodifiers','Files');wait(lambda:read(desktop/'shell-state.json').get('catalog_query')=='Files','actual Files search')
+        wait(lambda:read(desktop/'shell-state.json').get('catalog_popup_visible')and read(desktop/'shell-state.json').get('switcher_ui',{}).get('catalog_popup_native_focused'),'catalog popup original native focus');ev('key','ctrl+a');ev('type','--clearmodifiers','Files');wait(lambda:read(desktop/'shell-state.json').get('catalog_query')=='Files','actual Files search')
         entries=read(desktop/'shell-state.json')['filtered_catalog'];index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
         for _ in range(index+1):ev('key','Down')
         ev('key','Return')

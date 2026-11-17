@@ -12,6 +12,7 @@ from qt_runtime import preload_python_gui
 preload_python_gui()
 
 from appearance import Appearance
+from default_applications import DefaultApplications
 
 from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
@@ -245,8 +246,9 @@ class Displays(QObject):
 
     @Slot('QVariantMap')
     def recordUi(self, value):
-        self.ui = value
-        self.record()
+        if value != self.ui:
+            self.ui = value
+            self.record()
 
     @Slot(QObject)
     def watchEditor(self, editor):
@@ -283,7 +285,8 @@ class Displays(QObject):
         if destination:
             path = Path(destination)
             temporary = path.with_suffix('.tmp')
-            temporary.write_text(json.dumps(dict(model=self.model, ui=self.ui, pending=self.pending, events=self.events)))
+            temporary.write_text(json.dumps(dict(model=self.model, ui=self.ui, pending=self.pending, events=self.events,
+                defaults=self.preferences.state()if getattr(self,'preferences',None)is not None else None)))
             temporary.replace(path)
 
 
@@ -293,10 +296,14 @@ def main():
     app.setDesktopFileName('org.luma.Settings')
     app.setApplicationDisplayName('System Settings')
     displays = Displays()
+    preferences = DefaultApplications(displays)
+    displays.preferences = preferences
+    preferences.changed.connect(displays.record)
     appearance = Appearance(app)
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("theme", appearance)
     engine.rootContext().setContextProperty('displays', displays)
+    engine.rootContext().setContextProperty('preferences', preferences)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1

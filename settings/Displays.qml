@@ -12,6 +12,10 @@ ApplicationWindow {
     minimumHeight: 300
     color: theme.tokens.colors.window
     property string section: "displays"
+    property bool allowClose: false
+    onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
+    Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
+    function activePage() { return section === "appearance" ? appearancePage : (section === "applications" ? defaultApplicationsPage : page) }
     readonly property var displayState: displays.model
     function chooseAppearance(scheme, control) {
         control.forceActiveFocus(Qt.TabFocusReason)
@@ -38,16 +42,9 @@ ApplicationWindow {
             width: item.width, height: item.height,
             enabled: item.enabled, focused: focused === item, active_focus_on_tab: item.activeFocusOnTab, focus_policy: item.focusPolicy || 0}
     }
-    function revealFocusedControl() {
-        const flick = (section === "appearance" ? appearancePage : page).contentItem
-        if (!flick || !flick.contentItem) return
-        const controls = section === "appearance" ? [lightAppearance, darkAppearance] : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton]
-        const control = controls.find(candidate => {
-            let item = window.activeFocusItem
-            while (item && item !== candidate) item = item.parent
-            return item === candidate
-        })
-        if (!control) return
+    function revealControl(control) {
+        const flick = activePage().contentItem
+        if (!control || !flick || !flick.contentItem) return
         const point = control.mapToItem(flick.contentItem, 0, 0)
         let top = flick.contentY
         if (point.y < top + 8) top = point.y - 8
@@ -60,17 +57,26 @@ ApplicationWindow {
             flick.contentY = top
         }
     }
+    function revealFocusedControl() {
+        const controls = section === "appearance" ? [lightAppearance, darkAppearance] : (section === "applications" ? defaultApplicationsPage.focusControls : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
+        const control = controls.find(candidate => {
+            let item = window.activeFocusItem
+            while (item && item !== candidate) item = item.parent
+            return item === candidate
+        })
+        revealControl(control)
+    }
     onActiveFocusItemChanged: { record(); Qt.callLater(revealFocusedControl) }
     onHeightChanged: Qt.callLater(revealFocusedControl)
     function record() {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
-            close: box(closeButton), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(section === "appearance" ? appearancePage : page), window_height: window.height,
-            scrolling: (section === "appearance" ? appearancePage : page).contentItem.moving, content_y: (section === "appearance" ? appearancePage : page).contentItem.contentY,
+            close: box(closeButton), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
+            scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             native_focused: displays.windowFocused(window),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
-    onFrameSwapped: record()
+    onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
     header: ToolBar {
         background: Rectangle { color: theme.tokens.colors.header }
         RowLayout {
@@ -111,8 +117,23 @@ ApplicationWindow {
                     onClicked: window.section = "appearance"
                     background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "appearance" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: appearanceNavigation.visualFocus ? 2 : 0 }
                 }
+                ToolButton {
+                    id: applicationsNavigation
+                    Layout.fillWidth: true
+                    text: "Default Apps"
+                    Accessible.name: "Default Applications"
+                    onClicked: { window.section = "applications"; preferences.activate() }
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "applications" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: applicationsNavigation.visualFocus ? 2 : 0 }
+                }
                 Item { Layout.fillHeight: true }
             }
+        }
+        DefaultApplications {
+            id: defaultApplicationsPage
+            settingsWindow: window
+            visible: window.section === "applications"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
         }
         ScrollView {
             id: appearancePage

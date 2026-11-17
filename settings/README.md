@@ -1,0 +1,21 @@
+# System Settings
+
+从 Launcher 搜索 **System Settings**。Displays 调整当前独立会话的输出，Appearance 选择 Luma 的明暗外观，Default Apps 管理文件类型的默认应用。
+
+## Default Apps
+
+搜索文件类型名称（如 PDF）或 MIME 名称（如 `text/plain`），选择类型后，在应用下拉框中选择处理器，再点击 **Set as Default**。方向键/Home/End 可选择文件类型，Tab 在控件间移动；窄屏会将焦点控件和保存／错误反馈滚入可视区。名称按 PlainText 显示。
+
+查看、搜索和选择应用不执行应用命令。保存成功后，Files 中实际按回车或双击文件会读取该默认项。没有可用处理器时显示原因；仅支持 D-Bus 激活或终端启动的程序暂不列为可选处理器。
+
+保存复用用户通用 `mimeapps.list` 的原子发布器，保留无关内容。配置被外部修改、应用命令改变或更高优先级的桌面覆盖阻止选择时，拒绝原保存并提示 Reload。不会通过更改另一个类型或重新读取后自动重试来替代原请求。保存中关闭窗口会等待已请求的写入完成或失败；读取可以取消。持久化细节与外部写入竞态边界见[默认项保存记录](../docs/verification/2026-11-17-m2-default-applications.md)。
+
+MIME 数据库、应用与配置读取和写入均在新 worker 中执行，不在 Qt 界面线程做文件 I/O。每个 worker 设置 CPU、地址空间、文件描述符和父进程死亡约束，界面有 15 秒看门狗；回复绑定原进程与请求代次。上述机制不代表任意内核阻塞、网络文件系统、最大容量或完整资源矩阵均已验收。
+
+```bash
+python3 scripts/verify-default-applications-preferences.py
+python3 scripts/verify-open-with.py --settings-defaults --direct-default --double-click-default
+python3 scripts/verify-open-with.py --settings-defaults --direct-default --remote-input
+```
+
+此页面尚未提供按应用批量分配类型、手动新增关联、高级覆盖文件编辑、全局浏览器／邮件选择、沙箱文档授权或完整 AT/Orca 支持；A05 与阶段出口保持开放。
