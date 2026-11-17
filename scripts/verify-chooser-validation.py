@@ -18,7 +18,7 @@ WORKER=ROOT/'files/chooser_validate.py'
 
 def main():
     run=ROOT/'.local/verification'/f'chooser-validation-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    run.mkdir(parents=True);paths=[Path(__file__),WORKER];sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+    run.mkdir(parents=True);paths=[Path(__file__),WORKER,ROOT/'files/chooser_batch.py'];sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     result=dict(scope='actual readonly chooser validation, save confirmation identity and owning parent death',checks=[],requests=[],sources={str(p.relative_to(ROOT)):sha(p)for p in paths})
     children=[];assert ctypes.CDLL(None).prctl(36,1,0,0,0)==0
     def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
@@ -60,6 +60,45 @@ def main():
                 try:assert request('save',[dict(path=str(new))])['status']=='error'
                 finally:folder.chmod(0o700)
                 check('actual permission denial rejects unreadable input and an unwritable save parent')
+            batch_folder=folder/'Batch';batch_folder.mkdir();(batch_folder/'report.txt').write_text('keep')
+            (batch_folder/'report (1).txt').mkdir();(batch_folder/'missing.txt').symlink_to('not-present')
+            requested=['report.txt','report.txt','new <b>中文.txt',os.fsdecode(b'raw-\xff.txt'),'missing.txt']
+            expected=['report (2).txt','report (3).txt',requested[2],requested[3],'missing (1).txt']
+            def batch(files=requested,confirmation=None,path=batch_folder):
+                values=dict(files=files)
+                if confirmation is not None:values['confirmation']=confirmation
+                return request('save-files',[dict(path=str(path))],**values)
+            proposal=batch();assert proposal['status']=='confirm'and proposal['confirmation']['names']==expected
+            accepted=batch(confirmation=proposal['confirmation']);assert accepted['uris']==[(batch_folder/n).as_uri()for n in expected]
+            assert sorted(os.listdir(batch_folder))==['missing.txt','report (1).txt','report.txt']and(batch_folder/'report.txt').read_text()=='keep'
+            check('SaveFiles reviews ordered unique names across repeated inputs, existing files, directories and dangling links while preserving raw bytes and writing nothing')
+            (batch_folder/expected[0]).write_text('external collision')
+            assert batch(confirmation=proposal['confirmation'])['status']=='error'
+            assert (batch_folder/expected[0]).read_text()=='external collision'
+            (batch_folder/expected[0]).unlink()
+            check('a real destination created after review refuses the original batch instead of silently substituting another name')
+            proposal=batch();old=batch_folder.with_name('OldBatch');batch_folder.rename(old);batch_folder.mkdir()
+            assert batch(confirmation=proposal['confirmation'])['status']=='error'
+            batch_folder.rmdir();old.rename(batch_folder)
+            check('replacing the reviewed batch directory cannot reuse its original locations even with the same pathname')
+            link_folder=folder/'BatchLink';link_folder.symlink_to(batch_folder.name,target_is_directory=True)
+            proposal=batch(path=link_folder);accepted=batch(path=link_folder,confirmation=proposal['confirmation'])
+            assert accepted['uris']==[(batch_folder/n).as_uri()for n in expected]
+            check('a reviewed symlink folder returns canonical local file URIs with the same original ordering')
+            maximum='中'*83+'.x';(batch_folder/maximum).write_text('keep long')
+            proposal=batch([maximum]*64);chosen=proposal['confirmation']['names']
+            assert len(chosen)==64 and len(set(chosen))==64 and all(len(os.fsencode(n))<=255 and all(not 0xD800<=ord(c)<=0xDFFF for c in n) for n in chosen)
+            assert batch([maximum]*64,proposal['confirmation'])['uris']==[(batch_folder/n).as_uri()for n in chosen]
+            check('64 conflicting maximum-byte Unicode names receive distinct bounded complete-character locations in request order')
+            for invalid in [[],['../escape'],['/absolute'],['.'],['..'],[''],['a\0b'],[True],['x'*256],['x']*65]:
+                assert batch(invalid)['status']=='error'
+            assert batch(path=source)['status']=='error'
+            check('empty, oversized, path traversal, NUL, nonstring and nonfolder batch requests are refused')
+            if os.geteuid()!=0:
+                batch_folder.chmod(0o500)
+                try:assert batch()['status']=='error'
+                finally:batch_folder.chmod(0o700)
+                check('SaveFiles refuses an actual unwritable destination without creating any requested file')
             ready=folder/'held';parent_ready=folder/'parent.json'
             wrapper=f'''import os,signal,sys
 from pathlib import Path

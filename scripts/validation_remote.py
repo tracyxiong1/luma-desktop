@@ -84,7 +84,14 @@ class RemoteInput:
                 self.position = (int(args.pop(0)),int(args.pop(0)))
                 self.send(_transport.pointer(self.buttons,*self.position),'actual RFB pointer motion')
             elif command in ('click','mousedown','mouseup'):
-                button = int(args.pop(0));assert 1<=button<=3
+                button = int(args.pop(0))
+                if 4<=button<=7:
+                    assert command=='click', 'RFB wheel steps must be complete pulses'
+                    bit=1<<(button-1)
+                    self.send(_transport.pointer(self.buttons|bit,*self.position),'actual RFB wheel step')
+                    self.send(_transport.pointer(self.buttons,*self.position),'actual RFB wheel release')
+                    continue
+                assert 1<=button<=3
                 bit = 1<<(button-1)
                 if command!='mouseup':
                     self.buttons |= bit

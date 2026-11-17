@@ -6,6 +6,7 @@ from pathlib import Path
 import resource
 import stat
 import sys
+from chooser_batch import validate as validate_batch
 
 
 def identity(info):
@@ -14,6 +15,9 @@ def identity(info):
 
 def validate(request):
     mode=request['mode'];items=request['items']
+    if mode=='save-files':
+        if not isinstance(items,list)or len(items)!=1:raise ValueError('Choose one folder for these files.')
+        return validate_batch(items[0],request.get('files'),request.get('confirmation'))
     if mode not in ('open','save','directory')or not isinstance(items,list)or not 1<=len(items)<=64:
         raise ValueError('Choose between one and 64 items.')
     if mode=='save'and len(items)!=1:raise ValueError('Choose one save location.')
@@ -54,8 +58,10 @@ def main():
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
     try:
-        line=sys.stdin.buffer.readline(65537)
-        if len(line)>65536:raise ValueError('The selection exceeds 64 KiB.')
+        # A reviewed batch contains both the original names and its proposal.
+        # Keep this private IPC bounded independently of the portal request.
+        line=sys.stdin.buffer.readline(262145)
+        if len(line)>262144:raise ValueError('The selection exceeds 256 KiB.')
         request=json.loads(line)
         if request.get('parent_pid')!=parent:return 1
         result=validate(request)

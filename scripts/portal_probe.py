@@ -21,8 +21,8 @@ async def main(args):
         return False
     bus.add_message_handler(observe)
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'"]))
-    types=dict(current_folder='ay',current_file='ay',current_name='s',accept_label='s',multiple='b',directory='b',modal='b',filters='a(sa(us))',current_filter='(sa(us))',choices='a(ssa(ss)s)')
-    options=json.loads(args.options.read_text());values={key:Variant(types[key],bytes(value)if types[key]=='ay'else value)for key,value in options.items()}
+    types=dict(current_folder='ay',current_file='ay',current_name='s',accept_label='s',multiple='b',directory='b',modal='b',filters='a(sa(us))',current_filter='(sa(us))',choices='a(ssa(ss)s)',files='aay')
+    options=json.loads(args.options.read_text());values={key:Variant(types[key],bytes(value)if types[key]=='ay'else[bytes(v)for v in value]if types[key]=='aay'else value)for key,value in options.items()}
     values['handle_token']=Variant('s','luma_'+uuid.uuid4().hex)
     reply=await bus.call(Message(destination='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',interface='org.freedesktop.portal.FileChooser',member=args.method,signature='ssa{sv}',body=['',args.title,values]))
     if reply.message_type==MessageType.ERROR:raise RuntimeError(reply.body)
@@ -42,4 +42,4 @@ async def main(args):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--options',type=Path,required=True);parser.add_argument('--state',type=Path,required=True);parser.add_argument('--method',choices=['OpenFile','SaveFile'],default='OpenFile');parser.add_argument('--title',default='Luma chooser verification');parser.add_argument('--close-file',type=Path);asyncio.run(main(parser.parse_args()))
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--options',type=Path,required=True);parser.add_argument('--state',type=Path,required=True);parser.add_argument('--method',choices=['OpenFile','SaveFile','SaveFiles'],default='OpenFile');parser.add_argument('--title',default='Luma chooser verification');parser.add_argument('--close-file',type=Path);asyncio.run(main(parser.parse_args()))

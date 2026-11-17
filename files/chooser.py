@@ -9,6 +9,7 @@ from main import Browser,ROOT,Appearance,OutputObserver,display,shiboken6
 from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer,QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
+from chooser_batch import names as batch_names
 
 
 class ChooserBrowser(Browser):
@@ -25,7 +26,8 @@ class Chooser(QObject):
 
     def __init__(self,request):
         super().__init__();self.request=request;self.mode=request.get('mode','open')
-        if self.mode not in ('open','save','directory'):raise ValueError('Unsupported chooser mode')
+        if self.mode not in ('open','save','directory','save-files'):raise ValueError('Unsupported chooser mode')
+        self.files=batch_names(request.get('files'))if self.mode=='save-files'else[]
         self.filters=request.get('filters',[]);self.choices=request.get('choices',[]);self.choice_values={}
         if len(self.filters)>64 or len(self.choices)>32:raise ValueError('The chooser request exceeds its limits')
         for title,rules in self.filters:
@@ -43,7 +45,7 @@ class Chooser(QObject):
         current=request.get('current_file')
         if current:directory=os.path.dirname(current)
         if not os.path.isabs(directory):raise ValueError('The initial folder must be absolute')
-        self.browser=ChooserBrowser(directory);self.browser.filter_rules=self.rules();self.browser.directory_only=self.mode=='directory'
+        self.browser=ChooserBrowser(directory);self.browser.filter_rules=self.rules();self.browser.directory_only=self.mode in ('directory','save-files')
         self._name=os.path.basename(current)if current else request.get('current_name','')
         self._busy=False;self._message='';self._confirmation=None;self._items=[];self.process=None;self.result=None;self.closing=False
         self.ui={};self.workers=set();self.browser.changed.connect(self.changed);self.changed.connect(self.record)
@@ -55,13 +57,22 @@ class Chooser(QObject):
     @Property(str,constant=True)
     def modeName(self):return self.mode
     @Property(str,constant=True)
-    def title(self):return display(self.request.get('title')or('Save file'if self.mode=='save'else'Select folder'if self.mode=='directory'else'Open file'))
+    def title(self):return display(self.request.get('title')or('Save files'if self.mode=='save-files'else'Save file'if self.mode=='save'else'Select folder'if self.mode=='directory'else'Open file'))
     @Property(str,constant=True)
     def application(self):return display(self.request.get('app_id')or'Application')
     @Property(str,constant=True)
-    def acceptLabel(self):return display(self.request.get('accept_label')or('Save'if self.mode=='save'else'Select folder'if self.mode=='directory'else'Open'))
+    def acceptLabel(self):return display(self.request.get('accept_label')or('Choose folder'if self.mode=='save-files'else'Save'if self.mode=='save'else'Select folder'if self.mode=='directory'else'Open'))
     @Property(bool,constant=True)
-    def multiple(self):return self.mode!='save'and bool(self.request.get('multiple',False))
+    def multiple(self):return self.mode not in ('save','save-files')and bool(self.request.get('multiple',False))
+    @Property(int,constant=True)
+    def fileCount(self):return len(self.files)
+    @Property('QStringList',notify=changed)
+    def reviewNames(self):
+        if self.mode!='save-files'or self._confirmation is None:return[]
+        return [display(original)+(' → '+display(chosen)if original!=chosen else'')
+            for original,chosen in zip(self.files,self._confirmation['names'])]
+    @Property(str,notify=changed)
+    def reviewFolder(self):return display(self._confirmation['canonical'])if self.mode=='save-files'and self._confirmation else''
     @Property(str,notify=changed)
     def fileName(self):return display(self._name)
     @Property(str,notify=changed)
@@ -101,7 +112,7 @@ class Chooser(QObject):
     def activate(self,index):
         if not 0<=index<len(self.browser.current.rows):return
         if self.browser.current.rows[index]['directory']:self.browser.activate(index)
-        elif self.mode!='directory':self.pick(index,0);self.accept(False)
+        elif self.mode not in ('directory','save-files'):self.pick(index,0);self.accept(False)
 
     @Slot()
     def selectAll(self):
@@ -118,7 +129,7 @@ class Chooser(QObject):
             if not self._name or self._name in('.','..')or '/'in self._name or '\0'in self._name:
                 self._message='Enter a file name without a path.';self.changed.emit();return
             items=[dict(path=os.path.join(tab.path,self._name))]
-        elif self.mode=='directory'and current_folder:items=[dict(path=tab.path)]
+        elif self.mode in ('directory','save-files')and current_folder:items=[dict(path=tab.path)]
         else:
             items=[dict(path=row['_path'],identity=row['_identity'])for row in tab.rows if row['_name']in tab.selection and row.get('_identity')]
             if not self.multiple and len(items)>1:items=[]
@@ -143,7 +154,7 @@ class Chooser(QObject):
         timer.timeout.connect(timeout)
         def receive():
             buffer.extend(bytes(process.readAllStandardOutput()))
-            if len(buffer)>65536:buffer.clear();process.kill()
+            if len(buffer)>262144:buffer.clear();process.kill()
         def retire(code,status):
             if process not in self.workers:return
             receive();timer.stop();self.workers.remove(process);self.process=None;self._busy=False
@@ -152,7 +163,7 @@ class Chooser(QObject):
                     if code or timed_out:raise ValueError('The selection could not be checked. Retry or cancel.')
                     result=json.loads(buffer)
                     if result['status']=='accepted':
-                        results=dict(uris=result['uris'],choices=[[i,self.choice_values[i]]for i,l,o,s in self.choices],writable=self.mode=='save')
+                        results=dict(uris=result['uris'],choices=[[i,self.choice_values[i]]for i,l,o,s in self.choices],writable=self.mode in ('save','save-files'))
                         if self.filters:results['current_filter']=self.filters[self.filter_index]
                         self.finish(0,results)
                     elif result['status']=='confirm':self._confirmation=result['confirmation']
@@ -160,6 +171,7 @@ class Chooser(QObject):
                 except(ValueError,KeyError,TypeError)as error:self._message=str(error)
             process.deleteLater();self.changed.emit();self.closed()
         request=dict(mode=self.mode,items=self._items,parent_pid=os.getpid())
+        if self.mode=='save-files':request['files']=self.files
         if confirmation is not None:request['confirmation']=confirmation
         process.readyReadStandardOutput.connect(receive);process.finished.connect(retire)
         process.errorOccurred.connect(lambda error:retire(1,None)if error==QProcess.FailedToStart else None)
@@ -183,7 +195,7 @@ class Chooser(QObject):
         tab=self.browser.current
         value=dict(mode=self.mode,path=tab.path,rows=[dict(row,selected=row['_name']in tab.selection)for row in tab.rows],generation=self.browser._generation,
             browser_busy=self.browser.busy,selected=self.browser.selectedRow,reader_pid=self.browser._process.processId()if self.browser._process else None,
-            busy=self.busy,confirmation=self._confirmation,message=self.message,filter_index=self.filter_index,choices=self.choice_values,file_name=self.fileName,ui=self.ui)
+            busy=self.busy,confirmation=self._confirmation,message=self.message,filter_index=self.filter_index,choices=self.choice_values,file_name=self.fileName,files=self.files,review_names=self.reviewNames,ui=self.ui)
         p=Path(destination);temporary=p.with_suffix('.tmp');temporary.write_text(json.dumps(value,ensure_ascii=True));temporary.replace(p)
 
 

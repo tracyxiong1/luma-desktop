@@ -25,11 +25,29 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
     Dialog {
         id: overwrite
-        title: "Replace the existing file?"
+        title: chooser.modeName === "save-files" ? "Review save locations" : "Replace the existing file?"
         modal: true; anchors.centerIn: parent
         width: Math.min(460, root.width - 24)
         standardButtons: Dialog.Yes | Dialog.No
-        contentItem: Label { text: chooser.fileName + " already exists. The application may replace its contents after you finish choosing."; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: chooser.modeName === "save-files" ? "Return these locations to the application? Existing files will be kept."
+                    : chooser.fileName + " already exists. The application may replace its contents after you finish choosing."
+                textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+            }
+            Label { Layout.fillWidth: true; visible: chooser.modeName === "save-files"; text: chooser.reviewFolder; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+            ScrollView {
+                id: reviewScroll
+                visible: chooser.modeName === "save-files"; Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(reviewColumn.implicitHeight, Math.max(60, root.height / 3))
+                contentWidth: availableWidth; clip: true
+                ColumnLayout {
+                    id: reviewColumn; width: parent.width
+                    Repeater { id: reviewRepeater; model: chooser.reviewNames; Label { required property string modelData; Layout.fillWidth: true; text: modelData; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere } }
+                }
+            }
+        }
         onAccepted: chooser.confirm(true)
         onRejected: chooser.confirm(false)
     }
@@ -38,6 +56,11 @@ ApplicationWindow {
         anchors.fill: parent; anchors.margins: 12; spacing: 8
         Label { Layout.fillWidth: true; text: chooser.title; textFormat: Text.PlainText; font.bold: true; elide: Text.ElideRight; color: theme.tokens.colors.text }
         Label { Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
+        Label {
+            Layout.fillWidth: true; visible: chooser.modeName === "save-files"
+            text: "Choose a folder for " + chooser.fileCount + " files. Review the file names before returning their locations."
+            textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text
+        }
         RowLayout {
             Layout.fillWidth: true
             Button { id: back; text: "‹"; Accessible.name: "Back"; enabled: browser.canBack; onClicked: browser.back() }
@@ -127,23 +150,25 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             Label { Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
-            Button { id: currentFolder; visible: chooser.modeName === "directory"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
+            Button { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
             Button { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
             Button { id: accept; text: chooser.acceptLabel; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(false) }
         }
     }
-    Timer {
-        interval: 50; repeat: true; running: chooser.diagnostics
-        // The controller log is opt-in; diagnostics are enabled by its launcher.
-        onTriggered: {
+    // Publish geometry after layout polish and the actual frame. A popup's
+    // visible flag can precede text wrapping and the resulting button layout.
+    onFrameSwapped: {
+        if (chooser.diagnostics) {
             function box(item) { let p = item.mapToItem(root.contentItem, 0, 0); return {x:p.x,y:p.y,width:item.width,height:item.height,enabled:item.enabled && item.visible}; }
             let rows = [];
             for (let item of listing.contentItem.children) if (item.entryInfo !== undefined) rows.push({index:item.index,name:item.entryInfo.name,geometry:box(item)});
             let controls = {};
             for (let i = 0; i < choiceRepeater.count; ++i) { let item = choiceRepeater.itemAt(i); controls[item.modelData.id] = box(item.modelData.options.length ? item.comboControl : item.checkControl); }
-            chooser.recordUi({visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,
+            let review = [];
+            for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
+            chooser.recordUi({visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),
                 active:root.active,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
-                overwriteVisible:overwrite.visible,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
+                overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
         }
     }
 }

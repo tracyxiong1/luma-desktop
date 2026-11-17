@@ -22,6 +22,7 @@ OBJECT='/org/freedesktop/portal/desktop'
 XML='''<node><interface name="org.freedesktop.impl.portal.FileChooser">
 <method name="OpenFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
 <method name="SaveFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
+<method name="SaveFiles"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
 <property name="version" type="u" access="read"/></interface>
 <interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" direction="out"/></method></interface>
 <interface name="org.freedesktop.DBus.Properties"><method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method><method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method></interface></node>'''
@@ -38,7 +39,7 @@ def request_data(message):
     handle,app,parent,title,options=message.body;options=unwrap(options)
     if not handle.startswith(OBJECT+'/request/'):raise ValueError('Invalid request handle')
     if len(app)>256 or len(parent)>1024 or len(title)>1024:raise ValueError('The request text exceeds its limit')
-    request=dict(mode='save'if message.member=='SaveFile'else'directory'if options.get('directory')else'open',app_id=app,parent_window=parent,title=title)
+    request=dict(mode='save-files'if message.member=='SaveFiles'else'save'if message.member=='SaveFile'else'directory'if options.get('directory')else'open',app_id=app,parent_window=parent,title=title)
     for key in ('accept_label','multiple','filters','current_filter','choices','current_name'):
         if key in options:request[key]=options[key]
     for key in ('current_folder','current_file'):
@@ -46,6 +47,16 @@ def request_data(message):
             raw=bytes(options[key])
             if not raw or raw[-1]!=0 or b'\0'in raw[:-1]:raise ValueError('Invalid initial path')
             request[key]=os.fsdecode(raw[:-1])
+    if message.member=='SaveFiles':
+        values=options.get('files',[])
+        if not isinstance(values,list)or not 1<=len(values)<=64:raise ValueError('Choose between one and 64 file names')
+        request['files']=[]
+        for value in values:
+            raw=bytes(value)
+            if not raw or raw[-1]!=0 or b'\0'in raw[:-1]:raise ValueError('Invalid save file name')
+            request['files'].append(os.fsdecode(raw[:-1]))
+        # FileChooser SaveFiles selects a folder, without single-file hints.
+        for key in ('current_file','current_name','filters','current_filter','multiple'):request.pop(key,None)
     encoded=json.dumps(request,ensure_ascii=True).encode()+b'\n'
     if len(encoded)>65536:raise ValueError('The chooser request exceeds 64 KiB')
     return handle,request,encoded
@@ -137,7 +148,7 @@ class Backend:
                     self.bus.send(Message.new_method_return(message,signature='v',body=[Variant('u',2)]));return True
                 if message.member=='GetAll'and message.body==[INTERFACE]:
                     self.bus.send(Message.new_method_return(message,signature='a{sv}',body=[{'version':Variant('u',2)}]));return True
-            if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
+            if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
         if message.interface=='org.freedesktop.impl.portal.Request'and message.member=='Close'and message.signature=='':self.spawn(self.request(message));return True
         return False
 

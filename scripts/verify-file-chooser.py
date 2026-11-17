@@ -29,7 +29,7 @@ def main():
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     original={str(p):sha(p)for p in folder.iterdir()if p.is_file()}
     sources=[Path(__file__),ROOT/'tests/clients/portal_qt.py',*sorted((ROOT/'files').glob('*.*')),*sorted((ROOT/'portal').glob('*')),*sorted((ROOT/'dependencies/portal').glob('*')),
-        *[ROOT/'scripts'/name for name in ('portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','run-session.py','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','control_client.py','capture.py')]]
+        *[ROOT/'scripts'/name for name in ('portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','run-session.py','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; no sandbox document export acceptance',remote=args.remote_input,
         checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={}
@@ -63,9 +63,11 @@ def main():
             def click(name):
                 def control_box():
                     value=ui().get('ui',{});box=value.get('choiceControls',{}).get(name[7:])if name.startswith('choice:')else value.get(name)
+                    if name.startswith('overwrite')and not value.get('overwriteReady'):return None
                     return box if box and box.get('enabled')else None
                 b=wait(control_box,'enabled chooser '+name)
                 w=wait(window,'original chooser window');scale=state()['outputs'][0]['scale']
+                with(run/'clicks.jsonl').open('a')as stream:stream.write(json.dumps(dict(time_ns=time.monotonic_ns(),name=name,box=b,window=w,ui=ui().get('ui',{})))+'\n')
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+b['x']+b['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+b['y']+b['height']/2)*scale),'click',1)
             def settled(path):
                 return wait(lambda:ui()if ui().get('path')==str(path)and not ui().get('browser_busy',True)and ui().get('ui',{}).get('generation')==ui().get('generation')and not ui()['ui'].get('busy',True)else None,'real chooser path '+str(path))
@@ -138,6 +140,51 @@ asyncio.run(probe())
             record('real multi-file selection returns all four original text URIs including raw Linux filename bytes and excludes folders')
             request(directory=True);navigate(folder);assert all(r['directory']for r in ui()['rows']);click('currentFolder');value=response(0);assert value['uris']==[folder.as_uri()]
             record('real directory mode shows folders and returns the explicitly chosen current folder')
+            batch_names=['01 <b>中文.txt','fresh.txt','fresh.txt',os.fsdecode(b'04-raw-\xff.txt'),'existing.txt','Nested']
+            expected_names=['01 <b>中文 (1).txt','fresh.txt','fresh (1).txt',os.fsdecode(b'04-raw-\xff (1).txt'),'existing (1).txt','Nested (1)']
+            batch_options=dict(files=[list(os.fsencode(n)+b'\0')for n in batch_names],current_folder=list(os.fsencode(folder)+b'\0'),choices=[['flag','Keep metadata',[],'true']])
+            request('SaveFiles',**batch_options);value=settled(folder);assert all(r['directory']for r in value['rows'])
+            click('choice:flag');wait(lambda:ui()['choices']=={'flag':'false'},'actual batch option changed')
+            click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible')and len(ui()['ui'].get('reviewLabels',[]))==6,'actual batch names review frame')
+            proof=ui();assert proof['confirmation']['names']==expected_names and all(v['textFormat']==0 for v in proof['ui']['reviewLabels'])
+            assert any('<b>中文'in v['text']for v in proof['ui']['reviewLabels'])and'response'not in read(current['client_state'])
+            if remote:
+                for name in ('overwriteYes','overwriteNo'):
+                    b=proof['ui'][name];assert b['enabled']and b['x']>=0 and b['y']>=0 and b['x']+b['width']<=proof['ui']['width']+1 and b['y']+b['height']<=proof['ui']['height']+1,(name,b)
+            capture(session['display'],session['xauthority'],run/'chooser-savefiles-review.png',session['host_window'])
+            click('review');ev('click',5)
+            def reviewed_last_name():
+                value=ui()['ui'];viewport=value['review'];last=value['reviewLabels'][-1]['geometry']
+                return value if last['y']>=viewport['y']-1 and last['y']+last['height']<=viewport['y']+viewport['height']+1 else None
+            wait(reviewed_last_name,'actual final batch name is fully inside the scrolled review viewport')
+            capture(session['display'],session['xauthority'],run/'chooser-savefiles-review-end.png',session['host_window'])
+            ev('key','Escape');wait(lambda:not ui()['ui'].get('overwriteVisible'),'Escape rejects only batch review')
+            assert'response'not in read(current['client_state'])
+            click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible'),'batch review reopened');click('overwriteYes');value=response(0)
+            assert value['uris']==[(folder/n).as_uri()for n in expected_names]and value['choices']==[['flag','false']]
+            assert all(not os.path.lexists(folder/n)for n in expected_names)
+            result['save_files']=dict(requested=batch_names,review=proof,response=value)
+            record('real standard SaveFiles reviews literal names, Escape keeps the request, and Yes returns six distinct ordered Unicode/raw-byte locations and the actual choice without creating files')
+            request('SaveFiles',files=[list(b'appeared.txt\0')],current_folder=list(os.fsencode(folder)+b'\0'));settled(folder)
+            click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible'),'batch review before actual collision')
+            collision=folder/'appeared.txt';collision.write_text('external file after review');click('overwriteYes')
+            wait(lambda:not ui()['busy']and'changed after review'in ui()['message'],'actual reviewed batch conflict refused')
+            assert'response'not in read(current['client_state'])and collision.read_text()=='external file after review'
+            click('cancel');response(1);collision.unlink()
+            record('a real file created during batch review refuses the original response and preserves the new file until actual Cancel')
+            request('SaveFiles',files=[list(b'child.txt\0')]);navigate(folder);choose('Nested');click('accept')
+            wait(lambda:ui()['ui'].get('overwriteVisible'),'selected child folder batch review');click('overwriteYes');value=response(0)
+            assert value['uris']==[(folder/'Nested/child.txt').as_uri()]and not(folder/'Nested/child.txt').exists()
+            record('SaveFiles accepts a genuinely selected child folder and returns its reviewed destination rather than the current parent')
+            request('SaveFiles',**batch_options);settled(folder);click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible'),'batch review before caller Close')
+            current['close_file'].touch();wait(lambda:read(current['client_state']).get('closed'),'SaveFiles caller Request.Close during review')
+            assert current['client'].wait(timeout=5)==0;wait(lambda:not window(),'batch Close removes its chooser')
+            record('SaveFiles original caller Request.Close retires the actual pending review without returning save locations')
+            request('SaveFiles',**batch_options);settled(folder);current['client'].kill();current['client'].wait(timeout=5)
+            wait(lambda:not window(),'SaveFiles caller death removes chooser',20)
+            record('SaveFiles actual caller SIGKILL cancels only its original chooser')
+            request('SaveFiles',**batch_options);settled(folder);os.kill(current['pid'],signal.SIGKILL);response(2)
+            record('SaveFiles actual chooser SIGKILL returns standard frontend failure instead of successful locations')
             request('SaveFile',current_name='new file.txt');navigate(folder);click('filename');ev('key','ctrl+a');ev('type','--clearmodifiers','new file.txt');click('accept');value=response(0)
             assert value['uris']==[(folder/'new file.txt').as_uri()]and not(folder/'new file.txt').exists()
             record('real SaveFile returns a new location without creating or modifying its contents')
