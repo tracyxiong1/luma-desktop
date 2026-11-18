@@ -1141,6 +1141,8 @@ ApplicationWindow {
                                                     highlighted: activeFocus || hovered || windowList.currentIndex === index
                                                     Accessible.role: Accessible.MenuItem
                                                     Accessible.name: text
+                                                    Accessible.description: windowTarget === windowsMenu.selectedWindowTarget
+                                                        ? (windowsMenu.tileWindowInfo.tile_size_summary || "") : ""
                                                     Accessible.selected: windowList.currentIndex === index
                                                     onHoveredChanged: if (hovered && !windowsMenu.pendingAction.length) windowList.currentIndex = index
                                                     property string activationHandle: ""

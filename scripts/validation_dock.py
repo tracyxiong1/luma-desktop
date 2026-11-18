@@ -107,7 +107,7 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
 
 
 def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
-                         operation='activate', pointer=False):
+                         operation='activate', pointer=False, inspect_action=None):
     """Select the exact live window in the actual keyboard-driven Dock menu.
 
     The selected root can legitimately resolve to its modal descendant; callers
@@ -189,6 +189,8 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                         continue
                     assert chosen['window']==str(window_id)
                     if chosen['operation']==operation:
+                        if inspect_action is not None:
+                            inspect_action(chosen)
                         if pointer:
                             rect = chosen['geometry']
                             now = control.state()['state']

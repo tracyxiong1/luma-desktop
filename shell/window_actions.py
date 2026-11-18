@@ -53,6 +53,21 @@ def tile_action_restrictions(window):
     return restrictions
 
 
+def tile_size_summary(restrictions):
+    """Describe the size conflicts together when disabled buttons are skipped."""
+    blocked = {}
+    for operation, label in TILE_LABELS.items():
+        reason = restrictions.get(operation)
+        if reason in TILE_SIZE_MESSAGES.values():
+            blocked.setdefault(reason, []).append(label)
+    messages = []
+    for reason, labels in blocked.items():
+        if len(labels) == len(TILE_LABELS) - 1:
+            return f'Tiling is unavailable. {reason}.'
+        messages.append(f'{", ".join(labels)} unavailable. {reason}.')
+    return ' '.join(messages)
+
+
 @dataclass(frozen=True)
 class MenuOwner:
     popup: str

@@ -22,7 +22,8 @@ from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations
-from window_actions import TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions
+from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions,
+                            tile_size_summary)
 from workspace_actions import WorkspaceActions
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
@@ -640,9 +641,13 @@ class Desktop(QObject):
         # Read-only presentation state; the item's original target and native
         # input still determine its action. Never choose a replacement window.
         windows = self.last_snapshot['state']['windows'] if self.last_snapshot else []
-        return next((dict(window=w, available=w['mapped'], tile_restrictions=tile_action_restrictions(w)) for w in windows
-                     if str(w['id']) == target and w['role'] == 'application'),
-                    dict(available=False))
+        for window in windows:
+            if str(window['id']) == target and window['role'] == 'application':
+                restrictions = tile_action_restrictions(window)
+                summary = tile_size_summary(restrictions) if window.get('can_tile') else ''
+                return dict(window=window, available=window['mapped'],
+                            tile_restrictions=restrictions, tile_size_summary=summary)
+        return dict(available=False)
 
     @Property('QVariantList', constant=True)
     def tileMenuActions(self):

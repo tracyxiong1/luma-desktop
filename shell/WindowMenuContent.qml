@@ -87,7 +87,9 @@ ColumnLayout {
                 visible: action.activeFocus
             }
             Accessible.name: text
-            Accessible.description: tileRestriction || "Apply to the window selected when this menu opened"
+            Accessible.description: tileRestriction
+                || (operation === "activate" ? content.targetInfo.tile_size_summary : "")
+                || "Apply to the window selected when this menu opened"
             enabled: content.permits(operation) && content.menu.visible
                      && content.menu.alternatePage && !content.menu.pendingAction.length
             function cancel() {
