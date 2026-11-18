@@ -147,22 +147,24 @@ impl Control {
         })
     }
 
-    fn snapshot(&self) -> Value {
-        json!({"event":"snapshot", "version":1, "epoch":self.epoch, "revision":self.revision, "state":self.model})
+    fn snapshot(epoch: &str, revision: u64, model: &Value) -> Value {
+        json!({"event":"snapshot", "version":1, "epoch":epoch, "revision":revision, "state":model})
     }
 
-    fn refresh(&mut self, state: &mut Luma) {
+    fn refresh(&mut self, state: &mut Luma) -> bool {
         let model = state.control_model();
         if model != self.model {
             self.model = model;
             self.revision += 1;
-            let snapshot = self.snapshot();
+            let snapshot = Self::snapshot(&self.epoch, self.revision, &self.model);
             for peer in &mut self.peers {
                 if peer.subscribed {
                     peer.queue(&snapshot);
                 }
             }
+            return true;
         }
+        false
     }
 
     pub fn pump(&mut self, state: &mut Luma) {
@@ -209,13 +211,14 @@ impl Control {
             }
         }
         state.refresh_shell_actions();
-        self.refresh(state);
-        let snapshot = self.snapshot();
+        let mut refresh_after_io = self.refresh(state);
+        let mut snapshot = None;
         for peer in &mut self.peers {
             if !peer.authenticated && peer.connected.elapsed() > Duration::from_secs(2) {
                 peer.closed = true;
             }
             for request in peer.read() {
+                refresh_after_io = true;
                 if peer.closed {
                     break;
                 }
@@ -273,14 +276,12 @@ impl Control {
                             }
                             reply["remote_input"] = state.remote_input.snapshot();
                         }
-                        "subscribe" => {
-                            peer.subscribed = true;
+                        "subscribe" | "snapshot" => {
+                            peer.subscribed |= command == "subscribe";
                             reply["status"] = json!("accepted");
-                            peer.queue(&snapshot);
-                        }
-                        "snapshot" => {
-                            reply["status"] = json!("accepted");
-                            peer.queue(&snapshot);
+                            peer.queue(snapshot.get_or_insert_with(|| {
+                                Self::snapshot(&self.epoch, self.revision, &self.model)
+                            }));
                         }
                         "register_shell" => {
                             let fresh = state.shell_identity.current().is_none();
@@ -573,8 +574,15 @@ impl Control {
                 }
             }
         }
-        self.peers.retain(|p| !p.closed);
-        self.refresh(state);
+        self.peers.retain(|peer| {
+            refresh_after_io |= peer.closed;
+            !peer.closed
+        });
+        // Settle derived state and publish command or teardown effects in
+        // this turn. With a stable model and no I/O, rebuilding it adds no update.
+        if refresh_after_io {
+            self.refresh(state);
+        }
     }
 }
 
@@ -583,13 +591,16 @@ impl Luma {
         if let Some(x11) = window.x11_surface() {
             return x11.pid().and_then(|pid| i32::try_from(pid).ok());
         }
-        window
-            .toplevel()?
-            .wl_surface()
-            .client()?
-            .get_credentials(&self.display_handle)
-            .ok()
-            .map(|c| c.pid)
+        let client = window.toplevel()?.wl_surface().client()?;
+        client
+            .get_data::<crate::state::ClientState>()
+            .and_then(|data| data.pid)
+            .or_else(|| {
+                client
+                    .get_credentials(&self.display_handle)
+                    .ok()
+                    .map(|c| c.pid)
+            })
     }
 
     pub fn is_shell(&self, window: &Window) -> bool {
