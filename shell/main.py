@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -13,7 +14,7 @@ preload_python_gui()
 
 from appearance import Appearance
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
@@ -28,6 +29,46 @@ from workspace_actions import WorkspaceActions
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from content_open import ContentOpen
+
+
+class ShellHealth(QObject):
+    """Answer the session supervisor on the same event loop as the UI."""
+
+    def __init__(self, channel, parent):
+        super().__init__(parent)
+        self.channel = channel
+        self.notifier = QSocketNotifier(channel.fileno(), QSocketNotifier.Type.Read, self)
+        self.notifier.activated.connect(self.answer_probe)
+
+    def send(self, message):
+        if self.channel is None:
+            return
+        try:
+            self.channel.send(message)
+        except BlockingIOError:
+            pass
+        except ConnectionError:
+            self.close()
+
+    @Slot()
+    def answer_probe(self):
+        if self.channel is None:
+            return
+        try:
+            request = self.channel.recv(2)
+        except BlockingIOError:
+            return
+        except ConnectionError:
+            request = b''
+        if request == b'P':
+            self.send(b'A')
+        elif not request:
+            self.close()
+
+    def close(self):
+        self.notifier.setEnabled(False)
+        self.channel.close()
+        self.channel = None
 
 
 class WindowModel(QAbstractListModel):
@@ -343,9 +384,10 @@ class Desktop(QObject):
     workspaceActionFinished = Signal(str, bool, str)
     launchActionFinished = Signal(str, bool, str)
 
-    def __init__(self, startup_fd=None):
+    def __init__(self, health_channel=None):
         super().__init__()
-        self._startup_fd = startup_fd
+        self._health = ShellHealth(health_channel, self) if health_channel is not None else None
+        self._startup_pending = self._health is not None
         self._applications = ApplicationModel(self)
         self._window_models = {}
         self._next_dock_id = 0
@@ -816,19 +858,14 @@ class Desktop(QObject):
             self.record_state()
 
     def record_state(self):
-        if self._startup_fd is not None and self.ready and self._directory.ready:
+        if self._startup_pending and self.ready and self._directory.ready:
             # The synchronized Core model identifies both original panels, even
             # when fullscreen intentionally keeps them outside presentation.
             panels = {window.get('shell_panel') for window in self.last_snapshot['state']['windows']
                       if window['pid'] == os.getpid() and window['mapped'] and window['buffer']}
             if {'dock', 'menu_bar'} <= panels:
-                fd, self._startup_fd = self._startup_fd, None
-                try:
-                    os.write(fd, b'R')
-                except (BrokenPipeError, BlockingIOError):
-                    pass
-                finally:
-                    os.close(fd)
+                self._startup_pending = False
+                self._health.send(b'R')
         if self.last_snapshot and os.environ.get('LUMA_SHELL_STATE_LOG'):
             destination = Path(os.environ['LUMA_SHELL_STATE_LOG'])
             temporary = destination.with_suffix('.tmp')
@@ -1550,10 +1587,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
-    startup_value = os.environ.pop('LUMA_SHELL_READY_FD', None)
-    startup_fd = int(startup_value) if startup_value is not None and not args.demo else None
-    if startup_fd is not None:
-        os.set_inheritable(startup_fd, False)
+    health_value = os.environ.pop('LUMA_SHELL_HEALTH_FD', None)
+    health_channel = None
+    if health_value is not None and not args.demo:
+        health_fd = int(health_value)
+        os.set_inheritable(health_fd, False)
+        health_channel = socket.socket(fileno=health_fd)
+        health_channel.setblocking(False)
     if args.demo:
         os.environ.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
         app = QGuiApplication(sys.argv)
@@ -1568,7 +1608,7 @@ def main():
     engine.rootContext().setContextProperty("theme", appearance)
     probe = Probe()
     engine.rootContext().setContextProperty("probe", probe)
-    desktop = None if args.demo else Desktop(startup_fd)
+    desktop = None if args.demo else Desktop(health_channel)
     if desktop:
         engine.rootContext().setContextProperty("desktop", desktop)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))

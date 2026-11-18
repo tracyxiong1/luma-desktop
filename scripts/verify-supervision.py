@@ -58,7 +58,7 @@ def references():
 def source_hashes():
     names = ('scripts/verify-supervision.py', 'scripts/run-session.sh', 'scripts/run-session.py',
              'scripts/remote_exporter.py', 'scripts/control_client.py', 'scripts/sessionctl.py',
-             'scripts/display_lease.py', 'scripts/validation_shell_startup.py',
+             'scripts/display_lease.py', 'scripts/validation_shell_supervision.py',
              'scripts/validation_remote.py', 'scripts/validation_dock.py', 'scripts/application_model.py', 'scripts/application_service.py',
              'scripts/application_process.py', 'scripts/desktop_catalog.py', 'scripts/qt_runtime.py',
              'shell/main.py', 'shell/Shell.qml', 'shell/Probe.qml', 'remote/gateway.py', 'remote/input_owner.py',
@@ -72,13 +72,16 @@ def source_hashes():
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--component', choices=['shell', 'ime', 'remote'], default='shell')
-parser.add_argument('--shell-startup-timeout', action='store_true')
-parser.add_argument('--remote-input', action='store_true', help='keep one RFB lease during Shell startup timeout testing')
+faults = parser.add_mutually_exclusive_group()
+faults.add_argument('--shell-startup-timeout', action='store_true')
+faults.add_argument('--shell-health-timeout', action='store_true')
+parser.add_argument('--remote-input', action='store_true', help='keep one RFB lease during Shell timeout testing')
 args = parser.parse_args()
-if (args.shell_startup_timeout and args.component != 'shell') or (args.remote_input and not args.shell_startup_timeout):
-    parser.error('startup timeout and RFB lease tests apply to the Shell component')
+shell_fault = args.shell_startup_timeout or args.shell_health_timeout
+if (shell_fault and args.component != 'shell') or (args.remote_input and not shell_fault):
+    parser.error('Shell timeout and RFB lease tests apply to the Shell component')
 component = args.component
-scope = 'shell-startup-timeout' if args.shell_startup_timeout else component
+scope = 'shell-startup-timeout' if args.shell_startup_timeout else 'shell-health-timeout' if args.shell_health_timeout else component
 run = ROOT / ".local/verification" / f"supervision-{scope}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 flags = ['--with-' + component] if component in ('ime', 'remote') else []
 if args.remote_input:
@@ -176,9 +179,9 @@ try:
             return {'dock', 'menu_bar'} <= panels
 
         wait(component_ready, component + ' ready')
-        if args.shell_startup_timeout:
+        if shell_fault:
             from validation_dock import activate_window_menu
-            from validation_shell_startup import exercise
+            from validation_shell_supervision import exercise_health, exercise_startup
             if args.remote_input:
                 from validation_remote import RemoteInput
                 remote_client = RemoteInput(original, run, control)
@@ -189,6 +192,7 @@ try:
                     subprocess.run(['xdotool', *map(str, keys)], env=environment, check=True, timeout=5)
 
                 send('windowfocus', '--sync', original['host_window'])
+            exercise = exercise_startup if args.shell_startup_timeout else exercise_health
             note_id = exercise(run, original, manifest, control, send, component_ready, remember_tree, result)
         else:
             killed_at = []
@@ -223,7 +227,7 @@ try:
                     wait(lambda: manifest()[component + '_status'] == "restart_limited", "circuit breaker", 3)
         stopped = manifest()
         limited_restarts = stopped[component + '_restarts']
-        if not args.shell_startup_timeout:
+        if not shell_fault:
             assert limited_restarts == 5
             result['kill_monotonic'] = killed_at
         # The same unchanged 5-in-10-second budget must actually be exercised.
@@ -285,7 +289,7 @@ os.execv(sys.argv[1], [sys.argv[1], 'revoke', str(fd)])
         remember_tree(process.pid)
         observe_remote('explicit_restart_complete')
         result["checks"].append({"name": "explicit_restart_preserves_core", "passed": True})
-        if args.shell_startup_timeout:
+        if shell_fault:
             activate_window_menu(control, run, note_id, send)
             send('type', '--clearmodifiers', '--', '-after-explicit')
             wait(lambda: (run/'input.txt').read_text() == result['retained_note_input'] + '-after-explicit',

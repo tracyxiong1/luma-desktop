@@ -11,6 +11,7 @@ import secrets
 import select
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -30,6 +31,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 HOST_KEYBOARD_SOURCE = 'LUMA_PRIVATE_X11_KEYBOARD_SOURCE'
 SHELL_STARTUP_TIMEOUT_NS = 10_000_000_000
+SHELL_PROBE_INTERVAL_NS = 1_000_000_000
+SHELL_PROBE_TIMEOUT_NS = 5_000_000_000
+SHELL_HEALTH_RESET_NS = 10_000_000_000
+SHELL_RESTART_GRACE_NS = 2_000_000_000
 SHELL_RESTART_LIMIT = 5
 
 
@@ -223,7 +228,7 @@ def main():
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.pop(WORKER_PID, None)
     env.pop(WORKER_CAPABILITY, None)
-    env.pop('LUMA_SHELL_READY_FD', None)
+    env.pop('LUMA_SHELL_HEALTH_FD', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
     # Resolve once for this session, including future Shell/worker restarts.
     # Font registration remains local to Luma Qt applications.
@@ -266,7 +271,7 @@ def main():
     backend_paths = None
     portal_documents=None;document_state=None;portal_prefix=None
     worker_capability = secrets.token_hex(32)
-    shell_ready_fd = None
+    shell_health = None
     shell_started_ns = None
     shell_stop_reason = None
 
@@ -452,20 +457,18 @@ def main():
                     'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             shell_env[key] = shell_qt_environment[key]
         def launch_shell(name):
-            nonlocal shell_ready_fd, shell_started_ns, shell_stop_reason
-            if shell_ready_fd is not None:
-                os.close(shell_ready_fd)
-                shell_ready_fd = None
-            read_fd, write_fd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+            nonlocal shell_health, shell_started_ns, shell_stop_reason
+            parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
             try:
+                fd = child.fileno()
                 process = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], name,
-                                 dict(shell_env, LUMA_SHELL_READY_FD=str(write_fd)), pass_fds=(write_fd,))
+                                 dict(shell_env, LUMA_SHELL_HEALTH_FD=str(fd)), pass_fds=(fd,))
             except BaseException:
-                os.close(read_fd)
+                parent.close()
                 raise
             finally:
-                os.close(write_fd)
-            shell_ready_fd = read_fd
+                child.close()
+            shell_health = parent
             shell_started_ns = time.monotonic_ns()
             shell_stop_reason = None
             return process
@@ -741,6 +744,8 @@ def main():
         restarts = []
         circuit_open = False
         startup_retries = 0
+        health_retries = 0
+        healthy_since_ns = next_probe_ns = probe_sent_ns = restart_deadline_ns = None
         ime_restarts = []
         ime_circuit_open = False
         remote_restarts = []
@@ -765,11 +770,13 @@ def main():
                 restarts.clear()
                 circuit_open = False
                 startup_retries = 0
-                if shell.poll() is None:
-                    shell_stop_reason = shell_stop_reason or 'restart_requested'
+                health_retries = 0
+                if shell.poll() is None and shell_stop_reason is None:
+                    shell_stop_reason = 'restart_requested'
                     if manifest['shell_ready_ns'] is None:
                         shell.kill()
                     else:
+                        restart_deadline_ns = time.monotonic_ns() + SHELL_RESTART_GRACE_NS
                         shell.terminate()
             exit_code = shell.poll()
             if exit_code is not None and not circuit_open:
@@ -779,17 +786,22 @@ def main():
                                                        detected_ns=time.monotonic_ns(),
                                                        generation=manifest["shell_restarts"],
                                                        reason=shell_stop_reason or 'process_exit')
+                    if shell_stop_reason == 'health_timeout':
+                        manifest["shell_last_exit"]["probe_sent_ns"] = probe_sent_ns
                 manifest["shell_ready_ns"] = None
-                if shell_ready_fd is not None:
-                    os.close(shell_ready_fd)
-                    shell_ready_fd = None
+                if shell_health is not None:
+                    shell_health.close()
+                    shell_health = None
+                healthy_since_ns = next_probe_ns = probe_sent_ns = restart_deadline_ns = None
                 now = time.monotonic()
                 restarts = [stamp for stamp in restarts if now - stamp < 10]
                 # A startup timeout can outlast the crash window. Also bound
                 # the attempts since the last successful readiness report.
-                if len(restarts) < SHELL_RESTART_LIMIT and startup_retries < SHELL_RESTART_LIMIT:
+                if max(len(restarts), startup_retries, health_retries) < SHELL_RESTART_LIMIT:
                     restarts.append(now)
                     startup_retries += 1
+                    if shell_stop_reason == 'health_timeout':
+                        health_retries += 1
                     children.remove(shell)
                     shell = launch_shell(f"shell-{manifest['shell_restarts'] + 1}")
                     manifest["shell_pid"] = shell.pid
@@ -801,24 +813,41 @@ def main():
                     circuit_open = True
                     manifest["shell_status"] = "restart_limited"
                     save_manifest()
-            elif exit_code is None and shell_stop_reason is None and manifest['shell_ready_ns'] is None:
-                ready = None
-                if shell_ready_fd is not None:
-                    try:
-                        ready = os.read(shell_ready_fd, 1)
-                    except BlockingIOError:
-                        pass
-                    if ready is not None:
-                        os.close(shell_ready_fd)
-                        shell_ready_fd = None
-                if ready == b'R':
-                    startup_retries = 0
-                    manifest["shell_status"] = "running"
-                    manifest["shell_ready_ns"] = time.monotonic_ns()
-                    save_manifest()
-                elif time.monotonic_ns() - shell_started_ns >= SHELL_STARTUP_TIMEOUT_NS:
-                    shell_stop_reason = 'startup_timeout'
+            elif exit_code is None and restart_deadline_ns is not None:
+                if time.monotonic_ns() >= restart_deadline_ns:
+                    restart_deadline_ns = None
                     shell.kill()
+            elif exit_code is None and shell_stop_reason is None:
+                now_ns = time.monotonic_ns()
+                try:
+                    response = shell_health.recv(2)
+                except (BlockingIOError, ConnectionError):
+                    response = None
+                if manifest["shell_ready_ns"] is None:
+                    if response == b'R':
+                        startup_retries = 0
+                        manifest["shell_status"] = "running"
+                        manifest["shell_ready_ns"] = now_ns
+                        healthy_since_ns = next_probe_ns = now_ns
+                        save_manifest()
+                    elif now_ns - shell_started_ns >= SHELL_STARTUP_TIMEOUT_NS:
+                        shell_stop_reason = 'startup_timeout'
+                        shell.kill()
+                elif probe_sent_ns is not None:
+                    if response == b'A':
+                        if now_ns - healthy_since_ns >= SHELL_HEALTH_RESET_NS:
+                            health_retries = 0
+                        next_probe_ns = probe_sent_ns + SHELL_PROBE_INTERVAL_NS
+                        probe_sent_ns = None
+                    elif now_ns - probe_sent_ns >= SHELL_PROBE_TIMEOUT_NS:
+                        shell_stop_reason = 'health_timeout'
+                        shell.kill()
+                elif now_ns >= next_probe_ns:
+                    try:
+                        shell_health.send(b'P')
+                    except (BlockingIOError, ConnectionError):
+                        pass
+                    probe_sent_ns = now_ns
             if ime_restart_requested:
                 ime_restart_requested = False
                 ime_restarts.clear()
@@ -916,8 +945,8 @@ def main():
     except KeyboardInterrupt:
         return 0
     finally:
-        if shell_ready_fd is not None:
-            os.close(shell_ready_fd)
+        if shell_health is not None:
+            shell_health.close()
         if supervisor is not None:
             try:
                 fail_remote_source('session_shutdown')
