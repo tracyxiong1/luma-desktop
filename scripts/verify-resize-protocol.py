@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 import traceback
 
 from capture import capture
@@ -19,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--tile-buffer', action='store_true', help='ack a tile with an old-sized buffer first')
     args = parser.parse_args()
     run = args.output.resolve()
     run.mkdir(parents=True, exist_ok=False)
@@ -70,7 +72,8 @@ def main():
 
             ev('windowfocus', '--sync', session['host_window'])
             wait(lambda: window(session['demo_pid']), 'Notes peer mapped')
-            for scenario in ['delayed-final', 'new-move']:
+            scenarios = ['late-tile-buffer', 'tile-buffer-timeout'] if args.tile_buffer else ['delayed-final', 'new-move']
+            for scenario in scenarios:
                 client_log = run / (scenario + '-client.json')
                 with (run / (scenario + '.log')).open('wb') as log:
                     fixture = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=log, stderr=log,
@@ -91,6 +94,68 @@ def main():
                               'visible raw resize client')
                 result[scenario + '_initial_window'] = before
                 wait(lambda: client_log.exists(), 'client log')
+                if args.tile_buffer:
+                    def geometry(w):
+                        return [w[key] for key in ('x', 'y', 'width', 'height')]
+
+                    work = control.state()['state']['outputs'][0]['work_area']
+                    g = [work['x'], work['y'], work['width'] // 2, work['height']]
+                    command('hold')
+                    command('move')
+                    # The Notes peer can overlap the new test window's left
+                    # half. Use the right edge exposed in this fixture.
+                    ev('mousemove', before['x'] + before['width'] - 25, before['y'] + 24)
+                    wait(lambda: state()['pointer'], 'raw client pointer enters original window')
+                    ev('mousedown', 1)
+                    wait(lambda: state()['press_serial'] > 0, 'native press serial in raw Wayland client')
+                    ev('mousemove', work['x'] + 3, work['y'] + 180)
+                    wait(lambda: (p := control.state()['state']['tile_preview']) and p['tile'] == 'left'
+                         and p['window'] == before['id'], 'actual native pointer selects left preview')
+                    ev('mouseup', 1)
+
+                    def received(size):
+                        return next(((i, c) for i, c in enumerate(state()['configures'])
+                                     if [c['width'], c['height']] == size), None)
+
+                    index, tile_config = wait(lambda: received(g[2:]), 'actual tile configure from compositor')
+                    acknowledged_at = time.monotonic()
+                    command(f'ack-old {index}')
+                    acked = window(fixture.pid)
+                    assert state()['last_commit'] == tile_config['serial']
+                    assert acked['layout_pending'] and acked['tile'] is None
+                    assert acked['buffer']['width'] == before['buffer']['width']
+                    assert received(geometry(before)[2:]) is None, 'old-sized buffer must not immediately undo the tile'
+                    record(scenario + ': original-size buffer leaves acknowledged tile pending', True,
+                           configure=tile_config, buffer=acked['buffer'], geometry=geometry(acked))
+
+                    def applied(tile, expected):
+                        w = window(fixture.pid)
+                        return w and not w['layout_pending'] and w['tile'] == tile and geometry(w) == expected and w
+
+                    if scenario == 'late-tile-buffer':
+                        command(f'attach-acked {index}')
+                        placed = wait(lambda: applied('left', g), 'matching buffer applies original acknowledged tile')
+                        until = time.monotonic() + 1.1
+                        wait(lambda: time.monotonic() >= until, 'the earlier grace period has expired')
+                        assert applied('left', g)
+                        assert received(geometry(before)[2:]) is None
+                        record('matching raw buffer applies the already-acknowledged tile and stays after the timer', True,
+                               tile=g, buffer=placed['buffer'])
+                    else:
+                        original = geometry(before)
+                        fallback, config = wait(lambda: received(original[2:]), 'one restore configure after grace period')
+                        waited = time.monotonic() - acknowledged_at
+                        assert waited >= 0.9, waited
+                        command(f'commit {fallback}')
+                        wait(lambda: applied(None, original), 'original floating rectangle restored after no matching buffer')
+                        assert sum([c['width'], c['height']] == original[2:] for c in state()['configures']) == 1
+                        record('no matching buffer restores the original floating window after one fallback configure', True,
+                               geometry=original, restore=config, waited_s=waited)
+                    fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
+                    fixture.wait(timeout=5)
+                    assert fixture.returncode == 0
+                    fixture = None
+                    continue
                 command('arm 1')
                 x, y = before['x'] + before['width'] - 25, before['y'] + 25
                 ev('mousemove', x, y)

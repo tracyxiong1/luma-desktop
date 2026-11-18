@@ -14,6 +14,7 @@
 #include "xdg-shell-client.h"
 
 enum action { NONE, RESIZE, MOVE };
+enum commit_mode { MATCH_CONFIGURE, ACK_WITH_OLD_SIZE, ATTACH_AFTER_ACK };
 
 struct configuration {
     uint32_t serial;
@@ -69,11 +70,11 @@ static void release_buffer(void *data, struct wl_buffer *buffer)
 
 static const struct wl_buffer_listener buffer_listener = { .release = release_buffer };
 
-static void commit(struct configuration c)
+static void commit(struct configuration c, enum commit_mode mode)
 {
-    if (c.width > 0)
+    if (mode != ACK_WITH_OLD_SIZE && c.width > 0)
         width = c.width;
-    if (c.height > 0)
+    if (mode != ACK_WITH_OLD_SIZE && c.height > 0)
         height = c.height;
     if (width > 4096 || height > 4096)
         abort();
@@ -96,9 +97,15 @@ static void commit(struct configuration c)
     munmap(pixels, size);
     close(fd);
 
-    xdg_surface_ack_configure(xdg, c.serial);
-    last_commit = c.serial;
-    xdg_surface_set_window_geometry(xdg, 0, 0, width, height);
+    if (mode != ATTACH_AFTER_ACK) {
+        xdg_surface_ack_configure(xdg, c.serial);
+        last_commit = c.serial;
+    } else if (c.serial != last_commit) {
+        abort();
+    }
+    xdg_surface_set_window_geometry(xdg, 0, 0,
+                                    c.width > 0 ? c.width : width,
+                                    c.height > 0 ? c.height : height);
     wl_surface_attach(surface, buffer, 0, 0);
     wl_surface_damage(surface, 0, 0, width, height);
     wl_surface_commit(surface);
@@ -110,7 +117,7 @@ static void configure(void *data, struct xdg_surface *s, uint32_t serial)
     (void)s;
     pending.serial = serial;
     if (!armed) {
-        commit(pending);
+        commit(pending, MATCH_CONFIGURE);
     } else {
         if (count >= (int)(sizeof configs / sizeof configs[0]))
             abort();
@@ -262,8 +269,17 @@ static bool command(void)
         edge = index;
     } else if (fields == 1 && !strcmp(name, "move")) {
         next_action = MOVE;
-    } else if (fields == 2 && !strcmp(name, "commit") && index >= 0 && index < count) {
-        commit(configs[index]);
+    } else if (fields == 1 && !strcmp(name, "hold")) {
+        armed = true;
+    } else if (fields == 2 && index >= 0 && index < count) {
+        if (!strcmp(name, "commit"))
+            commit(configs[index], MATCH_CONFIGURE);
+        else if (!strcmp(name, "ack-old"))
+            commit(configs[index], ACK_WITH_OLD_SIZE);
+        else if (!strcmp(name, "attach-acked"))
+            commit(configs[index], ATTACH_AFTER_ACK);
+        else
+            abort();
     } else {
         abort();
     }

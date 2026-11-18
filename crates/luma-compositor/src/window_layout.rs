@@ -1,7 +1,12 @@
-//! Floating, work-area fill and fullscreen geometry transactions.
+//! Floating, tiled, work-area fill and fullscreen geometry transactions.
+use std::time::Duration;
+
 use smithay::{
     desktop::{space::SpaceElement, Window},
-    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+    },
     utils::{Logical, Point, Rectangle, Serial},
     wayland::{
         compositor::with_states,
@@ -17,6 +22,7 @@ use crate::{
 pub const MENU_BAR_HEIGHT: i32 = 28;
 pub const DOCK_HEIGHT: i32 = 88;
 pub const DOCK_MARGIN: i32 = 16;
+const TILE_BUFFER_GRACE: Duration = Duration::from_secs(1);
 
 fn has_tiled_edge(top: &ToplevelSurface) -> bool {
     let states = top.current_state().states;
@@ -33,6 +39,7 @@ pub struct WindowLayout {
     pub x11: Option<crate::x11_layout::X11Layout>,
     pub(crate) tile: Option<Tile>,
     configured_tile: Option<(Tile, Rectangle<i32, Logical>)>,
+    waiting_for_tile_buffer: bool,
     pub(crate) applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
     pub(crate) drag_restore: Option<TileDrag>,
 }
@@ -323,6 +330,7 @@ impl Luma {
         let serial = crate::gtk_shell::send_configure(top);
         layout.pending = Some(serial);
         layout.configured_tile = configured_tile;
+        layout.waiting_for_tile_buffer = false;
         self.window_layouts.insert(window.clone(), layout);
         self.needs_redraw = true;
     }
@@ -360,8 +368,37 @@ impl Luma {
                 .configured_tile
                 .is_some_and(|(_, rect)| rect.size != size)
             {
-                // A configure asks for a size. The client may commit a
-                // different geometry or change its limits in the meantime.
+                // A matching configure can be acknowledged with the old
+                // buffer still attached. Geometry is clipped to that buffer,
+                // so allow the render pipeline to supply the new buffer.
+                if let Some(serial) = layout.pending {
+                    if layout.waiting_for_tile_buffer {
+                        return;
+                    }
+                    let target = window.clone();
+                    if self
+                        .loop_handle
+                        .insert_source(
+                            Timer::from_duration(TILE_BUFFER_GRACE),
+                            move |_, _, state| {
+                                if let Some(current) = state.window_layouts.get_mut(&target) {
+                                    if current.pending == Some(serial)
+                                        && current.waiting_for_tile_buffer
+                                    {
+                                        current.tile = None;
+                                        state.configure_window_layout(&target);
+                                    }
+                                }
+                                TimeoutAction::Drop
+                            },
+                        )
+                        .is_ok()
+                    {
+                        layout.waiting_for_tile_buffer = true;
+                        self.window_layouts.insert(window.clone(), layout);
+                        return;
+                    }
+                }
                 layout.tile = None;
                 self.window_layouts.insert(window.clone(), layout);
                 self.configure_window_layout(window);
@@ -369,6 +406,7 @@ impl Luma {
             }
             layout.applied_tile = layout.configured_tile;
             layout.pending = None;
+            layout.waiting_for_tile_buffer = false;
         }
         let location = if self.window_is_fullscreen(window) {
             self.output_rect()
