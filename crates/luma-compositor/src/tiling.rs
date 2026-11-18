@@ -45,6 +45,15 @@ impl TileDrag {
 }
 
 impl Tile {
+    pub const ALL: [Self; 6] = [
+        Self::Left,
+        Self::Right,
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
     const EDGE: f64 = 18.0;
     const CORNER: f64 = 30.0;
 
@@ -70,14 +79,22 @@ impl Tile {
     }
 
     pub fn name(self) -> &'static str {
+        self.command().trim_start_matches("tile_")
+    }
+
+    pub fn command(self) -> &'static str {
         match self {
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::TopLeft => "top_left",
-            Self::TopRight => "top_right",
-            Self::BottomLeft => "bottom_left",
-            Self::BottomRight => "bottom_right",
+            Self::Left => "tile_left",
+            Self::Right => "tile_right",
+            Self::TopLeft => "tile_top_left",
+            Self::TopRight => "tile_top_right",
+            Self::BottomLeft => "tile_bottom_left",
+            Self::BottomRight => "tile_bottom_right",
         }
+    }
+
+    pub fn from_command(command: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tile| tile.command() == command)
     }
 
     pub fn rect(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {

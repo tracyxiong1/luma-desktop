@@ -12,6 +12,9 @@ from desktop_catalog import read_entry
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('_a11y',ROOT/'scripts/verify-shell-accessibility.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+TILE_LABELS = {'left': 'Tile Left', 'right': 'Tile Right',
+               'top_left': 'Tile Top Left', 'top_right': 'Tile Top Right',
+               'bottom_left': 'Tile Bottom Left', 'bottom_right': 'Tile Bottom Right'}
 
 
 def main():
@@ -250,6 +253,8 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     for _ in range(48):
                         ui=menu_ui(kind);assert ui['opening']==opening
                         if ui['focused_action']==name:
+                            wait(lambda: any(row['name'] == name and row['visible']
+                                             for row in menu_ui(kind)['actions']), 'focused popup item is visible')
                             ev('key','space');return
                         ev('key','Tab');time.sleep(.06)
                     raise AssertionError('actual top menu cannot reach '+name)
@@ -366,28 +371,31 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                                 'Exit Full Screen':not minimized and not pending and full}
                             if selected.get('can_tile'):
                                 tiling_ready=not minimized and not pending and not full
-                                expected.update({
-                                    'Tile Left': tiling_ready and not selected['tile_left_refusal'] and selected['tile']!='left',
-                                    'Tile Right': tiling_ready and not selected['tile_right_refusal'] and selected['tile']!='right',
-                                    'Restore from Tile': tiling_ready and bool(selected['tile']),
-                                })
+                                expected.update({label: tiling_ready and not selected['tile_refusals'][slot]
+                                                 and selected['tile'] != slot for slot, label in TILE_LABELS.items()})
+                                expected['Restore from Tile'] = tiling_ready and bool(selected['tile'])
                             actual={row['name']:row['enabled']for row in menu_ui('bar')['actions']}
                             result.setdefault('bar_action_states',[]).append(dict(window=selected,expected=expected,actual=actual,ui=menu_ui('bar')))
                             assert actual==expected,(actual,expected,selected)
 
                         from PIL import Image
                         target_path=run/('bar-window-'+str(len(result['window_menu_openings']))+'.png')
-                        box=next(row['geometry']for row in menu_ui('bar')['actions']if row['name']=='Activate Window')
-                        scale=state()['outputs'][0]['scale'];point=(round((box['x']+2)*scale),round((box['y']+box['height']/2)*scale))
+                        scale=state()['outputs'][0]['scale']
                         color=json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']['focus']
                         expected=tuple(int(color[i:i+2],16)for i in(1,3,5));samples=[]
                         def focused_pixel():
+                            # Popup focus may arrive before Qt reports the final
+                            # screen position of the newly opened native menu.
+                            box=next((row['geometry']for row in menu_ui('bar')['actions']
+                                      if row['name']=='Activate Window' and row['visible']),None)
+                            if not box:return False
+                            point=(round((box['x']+2)*scale),round((box['y']+box['height']/2)*scale))
                             capture(session['display'],session['xauthority'],target_path,session['host_window'])
                             actual=Image.open(target_path).convert('RGB').getpixel(point)
-                            samples.append(dict(time_ns=time.monotonic_ns(),actual=actual))
+                            samples.append(dict(time_ns=time.monotonic_ns(),point=point,actual=actual))
                             return actual==expected
                         wait(focused_pixel,'actual native Window action focus border matches shared focus token')
-                        result.setdefault('bar_focus_pixels',[]).append(dict(point=point,expected=expected,samples=samples))
+                        result.setdefault('bar_focus_pixels',[]).append(dict(point=samples[-1]['point'],expected=expected,samples=samples))
                     def window_reply(operation):
                         reply=wait(lambda:(v if(v:=(read('shell-state.json')['window_actions'].get('last')or{})).get('event')=='reply'and v.get('operation')==operation else None),'original window menu reply '+operation)
                         assert reply['status']=='accepted'and reply['consumed']is True and reply['window']==str(nid)and reply['action_state']in('submitted','applied','deferred'),reply
@@ -475,6 +483,63 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         record('Native AT from the Dock restores the original rectangle and preserves Notes text', restored=restored)
 
                     if args.bar_state:
+                        def rect(w):
+                            return [w[key] for key in ('x', 'y', 'width', 'height')]
+
+                        floating = rect(window(nid))
+                        x, y, width, height = rect(state()['outputs'][0]['work_area'])
+                        half_w, half_h = width // 2, height // 2
+                        corners = {
+                            'top_left': [x, y, half_w, half_h],
+                            'top_right': [x + half_w, y, width - half_w, half_h],
+                            'bottom_left': [x, y + half_h, half_w, height - half_h],
+                            'bottom_right': [x + half_w, y + half_h, width - half_w, height - half_h],
+                        }
+
+                        def placed_in(slot):
+                            w = window(nid)
+                            return w['tile'] == slot and not w['layout_pending'] and rect(w) == corners[slot]
+
+                        keyboard = []
+                        for index, slot in enumerate(corners):
+                            operation = 'tile_' + slot
+                            if index in (0, 3):
+                                window_menu()
+                                original_opening = menu_ui('bar')['opening']
+                                choose_top('bar', TILE_LABELS[slot])
+                                wait(lambda: placed_in(slot) and not menu_ui('bar')['visible'], 'actual bar corner geometry')
+                                window_reply(operation)
+                                reply = result['bar_window_replies'][-1]
+                                assert reply['opening'] == original_opening.split(':')[-1], reply
+                                close_tile_menu('bar')
+                            else:
+                                reply = activate_window_menu(control, run, nid, ev, operation=operation)['window_action']
+                                wait(lambda: placed_in(slot), 'actual Dock corner geometry')
+                                close_tile_menu('dock')
+                            assert reply['actor'] == 'input' and reply['action_state'] == 'submitted', reply
+                            keyboard.append(dict(slot=slot, geometry=corners[slot], reply=reply))
+                        activate_window_menu(control, run, nid, ev, operation='untile')
+                        wait(lambda: window(nid)['tile'] is None and rect(window(nid)) == floating,
+                             'keyboard restore returns to original floating rectangle')
+                        close_tile_menu('dock')
+                        record('real keyboard input reaches all four corners from the bar and Dock and restores Notes',
+                               corners=keyboard, restored=floating)
+
+                        if args.bar_atspi:
+                            accessible = []
+                            for index, slot in enumerate(corners):
+                                root = 'bar' if index in (0, 3) else 'dock'
+                                menu, opening = open_tile_menu(root)
+                                accessible.append(press_tile(menu, opening, TILE_LABELS[slot], 'tile_' + slot,
+                                                             slot, corners[slot]))
+                                close_tile_menu(root)
+                            menu, opening = open_tile_menu('bar')
+                            restored = press_tile(menu, opening, 'Restore from Tile', 'untile', None, floating)
+                            close_tile_menu('bar')
+                            assert (run/'input.txt').read_text() == 'desktop-one'
+                            record('actual AT-SPI reaches all four corners and restores the same Notes text and rectangle',
+                                   corners=accessible, restored=restored)
+
                         window_menu()
                         for label in ['Restore from Fill','Exit Full Screen']:
                             row=next(row for row in menu_ui('bar')['actions']if row['name']==label)
@@ -635,6 +700,8 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     for root in ('bar', 'dock'):
                         tile_menu, opening = open_tile_menu(root)
                         observations.append(disabled_tile(tile_menu, opening, 'Tile Left',
+                                                          'Window is too large for this tile'))
+                        observations.append(disabled_tile(tile_menu, opening, 'Tile Top Left',
                                                           'Window is too large for this tile'))
                         if root == 'dock':
                             ev('key', 'Escape')

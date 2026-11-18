@@ -1242,10 +1242,7 @@ ApplicationWindow {
                                                 {operation: "maximize", label: "Fill"},
                                                 {operation: "unmaximize", label: "Restore from Fill"},
                                                 {operation: "fullscreen", label: "Full Screen"},
-                                                {operation: "unfullscreen", label: "Exit Full Screen"},
-                                                {operation: "tile_left", label: "Tile Left"},
-                                                {operation: "tile_right", label: "Tile Right"},
-                                                {operation: "untile", label: "Restore from Tile"}]
+                                                {operation: "unfullscreen", label: "Exit Full Screen"}].concat(Array.from(desktop.tileMenuActions))
                                             delegate: Button {
                                                 id: windowStateButton
                                                 required property var modelData

@@ -209,6 +209,21 @@ impl Luma {
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
         layout.drag_restore = None;
+        if let Some(tile) = Tile::from_command(command) {
+            if !self.can_tile(window)
+                || layout.fullscreen
+                || layout.is_pending()
+                || self.tile_refusal(window, tile).is_some()
+            {
+                return false;
+            }
+            let Some(floating) = self.retained_geometry(window) else {
+                return false;
+            };
+            self.cancel_window_interactions(window);
+            self.tile_window(window, tile, floating);
+            return true;
+        }
         match command {
             "maximize" => {
                 layout.maximized = (true, true);
@@ -217,26 +232,6 @@ impl Luma {
             "unmaximize" => layout.maximized = (false, false),
             "fullscreen" => layout.fullscreen = true,
             "unfullscreen" => layout.fullscreen = false,
-            "tile_left" | "tile_right" => {
-                let tile = if command == "tile_left" {
-                    Tile::Left
-                } else {
-                    Tile::Right
-                };
-                if !self.can_tile(window)
-                    || layout.fullscreen
-                    || layout.is_pending()
-                    || self.tile_refusal(window, tile).is_some()
-                {
-                    return false;
-                }
-                let Some(floating) = self.retained_geometry(window) else {
-                    return false;
-                };
-                self.cancel_window_interactions(window);
-                self.tile_window(window, tile, floating);
-                return true;
-            }
             "untile" if layout.tile.is_some() && !layout.fullscreen => layout.tile = None,
             _ => return false,
         }

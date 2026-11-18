@@ -814,6 +814,10 @@ impl Luma {
                         attributes.title.clone().unwrap_or_default(),
                     )
                 }) };
+                let tile_refusals: serde_json::Map<String, Value> = crate::tiling::Tile::ALL
+                    .into_iter()
+                    .map(|tile| (tile.name().to_owned(), json!(self.tile_refusal(window, tile))))
+                    .collect();
                 Some(
                     json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
@@ -846,8 +850,9 @@ impl Luma {
                 "fullscreen":self.window_is_fullscreen(window),
                 "tile":self.window_tile(window).map(|tile| tile.name()),
                 "can_tile":self.can_tile(window),
-                "tile_left_refusal": self.tile_refusal(window, crate::tiling::Tile::Left),
-                "tile_right_refusal": self.tile_refusal(window, crate::tiling::Tile::Right),
+                "tile_left_refusal": tile_refusals["left"],
+                "tile_right_refusal": tile_refusals["right"],
+                "tile_refusals":tile_refusals,
                 "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )

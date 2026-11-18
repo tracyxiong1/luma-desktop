@@ -117,7 +117,8 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
         return json.loads((run/'shell-state.json').read_text())['switcher_ui']
 
     assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-                         'tile_left', 'tile_right', 'untile')
+                         'tile_left', 'tile_right', 'tile_top_left', 'tile_top_right',
+                         'tile_bottom_left', 'tile_bottom_right', 'untile')
     expected = window_id if expected_window_id is None else expected_window_id
 
     def current_row():

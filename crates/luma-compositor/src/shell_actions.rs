@@ -11,6 +11,7 @@ use crate::{
     remote_input::InputSource,
     shell_gestures::{GestureEdge, HOST_TTL},
     shell_input::InputOrigin,
+    tiling::Tile,
     Luma,
 };
 
@@ -84,8 +85,7 @@ enum WindowOperation {
     Unmaximize,
     Fullscreen,
     Unfullscreen,
-    TileLeft,
-    TileRight,
+    Tile(Tile),
     Untile,
 }
 impl WindowOperation {
@@ -96,10 +96,12 @@ impl WindowOperation {
             Some("unmaximize") => Ok(Self::Unmaximize),
             Some("fullscreen") => Ok(Self::Fullscreen),
             Some("unfullscreen") => Ok(Self::Unfullscreen),
-            Some("tile_left") => Ok(Self::TileLeft),
-            Some("tile_right") => Ok(Self::TileRight),
             Some("untile") => Ok(Self::Untile),
-            _ => Err("unsupported_window_operation"),
+            _ => value
+                .as_str()
+                .and_then(Tile::from_command)
+                .map(Self::Tile)
+                .ok_or("unsupported_window_operation"),
         }
     }
     fn command(self) -> &'static str {
@@ -109,8 +111,7 @@ impl WindowOperation {
             Self::Unmaximize => "unmaximize",
             Self::Fullscreen => "fullscreen",
             Self::Unfullscreen => "unfullscreen",
-            Self::TileLeft => "tile_left",
-            Self::TileRight => "tile_right",
+            Self::Tile(tile) => tile.command(),
             Self::Untile => "untile",
         }
     }

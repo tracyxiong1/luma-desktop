@@ -10,8 +10,16 @@ import uuid
 
 from actions import ActionError, PENDING_LIMIT, PENDING_TTL, U64_MAX, canonical_u64
 
-OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-              'tile_left', 'tile_right', 'untile')
+TILE_LABELS = {
+    'tile_left': 'Tile Left',
+    'tile_right': 'Tile Right',
+    'tile_top_left': 'Tile Top Left',
+    'tile_top_right': 'Tile Top Right',
+    'tile_bottom_left': 'Tile Bottom Left',
+    'tile_bottom_right': 'Tile Bottom Right',
+    'untile': 'Restore from Tile',
+}
+OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen') + tuple(TILE_LABELS)
 
 TILE_SIZE_MESSAGES = {
     'minimum_size': 'Window is too large for this tile',
@@ -23,15 +31,25 @@ TILE_SIZE_MESSAGES = {
 
 def tile_action_restrictions(window):
     if window['layout_pending']:
-        return dict.fromkeys(('tile_left', 'tile_right', 'untile'), 'The window is changing size.')
+        return dict.fromkeys(TILE_LABELS, 'The window is changing size.')
     if window['fullscreen']:
-        return dict.fromkeys(('tile_left', 'tile_right', 'untile'), 'Exit full screen to change the tile.')
-    restrictions = {}
-    for side in ('left', 'right'):
-        refusal = window.get(f'tile_{side}_refusal')
-        restrictions[f'tile_{side}'] = TILE_SIZE_MESSAGES.get(refusal, 'This tile is unavailable.') if refusal else (
-            'The window is already tiled here.' if window.get('tile') == side else '')
-    restrictions['untile'] = '' if window.get('tile') else 'The window is floating.'
+        return dict.fromkeys(TILE_LABELS, 'Exit full screen to change the tile.')
+    restrictions = {'untile': '' if window.get('tile') else 'The window is floating.'}
+    refusals = window.get('tile_refusals', {})
+    for operation in TILE_LABELS:
+        if operation == 'untile':
+            continue
+        slot = operation.removeprefix('tile_')
+        if slot in refusals:
+            refusal = refusals[slot]
+        else:
+            refusal = window.get(f'{operation}_refusal', 'unavailable')
+        if refusal:
+            restrictions[operation] = TILE_SIZE_MESSAGES.get(refusal, 'This tile is unavailable.')
+        elif window.get('tile') == slot:
+            restrictions[operation] = 'The window is already tiled here.'
+        else:
+            restrictions[operation] = ''
     return restrictions
 
 
