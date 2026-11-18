@@ -8,6 +8,8 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](dependencies/fonts/README.md)。字体与文本的实际混排、彩色 emoji、组合字符选区及缩放验证见[字体记录](docs/verification/2026-11-16-m1-typography.md)。[加载成本与编辑记录](docs/verification/2026-11-16-m1-text-editing.md)补充可变字重、RTL/双向选区、换行滚动及局部资源对照。
 
+Notes、Files、System Settings 和文件选择器使用共享标题栏。拖动标题可移动窗口，拖动四边或角落可调整尺寸。支持全屏的应用可用 F11 切换，双击标题在工作区填满与原尺寸之间切换。文件选择器标题栏提供关闭，审阅期间暂停标题栏动作。组件接入方式与验证见[共享窗口装饰](docs/verification/2026-11-19-m1-window-chrome.md)。
+
 Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中文件后按 Space，使用翻页、缩放和 Retry；运行时准备与当前边界见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。该能力仍在分项验证中。
 
 独立会话可用 `--with-portal` 启动标准 FileChooser 前端和 Luma Qt Quick 打开／保存／目录选择窗口；已验证普通 Qt Widgets 消费端及原生/RFB 输入。SaveFiles 可批量选择保存目录、审阅冲突后的名称并按原顺序返回位置，见[批量保存记录](docs/verification/2026-11-18-m2-save-files.md)。`--with-document-portal` 可启用真实 FUSE 文档授权，配置、实际隔离客户端与剩余范围见[文档授权记录](docs/verification/2026-11-18-m2-document-portal.md)及[门户依赖](dependencies/portal/README.md)。

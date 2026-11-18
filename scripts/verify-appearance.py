@@ -30,6 +30,7 @@ def main():
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
+        *sorted((ROOT/'ui/Luma').glob('*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')),
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
@@ -223,10 +224,18 @@ def main():
                 activate_window_menu(control,run,note['id'],ev)
                 current=next(w for w in state()['windows']if w['id']==note['id'])
                 root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
-                pixels(f'{index}-notes-dock-'+scheme,dict(window=(current['x']+10,current['y']+70,'window'),
-                    header=(current['x']+40,current['y']+20,'header'),editor=(current['x']+40,current['y']+240,'surface'),
+                def active_chrome():
+                    chrome=json.loads((run/'qt-ime.json').read_text()).get('chrome',{}).get('chrome',{})
+                    return chrome if chrome.get('active') else None
+                title=wait(active_chrome,'active Notes title after actual Dock activation')
+                points=dict(window=(current['x']+10,current['y']+70,'window'),
+                    header=(current['x']+100,current['y']+20,'header'),editor=(current['x']+40,current['y']+240,'surface'),
                     dock=(root['x']+8,root['y']+root['height']/2,'dock'),
-                    top_panel=(state()['outputs'][0]['width']-8,14,'header')),scheme)
+                    top_panel=(state()['outputs'][0]['width']-8,14,'header'))
+                for name, token in [('close','chromeClose'),('minimize','chromeMinimize'),('fullscreen','chromeFullscreen')]:
+                    box=title[name]
+                    points[name]=(current['x']+box['x']+box['width']/2,current['y']+box['y']+box['height']/2,token)
+                pixels(f'{index}-notes-dock-'+scheme,points,scheme)
                 assert (run/'input.txt').read_text()==expected_note
                 ev('type','--clearmodifiers','--','-'+scheme);expected_note+='-'+scheme
                 wait(lambda:(run/'input.txt').read_text()==expected_note,'same original Notes retains and appends actual text across live appearance change')

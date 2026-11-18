@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
@@ -11,7 +12,11 @@ ApplicationWindow {
     minimumWidth: 540
     minimumHeight: 300
     title: (browser.tabs.length ? browser.tabs[browser.activeTab].title + " — " : "") + "Files"
-    color: theme.tokens.colors.window
+    color: "transparent"
+    readonly property bool compactHeight: height < 400
+    readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
+    background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
+    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked }
     function fitToOutput() {
         let area = outputs.workArea;
         if (!area.width || visibility !== Window.Windowed) return;
@@ -288,11 +293,14 @@ ApplicationWindow {
         spacing: 0
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 50
+            implicitHeight: root.compactHeight ? 38 : 50
             color: theme.tokens.colors.header
             RowLayout {
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                anchors.topMargin: root.compactHeight ? 4 : 8
+                anchors.bottomMargin: anchors.topMargin
                 spacing: 4
                 ToolButton { id: back; text: "‹"; enabled: browser.canBack; Accessible.name: "Back"; onClicked: { Qt.callLater(root.focusFiles); browser.back(); } }
                 ToolButton { id: forward; text: "›"; enabled: browser.canForward; Accessible.name: "Forward"; onClicked: { Qt.callLater(root.focusFiles); browser.forward(); } }
@@ -311,7 +319,7 @@ ApplicationWindow {
         }
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 40
+            implicitHeight: root.compactHeight ? 32 : 40
             color: theme.tokens.colors.panel
             RowLayout {
                 anchors.fill: parent
@@ -331,7 +339,7 @@ ApplicationWindow {
                         required property int index
                         required property var modelData
                         width: Math.min(220, Math.max(100, implicitWidth))
-                        height: 36
+                        height: root.compactHeight ? 28 : 36
                         text: modelData.title
                         checked: browser.activeTab === index
                         checkable: true
@@ -571,6 +579,8 @@ ApplicationWindow {
                 Label {
                     Layout.fillWidth: true
                     padding: 8
+                    topPadding: root.compactHeight ? 4 : 8
+                    bottomPadding: topPadding
                     text: browser.busy ? "Loading…" : browser.status
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
@@ -584,7 +594,7 @@ ApplicationWindow {
         function box(item) {
             if (!item) return {};
             let point = item.mapToItem(root.contentItem, 0, 0);
-            return {x: point.x, y: point.y, width: item.width, height: item.height, focused: item.activeFocus, enabled: item.enabled};
+            return {x: point.x + root.contentItem.x, y: point.y + root.contentItem.y, width: item.width, height: item.height, focused: item.activeFocus, enabled: item.enabled};
         }
         onTriggered: {
             let rows = [];
@@ -623,7 +633,7 @@ ApplicationWindow {
                     }
                 }
             }
-            browser.recordUi({address: box(address), addressText: address.text, back: box(back), forward: box(forward),
+            browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward),
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),

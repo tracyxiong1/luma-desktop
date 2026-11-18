@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: window
@@ -10,7 +11,8 @@ ApplicationWindow {
     height: 600
     minimumWidth: 580
     minimumHeight: 300
-    color: theme.tokens.colors.window
+    color: "transparent"
+    background: Luma.WindowBackdrop { targetWindow: window; appearance: theme }
     property string section: "displays"
     property bool allowClose: false
     onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
@@ -71,25 +73,13 @@ ApplicationWindow {
     function record() {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
-            close: box(closeButton), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
+            close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             native_focused: displays.windowFocused(window),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
-    header: ToolBar {
-        background: Rectangle { color: theme.tokens.colors.header }
-        RowLayout {
-            anchors.fill: parent
-            Item {
-                Layout.fillWidth: true; Layout.preferredHeight: 38
-                Label { anchors.centerIn: parent; text: "System Settings"; font.pixelSize: theme.tokens.font.body }
-                DragHandler { onActiveChanged: if (active) window.startSystemMove() }
-            }
-            ToolButton { text: "−"; Accessible.name: "Minimize System Settings"; onClicked: window.showMinimized() }
-            ToolButton { id: closeButton; text: "×"; Accessible.name: "Close System Settings"; onClicked: window.close() }
-        }
-    }
+    header: Luma.WindowTitleBar { id: chrome; targetWindow: window; appearance: theme }
     RowLayout {
         anchors.fill: parent
         spacing: theme.tokens.space.none

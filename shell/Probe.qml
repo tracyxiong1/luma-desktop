@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
@@ -11,52 +12,13 @@ ApplicationWindow {
     minimumWidth: 360
     minimumHeight: 240
     title: "Luma Notes"
-    color: theme.tokens.colors.window
+    color: "transparent"
+    background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
 
-    property bool filledBeforeFullscreen: false
-    function toggleFullscreen() {
-        if (visibility === Window.FullScreen) {
-            if (filledBeforeFullscreen) showMaximized(); else showNormal();
-        } else {
-            filledBeforeFullscreen = visibility === Window.Maximized;
-            showFullScreen();
-        }
-    }
-    Shortcut { sequence: "F11"; onActivated: root.toggleFullscreen() }
-    header: Rectangle {
-        height: 48
-        color: theme.tokens.colors.header
-        Text { anchors.centerIn: parent; text: "Notes"; color: theme.tokens.colors.text; font.pixelSize: theme.tokens.font.subtitle }
-        MouseArea { anchors.fill: parent; onPressed: root.startSystemMove() }
-        ToolButton {
-            anchors.right: fillButton.left
-            width: 48
-            height: parent.height
-            text: root.visibility === Window.FullScreen ? "Exit" : "Full"
-            font.pixelSize: theme.tokens.font.small
-            Accessible.name: root.visibility === Window.FullScreen ? "Exit fullscreen" : "Fullscreen Notes"
-            onClicked: root.toggleFullscreen()
-        }
-        ToolButton {
-            id: fillButton
-            anchors.right: minimizeButton.left
-            width: 48
-            height: parent.height
-            text: root.visibility === Window.Maximized ? "Back" : "Fill"
-            font.pixelSize: theme.tokens.font.small
-            Accessible.name: root.visibility === Window.Maximized ? "Restore Notes size" : "Fill work area"
-            enabled: root.visibility !== Window.FullScreen
-            onClicked: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
-        }
-        ToolButton {
-            id: minimizeButton
-            anchors.right: parent.right
-            width: 48
-            height: parent.height
-            text: "−"
-            Accessible.name: "Minimize Notes"
-            onClicked: root.showMinimized()
-        }
+    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme }
+    onFrameSwapped: {
+        if (probe.diagnostics)
+            probe.recordChrome({chrome: chrome.diagnostics(), resizeFrame: chrome.resizeFrame.diagnostics()})
     }
     ColumnLayout {
         anchors.fill: parent
@@ -83,14 +45,5 @@ ApplicationWindow {
                 onSelectionEndChanged: probe.selection(selectionStart, selectionEnd)
             }
         }
-    }
-    MouseArea {
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        width: 16
-        height: 16
-        cursorShape: Qt.SizeFDiagCursor
-        enabled: root.visibility === Window.Windowed
-        onPressed: root.startSystemResize(Qt.RightEdge | Qt.BottomEdge)
     }
 }

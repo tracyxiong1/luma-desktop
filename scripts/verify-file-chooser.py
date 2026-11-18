@@ -41,6 +41,7 @@ def main():
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     original={str(p):sha(p)for p in folder.iterdir()if p.is_file()}
     sources=[Path(__file__),ROOT/'tests/clients/portal_qt.py',*sorted((ROOT/'files').glob('*.*')),*sorted((ROOT/'portal').glob('*')),*sorted((ROOT/'dependencies/portal').glob('*')),
+        ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
         *[ROOT/'scripts'/name for name in ('portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
         checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
@@ -75,7 +76,13 @@ def main():
             def window():return next((w for w in state()['windows']if w['app_id']=='org.luma.FileChooser'and w['mapped']and w['pid']==current['pid']),None)
             def click(name):
                 def control_box():
-                    value=ui().get('ui',{});box=value.get('choiceControls',{}).get(name[7:])if name.startswith('choice:')else value.get(name)
+                    value=ui().get('ui',{})
+                    if name.startswith('choice:'):
+                        box=value.get('choiceControls',{}).get(name[7:])
+                    elif name=='windowClose':
+                        box=value.get('chrome',{}).get('close')
+                    else:
+                        box=value.get(name)
                     if name.startswith('overwrite')and not value.get('overwriteReady'):return None
                     return box if box and box.get('enabled')else None
                 b=wait(control_box,'enabled chooser '+name)
@@ -171,6 +178,9 @@ asyncio.run(probe())
             click('choice:flag');wait(lambda:ui()['choices']=={'flag':'false'},'actual batch option changed')
             click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible')and len(ui()['ui'].get('reviewLabels',[]))==6,'actual batch names review frame')
             proof=ui();assert proof['confirmation']['names']==expected_names and all(v['textFormat']==0 for v in proof['ui']['reviewLabels'])
+            chrome=proof['ui']['chrome']
+            assert chrome['blocked'] and not any(chrome[b]['enabled'] for b in ('close','minimize','fullscreen'))
+            assert proof['ui']['resizeFrame']['blocked']
             assert any('<b>中文'in v['text']for v in proof['ui']['reviewLabels'])and'response'not in read(current['client_state'])
             if remote:
                 for name in ('overwriteYes','overwriteNo'):
@@ -220,9 +230,12 @@ asyncio.run(probe())
             (folder/'existing.txt').write_text('external update during prompt');click('overwriteYes');wait(lambda:not ui()['busy']and'changed after'in ui()['message'],'actual changed save identity refused')
             assert'response'not in read(current['client_state']);click('cancel');response(1);(folder/'existing.txt').write_text('original save target')
             record('a real file change during overwrite confirmation cannot publish the previously reviewed save selection')
-            request();navigate(folder);victim=ui()['reader_pid'];birth=_transport.identity(victim);os.kill(victim,signal.SIGSTOP);click('cancel');response(1)
-            wait(lambda:not(v:=_transport.identity(victim))or v['start_ticks']!=birth['start_ticks'],'stopped reader reaped on Cancel')
-            record('actual Cancel retires a stopped original directory worker before completing the frontend response')
+            request();navigate(folder);victim=ui()['reader_pid'];birth=_transport.identity(victim)
+            chrome=ui()['ui']['chrome']
+            assert chrome['close']['enabled'] and not (chrome['minimize']['enabled'] or chrome['fullscreen']['enabled'])
+            os.kill(victim,signal.SIGSTOP);click('windowClose');response(1)
+            wait(lambda:not(v:=_transport.identity(victim))or v['start_ticks']!=birth['start_ticks'],'stopped reader reaped on window close')
+            record('actual titlebar Close cancels the request and retires its stopped directory worker')
             request();navigate(folder);current['close_file'].touch();wait(lambda:read(current['client_state']).get('closed'),'caller invokes its own standard Request.Close')
             assert current['client'].wait(timeout=5)==0;wait(lambda:not window(),'Request.Close removes chooser')
             record('the original caller standard Request.Close cancels its matching chooser window')

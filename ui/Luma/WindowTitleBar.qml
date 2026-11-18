@@ -1,0 +1,124 @@
+import QtQuick
+import QtQuick.Window
+import QtQuick.Controls
+
+Rectangle {
+    id: chrome
+    required property var targetWindow
+    required property var appearance
+    property string caption: targetWindow.title
+    property bool modalBlocked: false
+    property bool canClose: true
+    property bool canMinimize: true
+    property bool canFullscreen: true
+    property bool filledBeforeFullscreen: false
+    readonly property alias closeButton: closeControl
+    readonly property alias minimizeButton: minimizeControl
+    readonly property alias fullscreenButton: fullscreenControl
+    readonly property alias resizeFrame: resizeHandles
+    implicitHeight: 40
+    color: appearance.tokens.colors.header
+    radius: targetWindow.visibility === Window.Windowed ? appearance.tokens.radius.large : 0
+    WindowResizeFrame {
+        id: resizeHandles
+        parent: chrome.parent
+        targetWindow: chrome.targetWindow
+        appearance: chrome.appearance
+        modalBlocked: chrome.modalBlocked
+    }
+
+    function zoom() {
+        if (modalBlocked || !canFullscreen || targetWindow.visibility === Window.FullScreen) return
+        if (targetWindow.visibility === Window.Maximized) targetWindow.showNormal()
+        else targetWindow.showMaximized()
+    }
+    function fullscreen() {
+        if (modalBlocked || !canFullscreen) return
+        if (targetWindow.visibility === Window.FullScreen) {
+            if (filledBeforeFullscreen) targetWindow.showMaximized()
+            else targetWindow.showNormal()
+        } else {
+            filledBeforeFullscreen = targetWindow.visibility === Window.Maximized
+            targetWindow.showFullScreen()
+        }
+    }
+    function box(item) {
+        const point = item.mapToItem(targetWindow.contentItem, 0, 0)
+        return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
+            width: item.width, height: item.height, enabled: item.enabled, focused: item.activeFocus,
+            hovered: item.hovered, visualFocus: item.visualFocus, name: item.text, fill: String(item.fill)}
+    }
+    function diagnostics() {
+        const point = dragZone.mapToItem(targetWindow.contentItem, 0, 0)
+        return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
+            menuOpened: windowMenu.opened,
+            height: height, close: box(closeControl), minimize: box(minimizeControl), fullscreen: box(fullscreenControl),
+            drag: {x:point.x + targetWindow.contentItem.x,y:point.y + targetWindow.contentItem.y,width:dragZone.width,height:dragZone.height}}
+    }
+    Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: parent.height / 2; color: parent.color }
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: chrome.appearance.tokens.colors.border }
+    Item {
+        id: controls
+        anchors.left: parent.left; anchors.leftMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+        width: 80; height: 28
+        HoverHandler { id: controlsHover }
+        ChromeButton {
+            id: closeControl
+            x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
+            text: "Close " + chrome.caption; symbol: "×"
+            windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
+            enabled: chrome.canClose && !chrome.modalBlocked
+            onClicked: chrome.targetWindow.close()
+        }
+        ChromeButton {
+            id: minimizeControl
+            x: 28; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
+            text: "Minimize " + chrome.caption; symbol: "−"
+            windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
+            enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
+            onClicked: chrome.targetWindow.showMinimized()
+        }
+        ChromeButton {
+            id: fullscreenControl
+            x: 56; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeFullscreen
+            text: (chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen — " : "Enter fullscreen — ") + chrome.caption
+            symbol: chrome.targetWindow.visibility === Window.FullScreen ? "↙" : "↗"
+            windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
+            enabled: chrome.canFullscreen && !chrome.modalBlocked
+            onClicked: chrome.fullscreen()
+        }
+    }
+    Item {
+        id: dragZone
+        anchors.left: controls.right; anchors.leftMargin: 8
+        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.topMargin: resizeHandles.edge
+        anchors.rightMargin: resizeHandles.corner
+        enabled: !chrome.modalBlocked
+        DragHandler {
+            target: null; acceptedButtons: Qt.LeftButton
+            grabPermissions: PointerHandler.TakeOverForbidden
+            enabled: chrome.targetWindow.visibility === Window.Windowed
+            onActiveChanged: if (active) chrome.targetWindow.startSystemMove()
+        }
+        TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: chrome.zoom() }
+        TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => windowMenu.popup(dragZone, point.position) }
+    }
+    Label {
+        anchors.centerIn: parent
+        width: Math.max(0, parent.width - 220)
+        text: chrome.caption; textFormat: Text.PlainText; elide: Text.ElideRight
+        horizontalAlignment: Text.AlignHCenter; font.bold: chrome.targetWindow.active
+        color: chrome.targetWindow.active ? chrome.appearance.tokens.colors.text : chrome.appearance.tokens.colors.muted
+    }
+    Menu {
+        id: windowMenu
+        MenuItem { text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
+        MenuItem { text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
+        MenuItem { text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
+        MenuSeparator {}
+        MenuItem { text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
+    }
+}

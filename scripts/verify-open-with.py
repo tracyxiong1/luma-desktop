@@ -15,6 +15,7 @@ from application_model import install_fixture_entry
 from desktop_catalog import read_entry
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput,_transport
 from capture import capture
 from qt_runtime import BUILD_INPUTS
@@ -43,6 +44,7 @@ shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit
 raise SystemExit(app.exec())
 '''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))))
     sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
+    sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')), ROOT/'scripts/validation_dock.py'])
     if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults)
@@ -196,7 +198,8 @@ builtins.__import__=importing
             check('the original Files process replays its original complete selection and consumed receipt pair without new input; Core refuses and no second target process starts',captured=captured,refusal=files()['open_message'])
         def focus_selection(all_files=False):
             w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
-            ev('mousemove',w['x']+20,w['y']+15,'click',1)
+            activate_window_menu(control, desktop, w['id'], ev)
+            wait(lambda: files().get('ui', {}).get('nativeFocused'), 'actual Files focus before selecting contents')
             f=files();listing=f['ui']['listing']
             ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24),'click',1)
             if all_files:ev('key','ctrl+a')
@@ -286,7 +289,9 @@ builtins.__import__=importing
         click_dialog('cancel');wait(lambda:not chooser().get('request'),'new Shell chooser can cancel')
         check('actual Shell SIGKILL withdraws the original request and its replacement reclaims the stale endpoint while the original Files stays alive',old_shell=old_shell,new_shell=new_shell)
         w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
-        ev('mousemove',w['x']+20,w['y']+15,'click',1);ev('key','ctrl+q')
+        activate_window_menu(control, desktop, w['id'], ev)
+        wait(lambda: files().get('ui', {}).get('nativeFocused'), 'actual Files focus before Ctrl+Q')
+        ev('key','ctrl+q')
         wait(lambda:any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==original_files['pid']and row.get('exit_code')==0 for row in read(desktop/'application-service-state.json')['launches']),'Files normal exit',15)
         for target in sorted([w for w in state()['windows']if w['app_id']=='org.luma.OpenProbe'and w['visible']],key=lambda row:row['id'],reverse=True):
             ev('mousemove',target['x']+30,target['y']+40,'click',1);ev('key','ctrl+q')

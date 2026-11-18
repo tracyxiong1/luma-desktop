@@ -1,0 +1,54 @@
+import QtQuick
+import QtQuick.Window
+
+Item {
+    id: frame
+    required property var targetWindow
+    required property var appearance
+    property bool modalBlocked: false
+    property bool canResize: true
+    // Instantiate in the header stacking group, above its drag handler.
+    x: -parent.x
+    y: -parent.y
+    width: targetWindow.width
+    height: targetWindow.height
+    z: 10
+    visible: targetWindow.visibility === Window.Windowed
+    readonly property int edge: 5
+    readonly property int corner: 12
+    property var lastRequest: ({})
+    readonly property var handles: [
+        {name:"topLeft",x:0,y:0,w:corner,h:corner,edges:Qt.TopEdge|Qt.LeftEdge,cursor:Qt.SizeFDiagCursor},
+        {name:"top",x:corner,y:0,w:width-2*corner,h:edge,edges:Qt.TopEdge,cursor:Qt.SizeVerCursor},
+        {name:"topRight",x:width-corner,y:0,w:corner,h:corner,edges:Qt.TopEdge|Qt.RightEdge,cursor:Qt.SizeBDiagCursor},
+        {name:"left",x:0,y:corner,w:edge,h:height-2*corner,edges:Qt.LeftEdge,cursor:Qt.SizeHorCursor},
+        {name:"right",x:width-edge,y:corner,w:edge,h:height-2*corner,edges:Qt.RightEdge,cursor:Qt.SizeHorCursor},
+        {name:"bottomLeft",x:0,y:height-corner,w:corner,h:corner,edges:Qt.BottomEdge|Qt.LeftEdge,cursor:Qt.SizeBDiagCursor},
+        {name:"bottom",x:corner,y:height-edge,w:width-2*corner,h:edge,edges:Qt.BottomEdge,cursor:Qt.SizeVerCursor},
+        {name:"bottomRight",x:width-corner,y:height-corner,w:corner,h:corner,edges:Qt.BottomEdge|Qt.RightEdge,cursor:Qt.SizeFDiagCursor}
+    ]
+    function diagnostics() {
+        const point = frame.mapToItem(targetWindow.contentItem, 0, 0)
+        return {visible:visible,blocked:modalBlocked,width:width,height:height,handles:handles,canResize:canResize,
+            lastRequest:lastRequest,origin:{x:point.x+targetWindow.contentItem.x,y:point.y+targetWindow.contentItem.y}}
+    }
+    Rectangle {
+        anchors.fill: parent; color: "transparent"
+        radius: frame.appearance.tokens.radius.large
+        border.width: 1; border.color: frame.appearance.tokens.colors.border
+    }
+    Repeater {
+        model: frame.handles
+        MouseArea {
+            required property var modelData
+            x: modelData.x; y: modelData.y; width: Math.max(0,modelData.w); height: Math.max(0,modelData.h)
+            enabled: frame.canResize && !frame.modalBlocked
+                && (!(modelData.edges & (Qt.LeftEdge|Qt.RightEdge)) || frame.targetWindow.minimumWidth < frame.targetWindow.maximumWidth)
+                && (!(modelData.edges & (Qt.TopEdge|Qt.BottomEdge)) || frame.targetWindow.minimumHeight < frame.targetWindow.maximumHeight)
+            acceptedButtons: Qt.LeftButton
+            cursorShape: modelData.cursor
+            onPressed: frame.lastRequest = {edges:modelData.edges,sent:frame.targetWindow.startSystemResize(modelData.edges)}
+            Accessible.ignored: true
+        }
+    }
+}

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
@@ -9,7 +10,9 @@ ApplicationWindow {
     width: 840; height: 600
     minimumWidth: 540; minimumHeight: 320
     title: chooser.title + " — File Chooser"
-    color: theme.tokens.colors.window
+    color: "transparent"
+    background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
+    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; canMinimize: false; canFullscreen: false; modalBlocked: chooser.confirming }
     font: theme.uiFont
     function fit() {
         let area = outputs.workArea;
@@ -159,14 +162,14 @@ ApplicationWindow {
     // visible flag can precede text wrapping and the resulting button layout.
     onFrameSwapped: {
         if (chooser.diagnostics) {
-            function box(item) { let p = item.mapToItem(root.contentItem, 0, 0); return {x:p.x,y:p.y,width:item.width,height:item.height,enabled:item.enabled && item.visible}; }
+            function box(item) { let p = item.mapToItem(root.contentItem, 0, 0); return {x:p.x + root.contentItem.x,y:p.y + root.contentItem.y,width:item.width,height:item.height,enabled:item.enabled && item.visible}; }
             let rows = [];
             for (let item of listing.contentItem.children) if (item.entryInfo !== undefined) rows.push({index:item.index,name:item.entryInfo.name,geometry:box(item)});
             let controls = {};
             for (let i = 0; i < choiceRepeater.count; ++i) { let item = choiceRepeater.itemAt(i); controls[item.modelData.id] = box(item.modelData.options.length ? item.comboControl : item.checkControl); }
             let review = [];
             for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
-            chooser.recordUi({visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),
+            chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),
                 active:root.active,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
         }

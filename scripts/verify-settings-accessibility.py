@@ -32,6 +32,7 @@ def main():
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'settings-accessibility-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py',
+        *sorted((ROOT/'ui/Luma').glob('*')),
         *sorted((ROOT/'settings').glob('*.*')), *sorted((ROOT/'shell').glob('*.py')),
         ROOT/'shell/Shell.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/Probe.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),

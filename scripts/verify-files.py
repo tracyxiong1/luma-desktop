@@ -38,6 +38,7 @@ def main():
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
+        *sorted((ROOT/'ui/Luma').glob('*')),
         *[ROOT/'scripts'/name for name in ('appearance.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
           'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
@@ -203,7 +204,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             root=wait(lambda:next((w for w in state()['windows']if w['role']=='shell'and w['mapped']and w['buffer']),None),'actual Dock surface')
             button=read('shell-state.json')['switcher_ui']['buttons']['launcher']
             ev('mousemove',round(root['x']+button['x']+button['width']/2),round(root['y']+button['y']+button['height']/2),'click',1)
-            wait(lambda:read('shell-state.json').get('catalog_popup_visible'),'real Launcher opens')
+            wait(lambda:(value:=read('shell-state.json')).get('catalog_popup_visible')
+                and value.get('switcher_ui',{}).get('catalog_popup_native_focused'),'real Launcher receives native focus')
             ev('type','--clearmodifiers','Files')
             def catalog_result():
                 shell=read('shell-state.json')
@@ -244,7 +246,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             capture(session['display'],session['xauthority'],run/'files-list.png',session['host_window'])
             record('original Files worker lists the real private directory, Unicode, symlinks, hidden filtering and actual mount sidebar')
             def click(name):
-                box=wait(lambda:files()['ui'].get(name) if files()['ui'].get(name,{}).get('enabled',False) else None,'actual enabled control '+name)
+                def enabled_box():
+                    ui = files().get('ui', {})
+                    box = ui.get('chrome', {}).get('close', {}) if name == 'windowClose' else ui.get(name, {})
+                    return box if box.get('enabled') else None
+                box = wait(enabled_box, 'actual enabled control ' + name)
                 w=window();scale=state()['outputs'][0]['scale']
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
@@ -411,6 +417,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     # The real conflict prompt has an explicit close entry.
                     task_start('copy','a.txt',conflict)
                     wait(lambda:files()['ui'].get('conflictVisible'),'original task awaits real conflict choice')
+                    chrome = files()['ui']['chrome']
+                    assert chrome['blocked'] and not any(chrome[b]['enabled'] for b in ('close', 'minimize', 'fullscreen'))
                     active_id=files()['task']['id'];old_pid=app_pid;old_window=dict(original)
                     click('closeConflict');wait(lambda:files()['ui'].get('closeTaskVisible'),'actual active-task close confirmation')
                     click('closeTaskNo');wait(lambda:not files()['ui'].get('closeTaskVisible'),'actual No keeps Files open')
@@ -785,7 +793,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 time.sleep(.15)
                 shot=capture(session['display'],session['xauthority'],run/'files-dark.png',session['host_window'])
                 w=window();scale=state()['outputs'][0]['scale']
-                actual=shot.getpixel((round((w['x']-w['geometry_offset']['x']+4)*scale),round((w['y']-w['geometry_offset']['y']+4)*scale)))[:3]
+                actual=shot.getpixel((round((w['x']-w['geometry_offset']['x']+4)*scale),round((w['y']-w['geometry_offset']['y']+34)*scale)))[:3]
                 expected=tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())['colors']['dark']['header'][1:]))
                 assert actual==expected,(actual,expected)
                 result['dark_header_pixel']=dict(actual=actual,expected=expected)
@@ -820,7 +828,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 (preview_gate/'held.json').unlink(missing_ok=True);(preview_gate/'arm').write_text('hold actual reader during application close')
                 choose('11-held.txt',False);ev('key','space');closing_preview=held_preview()
                 result['preview_before_application_close']=closing_preview
-            ev('key','ctrl+q'if args.preview and not args.close_error else'ctrl+w')
+            if args.preview and not args.close_error:
+                ev('key', 'ctrl+q')
+            else:
+                click('windowClose')
             wait(lambda:window()is None,'actual application close retires original Files and any active preview')
             wait(lambda:any(v['desktop_id']=='org.luma.Files.desktop'and v.get('pid')==app_pid and v.get('exit_code')==0 for v in read('application-service-state.json')['launches']),'original worker observes normal Files exit')
             launch=next(v for v in read('application-service-state.json')['launches']if v.get('pid')==app_pid and v['desktop_id']=='org.luma.Files.desktop')

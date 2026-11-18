@@ -65,7 +65,10 @@ builtins.__import__=importing
     def click(name,defaults=True):
         def geometry():
             value=settings();w=window()
-            if not w or not value.get('ui',{}).get('native_focused')or w.get('layout_pending'):return None
+            if not w or not value.get('ui',{}).get('native_focused') or w.get('layout_pending'):
+                return None
+            if defaults and (value['ui']['scrolling'] or value['ui']['window_height'] != w['height']):
+                return None
             b=(value['ui'].get('defaults',{})if defaults else value['ui']).get(name)
             if not b or not b.get('enabled'):return None
             viewport=value['ui']['viewport']
@@ -87,7 +90,15 @@ builtins.__import__=importing
     b=shell()['switcher_ui']['buttons']['launcher'];scale=state()['outputs'][0]['scale'];ev('mousemove',round((dock['x']+b['x']+b['width']/2)*scale),round((dock['y']+b['y']+b['height']/2)*scale),'click',1)
     wait(lambda:shell().get('catalog_popup_visible')and shell().get('switcher_ui',{}).get('catalog_popup_native_focused'),'actual Launcher native focus for Settings');ev('type','--clearmodifiers','System Settings')
     wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['entry_fingerprint']==expected,'original current Settings entry');ev('key','Return')
-    original=wait(window,'native Settings window',15);own(original['pid'])
+    def settings_ready():
+        w = window()
+        if not w or w['layout_pending']:
+            return None
+        if remote and (w['width'] > 640 or w['height'] > state()['outputs'][0]['work_area']['height']):
+            return None
+        return w
+
+    original=wait(settings_ready,'native Settings window fitted to the output',15);own(original['pid'])
     wait(lambda:settings().get('ui',{}).get('applications')and settings()['ui'].get('native_focused'),'Settings actual page navigation')
     click('applications',False)
     wait(lambda:settings()['ui']['section']=='applications'and not model().get('busy',True)and model().get('mime_type')=='text/plain'and model().get('handlers'),'actual file types and original text handlers',15)
@@ -102,8 +113,10 @@ builtins.__import__=importing
     def choose_type(mime):
         click('search');ev('key','ctrl+a');ev('type','--clearmodifiers',mime)
         wait(lambda:len(model().get('filtered_types',[]))==1 and model()['filtered_types'][0]['mime_type']==mime,'actual MIME search '+mime)
+        previous_generation = model()['generation']
         ev('key','Down')
-        wait(lambda:model().get('mime_type')==mime and not model().get('busy',True),'actual MIME selection '+mime,15)
+        wait(lambda: (v := model()).get('mime_type') == mime and v['generation'] > previous_generation
+             and not v['busy'], 'actual completed MIME selection ' + mime, 15)
     def choose_application(identifier):
         index=next(i for i,row in enumerate(model()['handlers'])if row['desktop_id']==identifier)
         click('application');wait(lambda:settings()['ui']['defaults'].get('application_popup'),'actual application popup')

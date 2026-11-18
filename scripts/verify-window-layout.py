@@ -27,6 +27,7 @@ def main():
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
     files=[Path(__file__),ROOT/'shell/Probe.qml',*sorted((ROOT/'shell').glob('*.py')),ROOT/'shell/Shell.qml',
+           ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
            ROOT/'scripts/validation_dock.py',ROOT/'scripts/validation_remote.py',ROOT/'scripts/verify-remote-input-integration.py',
            ROOT/'scripts/run-session.py',ROOT/'scripts/run-session.sh',ROOT/'scripts/control_client.py',ROOT/'scripts/validation.py',
            *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
@@ -75,32 +76,118 @@ def main():
                 w=note();ev('mousemove',round((w['x']+100)*scale),round((w['y']+180)*scale),'click',1)
                 ev('key','ctrl+End');ev('type','--clearmodifiers','--',value)
                 wait(lambda:(run/'input.txt').read_text()==expected,'Notes input')
-            def button(offset,scale=1):
-                w=note();ev('mousemove',round((w['x']+w['width']-offset)*scale),round((w['y']+24)*scale),'click',1)
+            def chrome():
+                path = run / 'qt-ime.json'
+                return json.loads(path.read_text()).get('chrome', {}) if path.exists() else {}
+            def position(box, scale=1):
+                window = note()
+                return (round((window['x'] + box['x'] + box['width'] / 2) * scale),
+                        round((window['y'] + box['y'] + box['height'] / 2) * scale))
+            def click_title(scale=1, button=1):
+                drag = wait(lambda: chrome().get('chrome', {}).get('drag'), 'actual title area')
+                ev('mousemove', *position(drag, scale), 'click', button)
+                if button == 1:
+                    ev('sleep', .08, 'click', 1)
+            def click_chrome(name):
+                target = wait(lambda: chrome().get('chrome', {}).get(name), 'actual titlebar button ' + name)
+                assert target['enabled'], target
+                ev('mousemove', *position(target), 'click', 1)
             def presented(ids): return set(control.request('metrics')['presented_windows'])==set(ids)
             wait(lambda:note() and note()['visible'] and shell(),'mapped Qt windows')
             if not remote:ev('windowfocus','--sync',session['host_window'])
             text('geometry','geometry');original=note(); original_rect=rect(original)
-            button(72)
+            light = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+            active_colors = {'close': light['chromeClose'], 'minimize': light['chromeMinimize'],
+                             'fullscreen': light['chromeFullscreen']}
+            def rendered_buttons():
+                title = chrome().get('chrome', {})
+                if not title.get('active'):
+                    return None
+                image = capture(session['display'], session['xauthority'], run/'notes-chrome.png', session['host_window'])
+                return all(image.getpixel(position(title[name])) == tuple(bytes.fromhex(color[1:]))
+                           for name, color in active_colors.items())
+            wait(rendered_buttons, 'actual active window button colors')
+            record('active titlebar buttons render the shared color tokens', colors=active_colors)
+            click_title()
             work=output()['work_area'];fill_rect=[work[k] for k in ['x','y','width','height']]
             mode(True,False,fill_rect)
             assert shell()['visible'] and note()['height'] < shell()['y']
             wait(lambda:note()['buffer']['width']==fill_rect[2],'fill buffer')
             text('-fill','geometry-fill')
             capture(session['display'],session['xauthority'],run/'filled.png',session['host_window'])
-            record('real Fill button uses the work area, keeps Dock visible and accepts input',floating=original_rect,filled=fill_rect)
+            record('real title double-click fills the work area, keeps Dock visible and accepts input',floating=original_rect,filled=fill_rect)
 
-            ev('mousemove',200,24,'mousedown',1,'sleep',.1,'mousemove',350,90,'mouseup',1)
+            wait(lambda: not chrome().get('resizeFrame', {}).get('visible', True), 'resize handles hidden in filled mode')
+            x, y = position(chrome()['chrome']['drag'])
+            ev('mousemove', x, y, 'mousedown', 1, 'sleep', .1, 'mousemove', x + 150, y + 66, 'mouseup', 1)
             assert rect(note())==fill_rect and not control.request('metrics')['pointer_grabbed']
-            ev('key','F11'); mode(False,True,[0,0,output()['width'],output()['height']])
+            click_chrome('fullscreen'); mode(False,True,[0,0,output()['width'],output()['height']])
+            wait(lambda: not chrome().get('resizeFrame', {}).get('visible', True)
+                 and not chrome()['chrome']['minimize']['enabled'], 'fullscreen chrome restricts resize and minimize')
             wait(lambda:presented([original['id']]),'fullscreen scene excludes Dock')
             assert not shell()['visible'] and shell()['mapped']
-            image=capture(session['display'],session['xauthority'],run/'fullscreen.png',session['host_window'])
-            assert image.getpixel((5,795))==(248,246,242)
+            def full_pixel():
+                image = capture(session['display'], session['xauthority'], run/'fullscreen.png', session['host_window'])
+                return image.getpixel((5,795)) == (245,245,247)
+            wait(full_pixel, 'fullscreen background renders through the lower edge')
             text('-full','geometry-fill-full')
             ev('key','F11');mode(True,False,fill_rect)
-            button(72);mode(False,False,original_rect)
+            click_title();mode(False,False,original_rect)
             record('fill rejects interactive movement; fullscreen covers output and exits through fill to the original rectangle')
+
+            def move_or_resize(x, y, dx, dy):
+                ev('mousemove', x, y, 'mousedown', 1)
+                try:
+                    for step in (1, 2, 3):
+                        ev('sleep', .05, 'mousemove', x + round(dx * step / 3), y + round(dy * step / 3))
+                    ev('sleep', .15)
+                finally:
+                    ev('mouseup', 1)
+
+            drag = chrome()['chrome']['drag']
+            x, y = position(drag)
+            move_or_resize(x, y, 48, 30)
+            moved = [original_rect[0] + 48, original_rect[1] + 30, *original_rect[2:]]
+            mode(False, False, moved)
+            x, y = position(drag)
+            move_or_resize(x, y, -48, -30)
+            mode(False, False, original_rect)
+            record('dragging the shared title moves the actual window without changing its size', moved=moved)
+
+            # Use the actual handle geometry and verify all four boundaries after
+            # release. Each gesture is undone with the same handle.
+            edges = [('topLeft', 12, 12), ('top', 0, 12), ('topRight', -12, 12),
+                     ('left', 12, 0), ('right', -12, 0), ('bottomLeft', 12, -12),
+                     ('bottom', 0, -12), ('bottomRight', -12, -12)]
+            def resize(handle_name, expected_before, expected_after, dx, dy):
+                start_x, start_y, width, height = expected_before
+                def handle():
+                    frame = chrome().get('resizeFrame', {})
+                    if not frame.get('visible') or (frame['width'], frame['height']) != (width, height):
+                        return None
+                    assert frame['origin'] == {'x': 0, 'y': 0}, frame['origin']
+                    return next(h for h in frame['handles'] if h['name'] == handle_name)
+                origin = wait(handle, 'rendered resize handle ' + handle_name)
+                x = start_x + origin['x'] + origin['w'] // 2
+                y = start_y + origin['y'] + origin['h'] // 2
+                move_or_resize(x, y, dx, dy)
+                mode(False, False, expected_after)
+                request = wait(lambda: chrome()['resizeFrame'].get('lastRequest'), 'Wayland resize request')
+                assert request == {'edges':origin['edges'], 'sent':True}, request
+
+            for name, dx, dy in edges:
+                x, y, width, height = original_rect
+                expected = [x + max(0, dx), y + max(0, dy), width - abs(dx), height - abs(dy)]
+                resize(name, original_rect, expected, dx, dy)
+                resize(name, expected, original_rect, -dx, -dy)
+                record('resize and restore use the actual ' + name + ' handle', shrunk=expected)
+
+            click_title(button=3)
+            wait(lambda: chrome()['chrome']['menuOpened'], 'shared title context menu opens')
+            ev('key', 'Escape')
+            wait(lambda: not chrome()['chrome']['menuOpened'], 'Escape closes the shared title menu')
+            mode(False, False, original_rect)
+            record('right click opens the shared title menu and Escape cancels without changing layout')
 
             def paused(action):
                 pid=session['demo_pid'];os.kill(pid,signal.SIGSTOP)
@@ -132,8 +219,8 @@ def main():
             result['five_ui_cycles_elapsed_ns']=time.monotonic_ns()-cycle_started
             record('paused-client configure waits for commit; superseded requests and five consecutive UI cycles preserve floating geometry')
 
-            button(72);mode(True,False,fill_rect)
-            command('minimize');wait(lambda:note()['minimized'],'filled window minimized')
+            click_title();mode(True,False,fill_rect)
+            click_chrome('minimize');wait(lambda:note()['minimized'],'filled window minimized through its window button')
             result.setdefault('restores',[]).append(activate_window_menu(control,run,note()['id'],ev))
             mode(True,False,fill_rect);assert note()['active'] and not note()['minimized']
             ev('key','F11');mode(False,True)
@@ -151,14 +238,19 @@ def main():
             wait(lambda:output()['configuration_id']==change['configuration_id'],'2x smaller output')
             mode(False,True,[0,0,640,480]);wait(lambda:note()['buffer']['width']==1280 and note()['buffer']['height']==960,'fullscreen native 2x buffer')
             text('-2x','geometry-fill-full-serial-2x',2)
-            ev('key','F11');mode(True,False,[0,0,640,360])
-            button(72,2)
-            restored=[min(original_rect[0],640-original_rect[2]),min(original_rect[1],480-original_rect[3]),*original_rect[2:]]
+            narrow_work = output()['work_area']
+            narrow_fill = rect(narrow_work)
+            ev('key','F11');mode(True,False,narrow_fill)
+            click_title(2)
+            work_x, work_y, work_width, work_height = narrow_fill
+            restored = [max(work_x, min(original_rect[0], work_x + work_width - original_rect[2])),
+                        max(work_y, min(original_rect[1], work_y + work_height - original_rect[3])),
+                        *original_rect[2:]]
             mode(False,False,restored)
             capture(session['display'],session['xauthority'],run/'restored-2x.png',session['host_window'])
             assert note()['id']==original['id'] and note()['pid']==original['pid']
             record('output shrink reconfigures fullscreen/fill at 2x and restores reachable original size and editable content',restored=restored)
-            command('maximize',pointer=True);mode(True,False,[0,0,640,360])
+            command('maximize',pointer=True);mode(True,False,narrow_fill)
             command('unmaximize',pointer=True);mode(False,False,restored)
             text('-menu2x','geometry-fill-full-serial-2x-menu2x',2)
             record('scaled Shell state buttons apply exact original window actions through real 2x pointer input')

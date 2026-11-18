@@ -1473,6 +1473,11 @@ class Probe(QObject):
         self.text = self.preedit_text = ''
         self.focused = False
         self.selection_start = self.selection_end = 0
+        self.chrome = {}
+
+    @Property(bool, constant=True)
+    def diagnostics(self):
+        return bool(os.environ.get('LUMA_IME_STATE_LOG'))
 
     def record_ime(self):
         if os.environ.get('LUMA_IME_STATE_LOG'):
@@ -1480,8 +1485,14 @@ class Probe(QObject):
             temporary = destination.with_suffix('.tmp')
             temporary.write_text(json.dumps({'text':self.text, 'preedit':self.preedit_text,
                                              'focused': self.focused,
-                                             'selection': [self.selection_start, self.selection_end]}, ensure_ascii=False))
+                                             'selection': [self.selection_start, self.selection_end], 'chrome':self.chrome}, ensure_ascii=False))
             temporary.replace(destination)
+
+    @Slot('QVariantMap')
+    def recordChrome(self, value):
+        if value != self.chrome:
+            self.chrome = value
+            self.record_ime()
 
     @Slot(str)
     def preedit(self, text):
