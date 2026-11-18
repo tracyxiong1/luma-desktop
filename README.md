@@ -282,6 +282,14 @@ Shell 就绪后，Qt 主事件循环持续应答监管探测。探测等待超�
 
 合成器主事件循环超过 5 秒未应答监管探测时，会话也会按故障流程收尾，并在终态记录 `health_timeout`。[合成器卡死验证](docs/verification/2026-11-19-m0-core-health-timeout.md)
 
+如需跨启动保留外观、默认应用等配置以及 Files 任务记录，可使用持久配置目录。每次会话继续使用新的运行目录和远程凭据，同一配置目录同时只允许一个会话使用。
+
+```bash
+scripts/run-session.sh --with-demo --session-profile "$PWD/.local/profiles/desktop"
+```
+
+首次使用空目录。以后用同一路径重开即可。实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
+
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
