@@ -12,6 +12,7 @@ from capture import capture
 from control_client import ControlClient
 from qt_runtime import digest, runtime_libraries
 from validation import wait
+from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
@@ -41,6 +42,7 @@ def record(name, **details):
 try:
     wait(lambda: (run / 'session.json').exists(), 'session startup', 40)
     session = json.loads((run / 'session.json').read_text())
+    result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
     env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
 
     def ev(*values):
@@ -65,8 +67,10 @@ try:
                   if 'libQt6WaylandClient.so' in line}
         assert mapped == {str(expected.resolve())}, mapped
         record('requested Qt Wayland library is actually mapped', library_sha256=digest(expected))
-        assert control.request('activate', window=w['id'])['status'] == 'accepted'
-        ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+        ev('windowfocus', '--sync', session['host_window'])
+        wait(lambda: (run / 'shell-state.json').is_file(), 'original Shell state available')
+        result['initial_activation'] = activate_window_menu(control, run, w['id'], ev)
+        ev('mousemove', w['x'] + 100, w['y'] + 180, 'click', 1)
         wait(lambda: state().get('focused'), 'native text focus')
         wait(lambda: control.state()['state']['input_method_keyboard_grabbed'], 'Fcitx ready')
         ev('key', 'ctrl+space')

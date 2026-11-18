@@ -30,28 +30,29 @@ def verify_window_button_motion(*, control, run, ev, note, reduced):
         view = json.loads((run / 'qt-ime.json').read_text()).get('chrome', {}).get('chrome', {})
         return view['close'] if view.get('active') else None
 
-    def outside(x):
-        ev('mousemove', round((window['x'] + x) * scale), round((window['y'] + 115) * scale))
+    def outside():
+        ev('mousemove', round((window['x'] + 150) * scale), round((window['y'] + 115) * scale))
 
     def settled(box, target):
         motion = box['symbol']
         return motion['target'] == motion['progress'] == target and not motion['running']
 
-    outside(150)
+    outside()
     box = first_frame(chrome, lambda box: settled(box, 0), 'button initially idle')
     ev('mousemove', round((window['x'] + box['x'] + box['width'] / 2) * scale),
        round((window['y'] + box['y'] + box['height'] / 2) * scale))
     if reduced:
         entered = first_frame(chrome, lambda box: box['hovered'], 'button first hovered frame')
         assert settled(entered, 1), entered
-        # A distinct coordinate also exercises a move after a surface enter.
-        outside(175)
+        # Return to the original content point, including if hovering began
+        # with a Wayland enter rather than an in-window move.
+        outside()
         left = first_frame(chrome, lambda box: not box['hovered'], 'button first frame after pointer leaves')
         assert settled(left, 0), left
     else:
         entered = first_frame(chrome, lambda box: box['hovered'] and box['symbol']['running']
                              and 0 < box['symbol']['progress'] < 1, 'moving button symbol')
-        outside(175)
+        outside()
         left = first_frame(chrome, lambda box: box['symbol']['target'] == 0 and box['symbol']['running'],
                            'symbol reverses after pointer leaves')
         assert 0 < left['symbol']['start'] < 1, left

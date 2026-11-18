@@ -80,6 +80,11 @@
       "path": "dependencies/qt-wayland/0013-reject-destroyed-receipt-surface.patch",
       "sha256": "0a46918f4de9f79901779d384aacf49c0935fd9667c97a8e11253f09a9073435",
       "bytes": 1022
+    },
+    {
+      "path": "dependencies/qt-wayland/0014-preserve-first-wayland-pointer-move.patch",
+      "sha256": "6a5e4d6656eb2b03cd6b8b21efff922c15b05405f6ad939297b4e3c3a072c862",
+      "bytes": 2730
     }
   ],
   "protocol": {
@@ -139,6 +144,10 @@
     "src/gui/kernel/qwindow.cpp": {
       "sha256": "67d8adf61a6a9bd5ccc66e3953d6b49d556fd8a7a92465ddf03591a5376211c9",
       "bytes": 104614
+    },
+    "src/gui/kernel/qguiapplication.cpp": {
+      "sha256": "e15a5af4df61c49be9be4132ce2b4faee5c5abc313badf1efe5e6875a669cd2a",
+      "bytes": 178539
     }
   },
   "vulkan_headers": {

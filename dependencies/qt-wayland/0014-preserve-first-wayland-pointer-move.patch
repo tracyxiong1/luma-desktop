@@ -1,0 +1,60 @@
+--- a/src/gui/kernel/qguiapplication.cpp
++++ b/src/gui/kernel/qguiapplication.cpp
+@@ -134,6 +134,12 @@
+ Q_CONSTINIT QGuiApplicationPrivate::QLastCursorPosition QGuiApplicationPrivate::lastCursorPosition;
+ 
+ Q_CONSTINIT QWindow *QGuiApplicationPrivate::currentMouseWindow = nullptr;
++
++// Wayland can send an enter without a preceding move in that window.
++// Remember its position separately so press/release motion splitting still
++// uses the original lastCursorPosition and double-click distance checks.
++Q_CONSTINIT static QPointer<QWindow> waylandPointerEnterWindow;
++Q_CONSTINIT static QPointF waylandPointerEnterPosition;
+ 
+ Q_CONSTINIT QString QGuiApplicationPrivate::styleOverride;
+ 
+@@ -2392,8 +2398,12 @@
+         // On Windows, and possibly other platforms, a touchpad can send a mouse move
+         // that does not change position, between a press and a release. This may
+         // confuse applications, so we always filter out these mouse events for
+-        // consistent behavior among platforms.
+-        return;
++        // consistent behavior among platforms. A Wayland move back to the
++        // last cached position after entering at a different point is real.
++        if (!window || waylandPointerEnterWindow.data() != window
++            || e->globalPos == waylandPointerEnterPosition) {
++            return;
++        }
+     }
+ 
+     modifier_buttons = e->modifiers;
+@@ -2405,6 +2415,8 @@
+         QMutableEventPoint::update(originalDeviceEPD->eventPoint, persistentEPD->eventPoint);
+ 
+     if (mouseMove) {
++        if (waylandPointerEnterWindow.data() == window)
++            waylandPointerEnterWindow.clear();
+         QGuiApplicationPrivate::lastCursorPosition = globalPoint;
+         const auto doubleClickDistance = (e->device && e->device->type() == QInputDevice::DeviceType::Mouse ?
+                     mouseDoubleClickDistance : touchDoubleTapDistance);
+@@ -2666,6 +2678,11 @@
+     }
+ 
+     currentMouseWindow = e->enter;
++    if (QGuiApplication::platformName().startsWith("wayland"_L1)
++        && qIsFinite(e->globalPos.x()) && qIsFinite(e->globalPos.y())) {
++        waylandPointerEnterWindow = e->enter.data();
++        waylandPointerEnterPosition = e->globalPos;
++    }
+ 
+     // TODO later: EnterEvent must report _which_ mouse entered the window; for now we assume primaryPointingDevice()
+     QEnterEvent event(e->localPos, e->localPos, e->globalPos);
+@@ -2687,6 +2704,8 @@
+ {
+     if (!e->leave)
+         return;
++    if (waylandPointerEnterWindow.data() == e->leave.data())
++        waylandPointerEnterWindow.clear();
+     if (e->leave.data()->d_func()->blockedByModalWindow) {
+         // a modal window is blocking this window, don't allow leave events through
+         return;

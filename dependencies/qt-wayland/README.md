@@ -2,7 +2,7 @@
 
 固定 Qt/PySide 6.11.3，重建本项目使用的 QtGui、QtWaylandClient 与 xdg-shell integration plugin。Core、DBus、Quick、PySide 绑定及其它平台插件继续使用匹配的 wheel；原 wheel 和宿主 Qt 文件保持原安装。QtGui 的 AT-SPI 按键复制需要受控携带原始凭据，因此构建范围从 WaylandClient 扩展到 Gui；第六补丁继续扩展到第三产物 xdg-shell 插件。
 
-`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、八个补丁的顺序及 SHA256/字节数，并锁定补丁后的十二个源文件。前七个补丁保持原字节；私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。运行结果和构建失败分别保留在[复制链路验证](../../docs/verification/2026-11-06-m1-atspi-key-copy.md)；早期范围见 [QtWayland 凭据验证](../../docs/verification/2026-11-06-m1-qt-wayland-receipts.md)。
+`source.json` 锁定 Qtbase 源码、SDK、Vulkan-Headers、补丁的顺序及 SHA-256 和字节数，也记录每个修改后源文件的摘要。私有 XML 必须与 `protocols/luma-shell-input-v1.xml` 完全一致。第五补丁连接 QtGui 的受控复制与 Wayland 输入桥。运行结果和构建失败分别保留在[复制链路验证](../../docs/verification/2026-11-06-m1-atspi-key-copy.md)。早期范围见 [QtWayland 凭据验证](../../docs/verification/2026-11-06-m1-qt-wayland-receipts.md)。
 
 ## 构建与运行校验
 
@@ -61,3 +61,9 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 补丁 0013 处理输入凭据排队期间，客户端先销毁原 `wl_surface` 的情况。libwayland 随后可能把事件的对象参数解码为空；Qt 私有 `fromWlSurface` 不接受空参数。桥接回调先检查目标，仅在原 Qt surface 仍存在时保留非零凭据。缺少目标时保留一次无授权的 pending 项，后续原生事件不能继承旧凭据，重复元数据仍按碰撞处理。
 
 使用 `python3 scripts/verify-receipt-surface-retirement.py` 验证真实 Core 输入先于原客户端表面销毁、原 libwayland 队列迟到分发与进程退出。添加 `--recreate-surface` 验证同进程新 Core 窗口和新输入；`--remote-input` 使用真实 RFB 输入。夹具暂停、销毁和重建的均为它自己启动的 Files，不调用伪造输入凭据或 Core 接受接口。
+
+## 重新进入 Wayland 窗口后的首个移动
+
+补丁 0014 记录被 Qt 接受的 Wayland 进入事件所对应的窗口和坐标。重新进入后，若原始移动恰好回到离开前最后一次移动的坐标，Qt 会结合进入坐标判断这次移动是否真实改变了位置。窗口退出、销毁或处理移动时释放该记录。按下、释放和双击沿用既有位置缓存及分发流程。
+
+运行 `python3 scripts/verify-pointer-enter.py` 检查实际 Wayland 消息、QWindow 移动事件与标准按钮的渲染颜色。加 `--remote-input` 可检查 RFB 输入。[旧、新构建对照](../../docs/verification/2026-11-19-m1-qt-pointer-enter.md)
