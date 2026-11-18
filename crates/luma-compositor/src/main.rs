@@ -80,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_keyboard_grab();
         data.refresh_ime_gate();
         data.maintain_window_owner_tracking();
+        data.apply_cached_x11_layouts();
         if let Some(mut control) = data.control.take() {
             control.pump(data);
             data.control = Some(control);

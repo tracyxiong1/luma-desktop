@@ -1,6 +1,7 @@
 //! Rootless X11 compatibility in this session only. The launcher supplies a private cookie.
 use crate::{
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
+    tiling::TileDrag,
     Luma,
 };
 use smithay::{
@@ -116,7 +117,7 @@ impl Luma {
             return None;
         }
         let window = self.x11_window(surface)?;
-        if self.window_is_constrained(&window) || self.space.element_location(&window).is_none() {
+        if !self.window_is_presented(&window) || surface.is_override_redirect() {
             return None;
         }
         let pointer = self.seat.get_pointer()?;
@@ -312,8 +313,13 @@ impl XwmHandler for Luma {
         _: Option<Reorder>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
-            if self.window_layouts.contains_key(&window) {
-                let _ = surface.configure(self.x11_layout_geometry(&window));
+            if let Some(layout) = self.window_layouts.get(&window) {
+                let geometry = layout
+                    .x11
+                    .as_ref()
+                    .and_then(|state| state.pending)
+                    .or_else(|| self.x11_layout_geometry(&window));
+                let _ = surface.configure(geometry);
                 return;
             }
         }
@@ -354,12 +360,20 @@ impl XwmHandler for Luma {
         let Some((window, start_data)) = self.x11_grab(&surface) else {
             return;
         };
-        let initial_window_location = self.space.element_location(&window).unwrap();
+        let initial_window_rect = Rectangle::new(
+            self.space.element_location(&window).unwrap(),
+            window.geometry().size,
+        );
+        let tile_drag = (self.tile_drag_floating_rect(&window).is_some() && self.can_tile(&window))
+            .then(|| TileDrag::new(start_data.location, initial_window_rect));
+        if self.window_is_constrained(&window) && tile_drag.is_none() {
+            return;
+        }
         let grab = MoveSurfaceGrab {
             start_data,
-            initial_window_rect: Rectangle::new(initial_window_location, window.geometry().size),
+            initial_window_rect,
             window: Some(window),
-            tile_drag: None,
+            tile_drag,
         };
         self.seat.get_pointer().unwrap().set_grab(
             self,
@@ -372,6 +386,9 @@ impl XwmHandler for Luma {
         let Some((window, start_data)) = self.x11_grab(&surface) else {
             return;
         };
+        if self.window_is_constrained(&window) {
+            return;
+        }
         let edges = match edge {
             X11ResizeEdge::Top => ResizeEdge::TOP,
             X11ResizeEdge::Bottom => ResizeEdge::BOTTOM,

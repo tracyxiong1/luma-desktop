@@ -31,10 +31,16 @@ pub struct WindowLayout {
     pub floating: Option<Rectangle<i32, Logical>>,
     pub pending: Option<Serial>,
     pub x11: Option<crate::x11_layout::X11Layout>,
-    tile: Option<Tile>,
+    pub(crate) tile: Option<Tile>,
     configured_tile: Option<(Tile, Rectangle<i32, Logical>)>,
-    applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
-    drag_restore: Option<TileDrag>,
+    pub(crate) applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
+    pub(crate) drag_restore: Option<TileDrag>,
+}
+
+impl WindowLayout {
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some() || self.x11.as_ref().is_some_and(|x11| x11.pending.is_some())
+    }
 }
 
 impl Luma {
@@ -99,7 +105,7 @@ impl Luma {
     }
 
     pub fn window_tile(&self, window: &Window) -> Option<Tile> {
-        if !window.toplevel().is_some_and(has_tiled_edge) {
+        if window.x11_surface().is_none() && !window.toplevel().is_some_and(has_tiled_edge) {
             return None;
         }
         self.window_layouts
@@ -114,7 +120,7 @@ impl Luma {
 
     pub fn tile_drag_floating_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         let layout = self.window_layouts.get(window)?;
-        if layout.pending.is_some()
+        if layout.is_pending()
             || layout.drag_restore.is_some()
             || self.window_tile(window).is_none()
         {
@@ -148,9 +154,13 @@ impl Luma {
         };
         drag.pointer = position;
         let location = drag.location(window.geometry().size);
-        if layout.pending.is_none() {
-            self.relocate_window(window, location);
-            self.needs_redraw = true;
+        if !layout.is_pending() && self.space.element_location(window) != Some(location) {
+            if window.x11_surface().is_some() {
+                self.configure_x11_layout(window);
+            } else {
+                self.relocate_window(window, location);
+                self.needs_redraw = true;
+            }
         }
     }
 
@@ -167,7 +177,7 @@ impl Luma {
         if keep_floating {
             drag.released = true;
             layout.tile = None;
-            if layout.pending.is_none() {
+            if !layout.is_pending() {
                 self.window_layouts.remove(window);
             }
         } else {
@@ -215,7 +225,7 @@ impl Luma {
                 };
                 if !self.can_tile(window)
                     || layout.fullscreen
-                    || layout.pending.is_some()
+                    || layout.is_pending()
                     || self.tile_refusal(window, tile).is_some()
                 {
                     return false;

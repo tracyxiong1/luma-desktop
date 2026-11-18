@@ -848,7 +848,7 @@ impl Luma {
                 "can_tile":self.can_tile(window),
                 "tile_left_refusal": self.tile_refusal(window, crate::tiling::Tile::Left),
                 "tile_right_refusal": self.tile_refusal(window, crate::tiling::Tile::Right),
-                "layout_pending":self.window_layouts.get(window).is_some_and(|s| s.pending.is_some() || s.x11.as_ref().is_some_and(|x| x.pending.is_some())),
+                "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
             })

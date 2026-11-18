@@ -104,25 +104,34 @@ pub struct TilePreview {
 }
 
 pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'static str> {
-    let top = window.toplevel()?;
-    with_states(top.wl_surface(), |states| {
-        let mut cached = states.cached_state.get::<SurfaceCachedState>();
-        let limits = cached.current();
-        if size.w <= 0 || size.h <= 0 || size.w < limits.min_size.w || size.h < limits.min_size.h {
-            Some("minimum_size")
-        } else if (limits.max_size.w > 0 && size.w > limits.max_size.w)
-            || (limits.max_size.h > 0 && size.h > limits.max_size.h)
-        {
-            Some("maximum_size")
-        } else {
-            None
-        }
-    })
+    let (min, max) = if let Some(x11) = window.x11_surface() {
+        (
+            x11.min_size().unwrap_or_default(),
+            x11.max_size().unwrap_or_default(),
+        )
+    } else {
+        let top = window.toplevel()?;
+        with_states(top.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let limits = cached.current();
+            (limits.min_size, limits.max_size)
+        })
+    };
+    if size.w < min.w.max(1) || size.h < min.h.max(1) {
+        Some("minimum_size")
+    } else if (max.w > 0 && size.w > max.w) || (max.h > 0 && size.h > max.h) {
+        Some("maximum_size")
+    } else {
+        None
+    }
 }
 
 impl Luma {
     pub fn can_tile(&self, window: &Window) -> bool {
-        window.toplevel().is_some()
+        (window.toplevel().is_some()
+            || window
+                .x11_surface()
+                .is_some_and(|window| window.alive() && !window.is_override_redirect()))
             && !self.is_shell(window)
             && !self.window_parents.contains_key(window)
             && self.window_is_presented(window)

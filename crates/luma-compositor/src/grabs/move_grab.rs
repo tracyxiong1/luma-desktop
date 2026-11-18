@@ -208,6 +208,9 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         }) {
             // A refused drop or cancellation can leave the title bar
             // outside the output. Keep the original window reachable.
+            if let Some(x11) = window.x11_surface() {
+                let _ = x11.configure(self.initial_window_rect);
+            }
             data.relocate_window(window, self.initial_window_rect.loc);
         }
         data.clear_tile_preview();
