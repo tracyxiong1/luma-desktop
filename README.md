@@ -98,7 +98,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 启动时使用 `--max-output-size 3200x2400`。远程会话的设置页只读，尺寸仍通过浏览器显示选项调整。
 目前不保存跨会话偏好，不代表物理显示器模式管理。详见[显示设置与真实验证](docs/verification/2026-11-16-m1-display-settings.md)。
 
-System Settings 的 **Appearance** 页可在 Light / Dark 之间即时切换。Dock、菜单、Notes 和设置共用配色；已有文字与窗口保留。选择保存在本次会话的配置目录，Shell 重启后继续使用；新的隔离会话有独立配置。可用 Tab、Space 进入外观页并到达选项，左右方向键会直接选择明暗。自动模式、强调色、高对比度及第三方应用主题尚未提供。
+System Settings 的 **Appearance** 页可即时切换 Light / Dark，并独立开启 **Increase contrast**。Dock、菜单、Notes、Files、设置和标准文件选择器共用配色。原窗口与文字保留。偏好保存在本次会话的配置目录，Shell 重启后继续使用。可用 Tab 和 Space 操作选项，左右方向键选择明暗。自动模式、强调色选择和第三方应用主题仍待交付。[高对比度验证](docs/verification/2026-11-19-m1-high-contrast.md)
 
 原生中文输入可使用本会话独立的 Fcitx：
 
