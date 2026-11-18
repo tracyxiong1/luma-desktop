@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise live Luma light/dark tokens through actual Settings, native pixels and input."""
 import argparse
+from datetime import datetime, timedelta
 import fcntl
 import hashlib
 import importlib.util
@@ -50,6 +51,7 @@ def main():
     parser.add_argument('--small-output',action='store_true')
     parser.add_argument('--motion', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise persisted high contrast and rendered palettes')
+    parser.add_argument('--auto', action='store_true', help='exercise the schedule editor and wait for both real local-time transitions')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
@@ -61,7 +63,7 @@ def main():
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
-        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion, contrast=args.contrast,
+        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion, contrast=args.contrast, automatic=args.auto,
         input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
     process = session = remote = app_pid = actor = None
@@ -158,26 +160,37 @@ def main():
                             assert actual==expected
                             record('actual Tab focus on Appearance has a visible token-colored native focus border')
                         return
-                    ev('key','Tab');time.sleep(.06)
+                    previous = ui['focus_item']
+                    ev('key', 'Tab')
+                    wait(lambda: settings()['ui']['focus_item'] != previous, 'real Tab changes Settings focus')
                 raise AssertionError('actual keyboard cannot reach '+name)
             def click(name):
                 if args.interaction=='atspi':
-                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply','motion_control':'Reduce motion','contrast_control':'Increase contrast'}
-                    roles={'light':'radio button','dark':'radio button','width':'spin box','height':'spin box','motion_control':'check box','contrast_control':'check box'}
+                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','automatic':'Auto appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply','motion_control':'Reduce motion','contrast_control':'Increase contrast','save_schedule':'Save schedule','reset_schedule':'Reset schedule'}
+                    roles={'light':'radio button','dark':'radio button','automatic':'radio button','width':'spin box','height':'spin box','motion_control':'check box','contrast_control':'check box'}
                     node=actor.node(names[name],roles.get(name,'push button'))
                     result.setdefault('atspi_actions',[]).append(dict(control=name,node=node))
                     assert actor.request('press',path=node['path'])is True
                     return
                 if args.interaction=='keyboard':
-                    if name in ('light','dark'):
+                    radios = ('light', 'dark', 'automatic')
+                    if name in radios:
                         for _ in range(28):
                             ui=settings()['ui']
-                            if ui['native_focused']and(ui['light']['focused']or ui['dark']['focused']):break
-                            ev('key','Tab');time.sleep(.06)
+                            focused = next((radio for radio in radios if ui[radio]['focused']), None)
+                            if ui['native_focused'] and focused:break
+                            previous = ui['focus_item']
+                            ev('key', 'Tab')
+                            wait(lambda: settings()['ui']['focus_item'] != previous,
+                                 'each real Tab commits its new Settings focus before the next key')
                         else:raise AssertionError('actual keyboard cannot enter the appearance radio group')
-                        if not settings()['ui'][name]['focused']:
-                            ev('key','Right'if name=='dark'else'Left')
-                            wait(lambda:settings()['ui']['scheme']==name,'actual arrow key alone chooses the matching appearance')
+                        while focused != name:
+                            step = 1 if radios.index(name) > radios.index(focused) else -1
+                            focused = radios[radios.index(focused) + step]
+                            mode = 'auto' if focused == 'automatic' else focused
+                            ev('key', 'Right' if step > 0 else 'Left')
+                            wait(lambda: settings()['ui']['mode'] == mode and settings()['ui'][focused]['focused'],
+                                 'actual arrow key alone focuses and chooses the matching appearance')
                             result.setdefault('arrow_choices',[]).append(dict(target=name,settings=settings()))
                         wait(lambda:settings()['ui'][name]['focused'],'original radio receives actual keyboard focus')
                         tab_to(name);ev('key','space')
@@ -198,7 +211,7 @@ def main():
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
             if args.small_output:
-                if remote:remote.configure_output(640,480,1.5 if args.motion or args.contrast else 1.0)
+                if remote:remote.configure_output(640,480,1.5 if args.motion or args.contrast or args.auto else 1.0)
                 else:
                     for name,value in [('width',640),('height',480)]:
                         if args.interaction=='atspi':
@@ -229,13 +242,15 @@ def main():
             def colors(scheme):
                 return tokens['highContrastColors' if contrast_expected else 'colors'][scheme]
 
-            def theme_states(scheme):
+            def theme_states(scheme, mode=None):
                 states=[]
                 for pid in (json.loads((run/'session.json').read_text())['shell_pid'],session['demo_pid'],app_pid):
                     path=run/'appearance'/f'{pid}.json'
                     if not path.exists():return None
                     value=json.loads(path.read_text())
-                    if (value['scheme']!=scheme or value['reduce_motion'] is not reduce_expected
+                    if (value['scheme']!=scheme or value['mode'] != (mode or scheme)
+                            or value['clock_active'] is not (mode == 'auto')
+                            or value['reduce_motion'] is not reduce_expected
                             or value.get('high_contrast') is not contrast_expected
                             or value['error'] or value['token_sha256']!=token_sha):return None
                     assert value['colors'] == colors(scheme)
@@ -453,6 +468,99 @@ def main():
                 wait(lambda:theme_states('light'),'turning Reduce motion off updates the original apps and replacement Shell')
                 assert json.loads(preference.read_text()) == {'version':1,'scheme':'light','reduce_motion':False}
                 record('the original control restores standard motion and retains the current color scheme')
+            if args.auto:
+                def auto_states(scheme=None):
+                    scheme = scheme or settings()['ui']['scheme']
+                    return theme_states(scheme, 'auto') if scheme else None
+
+                def edit_schedule(light, dark):
+                    for field, value in [('light_start', light), ('dark_start', dark)]:
+                        tab_to(field)
+                        ev('key', 'ctrl+a')
+                        ev('type', '--clearmodifiers', value)
+                    wait(lambda: settings()['ui']['schedule_draft'] == dict(light=light, dark=dark, dirty=True),
+                         'both new times reach the live editor through keyboard input')
+
+                def replace_schedule(light, dark):
+                    update = dict(json.loads(preference.read_text()), light_at=light, dark_at=dark)
+                    temporary = preference.with_suffix('.updated')
+                    temporary.write_text(json.dumps(update) + '\n')
+                    temporary.replace(preference)
+
+                click('automatic')
+                default = wait(auto_states, 'actual Auto choice reaches three live clients')
+                assert all(row['light_at']=='07:00' and row['dark_at']=='19:00' for row in default)
+                assert json.loads(preference.read_text())['scheme'] == 'auto'
+                if actor:
+                    for name in ('Light', 'Dark', 'Auto'):
+                        radio = actor.node(f'{name} appearance', 'radio button')
+                        assert ('checked' in radio['states']) == (name == 'Auto'), radio
+                record('the real Auto choice is saved separately from its effective colors', states=default)
+
+                edit_schedule('19:00', '19:00')
+                before = preference.read_bytes()
+                click('save_schedule')
+                wait(lambda: 'two different times' in settings()['ui']['theme_error'], 'invalid draft displays a schedule error')
+                assert preference.read_bytes() == before and settings()['ui']['schedule_draft']['dirty']
+                click('reset_schedule')
+                wait(lambda: not settings()['ui']['theme_error'] and not settings()['ui']['schedule_draft']['dirty'],
+                     'reset restores the last saved schedule')
+                record('equal start times are rejected and Reset restores the saved fields')
+
+                edit_schedule('08:20', '20:20')
+                replace_schedule('08:15', '20:15')
+                live_path = run/'appearance'/f'{app_pid}.json'
+                wait(lambda: json.loads(live_path.read_text())['light_at'] == '08:15', 'open Settings receives the newer schedule')
+                assert settings()['ui']['schedule_draft'] == dict(light='08:20', dark='20:20', dirty=True)
+                before = preference.read_bytes()
+                click('save_schedule')
+                wait(lambda: 'changed elsewhere' in settings()['ui']['theme_error'], 'stale draft displays a conflict')
+                assert preference.read_bytes() == before
+                click('reset_schedule')
+                wait(lambda: settings()['ui']['schedule_draft'] == dict(light='08:15', dark='20:15', dirty=False),
+                     'reset reloads the newer saved times')
+                record('a newer saved schedule is kept when the original editor saves a stale draft')
+
+                click('contrast_control')
+                contrast_expected = not contrast_expected
+                wait(auto_states, 'the original contrast control preserves saved Auto and reaches every live client')
+                now = datetime.now()
+                first = now.replace(second=0, microsecond=0) + timedelta(minutes=1 if now.second <= 35 else 2)
+                second = first + timedelta(minutes=1)
+                light, dark = first.strftime('%H:%M'), second.strftime('%H:%M')
+                edit_schedule(light, dark)
+                click('save_schedule')
+                def current_schedule():
+                    rows = auto_states('dark')
+                    return rows if rows and all((row['light_at'], row['dark_at']) == (light, dark) for row in rows) else None
+
+                start = wait(current_schedule, 'the edited schedule applies dark outside its light interval')
+                before = (preference.read_bytes(), preference.stat().st_ino, preference.stat().st_mtime_ns)
+                record('actual edited local times persist with the independent contrast preference',
+                       scheduled=(first.isoformat(), second.isoformat()), states=start)
+                for boundary, scheme in [(first, 'light'), (second, 'dark')]:
+                    applied = wait(lambda: auto_states(scheme), f'real local clock crosses the {scheme} boundary', 125)
+                    observed_at = datetime.now()
+                    assert 0 <= (observed_at - boundary).total_seconds() < 10, (boundary, observed_at)
+                    assert all((row['light_at'], row['dark_at']) == (light, dark) for row in applied)
+                    assert before == (preference.read_bytes(), preference.stat().st_ino, preference.stat().st_mtime_ns)
+                    wait(lambda: settings()['ui']['mode'] == 'auto' and settings()['ui']['scheme'] == scheme,
+                         'the live Settings frame reflects the new colors')
+                    current = app()
+                    pixels('auto-settings-'+scheme, dict(
+                        sidebar=(current['x']+8,current['y']+100,'sidebar')), scheme)
+                    assert current['pid'] == app_pid and (run/'input.txt').read_text() == expected_note
+                    if actor:
+                        assert 'checked' in actor.node('Auto appearance', 'radio button')['states']
+                    record(f'the real clock switches the original UI to {scheme} without rewriting the schedule',
+                           seen=observed_at.isoformat(), states=applied)
+                if args.interaction == 'keyboard':
+                    tab_to('automatic')
+                click('dark')
+                manual = wait(lambda: theme_states('dark'), 'choosing the already effective Dark switches to manual')
+                assert all((row['light_at'], row['dark_at']) == (light, dark) for row in manual)
+                assert app()['id'] == original['id'] and (run/'input.txt').read_text() == expected_note
+                record('choosing fixed Dark keeps the saved times and stops all three timers', states=manual)
             result['expected_note']=expected_note
             capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
             result['final_settings']=settings()

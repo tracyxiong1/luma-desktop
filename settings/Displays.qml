@@ -19,9 +19,9 @@ ApplicationWindow {
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
     function activePage() { return section === "appearance" ? appearancePage : (section === "applications" ? defaultApplicationsPage : page) }
     readonly property var displayState: displays.model
-    function chooseAppearance(scheme, control) {
+    function chooseAppearance(mode, control) {
         control.forceActiveFocus(Qt.TabFocusReason)
-        if (theme.scheme !== scheme || theme.error.length > 0) theme.choose(scheme)
+        if (theme.mode !== mode || theme.error.length > 0) theme.choose(mode)
     }
     function fitToOutput() {
         if (!displayState.ready || visibility !== Window.Windowed) return
@@ -60,7 +60,9 @@ ApplicationWindow {
         }
     }
     function revealFocusedControl() {
-        const controls = section === "appearance" ? [lightAppearance, darkAppearance, contrastCheck, reduceMotionCheck] : (section === "applications" ? defaultApplicationsPage.focusControls : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
+        const controls = section === "appearance"
+            ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule, contrastCheck, reduceMotionCheck]
+            : (section === "applications" ? defaultApplicationsPage.focusControls : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -77,6 +79,9 @@ ApplicationWindow {
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
             high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
+            mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
+            save_schedule: box(saveSchedule), reset_schedule: box(resetSchedule),
+            schedule_draft: {light: lightStart.text, dark: darkStart.text, dirty: scheduleEditor.dirty},
             native_focused: displays.windowFocused(window),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
@@ -162,19 +167,29 @@ ApplicationWindow {
                             Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
                             text: "Light"
                             Accessible.name: "Light appearance"
-                            checked: theme.scheme === "light"
-                            onClicked: theme.choose("light")
+                            checked: theme.mode === "light"
+                            onClicked: window.chooseAppearance("light", lightAppearance)
                         }
                         RadioButton {
                             id: darkAppearance
-                            Keys.onRightPressed: window.chooseAppearance("dark", darkAppearance)
-                            Keys.onDownPressed: window.chooseAppearance("dark", darkAppearance)
+                            Keys.onRightPressed: window.chooseAppearance("auto", autoAppearance)
+                            Keys.onDownPressed: window.chooseAppearance("auto", autoAppearance)
                             Keys.onLeftPressed: window.chooseAppearance("light", lightAppearance)
                             Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
                             text: "Dark"
                             Accessible.name: "Dark appearance"
-                            checked: theme.scheme === "dark"
-                            onClicked: theme.choose("dark")
+                            checked: theme.mode === "dark"
+                            onClicked: window.chooseAppearance("dark", darkAppearance)
+                        }
+                        RadioButton {
+                            id: autoAppearance
+                            Keys.onLeftPressed: window.chooseAppearance("dark", darkAppearance)
+                            Keys.onUpPressed: window.chooseAppearance("dark", darkAppearance)
+                            text: "Auto"
+                            Accessible.name: "Auto appearance"
+                            Accessible.description: "Switch between Light and Dark at the scheduled local times."
+                            checked: theme.mode === "auto"
+                            onClicked: window.chooseAppearance("auto", autoAppearance)
                         }
                     }
                 }
@@ -184,6 +199,93 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     text: "Applies to Luma’s Dock, menus, Notes, Files, System Settings, and file chooser."
                     color: theme.tokens.colors.muted
+                }
+                ColumnLayout {
+                    id: scheduleEditor
+                    visible: theme.mode === "auto"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    spacing: theme.tokens.space.md
+                    property string baseLight
+                    property string baseDark
+                    readonly property bool dirty: lightStart.text !== baseLight || darkStart.text !== baseDark
+                    function loadCurrent() {
+                        baseLight = theme.lightTime
+                        baseDark = theme.darkTime
+                        lightStart.text = baseLight
+                        darkStart.text = baseDark
+                    }
+                    Component.onCompleted: loadCurrent()
+                    Connections {
+                        target: theme
+                        function onChanged() {
+                            if (theme.mode !== "auto" || (!scheduleEditor.dirty &&
+                                    (scheduleEditor.baseLight !== theme.lightTime || scheduleEditor.baseDark !== theme.darkTime))) {
+                                scheduleEditor.loadCurrent()
+                            }
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: "Use this computer’s local time in 24-hour HH:MM format."
+                        color: theme.tokens.colors.muted
+                    }
+                    GridLayout {
+                        columns: 2
+                        columnSpacing: theme.tokens.space.section
+                        rowSpacing: theme.tokens.space.md
+                        Label { text: "Light starts" }
+                        TextField {
+                            id: lightStart
+                            Accessible.name: "Light starts"
+                            maximumLength: 5
+                            placeholderText: "HH:MM"
+                            selectByMouse: true
+                        }
+                        Label { text: "Dark starts" }
+                        TextField {
+                            id: darkStart
+                            Accessible.name: "Dark starts"
+                            maximumLength: 5
+                            placeholderText: "HH:MM"
+                            selectByMouse: true
+                        }
+                    }
+                    RowLayout {
+                        spacing: theme.tokens.space.md
+                        Button {
+                            id: saveSchedule
+                            text: "Save schedule"
+                            enabled: scheduleEditor.dirty
+                            onClicked: {
+                                if (theme.chooseSchedule(lightStart.text, darkStart.text,
+                                                         scheduleEditor.baseLight, scheduleEditor.baseDark)) {
+                                    scheduleEditor.loadCurrent()
+                                } else {
+                                    Qt.callLater(function() { window.revealControl(appearanceError) })
+                                }
+                            }
+                        }
+                        Button {
+                            id: resetSchedule
+                            text: "Reset"
+                            Accessible.name: "Reset schedule"
+                            enabled: scheduleEditor.dirty
+                            onClicked: { theme.reload(); scheduleEditor.loadCurrent() }
+                        }
+                    }
+                }
+                Label {
+                    id: appearanceError
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
+                    visible: theme.error.length > 0
+                    text: theme.error
+                    wrapMode: Text.WordWrap
+                    color: theme.tokens.colors.error
+                    Accessible.role: Accessible.AlertMessage
                 }
                 CheckBox {
                     id: contrastCheck
@@ -203,15 +305,6 @@ ApplicationWindow {
                     // Keep the check mark tied to the saved setting on write failure.
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseReducedMotion(!theme.reduceMotion)
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-                    visible: theme.error.length > 0
-                    text: theme.error
-                    wrapMode: Text.WordWrap
-                    color: theme.tokens.colors.error
-                    Accessible.role: Accessible.AlertMessage
                 }
             }
         }
