@@ -87,6 +87,7 @@ result = {"component": component, "checks": [], "passed": False,
 owned = {}
 original = None
 remote_client = None
+display_before = {}
 
 def remember_tree(pid):
     value = identity(pid)
@@ -106,6 +107,11 @@ try:
     wait(lambda: (run / "session.json").exists(), "session", 30)
     manifest = lambda: json.loads((run / "session.json").read_text())
     original = manifest()
+    display_number = original['display'].removeprefix(':')
+    display_paths = {'socket': Path(f'/tmp/.X11-unix/X{display_number}'),
+                     'lock': Path(f'/tmp/.X{display_number}-lock')}
+    display_before = {kind: path_identity(path) for kind, path in display_paths.items()}
+    assert all(display_before.values())
     remember_tree(process.pid)
     actual_core = digest(f'/proc/{original["compositor_pid"]}/exe')
     assert actual_core == original['compositor_build']['sha256']
@@ -357,15 +363,13 @@ finally:
     result['sources_unchanged'] = result['source_sha256_end'] == result['source_sha256']
     result['reference_after'] = references()
     result['reference_unchanged'] = result['reference_after'] == result['reference_before']
-    display_number = original['display'].removeprefix(':') if original else None
-    backend_stamp = json.loads((run/'backend-display.json').read_text())['files'] if display_number else {}
-    display_socket = f'/tmp/.X11-unix/X{display_number}'
-    display_lock = f'/tmp/.X{display_number}-lock'
+    display_after = {kind: path_identity(path) for kind, path in display_paths.items()} if display_before else {}
     result['cleanup'] = dict(supervisor_exit=process.returncode, owned_processes=owned,
         remaining_pids=remaining, forced_pids=forced, errors=cleanup_errors,
         runtime_removed=original is not None and not Path(original['runtime']).exists(),
-        display_socket_removed=display_socket in backend_stamp and path_identity(Path(display_socket)) != backend_stamp[display_socket],
-        display_lock_removed=display_lock in backend_stamp and path_identity(Path(display_lock)) != backend_stamp[display_lock],
+        display_before=display_before, display_after=display_after,
+        display_socket_removed='socket' in display_before and display_after['socket'] != display_before['socket'],
+        display_lock_removed='lock' in display_before and display_after['lock'] != display_before['lock'],
         remote_url_removed=not (run / 'remote-url').exists())
     cleanup = result['cleanup']
     result['passed'] = (result.get('passed', False) and result['sources_unchanged'] and result['reference_unchanged'] and

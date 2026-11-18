@@ -6,7 +6,8 @@ def path_identity(path):
         value = path.lstat()
     except FileNotFoundError:
         return None
-    return [value.st_dev, value.st_ino, value.st_uid]
+    # A new listener on a released display can reuse the old socket inode.
+    return [value.st_dev, value.st_ino, value.st_uid, value.st_ctime_ns]
 
 
 def wait(check, description, timeout=15):
