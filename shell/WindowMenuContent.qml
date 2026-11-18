@@ -21,10 +21,7 @@ ColumnLayout {
         if (operation === "fullscreen") return true
         if (operation === "maximize") return !(state.maximized_horizontal && state.maximized_vertical)
         if (operation === "unmaximize") return state.maximized_horizontal || state.maximized_vertical
-        if (operation === "tile_left") return state.can_tile && !state.tile_left_refusal && state.tile !== "left"
-        if (operation === "tile_right") return state.can_tile && !state.tile_right_refusal && state.tile !== "right"
-        if (operation === "untile") return !!state.tile
-        return false
+        return state.can_tile && targetInfo.tile_restrictions[operation] === ""
     }
     function focusEntry() {
         const first = actions.itemAt(0)
@@ -76,6 +73,7 @@ ColumnLayout {
             id: action
             required property var modelData
             readonly property string operation: modelData.operation
+            readonly property string tileRestriction: (content.targetInfo.tile_restrictions || {})[operation] || ""
             readonly property string windowTarget: content.windowTarget
             property string handle: ""
             Layout.fillWidth: true
@@ -92,7 +90,7 @@ ColumnLayout {
                 visible: action.activeFocus
             }
             Accessible.name: text
-            Accessible.description: "Apply to the window selected when this menu opened"
+            Accessible.description: tileRestriction || "Apply to the window selected when this menu opened"
             enabled: content.permits(operation) && content.menu.visible
                      && content.menu.alternatePage && !content.menu.pendingAction.length
             function cancel() {

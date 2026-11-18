@@ -1256,19 +1256,15 @@ ApplicationWindow {
                                                 property int stateKey: 0
                                                 readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
                                                 readonly property var tileState: windowsMenu.tileWindowInfo.window
+                                                readonly property string tileRestriction: (windowsMenu.tileWindowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus
                                                 visible: !tiling || !!(tileState && tileState.can_tile)
-                                                enabled: windowTarget.length > 0 && (!tiling || (
-                                                    !!tileState && visible && !tileState.layout_pending && !tileState.fullscreen
-                                                    && (operation === "untile" ? !!tileState.tile
-                                                        : operation === "tile_left"
-                                                            ? !tileState.tile_left_refusal && tileState.tile !== "left"
-                                                            : !tileState.tile_right_refusal && tileState.tile !== "right")))
+                                                enabled: windowTarget.length > 0 && (!tiling || (visible && !tileRestriction))
                                                 Accessible.name: text
-                                                Accessible.description: "Apply to the selected window"
+                                                Accessible.description: tileRestriction || "Apply to the selected window"
                                                 function cancelState() {
                                                     if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)
                                                     stateHandle = ""
@@ -1304,6 +1300,7 @@ ApplicationWindow {
                                                 onOperationChanged: cancelState()
                                                 Component.onDestruction: cancelState()
                                                 Accessible.onPressAction: {
+                                                    if (!enabled || !visible) return
                                                     cancelState()
                                                     if (!windowsMenu.pendingAction.length)
                                                         windowsMenu.pendingAction = desktop.stateWindowAccessible(windowsMenu,

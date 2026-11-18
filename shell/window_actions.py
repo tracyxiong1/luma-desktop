@@ -13,6 +13,27 @@ from actions import ActionError, PENDING_LIMIT, PENDING_TTL, U64_MAX, canonical_
 OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
               'tile_left', 'tile_right', 'untile')
 
+TILE_SIZE_MESSAGES = {
+    'minimum_size': 'Window is too large for this tile',
+    'maximum_size': 'Window cannot grow to fill this tile',
+    'size_increment': 'This tile does not match the window’s resize increments',
+    'aspect_ratio': 'This tile does not match the window’s aspect ratio',
+}
+
+
+def tile_action_restrictions(window):
+    if window['layout_pending']:
+        return dict.fromkeys(('tile_left', 'tile_right', 'untile'), 'The window is changing size.')
+    if window['fullscreen']:
+        return dict.fromkeys(('tile_left', 'tile_right', 'untile'), 'Exit full screen to change the tile.')
+    restrictions = {}
+    for side in ('left', 'right'):
+        refusal = window.get(f'tile_{side}_refusal')
+        restrictions[f'tile_{side}'] = TILE_SIZE_MESSAGES.get(refusal, 'This tile is unavailable.') if refusal else (
+            'The window is already tiled here.' if window.get('tile') == side else '')
+    restrictions['untile'] = '' if window.get('tile') else 'The window is floating.'
+    return restrictions
+
 
 @dataclass(frozen=True)
 class MenuOwner:

@@ -22,7 +22,7 @@ from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations
-from window_actions import WindowActions
+from window_actions import TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions
 from workspace_actions import WorkspaceActions
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
@@ -640,7 +640,7 @@ class Desktop(QObject):
         # Read-only presentation state; the item's original target and native
         # input still determine its action. Never choose a replacement window.
         windows = self.last_snapshot['state']['windows'] if self.last_snapshot else []
-        return next((dict(window=w, available=w['mapped']) for w in windows
+        return next((dict(window=w, available=w['mapped'], tile_restrictions=tile_action_restrictions(w)) for w in windows
                      if str(w['id']) == target and w['role'] == 'application'),
                     dict(available=False))
 
@@ -653,12 +653,7 @@ class Desktop(QObject):
     @Property(str, notify=changed)
     def tileMessage(self):
         preview = (self.last_snapshot['state'].get('tile_preview') or {}) if self.last_snapshot else {}
-        return {
-            'minimum_size': 'Window is too large for this tile',
-            'maximum_size': 'Window cannot grow to fill this tile',
-            'size_increment': 'This tile does not match the window’s resize increments',
-            'aspect_ratio': 'This tile does not match the window’s aspect ratio',
-        }.get(preview.get('refusal'), '')
+        return TILE_SIZE_MESSAGES.get(preview.get('refusal'), '')
 
     @Property(int, notify=changed)
     def outputHeight(self):

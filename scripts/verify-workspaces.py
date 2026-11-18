@@ -392,6 +392,88 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         reply=wait(lambda:(v if(v:=(read('shell-state.json')['window_actions'].get('last')or{})).get('event')=='reply'and v.get('operation')==operation else None),'original window menu reply '+operation)
                         assert reply['status']=='accepted'and reply['consumed']is True and reply['window']==str(nid)and reply['action_state']in('submitted','applied','deferred'),reply
                         result.setdefault('bar_window_replies',[]).append(reply)
+                    def open_tile_menu(root):
+                        if root == 'bar':
+                            actor.press('Window menu', 'push button')
+                            def current():
+                                menu = menu_ui('bar')
+                                return menu if menu['visible'] and menu['native_focused'] and menu['page'] == 'window' else None
+                        else:
+                            application = window(nid)['application']
+                            row = wait(lambda: next((r for r in read('shell-state.json')['switcher_ui']['dock_buttons']
+                                                     if r['application'] == application), None), 'original Notes Dock entry')
+                            dock(row['key'])
+                            ev('key', 'Down')
+                            def current():
+                                return next((m for m in read('shell-state.json')['switcher_ui']['window_menus']
+                                             if m['application'] == application and m['visible'] and m['native_focused']), None)
+                        opening = wait(current, f'actual {root} window menu opened')
+                        if root == 'bar':
+                            assert opening['window'] == str(nid)
+                        else:
+                            assert any(item['window'] == str(nid) and item['focused'] for item in opening['items'])
+                        return current, opening['opening']
+
+                    def close_tile_menu(root):
+                        if root == 'bar':
+                            return_note()
+                        elif not window(nid)['active']:
+                            ev('key', 'Escape')
+                            wait(lambda: window(nid)['active'], 'Dock focus returns to original Notes')
+
+                    def disabled_tile(menu, opening, label, explanation):
+                        node = actor.node(label, 'push button')
+                        assert 'enabled' not in node['states'] and node['description'] == explanation, node
+                        before = read('shell-state.json')['window_actions']
+                        pressed = actor.request('press', path=node['path'])
+                        after = read('shell-state.json')['window_actions']
+                        assert after == before and menu()['opening'] == opening, (before, after, menu())
+                        return dict(node=node, pressed=pressed, opening=opening)
+
+                    def press_tile(menu, opening, label, operation, tile, geometry):
+                        node = actor.node(label, 'push button')
+                        assert 'enabled' in node['states'], node
+                        assert actor.request('press', path=node['path']) is True
+                        def committed():
+                            selected = window(nid)
+                            return (menu() is None and selected['tile'] == tile and not selected['layout_pending']
+                                    and [selected[key] for key in ('x', 'y', 'width', 'height')] == geometry
+                                    and selected)
+                        selected = wait(committed, f'AT commits {label} on original Notes')
+                        window_reply(operation)
+                        reply = result['bar_window_replies'][-1]
+                        parts = opening.split(':')
+                        assert reply['actor'] == 'native_accessibility' and reply['opening'] == parts[-1]
+                        assert reply['popup'] == parts[0] and reply['action_state'] == 'submitted', reply
+                        return dict(node=node, reply=reply, geometry=geometry, tile=selected['tile'])
+
+                    if args.bar_atspi:
+                        before = window(nid)
+                        floating = [before[k] for k in ('x', 'y', 'width', 'height')]
+                        area = state()['outputs'][0]['work_area']
+                        split = area['width'] // 2
+                        left = [area['x'], area['y'], split, area['height']]
+                        right = [area['x'] + split, area['y'], area['width'] - split, area['height']]
+                        menu, opening = open_tile_menu('bar')
+                        disabled = disabled_tile(menu, opening, 'Restore from Tile', 'The window is floating.')
+                        placed = press_tile(menu, opening, 'Tile Left', 'tile_left', 'left', left)
+                        close_tile_menu('bar')
+                        record('Native AT reads why floating restore is disabled and tiles the original Notes from the Window menu',
+                               disabled=disabled, selected=placed)
+
+                        menu, opening = open_tile_menu('dock')
+                        disabled = disabled_tile(menu, opening, 'Tile Left', 'The window is already tiled here.')
+                        placed = press_tile(menu, opening, 'Tile Right', 'tile_right', 'right', right)
+                        close_tile_menu('dock')
+                        record('Native AT skips the selected tile and places the window on the opposite side from the Dock menu',
+                               disabled=disabled, selected=placed)
+
+                        menu, opening = open_tile_menu('dock')
+                        restored = press_tile(menu, opening, 'Restore from Tile', 'untile', None, floating)
+                        close_tile_menu('dock')
+                        assert (run/'input.txt').read_text() == 'desktop-one'
+                        record('Native AT from the Dock restores the original rectangle and preserves Notes text', restored=restored)
+
                     if args.bar_state:
                         window_menu()
                         for label in ['Restore from Fill','Exit Full Screen']:
@@ -548,6 +630,19 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 wait(lambda:spaces()['active']=='1','actual narrow keyboard menu returns to original desktop');action_reply('switch')
                 record('both original menu roots reopen at the top within a 640-wide 1.5-scale output and retain real desktop actions')
                 activate_window_menu(control,run,nid,ev)
+                if args.bar_atspi:
+                    observations = []
+                    for root in ('bar', 'dock'):
+                        tile_menu, opening = open_tile_menu(root)
+                        observations.append(disabled_tile(tile_menu, opening, 'Tile Left',
+                                                          'Window is too large for this tile'))
+                        if root == 'dock':
+                            ev('key', 'Escape')
+                            wait(lambda: tile_menu() is None, 'disabled Dock tile menu closes on Escape')
+                        close_tile_menu(root)
+                    assert window(nid)['tile'] is None
+                    record('both AT-SPI menus explain the genuine minimum-size conflict at 640 wide and 1.5 scale',
+                           menus=observations)
                 if args.bar_pointer:
                     for label,expected in [('Fill',True),('Restore from Fill',False)]:
                         pointer_header('window','down')
