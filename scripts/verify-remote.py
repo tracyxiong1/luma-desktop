@@ -27,6 +27,7 @@ from playwright.sync_api import sync_playwright
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_remote import _transport
 from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,17 +38,14 @@ scope.add_argument('--display', action='store_true', help='also negotiate DPR an
 args = parser.parse_args()
 kind = 'remote-network' if args.network else 'remote-display' if args.display else 'remote'
 run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
-                            '--with-remote', '--output-dir', str(run)], cwd=ROOT,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma output, lossless RFB',
           'gpu_validation': False, 'user_pc_browser': 'not_tested', 'checks': []}
-result['reference_processes'] = {str(pid): Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[19]
-                                 for pid in (4011, 4870)}
+result['reference_processes'] = _transport.reference_processes()
 result['remote_directory_files'] = sorted(path.name for path in (ROOT / 'remote').iterdir() if path.is_file())
 source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
                 ROOT / 'remote/index.html', ROOT / 'remote/style.css', Path(__file__),
                 ROOT / 'scripts/network_fault.py', ROOT / 'scripts/verify-transport.py',
+                ROOT / 'scripts/validation_remote.py', ROOT / 'scripts/verify-remote-input-integration.py',
                 ROOT / 'scripts/verify-x11vnc-reconnect.py',
                 ROOT / 'scripts/run-session.py', ROOT / 'scripts/application_model.py',
                 ROOT / 'scripts/remote_exporter.py', ROOT / 'scripts/control_client.py',
@@ -178,6 +176,9 @@ def held_input():
         x11.XCloseDisplay(display)
 
 
+process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
+                            '--with-remote', '--output-dir', str(run)], cwd=ROOT,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 try:
     def ready():
         if process.poll() is not None:
@@ -971,9 +972,9 @@ finally:
         result['source_changes'] = [name for name, digest in result['sources'].items()
                                     if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest]
         result['sources_unchanged'] = not result['source_changes']
-        result['reference_processes_unchanged'] = all(Path(f'/proc/{pid}/stat').exists() and
-            Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[19] == ticks
-            for pid, ticks in result['reference_processes'].items())
+        result['reference_processes_unchanged'] = all(
+            (_transport.identity(int(pid)) or {}).get('start_ticks') == original['start_ticks']
+            for pid, original in result['reference_processes'].items())
         result['remote_directory_files_end'] = sorted(path.name for path in (ROOT / 'remote').iterdir() if path.is_file())
         result['remote_directory_unchanged'] = result['remote_directory_files'] == result['remote_directory_files_end']
         if session:
