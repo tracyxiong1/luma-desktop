@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import product
 import json
 import math
 import os
@@ -25,6 +26,7 @@ from qt_runtime import prepare
 from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
+CLOCK_GUARD_NS = 1_000_000
 
 
 def calibrate(rate, delay):
@@ -81,12 +83,25 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """({x, y, sequence}) => {
+OBSERVER = """({x, y, scale, sequence}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
   const ctx = canvas.getContext('2d');
   let active = true, raf, pending = null;
-  const state = {samples: [], error: null, sequence};
+  const left = Math.round((x + 24) * scale);
+  const top = Math.round((y + 28) * scale);
+  const width = Math.ceil(192 * scale);
+  function barcode() {
+    const rgb = ctx.getImageData(left, top, width, 1).data;
+    let value = 0;
+    for (let bit = 0; bit < 16; bit++) {
+      const offset = (Math.round((x + 30 + bit * 12) * scale) - left) * 4;
+      if (rgb[offset] + rgb[offset + 1] + rgb[offset + 2] > 384) value += 1 << bit;
+    }
+    return value;
+  }
+  const initial = barcode();
+  const state = {samples: [], error: null, sequence, initial};
   function key(event) {
     if (event.code !== 'Space' || event.repeat) return;
     if (pending) { state.error = 'Overlapping measurement inputs'; return; }
@@ -96,12 +111,7 @@ OBSERVER = """({x, y, sequence}) => {
   function frame() {
     if (!active) return;
     if (pending) {
-      const rgb = ctx.getImageData(x + 24, y + 28, 192, 1).data;
-      let value = 0;
-      for (let bit = 0; bit < 16; bit++) {
-        const offset = (6 + bit * 12) * 4;
-        if (rgb[offset] + rgb[offset + 1] + rgb[offset + 2] > 384) value += 1 << bit;
-      }
+      const value = barcode();
       const now = performance.now();
       if (value === pending.sequence) {
         state.samples.push({...pending, observed_ms: now, latency_ms: now - pending.start_ms,
@@ -119,11 +129,12 @@ OBSERVER = """({x, y, sequence}) => {
   state.stop = () => { active = false; cancelAnimationFrame(raf); window.removeEventListener('keydown', key, true); };
   window.latency = state;
   raf = requestAnimationFrame(frame);
+  return initial;
 }"""
 
 
-def summarize(samples):
-    values = sorted(s['latency_ms'] for s in samples)
+def summarize(values):
+    values = sorted(values)
     def percentile(p):
         return values[max(0, math.ceil(len(values) * p) - 1)]
     return {'count': len(values), 'min_ms': values[0], 'p50_ms': percentile(.50),
@@ -131,21 +142,63 @@ def summarize(samples):
             'mean_ms': sum(values) / len(values), 'percentile_method': 'nearest rank'}
 
 
+def clock_anchors(page, count=12):
+    anchors = []
+    for _ in range(count):
+        before = time.monotonic_ns()
+        browser = round(page.evaluate('performance.now()') * 1_000_000)
+        after = time.monotonic_ns()
+        anchors.append(dict(before_ns=before, browser_ns=browser, after_ns=after))
+    return anchors
+
+
+def clock_bounds(anchors):
+    # Bracket each browser timestamp by the local CDP round trip. Pad for
+    # browser clock coarsening rather than assuming its exact timer resolution.
+    lower = max(anchor['before_ns'] - anchor['browser_ns'] - CLOCK_GUARD_NS for anchor in anchors)
+    upper = min(anchor['after_ns'] - anchor['browser_ns'] + CLOCK_GUARD_NS for anchor in anchors)
+    assert 0 < upper - lower < 6_000_000, (lower, upper)
+    return lower, upper
+
+
+def attach_segments(samples, qt_marks, bounds):
+    lower, upper = bounds
+    for sample in samples:
+        mark = qt_marks[str(sample['sequence'])]
+        key_ns, swap_ns = mark['key_ns'], mark['frame_swapped_ns']
+        start_ns = round(sample['start_ms'] * 1_000_000)
+        observed_ns = round(sample['observed_ms'] * 1_000_000)
+        assert swap_ns >= key_ns, mark
+        sample.update(qt_marks=mark, qt_key_to_swap_ms=(swap_ns - key_ns) / 1_000_000,
+                      dom_to_qt_key_ms=[(key_ns - start_ns - offset) / 1_000_000 for offset in (upper, lower)],
+                      qt_swap_to_canvas_ms=[(observed_ns + offset - swap_ns) / 1_000_000 for offset in (lower, upper)])
+        assert sample['dom_to_qt_key_ms'][1] >= 0 and observed_ns + upper >= key_ns, sample
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--samples', type=int, default=100)
+    parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     args = parser.parse_args()
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
     run = ROOT / '.local/verification' / f"latency-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    if len(set(args.scales)) != len(args.scales):
+        parser.error('each scale may only be selected once')
     result = {'scope': 'trusted CDP browser keydown through RFB/native Qt to canvas pixel observation',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
               'spacing_seed': 20261106, 'spacing_range_ms': [5, 45],
-              'samples_per_case': args.samples, 'network_model': 'loopback TCP relay, no artificial loss',
+              'samples_per_case': args.samples, 'scales': args.scales,
+              'clock_guard_ns': CLOCK_GUARD_NS, 'host_clock': time.get_clock_info('monotonic').implementation,
+              'network_model': 'loopback TCP relay, no artificial loss',
               'source_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (
                   'scripts/measure-latency.py', 'scripts/network_fault.py', 'scripts/browser_fixture.py',
-                  'tests/clients/render_probe.py', 'tests/clients/RenderProbe.qml')}}
+                  'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/run-session.py',
+                  'scripts/qt_runtime.py', 'scripts/remote_exporter.py', 'dependencies/remote-exporter/source.json',
+                  'remote/viewer.js', 'remote/connection-health.js', 'remote/gateway.py', 'remote/transport.py',
+                  'tests/clients/render_probe.py', 'tests/clients/qt_bootstrap.py', 'tests/clients/RenderProbe.qml')}}
     process = fixture = browser = proxy = session = None
+    browser_pids, browser_display, browser_profile_port = [], None, None
     link = ''
     try:
         result['calibration'] = [calibrate(50_000_000, .01), calibrate(5_000_000, .04)]
@@ -158,22 +211,36 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'latency session', 40)
         session = json.loads((run / 'session.json').read_text())
+        result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
+                      remote_exporter=session['remote_exporter'], load_average_before=list(os.getloadavg()))
+        assert hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest() == result['compositor_build']['sha256']
+        timing_path = run / 'fixture-timing.json'
         qt_env, _ = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
-            QT_IM_MODULE='none', XDG_CONFIG_HOME=str(run / 'fixture-config'), XDG_CACHE_HOME=str(run / 'fixture-cache')), 'luma')
+            QT_IM_MODULE='none', XDG_CONFIG_HOME=str(run / 'fixture-config'), XDG_CACHE_HOME=str(run / 'fixture-cache'),
+            LUMA_RENDER_PROBE_TIMING=str(timing_path)), 'luma')
         with (run / 'render-probe.log').open('wb') as log:
             fixture = subprocess.Popen([str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/render_probe.py')],
-                                       env=qt_env, stdout=log, stderr=log, start_new_session=True)
+                                       env=qt_env, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
             browser = BrowserFixture(run, playwright)
+            browser_pids = [p.pid for p in browser.children]
+            browser_display = browser.display_lease.number
+            browser_profile_port = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
             page = browser.page
+            cdp = browser.browser.contexts[0].new_cdp_session(page)
             result['browser'] = browser.browser.version
+            result['render_backend'] = control.request('metrics')['render_backend']
             sequence = 0
+            original_window = None
             rng = random.Random(result['spacing_seed'])
-            for name, delay, rate in [('direct-loopback', 0, None), ('relay-loopback', 0, None),
-                                      ('rtt20-50mbps', .01, 50_000_000), ('rtt80-5mbps', .04, 5_000_000)]:
-                print('measure', name, flush=True)
+            profiles = [('direct-loopback', 0, None), ('relay-loopback', 0, None),
+                        ('rtt20-50mbps', .01, 50_000_000), ('rtt80-5mbps', .04, 5_000_000)]
+            for scale, (name, delay, rate) in product(args.scales, profiles):
+                print('measure', scale, name, flush=True)
+                cdp.send('Emulation.setDeviceMetricsOverride',
+                         dict(width=1440, height=1040, deviceScaleFactor=scale, mobile=False))
                 link = (run / 'remote-url').read_text().strip()
                 if name != 'direct-loopback':
                     proxy = FaultProxy(session['remote']['port'], delay=delay, bits_per_second=rate)
@@ -181,38 +248,83 @@ def main():
                 page.goto(link)
                 page.locator('body[data-state="connected"]').wait_for()
                 browser.focus()
-                def geometry():
-                    return next((w for w in control.state()['state']['windows'] if w['pid'] == fixture.pid), None)
-                geom = wait(geometry, 'render fixture')
-                assert control.state()['state']['outputs'][0]['scale'] == 1
+                def settled(focused=False):
+                    desktop = control.state()['state']
+                    output = desktop['outputs'][0]
+                    window = next((w for w in desktop['windows'] if w['pid'] == fixture.pid and w['mapped'] and w['buffer']), None)
+                    if not window or (focused and not window['active']) or window['layout_pending']:
+                        return None
+                    if (output['scale'] != scale or output['pending_configuration_id'] is not None
+                            or output['width'] != 1280 or output['height'] != 800):
+                        return None
+                    if [window['buffer']['width'], window['buffer']['height']] != [
+                            round(window['width'] * scale), round(window['height'] * scale)]:
+                        return None
+                    return window, output
+
+                geom, output = wait(settled, 'native fixture buffer and output at the negotiated scale')
+                canvas = page.locator('#desktop canvas')
+                view = canvas.evaluate('(canvas) => ({width:canvas.width,height:canvas.height,dpr:devicePixelRatio})')
+                assert view == dict(width=output['physical_width'], height=output['physical_height'], dpr=scale), view
                 box = page.locator('#desktop canvas').bounding_box()
-                page.mouse.click(box['x'] + geom['x'] + 400, box['y'] + geom['y'] + 60)
-                page.wait_for_timeout(500)
-                page.evaluate(OBSERVER, dict(x=geom['x'], y=geom['y'], sequence=sequence))
+                page.mouse.click(box['x'] + (geom['x'] + 400) * box['width'] / output['width'],
+                                 box['y'] + (geom['y'] + 60) * box['height'] / output['height'])
+                geom, output = wait(lambda: settled(focused=True), 'actual browser pointer activates the measured window')
+                assert geom['geometry_offset'] == dict(x=0, y=0), geom
+                identity = (geom['id'], geom['pid'], geom['window_generation'])
+                if original_window is None:
+                    original_window = identity
+                assert identity == original_window
+                assert page.evaluate('document.hasFocus()')
+                stage = clock_anchors(page)
+                initial = page.evaluate(OBSERVER, dict(x=geom['x'], y=geom['y'], scale=scale, sequence=sequence))
+                assert initial == sequence, (initial, sequence)
                 spacing = []
                 for index in range(args.samples + 10):
                     spacing.append(rng.uniform(5, 45))
                     page.wait_for_timeout(spacing[-1])
                     page.keyboard.press('Space')
                     page.wait_for_function('(n) => window.latency.error || window.latency.samples.length === n', arg=index + 1, timeout=7000)
-                    state = page.evaluate('({error:latency.error, samples:latency.samples})')
-                    assert not state['error'], state
+                    error = page.evaluate('latency.error')
+                    assert not error, error
                 page.evaluate('latency.stop()')
                 state = page.evaluate('({samples:latency.samples, sequence:latency.sequence})')
+                stage.extend(clock_anchors(page))
+                bounds = clock_bounds(stage)
+                fixture.stdin.write(b'snapshot\n')
+                fixture.stdin.flush()
+                def snapshot():
+                    rows = json.loads(timing_path.read_text()) if timing_path.exists() else {}
+                    final = rows.get(str(state['sequence']), {})
+                    return rows if final.get('frame_swapped_ns') else None
+
+                marks = wait(snapshot, 'native Qt observed every numbered frame')
+                assert list(map(int, marks)) == list(range(1, state['sequence'] + 1))
+                attach_segments(state['samples'], marks, bounds)
                 for sample, idle in zip(state['samples'], spacing):
                     sample['requested_idle_before_key_ms'] = idle
                 assert all(s['trusted'] for s in state['samples'])
                 assert [s['sequence'] for s in state['samples']] == list(range(sequence + 1, sequence + args.samples + 11))
                 sequence = state['sequence']
+                final_geometry, final_output = wait(lambda: settled(focused=True), 'focus and output stay valid through the case')
+                assert final_geometry == geom and final_output == output
                 measured = state['samples'][10:]
                 relay = proxy.latest() if proxy else None
-                case = {'name': name, 'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
-                        'summary': summarize(measured), 'warmup': state['samples'][:10], 'samples': measured,
+                segments = {}
+                for field in ('dom_to_qt_key_ms', 'qt_swap_to_canvas_ms'):
+                    segments[field] = {'lower': summarize(s[field][0] for s in measured),
+                                       'upper': summarize(s[field][1] for s in measured)}
+                segments['qt_key_to_swap_ms'] = summarize(s['qt_key_to_swap_ms'] for s in measured)
+                segments['canvas_observation_window_ms'] = summarize(s['observation_window_ms'] for s in measured)
+                case = {'name': name, 'scale': scale, 'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
+                        'summary': summarize(s['latency_ms'] for s in measured),
+                        'segments': segments, 'clock_offset_bounds_ns': bounds, 'clock_anchors': stage,
+                        'warmup': state['samples'][:10], 'samples': measured, 'output': output, 'canvas': view,
                         'relay_bytes': {direction: relay['sent_' + direction] for direction in ('up', 'down')} if relay else None,
                         'geometry': geom, 'viewport': page.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})')}
                 result['cases'].append(case)
                 (run / 'partial-result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
-                print(name, case['summary'], flush=True)
+                print(scale, name, case['summary'], flush=True)
                 page.locator('#disconnect').click()
                 page.locator('body[data-state="disconnected"]').wait_for()
                 def released():
@@ -242,14 +354,22 @@ def main():
             process.communicate(timeout=20)
         if session:
             owned = [session['session_pid'], session['compositor_pid'], session['shell_pid'],
-                     *session['remote_pids'], *([fixture.pid] if fixture else [])]
+                     *session['remote_pids'], *browser_pids, *([fixture.pid] if fixture else [])]
             with socket.socket() as probe:
                 port_closed = probe.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
+            with socket.socket() as probe:
+                devtools_closed = browser_profile_port is not None and probe.connect_ex(('127.0.0.1', browser_profile_port)) != 0
             result['cleanup_details'] = {'runtime_removed': not Path(session['runtime']).exists(),
                 'credentials_removed': not (run / 'remote-url').exists(), 'port_closed': port_closed,
-                'owned_processes_gone': all(not Path(f'/proc/{pid}').exists() for pid in owned)}
+                'owned_processes_gone': all(not Path(f'/proc/{pid}').exists() for pid in owned),
+                'browser_display_removed': browser_display is not None and not Path(f'/tmp/.X11-unix/X{browser_display}').exists()
+                    and not Path(f'/tmp/.X{browser_display}-lock').exists(),
+                'browser_devtools_closed': devtools_closed}
             result['cleanup'] = all(result['cleanup_details'].values())
             result['passed'] = result.get('passed', False) and result['cleanup']
+        result['sources_unchanged'] = all(hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == sha
+                                          for name, sha in result['source_sha256'].items())
+        result['passed'] = result.get('passed', False) and result['sources_unchanged']
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
         print(run, flush=True)

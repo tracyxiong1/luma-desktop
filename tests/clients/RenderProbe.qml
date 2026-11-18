@@ -9,11 +9,15 @@ ApplicationWindow {
     title: "Luma Render Probe"
     color: "#f8f6f2"
     property int sequence: 0
+    onFrameSwapped: if (typeof probeTiming !== "undefined" && probeTiming) probeTiming.frame(sequence)
     Item {
         anchors.fill: parent
         focus: true
         Keys.onSpacePressed: event => {
-            if (!event.isAutoRepeat) root.sequence += 1;
+            if (!event.isAutoRepeat) {
+                if (typeof probeTiming !== "undefined" && probeTiming) probeTiming.key(root.sequence + 1);
+                root.sequence += 1;
+            }
             event.accepted = true;
         }
         Rectangle {
