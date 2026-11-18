@@ -7,9 +7,9 @@ import math
 import os
 from pathlib import Path
 import signal
-import socket
 import subprocess
 import time
+import traceback
 
 from capture import capture
 from control_client import ControlClient
@@ -45,7 +45,7 @@ def main():
               'load_average_before': list(os.getloadavg())}
     process = fixture = session = None
     try:
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-remote', '--profile', args.profile,
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--max-output-size', '3200x2400', '--profile', args.profile,
                                     '--output-dir', str(run)],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
@@ -75,7 +75,7 @@ def main():
             assert control.request('trace_frames', enabled='yes')['reason'] == 'invalid_enabled'
             for scale in [1, 2]:
                 configuration = control.request('configure_output', width=1280, height=800, scale=scale)
-                assert configuration['status'] == 'accepted'
+                assert configuration['status'] == 'accepted', configuration
                 wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], 'output')
                 time.sleep(.5)
                 assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
@@ -139,7 +139,7 @@ def main():
             assert result['cases'][-1]['visible_sequence'] > result['cases'][0]['visible_sequence']
         result['passed'] = True
     except Exception as error:
-        result.update(passed=False, error=str(error))
+        result.update(passed=False, error=str(error), traceback=traceback.format_exc())
     finally:
         if fixture and fixture.poll() is None:
             fixture.terminate()
@@ -150,11 +150,11 @@ def main():
             process.communicate(timeout=20)
         if session:
             owned = [session['session_pid'], session['compositor_pid'], session['shell_pid'],
-                     *session['remote_pids'], *([fixture.pid] if fixture else [])]
-            with socket.socket() as probe:
-                port_closed = probe.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
+                     session['host_keyboard']['xvfb_pid'], *([fixture.pid] if fixture else [])]
+            display = session['display'][1:].split('.')[0]
             result['cleanup_details'] = {'runtime_removed': not Path(session['runtime']).exists(),
-                'credentials_removed': not (run / 'remote-url').exists(), 'port_closed': port_closed,
+                'display_removed': not Path(f'/tmp/.X11-unix/X{display}').exists()
+                    and not Path(f'/tmp/.X{display}-lock').exists(),
                 'owned_processes_gone': all(not Path(f'/proc/{pid}').exists() for pid in owned)}
             result['cleanup'] = all(result['cleanup_details'].values())
             result['passed'] = result.get('passed', False) and result['cleanup']
