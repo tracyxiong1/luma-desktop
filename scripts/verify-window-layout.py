@@ -27,7 +27,7 @@ def main():
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
     files=[Path(__file__),ROOT/'shell/Probe.qml',*sorted((ROOT/'shell').glob('*.py')),ROOT/'shell/Shell.qml',
-           ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
+           ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
            ROOT/'scripts/validation_dock.py',ROOT/'scripts/validation_remote.py',ROOT/'scripts/verify-remote-input-integration.py',
            ROOT/'scripts/run-session.py',ROOT/'scripts/run-session.sh',ROOT/'scripts/control_client.py',ROOT/'scripts/validation.py',
            *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]

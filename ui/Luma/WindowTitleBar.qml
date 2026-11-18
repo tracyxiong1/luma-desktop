@@ -46,7 +46,9 @@ Rectangle {
         const point = item.mapToItem(targetWindow.contentItem, 0, 0)
         return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
             width: item.width, height: item.height, enabled: item.enabled, focused: item.activeFocus,
-            hovered: item.hovered, visualFocus: item.visualFocus, name: item.text, fill: String(item.fill)}
+            hovered: item.hovered, visualFocus: item.visualFocus, name: item.text, fill: String(item.fill),
+            symbol: {target: item.symbolMotion.targetValue, progress: item.symbolMotion.value,
+                start: item.symbolMotion.startValue, running: item.symbolMotion.running}}
     }
     function diagnostics() {
         const point = dragZone.mapToItem(targetWindow.contentItem, 0, 0)

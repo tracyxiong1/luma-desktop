@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise live Luma light/dark tokens through actual Settings, native pixels and input."""
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -16,6 +17,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
+from validation_motion import verify_switcher_motion, verify_window_button_motion
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,20 +29,23 @@ def main():
     parser.add_argument('--with-ime', action='store_true')
     parser.add_argument('--interaction',choices=['pointer','keyboard','atspi'],default='pointer')
     parser.add_argument('--small-output',action='store_true')
+    parser.add_argument('--motion', action='store_true')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'ui/Luma').glob('*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')),
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
-        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
+        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py','validation_motion.py',
         'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
-        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
+        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion,
+        input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
     process = session = remote = app_pid = actor = None
+    preference = run / 'config/luma/appearance.json'
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         if args.with_ime:flags.append('--with-ime')
@@ -57,6 +62,12 @@ def main():
         result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
         result['qt_build'] = session['qt_build']
         assert result['running_core_sha256'] == result['compositor_build']['sha256']
+        if args.motion:
+            # Use the isolated session's own config and the previous build's schema.
+            preference.parent.mkdir(parents=True, exist_ok=True)
+            legacy = preference.with_suffix('.legacy')
+            legacy.write_text('{"version": 1, "scheme": "dark"}\n')
+            legacy.replace(preference)
         def ev(*values):
             with (run/'input.jsonl').open('a') as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),args=values))+'\n')
             if remote:remote.input(*values)
@@ -87,7 +98,8 @@ def main():
                 ev('keydown','Super_L','key','F6','keyup','Super_L')
                 wait(lambda:shell()['switcher_ui']['root_focused']and shell()['switcher_ui']['dock_focus']=='launcher','actual keyboard Dock entry')
                 ev('key','space')
-            wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')
+            wait(lambda:(s:=shell()).get('catalog_popup_visible')
+                 and s.get('switcher_ui',{}).get('catalog_popup_native_focused'),'actual Launcher receives native focus')
             ev('key','ctrl+a');ev('type','--clearmodifiers','System Settings')
             wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['desktop_id']=='org.luma.Settings.desktop','settings is a real application catalog entry')
             ev('key','Return')
@@ -127,8 +139,8 @@ def main():
                 raise AssertionError('actual keyboard cannot reach '+name)
             def click(name):
                 if args.interaction=='atspi':
-                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply'}
-                    roles={'light':'radio button','dark':'radio button','width':'spin box','height':'spin box'}
+                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply','motion_control':'Reduce motion'}
+                    roles={'light':'radio button','dark':'radio button','width':'spin box','height':'spin box','motion_control':'check box'}
                     node=actor.node(names[name],roles.get(name,'push button'))
                     result.setdefault('atspi_actions',[]).append(dict(control=name,node=node))
                     assert actor.request('press',path=node['path'])is True
@@ -163,7 +175,7 @@ def main():
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
             if args.small_output:
-                if remote:remote.configure_output(640,480,1.0)
+                if remote:remote.configure_output(640,480,1.5 if args.motion else 1.0)
                 else:
                     for name,value in [('width',640),('height',480)]:
                         if args.interaction=='atspi':
@@ -188,17 +200,23 @@ def main():
             wait(lambda:(run/'input.txt').read_text()==expected_note,'original Notes receives actual baseline input')
             activate_window_menu(control,run,original['id'],ev)
             click('appearance');wait(lambda:settings()['ui']['section']=='appearance','actual Appearance navigation')
+            reduce_expected = False
             def theme_states(scheme):
                 states=[]
                 for pid in (json.loads((run/'session.json').read_text())['shell_pid'],session['demo_pid'],app_pid):
                     path=run/'appearance'/f'{pid}.json'
                     if not path.exists():return None
                     value=json.loads(path.read_text())
-                    if value['scheme']!=scheme or value['error']or value['token_sha256']!=token_sha:return None
+                    if (value['scheme']!=scheme or value['reduce_motion'] is not reduce_expected
+                            or value['error'] or value['token_sha256']!=token_sha):return None
                     assert value['palette']['Window']==tokens['colors'][scheme]['window']
                     assert value['palette']['Text']==tokens['colors'][scheme]['text']
                     states.append(value)
                 return states
+            if args.motion:
+                assert json.loads(preference.read_text()) == {'version': 1, 'scheme': 'dark'}
+                wait(lambda:theme_states('dark'),'three original UIs load the old scheme-only preference')
+                record('a saved version 1 scheme without a motion field defaults to ordinary motion')
             def pixels(label,points,scheme):
                 time.sleep(.15)
                 shot=capture(session['display'],session['xauthority'],run/(label+'.png'),session['host_window'])
@@ -241,6 +259,31 @@ def main():
                 wait(lambda:(run/'input.txt').read_text()==expected_note,'same original Notes retains and appends actual text across live appearance change')
                 record('actual '+scheme+' selection updates three processes, native surfaces and editor without replacing windows')
                 activate_window_menu(control,run,original['id'],ev)
+            if args.motion:
+                def exercise_motion(reduced):
+                    sample=verify_switcher_motion(control=control,run=run,session=session,ev=ev,shell=shell,
+                                                 note=note,reduced=reduced,colors=tokens['colors']['dark'])
+                    activate_window_menu(control,run,original['id'],ev)
+                    return sample
+
+                animation=exercise_motion(False)
+                record('real switcher movement reverses from an in-flight position and cancel and confirm act on original windows', motion=animation)
+                button=verify_window_button_motion(control=control,run=run,ev=ev,note=note,reduced=False)
+                record('real titlebar hover starts and reverses the shared button symbol while pointer targets stay fixed', motion=button)
+                activate_window_menu(control,run,original['id'],ev)
+                click('motion_control')
+                reduce_expected = True
+                observations=wait(lambda:theme_states('dark'),'real Reduce motion choice reaches the live Shell and both applications')
+                assert json.loads(preference.read_text()) == {'version':1,'scheme':'dark','reduce_motion':True}
+                if actor:
+                    checkbox=actor.node('Reduce motion','check box')
+                    assert 'checked' in checkbox['states'], checkbox
+                record('actual Reduce motion control stores the choice without resetting Dark or restarting clients', states=observations)
+                still=exercise_motion(True)
+                record('reduced mode shows the selected position immediately in observed frames and preserves visible feedback and window actions', motion=still)
+                button=verify_window_button_motion(control=control,run=run,ev=ev,note=note,reduced=True)
+                record('the reduced-motion titlebar shows and clears the hovered symbol immediately in observed frames', motion=button)
+                activate_window_menu(control,run,original['id'],ev)
             # Open the real desktop menu in dark mode and sample its native popup.
             root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
             if args.interaction=='pointer':
@@ -260,11 +303,13 @@ def main():
             record('actual native workspace popup uses the current dark surface')
             ev('key','Escape')
             # A malformed persisted preference must not mix or reset live colors.
-            preference=run/'config/luma/appearance.json'
-            temporary=preference.with_suffix('.invalid');temporary.write_text('{invalid');temporary.replace(preference)
+            temporary=preference.with_suffix('.invalid')
+            invalid='{"version":1,"scheme":"light","reduce_motion":"false"}' if args.motion else '{invalid'
+            temporary.write_text(invalid);temporary.replace(preference)
             def errors_retained():
                 rows=[json.loads((run/'appearance'/f'{pid}.json').read_text())for pid in (session['shell_pid'],session['demo_pid'],app_pid)]
-                return rows if all(row['scheme']=='dark'and row['error']for row in rows)else None
+                return rows if all(row['scheme']=='dark' and row['reduce_motion'] is reduce_expected
+                                   and row['error'] for row in rows)else None
             result['invalid_preference']=wait(errors_retained,'all native UIs retain valid colors and report original preference read failure')
             activate_window_menu(control,run,original['id'],ev);click('dark')
             wait(lambda:theme_states('dark'),'actual user choice repairs invalid preference in all live processes')
@@ -288,6 +333,31 @@ def main():
             activate_window_menu(control,run,original['id'],ev);click('light')
             wait(lambda:theme_states('light'),'new Shell and both original apps observe the next actual light choice')
             record('actual light choice reaches replacement Shell and both original application windows')
+            if args.motion:
+                assert json.loads(preference.read_text()) == {'version':1,'scheme':'light','reduce_motion':True}
+                wait(lambda:shell().get('switcher_ui',{}).get('motion',{}).get('reduced') is True,
+                     'replacement Shell uses saved Reduce motion for its painted switcher')
+                record('replacement Shell applies the retained motion preference after malformed data is repaired and colors change')
+                with preference.with_name('appearance.lock').open('rb') as lock:
+                    def acquire_lock():
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return False
+                        return True
+                    wait(acquire_lock, 'original color save releases the preference lock')
+                    original_preference = preference.read_bytes()
+                    click('motion_control')
+                    wait(lambda:settings()['ui'].get('theme_error'), 'busy preference reports an actual save failure')
+                    assert settings()['ui']['reduce_motion'] is True and preference.read_bytes() == original_preference
+                    if actor:
+                        assert 'checked' in actor.node('Reduce motion','check box')['states']
+                record('an occupied preference lock keeps the rendered check mark and stored settings intact')
+                click('motion_control')
+                reduce_expected = False
+                wait(lambda:theme_states('light'),'turning Reduce motion off updates the original apps and replacement Shell')
+                assert json.loads(preference.read_text()) == {'version':1,'scheme':'light','reduce_motion':False}
+                record('the original control restores standard motion and retains the current color scheme')
             result['expected_note']=expected_note
             capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
             result['final_settings']=settings()

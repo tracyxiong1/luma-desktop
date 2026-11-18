@@ -26,6 +26,7 @@ def main():
     build = ROOT/'.local'/('build-'+run.name)
     build.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py')),
+               ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
                ROOT/'Cargo.toml', ROOT/'Cargo.lock', ROOT/'protocols/luma-shell-input-v1.xml',
                ROOT/'dependencies/smithay/source.json', ROOT/'dependencies/winit/source.json',
                ROOT/'scripts/qt_runtime.py', ROOT/'scripts/env.sh', ROOT/'scripts/run-session.sh',

@@ -2,4 +2,5 @@ module Luma
 WindowTitleBar 1.0 WindowTitleBar.qml
 WindowBackdrop 1.0 WindowBackdrop.qml
 WindowResizeFrame 1.0 WindowResizeFrame.qml
+MotionValue 1.0 MotionValue.qml
 internal ChromeButton ChromeButton.qml

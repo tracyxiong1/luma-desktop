@@ -10,6 +10,7 @@ Button {
     property bool groupHovered: false
     readonly property color fill: enabled && (windowActive || hovered || visualFocus)
         ? indicatorColor : appearance.tokens.colors.chromeInactive
+    readonly property alias symbolMotion: symbolReveal
     implicitWidth: 24
     implicitHeight: 28
     padding: 0
@@ -32,6 +33,12 @@ Button {
             border.color: button.appearance.tokens.colors.focus
         }
     }
+    MotionValue {
+        id: symbolReveal
+        duration: button.appearance.tokens.motion.control
+        animated: button.visible && button.enabled && !button.appearance.reduceMotion
+        targetValue: button.enabled && (button.groupHovered || button.visualFocus || button.down) ? 1 : 0
+    }
     contentItem: Text {
         text: button.symbol
         textFormat: Text.PlainText
@@ -40,7 +47,10 @@ Button {
         font.pixelSize: 13
         font.bold: true
         color: button.appearance.tokens.colors.chromeSymbol
-        visible: button.enabled && (button.groupHovered || button.visualFocus || button.down)
+        visible: button.enabled && symbolReveal.value > 0
+        opacity: symbolReveal.value
+        transform: Translate { y: (1 - symbolReveal.value) * 2 }
+        Accessible.ignored: true
     }
     ToolTip {
         id: hint

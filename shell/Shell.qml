@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: shellWindow
@@ -19,6 +20,13 @@ ApplicationWindow {
         return -1
     }
     readonly property var selectedEntry: selectedIndex >= 0 ? switcherState.entries[selectedIndex] : ({})
+    Luma.MotionValue {
+        id: switcherProgress
+        duration: theme.tokens.motion.switcher
+        animated: shellWindow.switcherState.active && !theme.reduceMotion
+        targetValue: shellWindow.selectedIndex >= 0
+            ? (shellWindow.selectedIndex + 1) / shellWindow.switcherState.entries.length : 0
+    }
     function dockControls() {
         const controls = [launcherButton, switchApps, switchWindows, workspaceButton, topMenusButton]
         for (let i = 0; i < dockRepeater.count; ++i) {
@@ -113,6 +121,10 @@ ApplicationWindow {
             generation: switcherState.generation, selected: switcherState.selected,
             name: selectedEntry.name || "", position: selectedIndex + 1,
             count: switcherState.entries.length, truncated: switcherState.truncated,
+            motion: {reduced: theme.reduceMotion, progress: switcherProgress.value,
+                target: switcherProgress.targetValue, running: switcherProgress.running,
+                start: switcherProgress.startValue,
+                track: buttonGeometry(switcherTrack, switcherState.active)},
             scopeText: switcherScope.text, dock_buttons: dockButtons, window_menus: windowMenus,
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
             top_menu: {visible: keyboardTopMenu.visible, native_focused: desktop.windowMenuFocused(keyboardTopMenu),
@@ -1347,8 +1359,22 @@ ApplicationWindow {
                         font.pixelSize: theme.tokens.font.caption
                         color: theme.tokens.colors.muted
                         text: shellWindow.selectedEntry.minimized ? "Minimized · restore on switch"
-                            : shellWindow.switcherState.keyboard ? "Release Super to switch · Esc to cancel"
-                            : "Enter to switch · Esc to cancel"
+                            : shellWindow.switcherState.keyboard ? "Release Super · Esc cancels"
+                            : "Enter to switch · Esc cancels"
+                    }
+                    Rectangle {
+                        id: switcherTrack
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 4
+                        radius: 2
+                        color: theme.tokens.colors.border
+                        Accessible.ignored: true
+                        Rectangle {
+                            width: parent.width * switcherProgress.value
+                            height: parent.height
+                            radius: parent.radius
+                            color: theme.tokens.colors.accent
+                        }
                     }
                 }
                 SwitcherButton {
