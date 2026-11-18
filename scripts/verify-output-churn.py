@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Exercise repeated authenticated RFB output changes against a real desktop."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import statistics
+import subprocess
+import time
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+MODES = ((640, 480, 2.0), (1024, 768, 1.25), (960, 640, 1.5), (640, 480, 1.0),
+         (800, 600, 1.25), (1120, 720, 2.0), (800, 520, 1.5), (1280, 800, 1.0))
+TITLES = {'qt': 'Luma Notes', 'gtk': 'Luma GTK Probe', 'chromium': 'Luma Chromium Probe',
+          'x11': 'Luma X11 Probe'}
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def geometry(window):
+    return [window[name] for name in ('x', 'y', 'width', 'height')]
+
+
+def physical_buffer(window, scale):
+    buffer = window['buffer']
+    return buffer and (buffer['width'], buffer['height']) == (
+        round(window['width'] * scale), round(window['height'] * scale))
+
+
+def framebuffer_matches(log, offset, physical):
+    with log.open('rb') as stream:
+        stream.seek(offset)
+        updates = re.findall(rb'rfbNewFramebuffer\([^,]+, [^,]+, (\d+), (\d+),', stream.read())
+    return bool(updates) and list(map(int, updates[-1])) == physical
+
+
+def exercise(control, remote, session, run, count, result):
+    def state():
+        return control.state()['state']
+
+    def shell():
+        path = run / 'shell-state.json'
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def original_roots():
+        windows = {w['title']: w for w in state()['windows'] if w['mapped'] and w['visible'] and w['buffer']}
+        if all(title in windows for title in TITLES.values()):
+            return {kind: windows[title] for kind, title in TITLES.items()}
+
+    originals = wait(original_roots, 'original Qt, GTK, Chromium and XWayland roots', 25)
+    result['originals'] = {kind: {k: w[k] for k in ('id', 'pid', 'window_generation', 'backend')}
+                           for kind, w in originals.items()}
+    note = originals['qt']['id']
+    wait(lambda: shell().get('application_service_ready'), 'actual Shell directory ready')
+    activate_window_menu(control, run, note, remote.input)
+    exporter = run / 'remote-exporter-1.log'
+    accent = json.loads((ROOT / 'ui/tokens.json').read_text())['colors']['light']['accent']
+    rgb = tuple(bytes.fromhex(accent.lstrip('#')))
+    seen_modes = set()
+
+    def selected(identity):
+        return next((w for w in state()['windows'] if w['id'] == identity), None)
+
+    def move(point, target):
+        remote.input('mousemove', *point)
+        wait(lambda: control.request('metrics')['pointer_window'] == target, 'RFB pointer hits original surface', 4)
+
+    for index in range(count):
+        mode = MODES[index % len(MODES)]
+        width, height, scale = mode
+        physical = [round(width * scale), round(height * scale)]
+        before = state()['outputs'][0]
+        log_offset = exporter.stat().st_size
+        check = dict(cycle=index + 1, requested=list(mode), physical=physical, previous=before['configuration_id'])
+        result['last_attempt'] = check
+        requested_at = time.monotonic()
+        reply = remote.configure_output(*mode)
+        serial = reply['configuration_id']
+        check['configuration_id'] = serial
+        assert serial == before['configuration_id'] + 1, (before, reply)
+
+        def committed():
+            snapshot = state()
+            output = snapshot['outputs'][0]
+            if (output['configuration_id'] != serial or output['pending_configuration_id'] is not None
+                    or [output[k] for k in ('width', 'height', 'scale')] != list(mode)
+                    or [output[k] for k in ('physical_width', 'physical_height')] != physical):
+                return None
+            by_id = {w['id']: w for w in snapshot['windows']}
+            for original in originals.values():
+                w = by_id.get(original['id'])
+                if not w or not w['mapped'] or not w['visible'] or not w['buffer'] or w['layout_pending']:
+                    return None
+                assert (w['pid'], w['window_generation']) == (original['pid'], original['window_generation']), w
+                assert 0 <= w['x'] < width and 0 <= w['y'] < height, w
+            panels = {w['shell_panel']: w for w in snapshot['windows'] if w['pid'] == session['shell_pid']
+                      and w['mapped'] and w['visible'] and w['shell_panel'] in ('dock', 'menu_bar')}
+            if set(panels) != {'dock', 'menu_bar'} or not all(physical_buffer(w, scale) for w in panels.values()):
+                return None
+            dock, bar = panels['dock'], panels['menu_bar']
+            if geometry(dock) != [(width - dock['width']) // 2, height - dock['height'] - 16, dock['width'], 88]:
+                return None
+            if geometry(bar) != [0, 0, width, 28] or not physical_buffer(by_id[note], scale):
+                return None
+            # Use the layout snapshot received by the running Shell as well as
+            # the compositor reply, so launcher coordinates belong to this mode.
+            diagnostic = shell()
+            shell_outputs = diagnostic.get('state', {}).get('outputs', [])
+            if not shell_outputs or shell_outputs[0]['configuration_id'] != serial:
+                return None
+            launcher = diagnostic.get('switcher_ui', {}).get('buttons', {}).get('launcher')
+            if not launcher or not launcher['visible'] or not launcher['enabled']:
+                return None
+            metrics = control.request('metrics')
+            if not {dock['id'], bar['id'], note} <= set(metrics['presented_windows']):
+                return None
+            return output, by_id, dock, bar, launcher
+
+        output, windows, dock, bar, launcher = wait(committed, f'committed output and client layout for {mode}', 7)
+        check['work_area'] = output['work_area']
+        check['dock'], check['bar'] = geometry(dock), geometry(bar)
+        check['window_rectangles'] = {kind: geometry(windows[w['id']]) for kind, w in originals.items()}
+        check['qt_buffer'] = windows[note]['buffer']
+        if physical != [before['physical_width'], before['physical_height']]:
+            wait(lambda: framebuffer_matches(exporter, log_offset, physical), 'exporter changed framebuffer size', 6)
+            check['new_framebuffer'] = True
+        else:
+            check['new_framebuffer'] = False
+        check['commit_and_framebuffer_ms'] = round((time.monotonic() - requested_at) * 1000, 2)
+
+        point = [round((dock['x'] + launcher['x'] + launcher['width'] / 2) * scale),
+                 round((dock['y'] + launcher['y'] + launcher['height'] / 2) * scale)]
+        if mode not in seen_modes or index + 1 == count:
+            sample = (round(point[0] - 18 * scale), point[1])
+            path = run / f'mode-{index + 1:04}.png'
+
+            def frame():
+                image = capture(session['display'], session['xauthority'], path, session['host_window'])
+                return list(image.size) == physical and image.getpixel(sample) == rgb
+
+            wait(frame, 'native pixels at the projected RFB launcher position', 5)
+            check['screenshot'] = dict(file=path.name, point=sample, pixel=rgb, sha256=digest(path))
+            seen_modes.add(mode)
+        assert not shell()['catalog_popup_visible']
+        move(point, dock['id'])
+        remote.input('click', 1)
+        wait(lambda: (view := shell())['catalog_popup_visible']
+             and view['switcher_ui']['catalog_popup_native_focused'], 'actual click opens Launcher', 4)
+        remote.input('key', 'Escape')
+        wait(lambda: not shell()['catalog_popup_visible'], 'actual Escape closes Launcher', 4)
+
+        editor = windows[note]
+        editor_point = [round((editor['x'] + 110) * scale), round((editor['y'] + 150) * scale)]
+        move(editor_point, note)
+        remote.input('click', 1)
+        wait(lambda: selected(note)['active'], 'actual click focuses original Notes', 4)
+        text = f'output-{index + 1}'
+        remote.input('key', 'ctrl+a')
+        remote.input('type', text)
+        output_file = run / 'input.txt'
+        wait(lambda: output_file.is_file() and output_file.read_text() == text, 'original Notes receives RFB text', 4)
+        check['launcher_hit'], check['edited'] = point, text
+        result['cycles'].append(check)
+        if (index + 1) % 25 == 0 or index + 1 == count:
+            print(f'Committed and checked {index + 1}/{count} output changes', flush=True)
+
+    for kind, original in originals.items():
+        activate_window_menu(control, run, original['id'], remote.input)
+        wait(lambda: selected(original['id'])['active'], f'original {kind} still accepts Dock activation', 5)
+        result.setdefault('final_activations', []).append(original['id'])
+    durations = [c['commit_and_framebuffer_ms'] for c in result['cycles']]
+    result['total_commit_and_framebuffer_seconds'] = round(sum(durations) / 1000, 3)
+    result['median_commit_and_framebuffer_ms'] = statistics.median(durations)
+    result['max_commit_and_framebuffer_ms'] = max(durations)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cycles', type=int, default=500)
+    args = parser.parse_args()
+    if args.cycles < 1:
+        parser.error('--cycles must be positive')
+    run = ROOT / '.local/verification' / f'output-churn-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    sources = [Path(__file__), ROOT / 'ui/tokens.json',
+               *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
+               *sorted((ROOT / 'shell').glob('*.qml')), *sorted((ROOT / 'shell').glob('*.py')),
+               ROOT / 'remote/gateway.py', ROOT / 'remote/input_owner.py', ROOT / 'remote/input_state.py',
+               ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/chromium.html',
+               ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/remote-exporter/source.json',
+               *(ROOT / 'scripts' / name for name in ('run-session.sh', 'run-session.py', 'validation.py',
+                  'validation_dock.py', 'validation_remote.py', 'verify-remote-input-integration.py',
+                  'control_client.py', 'capture.py'))]
+    hashes = {str(path.relative_to(ROOT)): digest(path) for path in sources}
+    result = dict(scope='isolated Xvfb output, RFB output and input, native screenshot samples',
+                  requested_cycles=args.cycles, source_sha256=hashes, cycles=[], passed=False)
+    env = dict(os.environ)
+    for name in ('WAYLAND_DEBUG', 'LUMA_CLIENT_WAYLAND_DEBUG', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS'):
+        env.pop(name, None)
+    process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-chromium',
+                                '--with-x11', '--with-remote', '--output-dir', str(run)], cwd=ROOT, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    session = remote = None
+    try:
+        wait(lambda: (run / 'session.json').exists() or process.poll() is not None, 'private desktop starts', 40)
+        if process.poll() is not None:
+            raise RuntimeError('Private desktop exited, see launcher.log')
+        session = json.loads((run / 'session.json').read_text())
+        assert digest(f'/proc/{session["compositor_pid"]}/exe') == session['compositor_build']['sha256']
+        result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
+                      remote_exporter_sha256=session['remote_exporter']['binary_sha256'])
+        with ControlClient(session['runtime']) as control:
+            remote = RemoteInput(session, run, control)
+            result['handshake'] = remote.handshake
+            try:
+                exercise(control, remote, session, run, args.cycles, result)
+            finally:
+                result['terminal'] = remote.close(control)
+        result['passed'] = True
+    except BaseException as error:
+        result.update(error=str(error), traceback=traceback.format_exc())
+        if session and process.poll() is None:
+            try:
+                capture(session['display'], session['xauthority'], run / 'failure.png', session['host_window'])
+                with ControlClient(session['runtime']) as control:
+                    result['failure_state'] = control.state()['state']
+            except Exception as observer_error:
+                result['failure_observer_error'] = str(observer_error)
+    finally:
+        if process.poll() is None:
+            if session:
+                os.kill(session['session_pid'], signal.SIGTERM)
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+        try:
+            out, err = process.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            out, err = process.communicate(timeout=5)
+        run.mkdir(parents=True, exist_ok=True)
+        (run / 'launcher.log').write_bytes(out + err)
+        cleanup = False
+        if session:
+            displays = [value.lstrip(':') for value in (session['display'], session['xwayland_display']) if value]
+            pids = [v for k, v in session.items() if k.endswith('_pid') and type(v) is int] + session['remote_pids']
+            with socket.socket() as port:
+                port_closed = port.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
+            cleanup = (process.returncode == 0 and port_closed and not Path(session['runtime']).exists()
+                       and all(not Path(f'/tmp/.X11-unix/X{display}').exists() for display in displays)
+                       and all(not Path(f'/tmp/.X{display}-lock').exists() for display in displays)
+                       and all(not Path(f'/proc/{pid}').exists() for pid in pids))
+        unchanged = all(digest(ROOT / path) == value for path, value in hashes.items())
+        result.update(cleanup=cleanup, sources_unchanged=unchanged, passed=result['passed'] and cleanup and unchanged)
+        (run / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
+        print(run, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
