@@ -650,6 +650,14 @@ class Desktop(QObject):
             self._top_panel_ui = value
             self.record_state()
 
+    @Property(str, notify=changed)
+    def tileMessage(self):
+        preview = (self.last_snapshot['state'].get('tile_preview') or {}) if self.last_snapshot else {}
+        return {
+            'minimum_size': 'Window is too large for this tile',
+            'maximum_size': 'Window cannot grow to fill this tile',
+        }.get(preview.get('refusal'), '')
+
     @Property(int, notify=changed)
     def outputHeight(self):
         outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []

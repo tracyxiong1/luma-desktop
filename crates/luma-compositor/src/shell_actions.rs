@@ -84,6 +84,9 @@ enum WindowOperation {
     Unmaximize,
     Fullscreen,
     Unfullscreen,
+    TileLeft,
+    TileRight,
+    Untile,
 }
 impl WindowOperation {
     fn parse(value: &Value) -> Result<Self, &'static str> {
@@ -93,6 +96,9 @@ impl WindowOperation {
             Some("unmaximize") => Ok(Self::Unmaximize),
             Some("fullscreen") => Ok(Self::Fullscreen),
             Some("unfullscreen") => Ok(Self::Unfullscreen),
+            Some("tile_left") => Ok(Self::TileLeft),
+            Some("tile_right") => Ok(Self::TileRight),
+            Some("untile") => Ok(Self::Untile),
             _ => Err("unsupported_window_operation"),
         }
     }
@@ -103,6 +109,9 @@ impl WindowOperation {
             Self::Unmaximize => "unmaximize",
             Self::Fullscreen => "fullscreen",
             Self::Unfullscreen => "unfullscreen",
+            Self::TileLeft => "tile_left",
+            Self::TileRight => "tile_right",
+            Self::Untile => "untile",
         }
     }
 }

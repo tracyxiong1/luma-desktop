@@ -142,6 +142,10 @@ impl Luma {
             }
             return true;
         }
+        if pressed && event.code.raw() == 9 && self.cancel_tile_drag() {
+            self.system_keys.consumed.insert(event.code);
+            return true;
+        }
         if self.system_keys.gesture && prefix_modifier(event.code) {
             if !pressed
                 && logo(event.code)

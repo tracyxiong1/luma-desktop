@@ -10,7 +10,8 @@ import uuid
 
 from actions import ActionError, PENDING_LIMIT, PENDING_TTL, U64_MAX, canonical_u64
 
-OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen')
+OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
+              'tile_left', 'tile_right', 'untile')
 
 
 @dataclass(frozen=True)

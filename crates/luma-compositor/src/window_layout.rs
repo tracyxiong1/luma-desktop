@@ -6,7 +6,10 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::Luma;
+use crate::{
+    tiling::{size_refusal, Tile},
+    Luma,
+};
 
 pub const MENU_BAR_HEIGHT: i32 = 28;
 pub const DOCK_HEIGHT: i32 = 88;
@@ -19,6 +22,9 @@ pub struct WindowLayout {
     pub floating: Option<Rectangle<i32, Logical>>,
     pub pending: Option<Serial>,
     pub x11: Option<crate::x11_layout::X11Layout>,
+    tile: Option<Tile>,
+    configured_tile: Option<(Tile, Rectangle<i32, Logical>)>,
+    applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
 }
 
 impl Luma {
@@ -70,12 +76,39 @@ impl Luma {
     }
 
     pub fn window_is_constrained(&self, window: &Window) -> bool {
-        self.window_layouts
-            .get(window)
-            .is_some_and(|s| s.maximized.0 || s.maximized.1 || s.fullscreen)
-            || self.window_is_maximized(window)
+        self.window_layouts.get(window).is_some_and(|s| {
+            s.maximized.0
+                || s.maximized.1
+                || s.fullscreen
+                || s.tile.is_some()
+                || s.applied_tile.is_some()
+        }) || self.window_is_maximized(window)
             || self.x11_applied_layout(window).0 != (false, false)
             || self.window_is_fullscreen(window)
+    }
+
+    pub fn window_tile(&self, window: &Window) -> Option<Tile> {
+        if self.window_is_fullscreen(window) || self.window_is_maximized(window) {
+            return None;
+        }
+        self.window_layouts
+            .get(window)?
+            .applied_tile
+            .map(|(tile, _)| tile)
+    }
+
+    pub fn tile_refusal(&self, window: &Window, tile: Tile) -> Option<&'static str> {
+        size_refusal(window, tile.rect(self.work_area()?).size)
+    }
+
+    /// Also called inside the pointer grab, so this must not re-enter the seat
+    /// or cancel the grab. The caller has already ended its interaction.
+    pub fn tile_window(&mut self, window: &Window, tile: Tile, floating: Rectangle<i32, Logical>) {
+        let layout = self.window_layouts.entry(window.clone()).or_default();
+        layout.floating.get_or_insert(floating);
+        layout.tile = Some(tile);
+        layout.maximized = (false, false);
+        self.configure_window_layout(window);
     }
 
     /// A configure is sent even for repeated requests, as required by xdg-shell.
@@ -90,10 +123,34 @@ impl Luma {
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
         match command {
-            "maximize" => layout.maximized = (true, true),
+            "maximize" => {
+                layout.maximized = (true, true);
+                layout.tile = None;
+            }
             "unmaximize" => layout.maximized = (false, false),
             "fullscreen" => layout.fullscreen = true,
             "unfullscreen" => layout.fullscreen = false,
+            "tile_left" | "tile_right" => {
+                let tile = if command == "tile_left" {
+                    Tile::Left
+                } else {
+                    Tile::Right
+                };
+                if !self.can_tile(window)
+                    || layout.fullscreen
+                    || layout.pending.is_some()
+                    || self.tile_refusal(window, tile).is_some()
+                {
+                    return false;
+                }
+                let Some(floating) = self.retained_geometry(window) else {
+                    return false;
+                };
+                self.cancel_window_interactions(window);
+                self.tile_window(window, tile, floating);
+                return true;
+            }
+            "untile" if layout.tile.is_some() && !layout.fullscreen => layout.tile = None,
             _ => return false,
         }
         if (layout.maximized.0 || layout.maximized.1 || layout.fullscreen)
@@ -114,15 +171,26 @@ impl Luma {
             return;
         }
         let Some(top) = window.toplevel() else { return };
-        let Some(layout) = self.window_layouts.get(window).cloned() else {
+        let Some(mut layout) = self.window_layouts.get(window).cloned() else {
             return;
         };
+        let mut configured_tile = None;
         let rect = if layout.fullscreen {
             self.output_rect()
         } else if layout.maximized == (true, true) {
             self.work_area()
         } else {
-            layout.floating
+            if let Some(tile) = layout.tile {
+                configured_tile = self
+                    .work_area()
+                    .map(|area| tile.rect(area))
+                    .filter(|rect| size_refusal(window, rect.size).is_none())
+                    .map(|rect| (tile, rect));
+                if configured_tile.is_none() {
+                    layout.tile = None;
+                }
+            }
+            configured_tile.map(|(_, rect)| rect).or(layout.floating)
         };
         top.with_pending_state(|state| {
             if layout.maximized == (true, true) {
@@ -135,11 +203,45 @@ impl Luma {
             } else {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
             }
+            use xdg_toplevel::State::{TiledBottom, TiledLeft, TiledRight, TiledTop};
+            let tile = configured_tile.map(|(tile, _)| tile);
+            for (flag, tiled) in [
+                (
+                    TiledLeft,
+                    matches!(tile, Some(Tile::Left | Tile::TopLeft | Tile::BottomLeft)),
+                ),
+                (
+                    TiledRight,
+                    matches!(tile, Some(Tile::Right | Tile::TopRight | Tile::BottomRight)),
+                ),
+                (
+                    TiledTop,
+                    matches!(
+                        tile,
+                        Some(Tile::Left | Tile::Right | Tile::TopLeft | Tile::TopRight)
+                    ),
+                ),
+                (
+                    TiledBottom,
+                    matches!(
+                        tile,
+                        Some(Tile::Left | Tile::Right | Tile::BottomLeft | Tile::BottomRight)
+                    ),
+                ),
+            ] {
+                if tiled {
+                    state.states.set(flag);
+                } else {
+                    state.states.unset(flag);
+                }
+            }
             state.states.unset(xdg_toplevel::State::Resizing);
             state.size = rect.map(|r| r.size);
         });
         let serial = crate::gtk_shell::send_configure(top);
-        self.window_layouts.get_mut(window).unwrap().pending = Some(serial);
+        layout.pending = Some(serial);
+        layout.configured_tile = configured_tile;
+        self.window_layouts.insert(window.clone(), layout);
         self.needs_redraw = true;
     }
 
@@ -149,7 +251,7 @@ impl Luma {
             return;
         }
         let Some(top) = window.toplevel() else { return };
-        let Some(layout) = self.window_layouts.get(window).cloned() else {
+        let Some(mut layout) = self.window_layouts.get(window).cloned() else {
             return;
         };
         let current = with_states(top.wl_surface(), |states| {
@@ -171,11 +273,32 @@ impl Luma {
             return;
         }
         let size = window.geometry().size;
+        if latest_committed {
+            if layout
+                .configured_tile
+                .is_some_and(|(_, rect)| rect.size != size)
+            {
+                // A configure asks for a size. The client may commit a
+                // different geometry or change its limits in the meantime.
+                layout.tile = None;
+                self.window_layouts.insert(window.clone(), layout);
+                self.configure_window_layout(window);
+                return;
+            }
+            layout.applied_tile = layout.configured_tile;
+            layout.pending = None;
+        }
         let location = if self.window_is_fullscreen(window) {
             self.output_rect()
                 .map(|r| r.loc + Point::from(((r.size.w - size.w) / 2, (r.size.h - size.h) / 2)))
         } else if self.window_is_maximized(window) {
             self.work_area().map(|r| r.loc)
+        } else if let Some((_, rect)) = layout.applied_tile {
+            Some(rect.loc)
+        } else if !latest_committed && layout.configured_tile.is_some() {
+            // An older floating commit must not move a dragged window back
+            // to its original location before the tile configure is applied.
+            None
         } else {
             layout
                 .floating
@@ -192,10 +315,14 @@ impl Luma {
                 self.relocate_window(window, location);
             }
         }
-        if latest_committed && layout.maximized == (false, false) && !layout.fullscreen {
+        if latest_committed
+            && layout.maximized == (false, false)
+            && !layout.fullscreen
+            && layout.tile.is_none()
+        {
             self.window_layouts.remove(window);
         } else if latest_committed {
-            self.window_layouts.get_mut(window).unwrap().pending = None;
+            self.window_layouts.insert(window.clone(), layout);
         }
         self.layout_shell();
         self.refresh_modal_pointer();

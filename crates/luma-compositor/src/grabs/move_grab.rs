@@ -8,14 +8,14 @@ use smithay::{
         GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData as PointerGrabStartData,
         MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
     },
-    utils::{Logical, Point},
+    utils::{Logical, Point, Rectangle},
 };
 
 pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Luma>,
     /// None drains a cancelled press sequence until all buttons are released.
     pub window: Option<Window>,
-    pub initial_window_location: Point<i32, Logical>,
+    pub initial_window_rect: Rectangle<i32, Logical>,
 }
 
 impl PointerGrab<Luma> for MoveSurfaceGrab {
@@ -37,11 +37,12 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             self.window = None;
         }
         let Some(window) = self.window.as_ref() else {
+            data.clear_tile_preview();
             return;
         };
 
         let delta = event.location - self.start_data.location;
-        let new_location = self.initial_window_location.to_f64() + delta;
+        let new_location = self.initial_window_rect.loc.to_f64() + delta;
         if let Some(x11) = window.x11_surface() {
             let _ = x11.configure(smithay::utils::Rectangle::new(
                 new_location.to_i32_round(),
@@ -50,6 +51,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         }
         data.space
             .map_element(window.clone(), new_location.to_i32_round(), false);
+        data.update_tile_preview(window, event.location);
     }
 
     fn relative_motion(
@@ -77,8 +79,17 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         if (self.window.is_none() && handle.current_pressed().is_empty())
             || (self.window.is_some() && !handle.current_pressed().contains(&BTN_LEFT))
         {
-            // No more buttons are pressed, release the grab.
+            let tile = self
+                .window
+                .as_ref()
+                .and_then(|window| data.tile_at_release(window));
+            if tile.is_some() {
+                data.clear_tile_preview();
+            }
             handle.unset_grab(self, data, event.serial, event.time, true);
+            if let (Some(window), Some(tile)) = (&self.window, tile) {
+                data.tile_window(window, tile, self.initial_window_rect);
+            }
         }
     }
 
@@ -171,5 +182,17 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         &self.start_data
     }
 
-    fn unset(&mut self, _data: &mut Luma) {}
+    fn unset(&mut self, data: &mut Luma) {
+        if let Some(window) = self.window.as_ref().filter(|window| {
+            data.tile_preview
+                .as_ref()
+                .is_some_and(|p| p.window == **window)
+                && data.space.element_location(window).is_some()
+        }) {
+            // A refused drop or cancellation can leave the title bar
+            // outside the output. Keep the original window reachable.
+            data.relocate_window(window, self.initial_window_rect.loc);
+        }
+        data.clear_tile_preview();
+    }
 }

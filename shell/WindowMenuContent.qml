@@ -21,6 +21,9 @@ ColumnLayout {
         if (operation === "fullscreen") return true
         if (operation === "maximize") return !(state.maximized_horizontal && state.maximized_vertical)
         if (operation === "unmaximize") return state.maximized_horizontal || state.maximized_vertical
+        if (operation === "tile_left") return state.can_tile && !state.tile_left_refusal && state.tile !== "left"
+        if (operation === "tile_right") return state.can_tile && !state.tile_right_refusal && state.tile !== "right"
+        if (operation === "untile") return !!state.tile
         return false
     }
     function focusEntry() {
@@ -65,7 +68,10 @@ ColumnLayout {
                 {operation: "maximize", label: "Fill"},
                 {operation: "unmaximize", label: "Restore from Fill"},
                 {operation: "fullscreen", label: "Full Screen"},
-                {operation: "unfullscreen", label: "Exit Full Screen"}]
+                {operation: "unfullscreen", label: "Exit Full Screen"},
+                {operation: "tile_left", label: "Tile Left"},
+                {operation: "tile_right", label: "Tile Right"},
+                {operation: "untile", label: "Restore from Tile"}]
         Button {
             id: action
             required property var modelData
@@ -73,6 +79,8 @@ ColumnLayout {
             readonly property string windowTarget: content.windowTarget
             property string handle: ""
             Layout.fillWidth: true
+            visible: !(operation.startsWith("tile_") || operation === "untile")
+                     || (content.targetInfo.available && !!content.targetInfo.window.can_tile)
             text: modelData.label
             Rectangle {
                 anchors.fill: parent

@@ -169,8 +169,11 @@ impl XdgShellHandler for Luma {
 
             let grab = MoveSurfaceGrab {
                 start_data,
+                initial_window_rect: smithay::utils::Rectangle::new(
+                    initial_window_location,
+                    window.geometry().size,
+                ),
                 window: Some(window),
-                initial_window_location,
             };
 
             pointer.set_grab(self, grab, serial, Focus::Clear);

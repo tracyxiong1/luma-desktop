@@ -26,6 +26,7 @@ mod shell_input;
 mod state;
 mod switcher;
 mod switcher_input;
+mod tiling;
 mod window_layout;
 mod window_owners;
 mod window_state;

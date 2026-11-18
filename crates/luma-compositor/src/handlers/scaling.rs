@@ -44,6 +44,7 @@ impl Luma {
     }
 
     pub fn refresh_output_surfaces(&mut self) {
+        self.clear_tile_preview();
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };

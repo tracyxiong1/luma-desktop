@@ -364,6 +364,13 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                                 'Restore from Fill':not minimized and not pending and not full and(horizontal or vertical),
                                 'Full Screen':not minimized and not pending and not full,
                                 'Exit Full Screen':not minimized and not pending and full}
+                            if selected.get('can_tile'):
+                                tiling_ready=not minimized and not pending and not full
+                                expected.update({
+                                    'Tile Left': tiling_ready and not selected['tile_left_refusal'] and selected['tile']!='left',
+                                    'Tile Right': tiling_ready and not selected['tile_right_refusal'] and selected['tile']!='right',
+                                    'Restore from Tile': tiling_ready and bool(selected['tile']),
+                                })
                             actual={row['name']:row['enabled']for row in menu_ui('bar')['actions']}
                             result.setdefault('bar_action_states',[]).append(dict(window=selected,expected=expected,actual=actual,ui=menu_ui('bar')))
                             assert actual==expected,(actual,expected,selected)

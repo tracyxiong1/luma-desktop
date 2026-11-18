@@ -116,7 +116,8 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     def ui():
         return json.loads((run/'shell-state.json').read_text())['switcher_ui']
 
-    assert operation in ('activate','minimize','maximize','unmaximize','fullscreen','unfullscreen')
+    assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
+                         'tile_left', 'tile_right', 'untile')
     expected = window_id if expected_window_id is None else expected_window_id
 
     def current_row():
@@ -177,7 +178,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                 send_input('key', 'Return')
             else:
                 send_input('key', 'Right')
-                for _ in range(6):
+                for _ in range(len(opened.get('state_controls', [])) + 1):
                     current = wait(menu, 'original window menu with state controls')
                     assert current['opening']==opening
                     controls = current.get('state_controls',[])

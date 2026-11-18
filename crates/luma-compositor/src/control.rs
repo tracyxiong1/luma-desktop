@@ -844,6 +844,10 @@ impl Luma {
                 "maximized_horizontal": self.window_is_maximized(window) || self.x11_applied_layout(window).0.0,
                 "maximized_vertical": self.window_is_maximized(window) || self.x11_applied_layout(window).0.1,
                 "fullscreen":self.window_is_fullscreen(window),
+                "tile":self.window_tile(window).map(|tile| tile.name()),
+                "can_tile":self.can_tile(window),
+                "tile_left_refusal": self.tile_refusal(window, crate::tiling::Tile::Left),
+                "tile_right_refusal": self.tile_refusal(window, crate::tiling::Tile::Right),
                 "layout_pending":self.window_layouts.get(window).is_some_and(|s| s.pending.is_some() || s.x11.as_ref().is_some_and(|x| x.pending.is_some())),
                 "active":self.active_window.as_ref() == Some(window)}),
                 )
@@ -890,6 +894,7 @@ impl Luma {
             "launch_intents":self.launch_intents.snapshot(),
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
+            "tile_preview":self.tile_preview_model(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});

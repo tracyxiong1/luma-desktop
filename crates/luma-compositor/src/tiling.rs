@@ -1,0 +1,180 @@
+use serde_json::{json, Value};
+use smithay::{
+    backend::renderer::element::Id,
+    desktop::Window,
+    utils::{Logical, Point, Rectangle, Size},
+    wayland::{compositor::with_states, shell::xdg::SurfaceCachedState},
+};
+
+use crate::Luma;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Tile {
+    const EDGE: f64 = 18.0;
+    const CORNER: f64 = 30.0;
+
+    fn at_pointer(output: Rectangle<i32, Logical>, position: Point<f64, Logical>) -> Option<Self> {
+        if !output.to_f64().contains(position) {
+            return None;
+        }
+        let offset = position - output.loc.to_f64();
+        let left = offset.x < Self::EDGE;
+        if !left && offset.x < f64::from(output.size.w) - Self::EDGE {
+            return None;
+        }
+        let top = offset.y < Self::CORNER;
+        let bottom = offset.y >= f64::from(output.size.h) - Self::CORNER;
+        Some(match (left, top, bottom) {
+            (true, true, _) => Self::TopLeft,
+            (false, true, _) => Self::TopRight,
+            (true, _, true) => Self::BottomLeft,
+            (false, _, true) => Self::BottomRight,
+            (true, _, _) => Self::Left,
+            (false, _, _) => Self::Right,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::TopLeft => "top_left",
+            Self::TopRight => "top_right",
+            Self::BottomLeft => "bottom_left",
+            Self::BottomRight => "bottom_right",
+        }
+    }
+
+    pub fn rect(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let (half_width, half_height) = (area.size.w / 2, area.size.h / 2);
+        let (x, width) = match self {
+            Self::Left | Self::TopLeft | Self::BottomLeft => (0, half_width),
+            _ => (half_width, area.size.w - half_width),
+        };
+        let (y, height) = match self {
+            Self::TopLeft | Self::TopRight => (0, half_height),
+            Self::BottomLeft | Self::BottomRight => (half_height, area.size.h - half_height),
+            _ => (0, area.size.h),
+        };
+        Rectangle::new(area.loc + Point::from((x, y)), (width, height).into())
+    }
+}
+
+pub struct TilePreview {
+    pub id: Id,
+    pub window: Window,
+    pub tile: Tile,
+    pub rect: Rectangle<i32, Logical>,
+    pub refusal: Option<&'static str>,
+}
+
+pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'static str> {
+    let top = window.toplevel()?;
+    with_states(top.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let limits = cached.current();
+        if size.w <= 0 || size.h <= 0 || size.w < limits.min_size.w || size.h < limits.min_size.h {
+            Some("minimum_size")
+        } else if (limits.max_size.w > 0 && size.w > limits.max_size.w)
+            || (limits.max_size.h > 0 && size.h > limits.max_size.h)
+        {
+            Some("maximum_size")
+        } else {
+            None
+        }
+    })
+}
+
+impl Luma {
+    pub fn can_tile(&self, window: &Window) -> bool {
+        window.toplevel().is_some()
+            && !self.is_shell(window)
+            && !self.window_parents.contains_key(window)
+            && self.window_is_presented(window)
+            && self.modal_target(window) == *window
+    }
+
+    pub fn update_tile_preview(&mut self, window: &Window, position: Point<f64, Logical>) {
+        let candidate = self
+            .output_rect()
+            .filter(|_| self.can_tile(window) && !self.window_is_constrained(window))
+            .and_then(|output| Tile::at_pointer(output, position))
+            .zip(self.work_area());
+        let Some((tile, area)) = candidate else {
+            self.clear_tile_preview();
+            return;
+        };
+        let rect = tile.rect(area);
+        let refusal = size_refusal(window, rect.size);
+        if self.tile_preview.as_ref().is_some_and(|preview| {
+            preview.window == *window
+                && preview.tile == tile
+                && preview.rect == rect
+                && preview.refusal == refusal
+        }) {
+            return;
+        }
+        self.tile_preview = Some(TilePreview {
+            id: Id::new(),
+            window: window.clone(),
+            tile,
+            rect,
+            refusal,
+        });
+        self.needs_redraw = true;
+    }
+
+    pub fn clear_tile_preview(&mut self) {
+        if self.tile_preview.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn tile_preview_model(&self) -> Option<Value> {
+        let preview = self.tile_preview.as_ref()?;
+        Some(json!({
+            "window": self.window_ids.get(&preview.window),
+            "tile": preview.tile.name(),
+            "x": preview.rect.loc.x, "y": preview.rect.loc.y,
+            "width": preview.rect.size.w, "height": preview.rect.size.h,
+            "refusal": preview.refusal,
+        }))
+    }
+
+    pub fn tile_at_release(&self, window: &Window) -> Option<Tile> {
+        let preview = self.tile_preview.as_ref()?;
+        let rect = preview.tile.rect(self.work_area()?);
+        (preview.window == *window
+            && preview.refusal.is_none()
+            && rect == preview.rect
+            && self.can_tile(window)
+            && !self.window_is_constrained(window)
+            && size_refusal(window, rect.size).is_none())
+        .then_some(preview.tile)
+    }
+
+    pub fn cancel_tile_drag(&mut self) -> bool {
+        let Some(window) = self.tile_preview.as_ref().map(|p| p.window.clone()) else {
+            return false;
+        };
+        let moving = self.seat.get_pointer().unwrap().with_grab(|_, grab| {
+            grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()
+                .is_some_and(|grab| grab.window.as_ref() == Some(&window))
+        });
+        if moving != Some(true) {
+            self.clear_tile_preview();
+            return false;
+        }
+        self.cancel_window_interactions(&window);
+        true
+    }
+}

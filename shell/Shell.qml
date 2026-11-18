@@ -961,6 +961,12 @@ ApplicationWindow {
                                 property string pendingAction: ""
                                 property string actionError: ""
                                 property string selectedWindowTarget: ""
+                                property var tileWindowInfo: ({available: false})
+                                function refreshTileWindow() {
+                                    if (visible) tileWindowInfo = desktop.menuWindowInfo(selectedWindowTarget)
+                                }
+                                onSelectedWindowTargetChanged: refreshTileWindow()
+                                Connections { target: desktop; function onChanged() { windowsMenu.refreshTileWindow() } }
                                 function refreshSelectedWindow() {
                                     const item = windowItems.itemAt(windowList.currentIndex)
                                     selectedWindowTarget = item ? item.windowTarget : ""
@@ -991,10 +997,16 @@ ApplicationWindow {
                                         shellWindow.recordSwitcherUi()
                                     })
                                 }
-                                function focusState(index) {
+                                function focusState(index, direction = 1) {
                                     if (!visible || !selectedWindowTarget.length || !windowStateItems.count) return
-                                    const item = windowStateItems.itemAt((index + windowStateItems.count) % windowStateItems.count)
-                                    if (item) item.forceActiveFocus(Qt.TabFocusReason)
+                                    const count = windowStateItems.count
+                                    for (let i = 0; i < count; ++i) {
+                                        const item = windowStateItems.itemAt((index + 2 * count + i * direction) % count)
+                                        if (item && item.visible && item.enabled) {
+                                            item.forceActiveFocus(Qt.TabFocusReason)
+                                            break
+                                        }
+                                    }
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
@@ -1061,6 +1073,7 @@ ApplicationWindow {
                                 onOpened: {
                                     pendingAction = ""
                                     actionError = ""
+                                    refreshTileWindow()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
                                     const original = openingKey
                                     Qt.callLater(function() {
@@ -1229,7 +1242,10 @@ ApplicationWindow {
                                                 {operation: "maximize", label: "Fill"},
                                                 {operation: "unmaximize", label: "Restore from Fill"},
                                                 {operation: "fullscreen", label: "Full Screen"},
-                                                {operation: "unfullscreen", label: "Exit Full Screen"}]
+                                                {operation: "unfullscreen", label: "Exit Full Screen"},
+                                                {operation: "tile_left", label: "Tile Left"},
+                                                {operation: "tile_right", label: "Tile Right"},
+                                                {operation: "untile", label: "Restore from Tile"}]
                                             delegate: Button {
                                                 id: windowStateButton
                                                 required property var modelData
@@ -1238,11 +1254,19 @@ ApplicationWindow {
                                                 property string windowTarget: windowsMenu.selectedWindowTarget
                                                 property string stateHandle: ""
                                                 property int stateKey: 0
+                                                readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
+                                                readonly property var tileState: windowsMenu.tileWindowInfo.window
                                                 Layout.fillWidth: true
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus
-                                                enabled: windowTarget.length > 0
+                                                visible: !tiling || !!(tileState && tileState.can_tile)
+                                                enabled: windowTarget.length > 0 && (!tiling || (
+                                                    !!tileState && visible && !tileState.layout_pending && !tileState.fullscreen
+                                                    && (operation === "untile" ? !!tileState.tile
+                                                        : operation === "tile_left"
+                                                            ? !tileState.tile_left_refusal && tileState.tile !== "left"
+                                                            : !tileState.tile_right_refusal && tileState.tile !== "right")))
                                                 Accessible.name: text
                                                 Accessible.description: "Apply to the selected window"
                                                 function cancelState() {
@@ -1292,7 +1316,7 @@ ApplicationWindow {
                                                             || event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && event.modifiers & Qt.ShiftModifier)) {
                                                         event.accepted = true
                                                         if (index === 0) windowsMenu.choose(windowList.currentIndex)
-                                                        else windowsMenu.focusState(index - 1)
+                                                        else windowsMenu.focusState(index - 1, -1)
                                                     } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down || event.key === Qt.Key_Tab) {
                                                         event.accepted = true
                                                         windowsMenu.focusState(index + 1)

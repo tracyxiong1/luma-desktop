@@ -652,7 +652,7 @@ impl Luma {
                 MoveSurfaceGrab {
                     start_data,
                     window: None,
-                    initial_window_location: (0, 0).into(),
+                    initial_window_rect: Default::default(),
                 },
                 serial,
                 Focus::Clear,

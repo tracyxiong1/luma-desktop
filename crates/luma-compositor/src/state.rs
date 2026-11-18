@@ -56,6 +56,7 @@ pub struct Luma {
     /// Retain roles and IDs across native unmap, outside the visible Space.
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
+    pub tile_preview: Option<crate::tiling::TilePreview>,
     pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
     /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
     pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
@@ -177,6 +178,7 @@ impl Luma {
             unmapped_windows: HashMap::new(),
             minimized_windows: HashMap::new(),
             window_layouts: HashMap::new(),
+            tile_preview: None,
             restoring_windows: HashMap::new(),
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),

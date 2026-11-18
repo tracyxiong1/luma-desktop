@@ -103,12 +103,12 @@ Window {
         Label {
             id: currentApp
             Layout.fillWidth: true
-            text: panel.bridge.menuInfo.name
+            text: panel.bridge.tileMessage || panel.bridge.menuInfo.name
             textFormat: Text.PlainText
             elide: Text.ElideRight
             font.bold: true
             color: theme.tokens.colors.text
-            Accessible.name: "Current application: " + text
+            Accessible.name: panel.bridge.tileMessage || ("Current application: " + text)
         }
         ToolButton {
             id: desktopButton

@@ -9,7 +9,10 @@ use smithay::{
     backend::{
         renderer::{
             damage::OutputDamageTracker,
-            element::{surface::WaylandSurfaceRenderElement, AsRenderElements},
+            element::{
+                render_elements, solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement, AsRenderElements, Kind,
+            },
             gles::GlesRenderer,
         },
         winit::{self, WinitEvent},
@@ -23,6 +26,12 @@ use smithay::{
 };
 
 use crate::Luma;
+
+render_elements! {
+    DesktopElement<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Tile=SolidColorRenderElement,
+}
 
 #[derive(Clone, Copy)]
 pub struct OutputRequest {
@@ -237,23 +246,36 @@ pub fn init_winit(
                         {
                             let scale = output.current_scale().fractional_scale();
                             let origin = state.space.output_geometry(&output).unwrap().loc;
-                            let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                                presented
-                                    .iter()
-                                    .rev()
-                                    .flat_map(|window| {
-                                        let location =
-                                            state.space.element_location(window).unwrap()
-                                                - window.geometry().loc
-                                                - origin;
-                                        window.render_elements(
-                                            renderer,
-                                            location.to_physical_precise_round(scale),
-                                            scale.into(),
-                                            1.0,
-                                        )
-                                    })
-                                    .collect();
+                            let preview = state.tile_preview.as_ref().map(|preview| {
+                                let mut rect = preview.rect;
+                                rect.loc -= origin;
+                                let color = if preview.refusal.is_some() {
+                                    [0.31, 0.04, 0.06, 0.34]
+                                } else {
+                                    [0.05, 0.18, 0.32, 0.34]
+                                };
+                                DesktopElement::Tile(SolidColorRenderElement::new(
+                                    preview.id.clone(),
+                                    rect.to_physical_precise_round(scale),
+                                    smithay::backend::renderer::utils::CommitCounter::default(),
+                                    color,
+                                    Kind::Unspecified,
+                                ))
+                            });
+                            let elements: Vec<DesktopElement> = preview
+                                .into_iter()
+                                .chain(presented.iter().rev().flat_map(|window| {
+                                    let location = state.space.element_location(window).unwrap()
+                                        - window.geometry().loc
+                                        - origin;
+                                    window.render_elements::<DesktopElement>(
+                                        renderer,
+                                        location.to_physical_precise_round(scale),
+                                        scale.into(),
+                                        1.0,
+                                    )
+                                }))
+                                .collect();
                             damage_tracker
                                 .render_output(
                                     renderer,
