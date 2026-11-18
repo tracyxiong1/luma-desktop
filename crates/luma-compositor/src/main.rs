@@ -32,6 +32,7 @@ mod window_layout;
 mod window_owners;
 mod window_state;
 mod winit;
+mod workspace_storage;
 mod workspaces;
 mod x11_layout;
 mod xwayland;
@@ -61,6 +62,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);
     data.remote_input = remote_input;
+    if let Some(path) = std::env::var_os("LUMA_WORKSPACE_LAYOUT_PATH") {
+        data.workspaces.restore(path.into());
+    }
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;
     data.control = Some(control::Control::new()?);

@@ -237,6 +237,7 @@ def main():
     env.pop(WORKER_CAPABILITY, None)
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
+    env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
     # Resolve once for this session, including future Shell/worker restarts.
     # Font registration remains local to Luma Qt applications.
@@ -419,6 +420,8 @@ def main():
         compositor_env = env.copy()
         compositor_env[WORKER_PID] = str(os.getpid())
         compositor_env[WORKER_CAPABILITY] = worker_capability
+        if session_profile is not None:
+            compositor_env['LUMA_WORKSPACE_LAYOUT_PATH'] = str(Path(env['XDG_STATE_HOME']) / 'workspaces.json')
         if source_epoch is None:
             compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
         core_health, watchdog_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)

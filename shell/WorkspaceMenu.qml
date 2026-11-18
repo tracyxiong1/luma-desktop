@@ -142,6 +142,13 @@ Popup {
     readonly property bool currentOpening: visible && openingRevision === bridge.workspaces.revision
     property string pendingAction: ""
     property string actionError: ""
+    readonly property string storageError: {
+        const status = (bridge.workspaces.storage || {}).status
+        if (status === "unavailable") return "Saved desktops could not be loaded. Changes are temporary."
+        if (status === "write_failed") return "Desktop changes could not be saved. More changes will retry."
+        return ""
+    }
+    onStorageErrorChanged: diagnosticsChanged()
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Component.onCompleted: bridge.registerPopup(menu)
     function openPair(press, release) {
@@ -250,6 +257,14 @@ Popup {
                 spacing: theme.tokens.space.md
                 Label { text: "Desktops"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
                 Label { text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"; font.pixelSize: theme.tokens.font.caption }
+                Label {
+                    Layout.fillWidth: true
+                    visible: menu.storageError.length > 0
+                    wrapMode: Text.WordWrap
+                    text: menu.storageError
+                    color: theme.tokens.colors.error
+                    Accessible.role: Accessible.AlertMessage
+                }
                 DesktopAction {
                     id: newDesktop
                     text: "New Desktop"; operation: "create"

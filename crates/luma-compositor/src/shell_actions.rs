@@ -874,10 +874,7 @@ impl Luma {
             use crate::workspaces::WorkspaceOperation;
             self.note_control_focus_choice();
             let applied = match *operation {
-                WorkspaceOperation::Create => self
-                    .workspaces
-                    .create()
-                    .is_some_and(|id| self.select_workspace(id)),
+                WorkspaceOperation::Create => self.create_workspace(),
                 WorkspaceOperation::Switch(id) => self.select_workspace(id),
                 WorkspaceOperation::Close(id) => self.close_workspace(id),
                 WorkspaceOperation::Move { workspace, .. } => self.move_window_workspace(

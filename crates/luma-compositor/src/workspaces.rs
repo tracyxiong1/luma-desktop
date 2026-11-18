@@ -1,11 +1,18 @@
 //! Session-wide desktops for the current single-output backend. Window identity,
 //! buffers and geometry survive switching; rendering and seat focus are separate.
+use crate::workspace_storage::{Layout, Writer};
 use crate::Luma;
 use serde_json::{json, Value};
 use smithay::desktop::Window;
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 pub const MAX_WORKSPACES: usize = 16;
+
+enum Storage {
+    Disabled,
+    Unavailable,
+    Active(Writer),
+}
 
 pub struct Workspaces {
     pub active: u64,
@@ -17,6 +24,7 @@ pub struct Workspaces {
     // First-map active instance and desktop, awaiting the new window identity.
     pending_owner: HashMap<u64, Option<(u64, u64)>>,
     resolved_owner: HashMap<u64, u64>,
+    storage: Storage,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceOperation {
@@ -36,10 +44,44 @@ impl Default for Workspaces {
             focused: HashMap::new(),
             pending_owner: HashMap::new(),
             resolved_owner: HashMap::new(),
+            storage: Storage::Disabled,
         }
     }
 }
 impl Workspaces {
+    pub(crate) fn restore(&mut self, path: PathBuf) {
+        match Layout::load(&path) {
+            Ok(Some(layout)) => {
+                self.ids = layout.ids;
+                self.active = layout.active;
+                self.next = layout.next;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Could not restore workspace layout; leaving the profile file untouched");
+                self.storage = Storage::Unavailable;
+                return;
+            }
+        }
+        self.storage = match Writer::start(path) {
+            Ok(writer) => Storage::Active(writer),
+            Err(error) => {
+                tracing::warn!(%error, "Could not start workspace storage");
+                Storage::Unavailable
+            }
+        };
+    }
+
+    fn layout_changed(&mut self) {
+        self.bump();
+        if let Storage::Active(writer) = &self.storage {
+            writer.submit(
+                self.revision,
+                Layout::new(&self.ids, self.active, self.next),
+            );
+        }
+    }
+
     fn bump(&mut self) {
         self.revision = self.revision.saturating_add(1);
     }
@@ -108,7 +150,8 @@ impl Workspaces {
         let id = self.next;
         self.next += 1;
         self.ids.push(id);
-        self.bump();
+        self.active = id;
+        self.layout_changed();
         Some(id)
     }
     pub fn select(&mut self, id: u64) -> bool {
@@ -117,7 +160,7 @@ impl Workspaces {
         }
         if self.active != id {
             self.active = id;
-            self.bump();
+            self.layout_changed();
         }
         true
     }
@@ -142,18 +185,32 @@ impl Workspaces {
         if self.active == id {
             self.active = successor;
         }
-        self.bump();
+        self.layout_changed();
         Some(successor)
     }
     pub fn model(&self) -> Value {
+        let storage = match &self.storage {
+            Storage::Disabled => json!({"status":"disabled"}),
+            Storage::Unavailable => json!({"status":"unavailable"}),
+            Storage::Active(writer) => writer.model(),
+        };
         json!({"policy":"single-output-global", "active":self.active.to_string(),
-            "revision":self.revision.to_string(), "limit":MAX_WORKSPACES,
+            "revision":self.revision.to_string(), "limit":MAX_WORKSPACES, "storage":storage,
             "last_window":self.focused.get(&self.active).map(u64::to_string),
             "entries":self.ids.iter().map(|id|json!({"id":id.to_string(),"name":format!("Desktop {id}"),"active":*id==self.active})).collect::<Vec<_>>()})
     }
 }
 
 impl Luma {
+    pub(crate) fn create_workspace(&mut self) -> bool {
+        if self.workspaces.create().is_none() {
+            return false;
+        }
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus();
+        true
+    }
+
     pub(crate) fn window_workspace(&self, window: &Window) -> Option<u64> {
         self.window_ids
             .get(window)
@@ -434,8 +491,10 @@ mod tests {
         spaces.assign(10, 1);
         spaces.focus(10);
         let other = spaces.create().unwrap();
+        assert_eq!(spaces.active, other);
         spaces.assign(10, other);
         assert!(!spaces.focused.contains_key(&1));
+        spaces.select(1);
         spaces.focus(10);
         assert!(spaces.focused.is_empty());
         spaces.select(other);
