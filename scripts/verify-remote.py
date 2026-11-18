@@ -197,6 +197,8 @@ try:
     assert Path(f'/proc/{exporter_pid}/stat').read_text().rsplit(') ', 1)[1].split()[19] == exporter_identity['start_ticks']
     exporter_argv = Path(f'/proc/{exporter_pid}/cmdline').read_bytes().decode().rstrip('\0').split('\0')
     assert exporter_argv[exporter_argv.index('-speeds') + 1] == '0,100000,1'
+    assert exporter_argv[exporter_argv.index('-setdefer') + 1] == '-1'
+    assert not any(value.startswith(b'SET_DEFER=') for value in Path(f'/proc/{exporter_pid}/environ').read_bytes().split(b'\0'))
     with Path(f'/proc/{exporter_pid}/exe').open('rb') as executable:
         exporter_sha = hashlib.file_digest(executable, 'sha256').hexdigest()
     assert exporter_sha == exporter_identity['binary_sha256']
@@ -208,6 +210,7 @@ try:
     result['exporter'] = {'pid': exporter_pid, 'argv': exporter_argv,
                           'running_binary_sha256': exporter_sha,
                           'source_identity': exporter_identity,
+                          'interactive_defer_policy': 'zero during the recent-input wait_ui window',
                           'speeds_are_scheduling_hints_not_measurements': True}
     os.environ['XAUTHORITY'] = session['xauthority']
     base = session['remote']['url'].rstrip('/')

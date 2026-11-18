@@ -581,7 +581,7 @@ def main():
             remote_environment = {key: value for key, value in env.items()
                                   if not key.startswith(('LUMA_FENCE_', 'X11VNC_')) and key not in (
                                       'LUMA_CONTROL_TOKEN', 'WAYLAND_DISPLAY', 'LD_PRELOAD',
-                                      'MAX_KEYREPEAT', 'MODTWEAK_LOWEST')}
+                                      'MAX_KEYREPEAT', 'MODTWEAK_LOWEST', 'SET_DEFER')}
             remote_environment.update(XDG_SESSION_TYPE='x11', LD_LIBRARY_PATH=str(exporter_build.libdir),
                                       LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
             exporter = launch([str(exporter_build.binary), '-display', env['DISPLAY'],
@@ -590,6 +590,9 @@ def main():
                                '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
                                # Scheduling hints only; not measured end-to-end rates.
                                '-speeds', '0,100000,1',
+                               # Send captured updates immediately during x11vnc's
+                               # recent-input window. Keep its normal idle cadence.
+                               '-setdefer', '-1',
                                '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect',
                                '-noxdamage', '-clear_all', '-noadd_keysyms', '-noremote'],
                               'remote-exporter-1', remote_environment)
