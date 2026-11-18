@@ -1,13 +1,74 @@
 //! X11 layout acknowledgement combines ConfigureNotify with an actual sized buffer.
+use std::cmp::Ordering;
+
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::Window,
-    utils::{Logical, Rectangle},
+    reexports::wayland_server::Resource,
+    utils::{Logical, Rectangle, Size},
     wayland::seat::WaylandFocus,
+    xwayland::{X11Surface, XWaylandClientData},
 };
 
 use crate::tiling::size_refusal;
 use crate::Luma;
+
+pub fn x11_size_refusal(surface: &X11Surface, size: Size<i32, Logical>) -> Option<&'static str> {
+    // Compare in X11 client pixels using the same rounding as ConfigureWindow.
+    // The output's physical scale can differ from XWayland's client scale.
+    let scale = surface
+        .wl_surface()
+        .and_then(|surface| surface.client())
+        .and_then(|client| {
+            client
+                .get_data::<XWaylandClientData>()
+                .map(|data| data.compositor_state.client_scale())
+        })
+        .unwrap_or(1.0);
+    let width = i64::from((f64::from(size.w) * scale).round() as i32);
+    let height = i64::from((f64::from(size.h) * scale).round() as i32);
+    let hints = surface.size_hints().unwrap_or_default();
+    let (min_w, min_h) = hints.min_size.or(hints.base_size).unwrap_or((1, 1));
+    if width < i64::from(min_w.max(1)) || height < i64::from(min_h.max(1)) {
+        return Some("minimum_size");
+    }
+    if hints
+        .max_size
+        .is_some_and(|(w, h)| (w > 0 && width > i64::from(w)) || (h > 0 && height > i64::from(h)))
+    {
+        return Some("maximum_size");
+    }
+    // ICCCM 4.1.2.3 substitutes the minimum for a missing base for
+    // resize increments. Aspect bounds subtract only an explicit base.
+    if let Some((step_w, step_h)) = hints.size_increment {
+        let (base_w, base_h) = hints.base_size.or(hints.min_size).unwrap_or((0, 0));
+        let aligned = |extent: i64, base: i32, step: i32| {
+            let delta = extent - i64::from(base.max(0));
+            step <= 0 || (delta >= 0 && delta % i64::from(step) == 0)
+        };
+        if !aligned(width, base_w, step_w) || !aligned(height, base_h, step_h) {
+            return Some("size_increment");
+        }
+    }
+    if let Some((lower, upper)) = hints.aspect {
+        let (base_w, base_h) = hints.base_size.unwrap_or((0, 0));
+        let content_w = width - i64::from(base_w.max(0));
+        let content_h = height - i64::from(base_h.max(0));
+        let outside = |num: i32, den: i32, ordering: Ordering| {
+            num > 0
+                && den > 0
+                && (content_w <= 0
+                    || content_h <= 0
+                    || (content_w * i64::from(den)).cmp(&(content_h * i64::from(num))) == ordering)
+        };
+        if outside(lower.numerator, lower.denominator, Ordering::Less)
+            || outside(upper.numerator, upper.denominator, Ordering::Greater)
+        {
+            return Some("aspect_ratio");
+        }
+    }
+    None
+}
 
 #[derive(Clone, Default)]
 pub struct X11Layout {
@@ -84,19 +145,36 @@ impl Luma {
         Some(rect)
     }
 
-    pub fn configure_x11_layout(&mut self, window: &Window) {
-        let Some(surface) = window.x11_surface() else {
-            return;
-        };
-        let invalid_tile = self.window_layouts.get(window).is_some_and(|layout| {
+    fn x11_tile_is_invalid(&self, window: &Window) -> bool {
+        self.window_layouts.get(window).is_some_and(|layout| {
             layout.tile.is_some()
                 && !layout.fullscreen
                 && layout.drag_restore.is_none()
                 && self
                     .x11_layout_geometry(window)
                     .is_some_and(|rect| size_refusal(window, rect.size).is_some())
-        });
-        if invalid_tile {
+        })
+    }
+
+    pub fn refresh_x11_tile_hints(&mut self, window: &Window) {
+        if self
+            .tile_preview
+            .as_ref()
+            .is_some_and(|preview| preview.window == *window)
+        {
+            let pointer = self.seat.get_pointer().unwrap();
+            self.update_tile_preview(window, pointer.current_location());
+        }
+        if self.x11_tile_is_invalid(window) {
+            self.configure_x11_layout(window);
+        }
+    }
+
+    pub fn configure_x11_layout(&mut self, window: &Window) {
+        let Some(surface) = window.x11_surface() else {
+            return;
+        };
+        if self.x11_tile_is_invalid(window) {
             self.window_layouts.get_mut(window).unwrap().tile = None;
         }
         let Some(rect) = self.x11_layout_geometry(window) else {

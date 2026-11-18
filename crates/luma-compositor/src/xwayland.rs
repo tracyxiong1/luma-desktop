@@ -255,11 +255,14 @@ impl XwmHandler for Luma {
         surface: X11Surface,
         property: smithay::xwayland::xwm::WmWindowProperty,
     ) {
-        if property == smithay::xwayland::xwm::WmWindowProperty::TransientFor {
-            if let Some(window) = self.x11_window(&surface) {
+        use smithay::xwayland::xwm::WmWindowProperty;
+        if let Some(window) = self.x11_window(&surface) {
+            if property == WmWindowProperty::TransientFor {
                 self.refresh_window_parent(&window);
                 self.sync_minimized_parent(&window);
                 self.enforce_modal_focus();
+            } else if property == WmWindowProperty::NormalHints {
+                self.refresh_x11_tile_hints(&window);
             }
         }
         self.needs_redraw = true;

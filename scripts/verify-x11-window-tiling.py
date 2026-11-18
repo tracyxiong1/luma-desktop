@@ -25,6 +25,7 @@ RECTANGLE = ('x', 'y', 'width', 'height')
 # test's private XWayland display. The real XWM must consume PropertyNotify.
 SET_HINTS = """
 import ctypes as c
+import json
 import sys
 
 class SizeHints(c.Structure):
@@ -42,14 +43,12 @@ lib.XSync.argtypes = [c.c_void_p, c.c_int]
 lib.XCloseDisplay.argtypes = [c.c_void_p]
 display = lib.XOpenDisplay(None)
 assert display
-window, minimum, maximum = map(int, sys.argv[1:])
+window = int(sys.argv[1])
 hints = SizeHints()
-if minimum:
-    hints.flags |= 1 << 4
-    hints.minimum[:] = (minimum, 180)
-if maximum:
-    hints.flags |= 1 << 5
-    hints.maximum[:] = (maximum, 800)
+flags = dict(minimum=4, maximum=5, increments=6, aspect=7, base=8)
+for name, values in json.loads(sys.argv[2]).items():
+    hints.flags |= 1 << flags[name]
+    getattr(hints, name)[:] = values
 lib.XSetWMNormalHints(display, window, c.byref(hints))
 lib.XSync(display, 0)
 lib.XCloseDisplay(display)
@@ -132,6 +131,11 @@ def main():
             def query(*arguments):
                 return subprocess.check_output([*arguments], env=x11_env, timeout=5, text=True)
 
+            def set_hints(**limits):
+                subprocess.run([sys.executable, '-c', SET_HINTS, xid, json.dumps(limits)], env=x11_env,
+                               check=True, capture_output=True, timeout=5)
+                return query('xprop', '-id', xid, 'WM_NORMAL_HINTS')
+
             def x_geometry():
                 data = query('xwininfo', '-id', xid)
                 fields = ('Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height')
@@ -176,8 +180,10 @@ def main():
                 return x, y
 
             def preview(name, position, expected, refusal=None):
-                move(*position)
-                p = wait(lambda: (p if (p := state()['tile_preview']) and p['tile'] == name else None),
+                if position is not None:
+                    move(*position)
+                p = wait(lambda: (p if (p := state()['tile_preview']) and p['tile'] == name
+                                  and p['refusal'] == refusal else None),
                          f'visible X11 tile preview {name}')
                 assert p['window'] == original['id'] and rect(p) == expected and p['refusal'] == refusal, p
                 scale = output()['scale']
@@ -261,13 +267,17 @@ def main():
                    horizontal=horizontal, state_property=property_value)
 
             for reason, limits, message in (
-                ('minimum_size', (700, 0), 'Window is too large for this tile'),
-                ('maximum_size', (0, 620), 'Window cannot grow to fill this tile'),
+                ('minimum_size', dict(minimum=(700, 180)), 'Window is too large for this tile'),
+                ('maximum_size', dict(maximum=(620, 800)), 'Window cannot grow to fill this tile'),
+                ('size_increment', dict(minimum=(21, 32), increments=(10, 20)),
+                 'This tile does not match the window’s resize increments'),
+                ('aspect_ratio', dict(minimum=(20, 32), aspect=(1, 1, 1, 1)),
+                 'This tile does not match the window’s aspect ratio'),
+                ('aspect_ratio', dict(aspect=(1, 2, 2, 3)),
+                 'This tile does not match the window’s aspect ratio'),
             ):
-                subprocess.run([sys.executable, '-c', SET_HINTS, xid, *map(str, limits)], env=x11_env,
-                               check=True, capture_output=True, timeout=5)
-                hints = query('xprop', '-id', xid, 'WM_NORMAL_HINTS')
-                wait(lambda: window()['tile_left_refusal'] == reason, 'XWM consumed real WM_NORMAL_HINTS')
+                hints = set_hints(**limits)
+                wait(lambda: window()['tile_left_refusal'] == reason, f'XWM consumed {reason} from WM_NORMAL_HINTS')
                 begin()
                 rgb = preview(*targets[0], refusal=reason)
                 panel = run / 'shell-state.json'
@@ -277,8 +287,37 @@ def main():
                 layout(None, floating)
                 record(f'{reason} refuses the actual X11 drop and restores X server geometry',
                        rgb=rgb, hints=hints, explanation=message)
-            subprocess.run([sys.executable, '-c', SET_HINTS, xid, '0', '0'], env=x11_env,
-                           check=True, capture_output=True, timeout=5)
+            # This base leaves a 620x620 content region inside a 640x652
+            # slot. The whole slot would fail the declared 1:1 ratio.
+            compatible = dict(base=(20, 32), increments=(10, 20), aspect=(1, 1, 1, 1))
+            valid_hints = set_hints(**compatible)
+            wait(lambda: window()['tile_left_refusal'] is None, 'explicit base makes the tile eligible')
+            begin()
+            initial_rgb = preview(*targets[0])
+            rejected_hints = set_hints(base=(21, 32), increments=(10, 20))
+            refused_rgb = preview('left', None, targets[0][2], refusal='size_increment')
+            set_hints(**compatible)
+            corrected_rgb = preview('left', None, targets[0][2])
+            send('mouseup', 1)
+            clear()
+            placed = layout('left', targets[0][2])
+            record('a stationary preview responds to X11 hints and places a legal base-adjusted tile',
+                   rgb_before=initial_rgb, rgb_refused=refused_rgb, rgb_after=corrected_rgb,
+                   valid_hints=valid_hints, rejected_hints=rejected_hints, geometry=rect(placed))
+
+            changed_hints = set_hints(aspect=(2, 1, 2, 1))
+            layout(None, floating)
+            record('changed hints restore the exact floating rectangle when an applied X11 tile becomes invalid',
+                   hints=changed_hints, restored=floating)
+
+            malformed = set_hints(increments=(0, -4), aspect=(1, 0, 0, 1))
+            action('tile_right')
+            layout('right', targets[1][2])
+            action('untile')
+            layout(None, floating)
+            record('nonpositive resize steps and undefined aspect constraints preserve a usable X11 window',
+                   hints=malformed)
+            set_hints()
             wait(lambda: not window()['tile_right_refusal'], 'X11 limits cleared')
             action('tile_right')
             layout('right', targets[1][2])
@@ -296,13 +335,23 @@ def main():
                 physical = f'{round(width * scale)}, {round(height * scale)},'
                 wait(lambda: re.search(r'rfbNewFramebuffer\([^,]+, [^,]+, ' + physical, log.read_text()),
                      'actual RFB exporter resize completed')
+            # At 1.5x the half tile is still 500x604 X11 client pixels.
+            # A grid aligned to those pixels would fail in output pixels.
+            rejected = set_hints(base=(21, 124), increments=(20, 16))
+            wait(lambda: window()['tile_right_refusal'] == 'size_increment', 'changed scaled X11 grid was read')
+            layout(None, floating)
+            accepted = set_hints(base=(20, 124), increments=(20, 16), aspect=(1, 1, 1, 1))
+            wait(lambda: window()['tile_right_refusal'] is None, 'half tile is aligned in X11 client pixels')
+            action('tile_right')
+            layout('right', scaled_right)
             begin()
             preview('left', (3, 220), scaled_left)
             send('mouseup', 1)
             clear()
             layout('left', scaled_left)
-            record('a changed 1.5x output reflows the X11 tile and accepts another real drag',
-                   work=rect(work), right=scaled_right, left=scaled_left)
+            record('a changed 1.5x output reflows the tile and checks the grid in X11 client pixels',
+                   work=rect(work), right=scaled_right, left=scaled_left, rejected_hints=rejected,
+                   accepted_hints=accepted)
             if remote:
                 begin()
                 move(750, 240)

@@ -656,6 +656,8 @@ class Desktop(QObject):
         return {
             'minimum_size': 'Window is too large for this tile',
             'maximum_size': 'Window cannot grow to fill this tile',
+            'size_increment': 'This tile does not match the window’s resize increments',
+            'aspect_ratio': 'This tile does not match the window’s aspect ratio',
         }.get(preview.get('refusal'), '')
 
     @Property(int, notify=changed)

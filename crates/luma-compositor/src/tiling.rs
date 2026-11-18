@@ -104,19 +104,15 @@ pub struct TilePreview {
 }
 
 pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'static str> {
-    let (min, max) = if let Some(x11) = window.x11_surface() {
-        (
-            x11.min_size().unwrap_or_default(),
-            x11.max_size().unwrap_or_default(),
-        )
-    } else {
-        let top = window.toplevel()?;
-        with_states(top.wl_surface(), |states| {
-            let mut cached = states.cached_state.get::<SurfaceCachedState>();
-            let limits = cached.current();
-            (limits.min_size, limits.max_size)
-        })
-    };
+    if let Some(x11) = window.x11_surface() {
+        return crate::x11_layout::x11_size_refusal(x11, size);
+    }
+    let top = window.toplevel()?;
+    let (min, max) = with_states(top.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let limits = cached.current();
+        (limits.min_size, limits.max_size)
+    });
     if size.w < min.w.max(1) || size.h < min.h.max(1) {
         Some("minimum_size")
     } else if (max.w > 0 && size.w > max.w) || (max.h > 0 && size.h > max.h) {
