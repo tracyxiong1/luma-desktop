@@ -29,7 +29,7 @@ use smithay::{
 
 use crate::{
     focus::KeyboardFocus,
-    grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
+    grabs::{resize_grab, MoveSurfaceGrab, ResizeSurfaceGrab},
     Luma,
 };
 
@@ -163,6 +163,9 @@ impl XdgShellHandler for Luma {
                 return;
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
+
+            // A late commit from the previous resize must not undo this move.
+            resize_grab::cancel(wl_surface);
 
             let grab = MoveSurfaceGrab {
                 start_data,

@@ -1,7 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use crate::{pointer_focus::PointerFocus, Luma};
 use smithay::{
-    desktop::{Space, Window},
+    desktop::Window,
     input::pointer::{
         AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
         GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent,
@@ -12,8 +12,11 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Size},
-    wayland::{compositor, shell::xdg::SurfaceCachedState},
+    utils::{Logical, Point, Rectangle, Serial, Size},
+    wayland::{
+        compositor,
+        shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
+    },
 };
 use std::cell::RefCell;
 
@@ -209,12 +212,13 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                 state.size = Some(self.last_window_size);
             });
 
-            crate::gtk_shell::send_pending_configure(xdg);
+            let final_configure = crate::gtk_shell::send_configure(xdg);
 
             ResizeSurfaceState::with(xdg.wl_surface(), |state| {
                 *state = ResizeSurfaceState::WaitingForLastCommit {
                     edges: self.edges,
                     initial_rect: self.initial_rect,
+                    final_configure,
                 };
             });
         }
@@ -336,11 +340,11 @@ enum ResizeSurfaceState {
         /// The initial window size and location.
         initial_rect: Rectangle<i32, Logical>,
     },
-    /// Resize is done, we are now waiting for last commit, to do the final move
+    /// The pointer was released, but the client may still commit earlier sizes.
     WaitingForLastCommit {
         edges: ResizeEdge,
-        /// The initial window size and location.
         initial_rect: Rectangle<i32, Logical>,
+        final_configure: Serial,
     },
 }
 
@@ -357,7 +361,10 @@ impl ResizeSurfaceState {
         })
     }
 
-    fn commit(&mut self) -> Option<(ResizeEdge, Rectangle<i32, Logical>)> {
+    fn commit(
+        &mut self,
+        committed: Option<Serial>,
+    ) -> Option<(ResizeEdge, Rectangle<i32, Logical>)> {
         match *self {
             Self::Resizing {
                 edges,
@@ -366,9 +373,13 @@ impl ResizeSurfaceState {
             Self::WaitingForLastCommit {
                 edges,
                 initial_rect,
+                final_configure,
             } => {
-                // The resize is done, let's go back to idle
-                *self = Self::Idle;
+                // A client can skip configures. Keep the opposite edge anchored
+                // until the release configure or a newer one actually commits.
+                if committed.is_some_and(|serial| serial >= final_configure) {
+                    *self = Self::Idle;
+                }
 
                 Some((edges, initial_rect))
             }
@@ -378,47 +389,67 @@ impl ResizeSurfaceState {
 }
 
 /// Should be called on `WlSurface::commit`
-pub fn handle_commit(space: &mut Space<Window>, surface: &WlSurface) -> Option<()> {
-    let window = space
+pub fn handle_commit(data: &mut Luma, surface: &WlSurface) -> Option<()> {
+    let window = data
+        .space
         .elements()
         .find(|w| w.toplevel().is_some_and(|top| top.wl_surface() == surface))
         .cloned()?;
 
-    let mut window_loc = space.element_location(&window)?;
-    let geometry = window.geometry();
-
-    let new_loc: Point<Option<i32>, Logical> = ResizeSurfaceState::with(surface, |state| {
-        state
-            .commit()
-            .and_then(|(edges, initial_rect)| {
-                // If the window is being resized by top or left, its location must be adjusted
-                // accordingly.
-                edges.intersects(ResizeEdge::TOP_LEFT).then(|| {
-                    let new_x = edges
-                        .intersects(ResizeEdge::LEFT)
-                        .then_some(initial_rect.loc.x + (initial_rect.size.w - geometry.size.w));
-
-                    let new_y = edges
-                        .intersects(ResizeEdge::TOP)
-                        .then_some(initial_rect.loc.y + (initial_rect.size.h - geometry.size.h));
-
-                    (new_x, new_y).into()
-                })
-            })
-            .unwrap_or_default()
+    let location = data.space.element_location(&window)?;
+    let committed = compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .current_serial
     });
+    let (edges, initial_rect) = ResizeSurfaceState::with(surface, |state| state.commit(committed))?;
 
-    if let Some(new_x) = new_loc.x {
-        window_loc.x = new_x;
+    let size = window.geometry().size;
+    let mut anchored = location;
+    if edges.contains(ResizeEdge::LEFT) {
+        anchored.x = initial_rect.loc.x + initial_rect.size.w - size.w;
     }
-    if let Some(new_y) = new_loc.y {
-        window_loc.y = new_y;
+    if edges.contains(ResizeEdge::TOP) {
+        anchored.y = initial_rect.loc.y + initial_rect.size.h - size.h;
     }
-
-    if new_loc.x.is_some() || new_loc.y.is_some() {
-        // If TOP or LEFT side of the window got resized, we have to move it
-        space.map_element(window, window_loc, false);
+    if anchored != location {
+        data.relocate_window(&window, anchored);
     }
 
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_retains_anchor_until_the_final_or_newer_serial_commits() {
+        let initial_rect = Rectangle::new((10, 20).into(), (640, 480).into());
+        let waiting = ResizeSurfaceState::WaitingForLastCommit {
+            edges: ResizeEdge::TOP_LEFT,
+            initial_rect,
+            final_configure: Serial::from(1),
+        };
+        // Include an earlier commit across the serial counter wrap.
+        for final_commit in [1, 2] {
+            let mut state = waiting;
+            for older in [None, Some(Serial::from(u32::MAX)), Some(Serial::from(0))] {
+                assert_eq!(
+                    state.commit(older),
+                    Some((ResizeEdge::TOP_LEFT, initial_rect))
+                );
+                assert_eq!(state, waiting);
+            }
+            assert_eq!(
+                state.commit(Some(Serial::from(final_commit))),
+                Some((ResizeEdge::TOP_LEFT, initial_rect))
+            );
+            assert_eq!(state.commit(Some(Serial::from(3))), None);
+        }
+    }
 }

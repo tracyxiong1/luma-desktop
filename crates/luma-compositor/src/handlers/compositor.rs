@@ -73,7 +73,7 @@ impl CompositorHandler for Luma {
         {
             self.position_input_popup(&popup);
         }
-        resize_grab::handle_commit(&mut self.space, surface);
+        resize_grab::handle_commit(self, surface);
     }
 }
 
