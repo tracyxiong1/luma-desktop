@@ -136,14 +136,24 @@ def main():
                 else:
                     wait(lambda: json.loads((run/f'{kind}-state.json').read_text())['text']==value, 'original GTK/X11 text')
 
-            def verify_title_drag(kind, original, scale, work):
+            def verify_title_drag(kind, original, scale, work, output_height):
                 identity = original['id']
                 start = window(identity)
                 assert start['backend'] == 'wayland' and start['can_tile'], start
                 floating = rect(start)
                 left = [work[0], work[1], work[2] // 2, work[3]]
                 right = [work[0] + left[2], work[1], work[2] - left[2], work[3]]
+                edge_left = work[0] + 3
                 edge_right = right[0] + right[2] - 3
+                half_h = work[3] // 2
+                corners = {
+                    'top_left': ((edge_left, 3), [*left[:3], half_h]),
+                    'top_right': ((edge_right, 3), [*right[:3], half_h]),
+                    'bottom_left': ((edge_left, output_height - 3),
+                                    [left[0], work[1] + half_h, left[2], work[3] - half_h]),
+                    'bottom_right': ((edge_right, output_height - 3),
+                                     [right[0], work[1] + half_h, right[2], work[3] - half_h]),
+                }
 
                 def record(name, **data):
                     result['checks'].append(dict(name=f'{kind} {scale:g}x {name}', passed=True, **data))
@@ -173,10 +183,17 @@ def main():
                         move(x - delta, y + 1)
                     request = wait(lambda: (lines[-1] if len(lines := requests()) > previous else None),
                                    f'actual {kind} xdg_toplevel.move')
+                    serial = request.rsplit(', ', 1)[-1].split(')', 1)[0]
+                    # RFB motions can reach the client before its move request
+                    # is dispatched. Wait for Core to take the pointer grab,
+                    # then send the edge/anchor motion as a new event.
+                    wait(lambda: any('wl_pointer' in line and f'.leave({serial},' in line
+                                     for line in log.read_text().splitlines()),
+                         f'compositor accepts the {kind} move and clears the client pointer')
                     return x, y, request
 
-                def offer(tile, edge, expected):
-                    move(edge, 215)
+                def offer(tile, position, expected):
+                    move(*position)
                     offered = wait(lambda: (p if (p := state()['tile_preview']) and p['window'] == identity
                                              and p['tile'] == tile else None), f'{kind} {tile} preview')
                     assert offered['refusal'] is None and rect(offered) == expected, offered
@@ -200,11 +217,17 @@ def main():
                     assert w['buffer'] and w['buffer']['width'] >= round(w['width'] * scale), w
                     assert w['buffer']['height'] >= round(w['height'] * scale), w
 
+                def assert_text(expected):
+                    if kind == 'gtk':
+                        assert json.loads((run/'gtk-state.json').read_text())['text'] == expected
+                    else:
+                        assert window(identity)['title'] == 'Luma Chromium | ' + expected
+
                 action(identity)
                 original_text = f'{kind}-{scale}-before-tile'
                 text(kind, identity, scale, original_text)
                 _, _, request = begin()
-                rgb = offer('left', work[0] + 3, left)
+                rgb = offer('left', (edge_left, 215), left)
                 release()
                 tiled = layout(identity, False, False, left, tile='left')
                 assert_original(tiled)
@@ -233,19 +256,33 @@ def main():
                 # Separate the title presses around cancellation by more
                 # than the toolkit's same-position double-click distance.
                 _, _, request = begin(horizontal=225)
-                rgb = offer('right', edge_right, right)
+                rgb = offer('right', (edge_right, 215), right)
                 release()
                 assert_original(layout(identity, False, False, right, tile='right'))
                 action(identity, 'untile', pointer=True)
                 assert_original(layout(identity, False, False, floating))
                 ev('key', 'Escape')
-                if kind == 'gtk':
-                    assert json.loads((run/'gtk-state.json').read_text())['text'] == original_text
-                else:
-                    assert window(identity)['title'] == 'Luma Chromium | ' + original_text
-                text(kind, identity, scale, f'{kind}-{scale}-after-restore')
+                assert_text(original_text)
+                edited = f'{kind}-{scale}-after-restore'
+                text(kind, identity, scale, edited)
                 record('opposite tile and menu restore preserve the original editor and its text',
                        wire=request, tile=right, pixel=rgb, restored=floating, retained_text=original_text)
+
+                for index, (slot, (position, expected)) in enumerate(corners.items()):
+                    _, _, request = begin(horizontal=150 if index % 2 == 0 else 225)
+                    rgb = offer(slot, position, expected)
+                    release()
+                    placed = layout(identity, False, False, expected, tile=slot)
+                    assert_original(placed)
+                    assert_text(edited)
+                    action(identity, 'untile')
+                    assert_original(layout(identity, False, False, floating))
+                    ev('key', 'Escape')
+                    wait(lambda: window(identity)['active'], 'original editor regains focus after corner restore')
+                    assert_text(edited)
+                    record(f'{slot} drag places the original window and restores its text and geometry',
+                           slot=slot, tile=expected, preview_point=position, buffer=placed['buffer'],
+                           wire=request, pixel=rgb, restored=floating, retained_text=edited)
 
                 action(identity, 'tile_left')
                 layout(identity, False, False, left, tile='left')
@@ -275,7 +312,7 @@ def main():
                         wait(lambda: re.search(r'rfbNewFramebuffer\([^,]+, [^,]+, ' + pixels,
                                                exporter.read_text()), 'RFB exporter uses the new physical size')
                     for kind, original in targets.items():
-                        verify_title_drag(kind, original, scale, fill)
+                        verify_title_drag(kind, original, scale, fill, output['height'])
                     continue
                 for kind, original in targets.items():
                     identity = original['id']
