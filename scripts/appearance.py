@@ -32,6 +32,7 @@ class Preferences:
     high_contrast: bool = False
     light_at: str = '07:00'
     dark_at: str = '19:00'
+    accent: str = 'default'
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -49,6 +50,8 @@ class Preferences:
             value['high_contrast'] = True
         if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
             value.update(light_at=self.light_at, dark_at=self.dark_at)
+        if self.accent != Preferences.accent:
+            value['accent'] = self.accent
         return value
 
 
@@ -69,6 +72,7 @@ class Appearance(QObject):
         if set(contrast) != set(self.source['colors']) or any(
                 set(contrast[scheme]) != set(palette) for scheme, palette in self.source['colors'].items()):
             raise ValueError('High contrast palettes must expose the same schemes and roles')
+        self._accents = self.source['accents']
         self.fonts, self.typography_state = configure(app, self.source)
         self.path = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'luma/appearance.json'
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,6 +112,14 @@ class Appearance(QObject):
         return self._preference.high_contrast
 
     @Property(str, notify=changed)
+    def accent(self):
+        return self._preference.accent
+
+    @Property('QVariantList', constant=True)
+    def accentChoices(self):
+        return [dict(value=name, label=choice['label']) for name, choice in self._accents.items()]
+
+    @Property(str, notify=changed)
     def error(self):
         return self._error
 
@@ -126,7 +138,8 @@ class Appearance(QObject):
     @Property('QVariantMap', notify=changed)
     def tokens(self):
         palettes = 'highContrastColors' if self.highContrast else 'colors'
-        return dict(colors=self.source[palettes][self._scheme],
+        overrides = self._accents[self.accent].get(palettes, {}).get(self._scheme, {})
+        return dict(colors=self.source[palettes][self._scheme] | overrides,
                     **{key: self.source[key] for key in ('space', 'radius', 'font', 'layer', 'motion')})
 
     def read_preference(self):
@@ -141,11 +154,13 @@ class Appearance(QObject):
         contrast = preference.get('high_contrast', False)
         light_at = preference.get('light_at', Preferences.light_at)
         dark_at = preference.get('dark_at', Preferences.dark_at)
+        accent = preference.get('accent', Preferences.accent)
         if (preference.get('version') != 1 or not isinstance(scheme, str)
                 or scheme not in MODES or type(reduced) is not bool or type(contrast) is not bool
-                or not valid_schedule(light_at, dark_at)):
+                or not valid_schedule(light_at, dark_at)
+                or not isinstance(accent, str) or accent not in self._accents):
             raise ValueError('Invalid appearance preference')
-        return Preferences(scheme, reduced, contrast, light_at, dark_at)
+        return Preferences(scheme, reduced, contrast, light_at, dark_at, accent)
 
     @Slot()
     def reload(self):
@@ -173,7 +188,8 @@ class Appearance(QObject):
         error = '' if clear_error else self._error
         if self.revision and (preference, scheme, error) == (self._preference, self._scheme, self._error):
             return
-        update_palette = not self.revision or (scheme, preference.high_contrast) != (self._scheme, self.highContrast)
+        update_palette = not self.revision or (scheme, preference.high_contrast, preference.accent) != (
+            self._scheme, self.highContrast, self.accent)
         self._preference, self._scheme, self._error = preference, scheme, error
         self.revision += 1
         if update_palette:
@@ -186,7 +202,7 @@ class Appearance(QObject):
         palette = QPalette()
         roles = {'Window': 'window', 'WindowText': 'text', 'Base': 'surface', 'AlternateBase': 'panel',
                  'Text': 'text', 'Button': 'panel', 'ButtonText': 'text', 'ToolTipBase': 'surface',
-                 'ToolTipText': 'text', 'Highlight': 'accent', 'HighlightedText': 'onAccent',
+                 'ToolTipText': 'text', 'Accent': 'accent', 'Highlight': 'accent', 'HighlightedText': 'onAccent',
                  'PlaceholderText': 'muted', 'Link': 'accent', 'Light': 'border', 'Mid': 'border', 'Dark': 'sidebar'}
         for role, token in roles.items():
             palette.setColor(getattr(QPalette.ColorRole, role), QColor(colors[token]))
@@ -207,6 +223,12 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseHighContrast(self, contrast):
         return self.save_preference(high_contrast=contrast)
+
+    @Slot(str, result=bool)
+    def chooseAccent(self, accent):
+        if accent not in self._accents:
+            return False
+        return self.save_preference(accent=accent)
 
     @Slot(str, str, str, str, result=bool)
     def chooseSchedule(self, light_at, dark_at, previous_light, previous_dark):
@@ -261,9 +283,9 @@ class Appearance(QObject):
             temporary = destination.with_suffix('.tmp')
             temporary.write_text(json.dumps(dict(pid=os.getpid(), scheme=self._scheme, mode=self.mode,
                 light_at=self.lightTime, dark_at=self.darkTime, clock_active=self.clock.isActive(),
-                reduce_motion=self.reduceMotion, high_contrast=self.highContrast, revision=self.revision,
+                reduce_motion=self.reduceMotion, high_contrast=self.highContrast, accent=self.accent, revision=self.revision,
                 token_sha256=self.digest, error=self._error, colors=self.tokens['colors'],
                 typography=self.typography_state,
                 palette={role: self.app.palette().color(getattr(QPalette.ColorRole, role)).name()
-                         for role in ('Window', 'WindowText', 'Base', 'Text', 'Button', 'ButtonText', 'Highlight')})))
+                         for role in ('Window', 'WindowText', 'Base', 'Text', 'Button', 'ButtonText', 'Accent', 'Highlight', 'HighlightedText')})))
             temporary.replace(destination)

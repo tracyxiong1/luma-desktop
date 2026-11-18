@@ -557,7 +557,7 @@ ApplicationWindow {
                                 radius: 3
                                 color: row.entryInfo.directory ? theme.tokens.colors.accent : theme.tokens.colors.surface
                                 border.color: row.entryInfo.directory ? theme.tokens.colors.accent : theme.tokens.colors.border
-                                Text { anchors.centerIn: parent; text: row.entryInfo.link ? (row.entryInfo.unavailable ? "!" : "↗") : ""; color: theme.tokens.colors.text }
+                                Text { anchors.centerIn: parent; text: row.entryInfo.link ? (row.entryInfo.unavailable ? "!" : "↗") : ""; color: row.entryInfo.directory ? theme.tokens.colors.onAccent : theme.tokens.colors.text }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -602,7 +602,7 @@ ApplicationWindow {
             let crumbs = [];
             for (let item of listing.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("file-row-") === 0)
-                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat});
+                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item)});
             }
             for (let item of places.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("place-row-") === 0)

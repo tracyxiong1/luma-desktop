@@ -61,7 +61,8 @@ ApplicationWindow {
     }
     function revealFocusedControl() {
         const controls = section === "appearance"
-            ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule, contrastCheck, reduceMotionCheck]
+            ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
+               accentChoice, contrastCheck, reduceMotionCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
@@ -82,6 +83,8 @@ ApplicationWindow {
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
             save_schedule: box(saveSchedule), reset_schedule: box(resetSchedule),
             schedule_draft: {light: lightStart.text, dark: darkStart.text, dirty: scheduleEditor.dirty},
+            accent: theme.accent, accent_choice: box(accentChoice), accent_displayed: accentChoice.currentValue,
+            accent_popup: accentChoice.popup.visible,
             native_focused: displays.windowFocused(window),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
@@ -276,6 +279,41 @@ ApplicationWindow {
                             onClicked: { theme.reload(); scheduleEditor.loadCurrent() }
                         }
                     }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    spacing: theme.tokens.space.md
+                    Label { text: "Accent color" }
+                    Rectangle {
+                        Layout.preferredWidth: theme.tokens.space.control
+                        Layout.preferredHeight: width
+                        radius: width / 2
+                        color: theme.tokens.colors.accent
+                    }
+                    ComboBox {
+                        id: accentChoice
+                        Layout.preferredWidth: 142
+                        model: theme.accentChoices
+                        textRole: "label"
+                        valueRole: "value"
+                        currentIndex: indexOfValue(theme.accent)
+                        Accessible.name: "Accent color"
+                        Accessible.onPressAction: popup.open()
+                        onActivated: index => {
+                            if (!theme.chooseAccent(valueAt(index))) {
+                                currentIndex = Qt.binding(() => indexOfValue(theme.accent))
+                                Qt.callLater(function() { window.revealControl(appearanceError) })
+                            }
+                        }
+                        Connections {
+                            target: accentChoice.popup
+                            function onOpened() { window.record() }
+                            function onClosed() { window.record() }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
                 }
                 Label {
                     id: appearanceError

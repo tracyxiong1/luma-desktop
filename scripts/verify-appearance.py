@@ -52,6 +52,7 @@ def main():
     parser.add_argument('--motion', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise persisted high contrast and rendered palettes')
     parser.add_argument('--auto', action='store_true', help='exercise the schedule editor and wait for both real local-time transitions')
+    parser.add_argument('--accent', action='store_true', help='exercise accent colors and retained preferences')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
@@ -63,7 +64,7 @@ def main():
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
-        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion, contrast=args.contrast, automatic=args.auto,
+        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion, contrast=args.contrast, automatic=args.auto, accent=args.accent,
         input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
     process = session = remote = app_pid = actor = None
@@ -211,7 +212,7 @@ def main():
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
             if args.small_output:
-                if remote:remote.configure_output(640,480,1.5 if args.motion or args.contrast or args.auto else 1.0)
+                if remote:remote.configure_output(640,480,1.5 if args.motion or args.contrast or args.auto or args.accent else 1.0)
                 else:
                     for name,value in [('width',640),('height',480)]:
                         if args.interaction=='atspi':
@@ -238,9 +239,11 @@ def main():
             click('appearance');wait(lambda:settings()['ui']['section']=='appearance','actual Appearance navigation')
             reduce_expected = False
             contrast_expected = False
+            accent_expected = 'default'
 
             def colors(scheme):
-                return tokens['highContrastColors' if contrast_expected else 'colors'][scheme]
+                key = 'highContrastColors' if contrast_expected else 'colors'
+                return tokens[key][scheme] | tokens['accents'][accent_expected].get(key, {}).get(scheme, {})
 
             def theme_states(scheme, mode=None):
                 states=[]
@@ -252,11 +255,14 @@ def main():
                             or value['clock_active'] is not (mode == 'auto')
                             or value['reduce_motion'] is not reduce_expected
                             or value.get('high_contrast') is not contrast_expected
+                            or value.get('accent') != accent_expected
                             or value['error'] or value['token_sha256']!=token_sha):return None
                     assert value['colors'] == colors(scheme)
                     assert value['palette']['Window']==colors(scheme)['window']
                     assert value['palette']['Text']==colors(scheme)['text']
                     assert value['palette']['Highlight']==colors(scheme)['accent']
+                    assert value['palette']['Accent']==colors(scheme)['accent']
+                    assert value['palette']['HighlightedText']==colors(scheme)['onAccent']
                     states.append(value)
                 return states
             if args.motion or args.contrast:
@@ -272,7 +278,7 @@ def main():
                     actual=shot.getpixel((round(x*scale),round(y*scale)))[:3]
                     expected=tuple(bytes.fromhex(colors(scheme)[role].lstrip('#')))
                     values[name]=dict(point=[x,y],role=role,actual=actual,expected=expected)
-                result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,high_contrast=contrast_expected,values=values))
+                result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,high_contrast=contrast_expected,accent=accent_expected,values=values))
                 assert all(tuple(item['actual'])==tuple(item['expected'])for item in values.values()),values
             for index,scheme in enumerate(('dark','light','dark')):
                 click(scheme)
@@ -381,6 +387,76 @@ def main():
                 button=verify_window_button_motion(control=control,run=run,ev=ev,note=note,reduced=True)
                 record('the reduced-motion titlebar shows and clears the hovered symbol immediately in observed frames', motion=button)
                 activate_window_menu(control,run,original['id'],ev)
+            if args.accent:
+                def select_accent(value):
+                    if args.interaction == 'pointer':
+                        click('accent_choice')
+                    else:
+                        tab_to('accent_choice')
+                        if args.interaction == 'atspi':
+                            node = actor.node('Accent color', 'combo box')
+                            assert actor.request('press', path=node['path']) is True
+                        else:
+                            ev('key', 'space')
+                    wait(lambda: settings()['ui']['accent_popup'], 'actual accent menu opens')
+                    ev('key', 'Home')
+                    for _ in range(list(tokens['accents']).index(value)):
+                        ev('key', 'Down')
+                    ev('key', 'Return')
+                    wait(lambda: not settings()['ui']['accent_popup'], 'actual accent menu closes')
+
+                minima = {}
+                for name, variant in tokens['accents'].items():
+                    if name == 'default':
+                        continue
+                    minima[name] = {}
+                    for key, text_minimum in [('colors', 4.5), ('highContrastColors', 7)]:
+                        for scheme in ('light', 'dark'):
+                            overrides = variant[key][scheme]
+                            assert set(overrides) == {'accent', 'accentPressed', 'selection'}
+                            ratios = contrast_minima(tokens[key][scheme] | overrides)
+                            assert ratios['text'] >= text_minimum and (key == 'colors' or ratios['controls'] >= 3)
+                            minima[name][f'{key}.{scheme}'] = ratios
+                record('all optional accent palettes meet their text targets and preserve high contrast control ratios',
+                       minima=minima)
+
+                with preference.with_name('appearance.lock').open('rb') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    before = preference.read_bytes()
+                    select_accent('teal')
+                    wait(lambda: 'could not be saved' in settings()['ui']['theme_error']
+                         and settings()['ui']['accent_displayed'] == 'default', 'failed save restores the previous item')
+                    assert preference.read_bytes() == before and settings()['ui']['accent'] == 'default'
+                record('the actual accent menu keeps the previous selection on a locked save')
+
+                was_contrast = contrast_expected
+                for variant in ('teal', 'purple', 'amber', 'rose'):
+                    select_accent(variant)
+                    accent_expected = variant
+                    wait(lambda: theme_states(settings()['ui']['scheme']), 'all three processes apply the selected accent')
+                    assert json.loads(preference.read_text())['accent'] == variant
+                    assert settings()['ui']['accent_displayed'] == variant
+                    if variant == 'teal':
+                        click('contrast_control')
+                        contrast_expected = not was_contrast
+                        wait(lambda: theme_states('dark'), 'high contrast toggles independently of the chosen accent')
+                        click('light')
+                        wait(lambda: theme_states('light'), 'light mode keeps the chosen high contrast accent')
+                    current = app()
+                    nav = settings()['ui']['appearance']
+                    dock = next(w for w in state()['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+                    launcher = shell()['switcher_ui']['buttons']['launcher']
+                    pixels('accent-' + variant, dict(
+                        launcher=(dock['x'] + launcher['x'] + 9, dock['y'] + launcher['y'] + launcher['height']/2, 'accent'),
+                        settings_selection=(current['x'] + nav['x'] + nav['width'] - 12,
+                                            current['y'] + nav['y'] + nav['height']/2, 'selection')),
+                        settings()['ui']['scheme'])
+                click('dark')
+                wait(lambda: theme_states('dark'), 'dark mode keeps the selected accent')
+                click('contrast_control')
+                contrast_expected = was_contrast
+                wait(lambda: theme_states('dark'), 'restoring the original contrast keeps the selected accent')
+                record('four real accent choices update original Shell and Settings pixels and the Notes palette')
             # Open the real desktop menu in dark mode and sample its native popup.
             root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
             if args.interaction=='pointer':
@@ -404,11 +480,14 @@ def main():
             invalid='{"version":1,"scheme":"light","reduce_motion":"false"}' if args.motion else '{invalid'
             if args.contrast:
                 invalid='{"version":1,"scheme":"light","high_contrast":"true"}'
+            if args.accent:
+                invalid='{"version":1,"scheme":"light","accent":"unknown"}'
             temporary.write_text(invalid);temporary.replace(preference)
             def errors_retained():
                 rows=[json.loads((run/'appearance'/f'{pid}.json').read_text())for pid in (session['shell_pid'],session['demo_pid'],app_pid)]
                 return rows if all(row['scheme']=='dark' and row['reduce_motion'] is reduce_expected
                                    and row.get('high_contrast') is contrast_expected
+                                   and row.get('accent') == accent_expected
                                    and row['error'] for row in rows)else None
             result['invalid_preference']=wait(errors_retained,'all native UIs retain valid colors and report original preference read failure')
             activate_window_menu(control,run,original['id'],ev);click('dark')
@@ -433,6 +512,13 @@ def main():
             activate_window_menu(control,run,original['id'],ev);click('light')
             wait(lambda:theme_states('light'),'new Shell and both original apps observe the next actual light choice')
             record('actual light choice reaches replacement Shell and both original application windows')
+            if args.accent:
+                assert json.loads(preference.read_text())['accent'] == accent_expected
+                select_accent('default')
+                accent_expected = 'default'
+                wait(lambda: theme_states('light'), 'default restores the original palette in all three processes')
+                assert 'accent' not in json.loads(preference.read_text())
+                record('the replacement Shell loads the saved accent, then Default restores the original appearance')
             if args.contrast:
                 assert json.loads(preference.read_text())['high_contrast'] is True
                 record('original Settings repairs invalid contrast and replacement Shell restores valid high contrast from disk')

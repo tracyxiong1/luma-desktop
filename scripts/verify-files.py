@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--large-directory', action='store_true')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
+    parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
     parser.add_argument('--close-error', action='store_true')
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
@@ -36,7 +37,7 @@ def main():
     parser.add_argument('--batch-tasks', action='store_true')
     parser.add_argument('--preview', action='store_true')
     args = parser.parse_args()
-    args.recovery = args.recovery or args.contrast
+    args.recovery = args.recovery or args.contrast or args.accent
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
@@ -51,7 +52,7 @@ def main():
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(ROOT)):digest(p)for p in sources},
-        held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,close_error=args.close_error,
+        held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
         references=_transport.reference_processes())
     process = session = remote = fixture = app_pid = None
     readers = {};preview_workers = {}
@@ -788,10 +789,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 settings_click('dark')
                 if args.contrast:
                     settings_click('contrast_control')
+                if args.accent:
+                    settings_click('accent_choice')
+                    wait(lambda: read('display-settings.json')['ui']['accent_popup'], 'real accent menu opens above Files')
+                    ev('key', 'End')
+                    ev('key', 'Return')
+                    wait(lambda: read('display-settings.json')['ui']['accent'] == 'rose', 'Settings saves Rose')
                 def files_theme(scheme, contrast=args.contrast):
                     p=run/'appearance'/(str(app_pid)+'.json')
                     value=read(p.relative_to(run))
-                    return value.get('scheme')==scheme and value.get('high_contrast') is contrast
+                    return value.get('scheme')==scheme and value.get('high_contrast') is contrast and value.get('accent') == (
+                        'rose' if args.accent else 'default')
                 wait(lambda:files_theme('dark'),'original Files observes actual theme preference')
                 activate_window_menu(control,run,original['id'],ev)
                 wait(lambda:files()['ui']['nativeFocused'],'original Files focused after real Dock action')
@@ -803,6 +811,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 expected=tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())[palette_key]['dark']['header'][1:]))
                 assert actual==expected,(actual,expected)
                 result['dark_header_pixel']=dict(actual=actual,expected=expected)
+                if args.accent:
+                    choose(files()['rows'][0]['name'], False)
+                    expected = tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())
+                                                    ['accents']['rose'][palette_key]['dark']['selection'][1:]))
+                    def selected_pixel():
+                        view = files()
+                        row = next(item['geometry'] for item in view['ui']['visibleRows'] if item['index'] == view['selected'])
+                        w = window()
+                        x = round((w['x'] - w['geometry_offset']['x'] + row['x'] + row['width'] - 20) * scale)
+                        y = round((w['y'] - w['geometry_offset']['y'] + row['y'] + row['height']/2) * scale)
+                        image = capture(session['display'], session['xauthority'], run/'files-rose.png', session['host_window'])
+                        actual = image.getpixel((x, y))[:3]
+                        return dict(point=[x,y], expected=expected, actual=actual) if actual == expected else None
+                    result['accent_selection_pixel'] = wait(selected_pixel, 'original Files paints its selected row in Rose')
+                    assert window()['id'] == original['id']
+                    record('actual Settings accent updates the original Files selection color')
                 original_state=files()
                 old=read('session.json')['shell_pid'];fd=os.pidfd_open(old)
                 try:signal.pidfd_send_signal(fd,signal.SIGKILL)

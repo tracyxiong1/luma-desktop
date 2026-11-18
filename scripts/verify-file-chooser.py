@@ -23,6 +23,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--document-portal',action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise both high contrast palettes in the live chooser')
+    parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
     args=parser.parse_args()
     if args.document_portal:
         from portal_documents import namespace
@@ -46,7 +47,7 @@ def main():
         ROOT/'ui/tokens.json', ROOT/'scripts/appearance.py', *sorted((ROOT/'ui/Luma').glob('*')),
         *[ROOT/'scripts'/name for name in ('portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
-        contrast=args.contrast, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
+        contrast=args.contrast, accent=args.accent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def record(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
@@ -190,6 +191,41 @@ asyncio.run(probe())
                     wait(expected_frame,'actual chooser shows the current header and body colors')
                     assert window()['id']==original_window['id'] and ui()['selected']==selection and ui()['choices']=={'flag':'false','encoding':'latin1'}
                 record('standard portal chooser changes both contrast palettes in place and retains the original selection and options')
+            if args.accent:
+                w = window()
+                request_window = w['id']
+                selection = ui()['selected']
+                preference = desktop/'config/luma/appearance.json'
+                preference.parent.mkdir(exist_ok=True, parents=True)
+                theme_log = desktop/'appearance'/f"{current['pid']}.json"
+                tokens = read(ROOT/'ui/tokens.json')
+                observations = []
+                for scheme, contrast, variant in [('light', False, 'purple'), ('dark', True, 'teal'), ('light', False, 'default')]:
+                    update = preference.with_suffix('.fixture')
+                    update.write_text(json.dumps(dict(version=1, scheme=scheme, high_contrast=contrast, accent=variant)))
+                    update.replace(preference)
+                    wait(lambda: (value:=read(theme_log)).get('accent') == variant and value.get('scheme') == scheme
+                         and value.get('high_contrast') is contrast, 'original chooser observes the saved accent')
+                    key = 'highContrastColors' if contrast else 'colors'
+                    palette = tokens[key][scheme] | tokens['accents'][variant].get(key, {}).get(scheme, {})
+                    shot = run/f'chooser-accent-{variant}.png'
+                    expected = list(bytes.fromhex(palette['selection'][1:]))
+
+                    def row_color():
+                        w = window()
+                        row = next(v for v in ui()['ui']['rows'] if v['index'] == selection)['geometry']
+                        scale = state()['outputs'][0]['scale']
+                        x = round((w['x'] - w['geometry_offset']['x'] + row['x'] + row['width'] - 20) * scale)
+                        y = round((w['y'] - w['geometry_offset']['y'] + row['y'] + row['height']/2) * scale)
+                        image = capture(session['display'], session['xauthority'], shot, session['host_window'])
+                        actual = list(image.getpixel((x, y))[:3])
+                        return dict(accent=variant, scheme=scheme, point=[x,y], expected=expected, actual=actual) if actual == expected else None
+
+                    observations.append(wait(row_color, 'real chooser paints the selected row with the current accent'))
+                    assert window()['id'] == request_window and ui()['selected'] == selection
+                    assert ui()['choices'] == {'flag':'false','encoding':'latin1'}
+                result['accent_pixels'] = observations
+                record('the same standard chooser request paints two accent selections and Default while retaining the original selection and choices')
             capture(session['display'],session['xauthority'],run/'chooser-open.png',session['host_window']);click('accept');value=response(0)
             assert value['uris']==[(folder/'01 <b>中文.txt').as_uri()]and value['current_filter']==filters[0]and value['choices']==[['flag','false'],['encoding','latin1']]
             record('real standard OpenFile returns the selected literal Unicode file URI, actual filter and supplied choice through the Qt Quick window')
