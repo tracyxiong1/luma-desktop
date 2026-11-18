@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise terminal session cleanup with actual Core and display failures."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import path_identity, pin_paths, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -71,6 +72,7 @@ def verify_exit(run, fault, previous, remote_input):
                                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     client = None
     descriptors = {}
+    display_pins = ExitStack()
     original = None
     try:
         def ready():
@@ -115,9 +117,9 @@ def verify_exit(run, fault, previous, remote_input):
             for name, pid in resolved_pids.items():
                 descriptors[name] = os.pidfd_open(pid)
             displays = ('display', 'xwayland_display')
-            display_paths = {path: path_identity(path) for key in displays for path in (
-                Path('/tmp/.X11-unix/X'+original[key][1:]), Path('/tmp/.X'+original[key][1:]+'-lock'))}
-            assert all(display_paths.values())
+            paths = [path for key in displays for path in (
+                Path('/tmp/.X11-unix/X'+original[key][1:]), Path('/tmp/.X'+original[key][1:]+'-lock'))]
+            display_paths = display_pins.enter_context(pin_paths(paths))
 
             def windows():
                 mapped = {w['pid']: w for w in control.state()['state']['windows'] if w['mapped'] and w['buffer']}
@@ -218,6 +220,7 @@ def verify_exit(run, fault, previous, remote_input):
                     tested_pids=resolved_pids, prior_credentials_rejected=len(previous),
                     source_sha256=original['compositor_build']['sha256'], cleanup=True), credentials
     finally:
+        display_pins.close()
         if client and client.socket:
             client.socket.close()
         if process.poll() is None:

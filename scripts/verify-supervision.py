@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import path_identity, pin_paths, wait
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -88,6 +89,7 @@ owned = {}
 original = None
 remote_client = None
 display_before = {}
+display_pins = ExitStack()
 
 def remember_tree(pid):
     value = identity(pid)
@@ -110,8 +112,8 @@ try:
     display_number = original['display'].removeprefix(':')
     display_paths = {'socket': Path(f'/tmp/.X11-unix/X{display_number}'),
                      'lock': Path(f'/tmp/.X{display_number}-lock')}
-    display_before = {kind: path_identity(path) for kind, path in display_paths.items()}
-    assert all(display_before.values())
+    pinned = display_pins.enter_context(pin_paths(display_paths.values()))
+    display_before = {kind: pinned[path] for kind, path in display_paths.items()}
     remember_tree(process.pid)
     actual_core = digest(f'/proc/{original["compositor_pid"]}/exe')
     assert actual_core == original['compositor_build']['sha256']
@@ -364,6 +366,7 @@ finally:
     result['reference_after'] = references()
     result['reference_unchanged'] = result['reference_after'] == result['reference_before']
     display_after = {kind: path_identity(path) for kind, path in display_paths.items()} if display_before else {}
+    display_pins.close()
     result['cleanup'] = dict(supervisor_exit=process.returncode, owned_processes=owned,
         remaining_pids=remaining, forced_pids=forced, errors=cleanup_errors,
         runtime_removed=original is not None and not Path(original['runtime']).exists(),
