@@ -159,8 +159,12 @@ try:
             if component == 'ime':
                 state = control.state()['state']
                 return state['input_method_pid'] == manifest()['ime_pid'] and state['input_method_connected']
-            return any(w["role"] == "shell" and w["height"] == 88 and w["pid"] == manifest()["shell_pid"]
-                       for w in control.state()["state"]["windows"])
+            current = manifest()
+            if current['shell_status'] != 'running' or not current['shell_ready_ns']:
+                return False
+            panels = {window['shell_panel'] for window in control.state()['state']['windows']
+                      if window['pid'] == current['shell_pid'] and window['mapped'] and window['buffer']}
+            return {'dock', 'menu_bar'} <= panels
 
         wait(component_ready, component + ' ready')
         killed_at = []
@@ -173,6 +177,20 @@ try:
             os.kill(previous, signal.SIGKILL)
             if cycle < 5:
                 wait(lambda: component_pid() is not None and component_pid() != previous, "limited automatic restart", 3)
+                if component == 'shell' and cycle == 0:
+                    replacement = manifest()
+                    assert replacement['shell_status'] == 'restarting'
+                    descriptor = os.pidfd_open(replacement['shell_pid'])
+                    try:
+                        signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                        time.sleep(.3)  # More than two supervisor polling turns.
+                        stopped = manifest()
+                        assert stopped['shell_pid'] == replacement['shell_pid']
+                        assert stopped['shell_status'] == 'restarting' and stopped['shell_ready_ns'] is None
+                    finally:
+                        signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                        os.close(descriptor)
+                    result['checks'].append(dict(name='live paused replacement stays restarting', passed=True))
                 wait(component_ready, 'new ' + component + ' ready', 3)
                 assert manifest()[component + '_restarts'] == cycle + 1
                 remember_tree(process.pid)
@@ -233,6 +251,8 @@ os.execv(sys.argv[1], [sys.argv[1], 'revoke', str(fd)])
                 outcome=manifest()['remote_restart_request_outcome'])
         wait(component_ready, 'explicit ' + component + ' recovery', 5)
         assert manifest()[component + '_restarts'] == 6
+        if component == 'shell':
+            assert manifest()['shell_last_exit'] == stopped['shell_last_exit']
         assert manifest()["compositor_pid"] == original["compositor_pid"]
         assert digest(f'/proc/{original["compositor_pid"]}/exe') == actual_core
         remember_tree(process.pid)

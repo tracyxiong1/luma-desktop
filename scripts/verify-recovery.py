@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Fault injection against a real, isolated Wayland session."""
+"""Measure Shell recovery against original windows in an isolated Wayland session."""
 import argparse
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -9,124 +11,251 @@ import socket
 import statistics
 import subprocess
 import time
+import traceback
 
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def panels(state, pid):
+    return {w['shell_panel']: w for w in state['windows']
+            if w['pid'] == pid and w['mapped'] and w['visible'] and w['buffer']}
+
+
+def original_windows(state, pids):
+    fields = ('id', 'pid', 'window_generation', 'client_generation', 'backend', 'workspace',
+              'application', 'x', 'y', 'width', 'height', 'minimized', 'maximized', 'fullscreen')
+    return {str(w['id']): {field: w[field] for field in fields} for w in state['windows']
+            if w['pid'] in pids and w['role'] == 'application' and w['mapped'] and w['buffer']}
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--cycles", type=int, default=3)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cycles', type=int, default=3)
+    parser.add_argument('--toolkits', action='store_true')
+    parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
     if args.cycles < 1:
-        parser.error("cycles must be positive")
-    run = ROOT / ".local/verification" / f"recovery-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    session_process = subprocess.Popen([str(ROOT / "scripts/run-session.sh"), "--with-demo", "--output-dir", str(run)],
-                                       cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       start_new_session=True)
-    result = {"scope": "software Wayland / Qt Shell recovery", "checks": [], "cycles": []}
+        parser.error('cycles must be positive')
+    run = ROOT/'.local/verification'/f'recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    source_files = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')),
+                    *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json',
+                    *[ROOT/'scripts'/name for name in ('run-session.py', 'run-session.sh', 'control_client.py',
+                                                      'validation_remote.py', 'validation_dock.py', 'capture.py')],
+                    *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    hashes = {str(path.relative_to(ROOT)): digest(path) for path in source_files}
+    result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
+                  input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits,
+                  gpu_validation=False, checks=[], cycles=[], source_sha256=hashes)
+    flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
+    if args.remote_input:
+        flags.append('--with-remote')
+    process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', *flags, '--output-dir', str(run)],
+                               cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    session = remote = None
+    replaced = []
+
+    def manifest():
+        return json.loads((run/'session.json').read_text())
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
+        print(name, flush=True)
+
     try:
-        wait(lambda: (run / "session.json").exists(), "session", 30)
-        manifest = lambda: json.loads((run / "session.json").read_text())
+        def started():
+            if process.poll() is not None:
+                raise RuntimeError('The isolated session exited during startup')
+            return (run/'session.json').is_file()
+
+        wait(started, 'private session', 40)
         session = manifest()
-        env = dict(os.environ, DISPLAY=session["display"], XAUTHORITY=session["xauthority"])
-        with ControlClient(session["runtime"]) as control:
-            def ready():
-                snapshot = control.state()
-                windows = snapshot["state"]["windows"]
-                app = next((w for w in windows if w["app_id"] == "org.luma.Probe" and w["width"] > 0), None)
-                shell = next((w for w in windows if w["role"] == "shell" and w["height"] == 88), None)
-                return (snapshot, app, shell) if app and shell else None
+        result['core'] = session['compositor_build']
+        result['qt'] = session['qt_build']
+        assert digest(Path('/proc', str(session['compositor_pid']), 'exe')) == result['core']['sha256']
+        pids = {session[name+'_pid'] for name in ('demo', 'gtk', 'chromium', 'x11') if session.get(name+'_pid')}
+        assert len(pids) == (4 if args.toolkits else 1)
+        env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+        palette = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
 
-            initial, app, shell = wait(ready, "subscribed and laid out Shell")
-            original_epoch = initial["epoch"]
-            subprocess.run(["xdotool", "search", "--name", "^Luma Desktop$", "windowfocus", "--sync",
-                            "mousemove", str(app["x"] + 110), str(app["y"] + 180), "click", "1"], env=env, check=True)
-            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "30", "survives-shell-restart"], env=env, check=True)
-            wait(lambda: (run / "input.txt").exists() and (run / "input.txt").read_text() == "survives-shell-restart", "fixture input")
-            expected = {key: app[key] for key in ("id", "pid", "x", "y", "width", "height")}
-            for cycle in range(args.cycles):
-                # Avoid conflating ordinary recovery with the intentional burst limit.
-                if cycle:
-                    time.sleep(2.05)
-                previous = manifest()["shell_pid"]
-                started = time.monotonic()
-                os.kill(previous, signal.SIGKILL)
+        def native(*keys):
+            subprocess.run(['xdotool', *map(str, keys)], check=True, capture_output=True, timeout=5, env=env)
 
-                def recovered():
-                    current = manifest()
-                    if current["shell_pid"] == previous or not (run / "shell-state.json").exists():
-                        return None
-                    snapshot = json.loads((run / "shell-state.json").read_text())
-                    shells = [w for w in snapshot["state"]["windows"] if w["role"] == "shell"]
-                    new_shell = next((w for w in shells if w["pid"] == current["shell_pid"] and w["height"] == 88), None)
-                    if not new_shell:
-                        return None
-                    if new_shell["id"] not in control.request("metrics")["presented_windows"]:
-                        return None
-                    image = capture(session["display"], session["xauthority"], run / "latest.png")
-                    if image.getpixel((new_shell["x"] + 28, new_shell["y"] + 28)) != (80, 103, 218):
-                        return None
-                    return snapshot
+        with ControlClient(session['runtime']) as control:
+            if args.remote_input:
+                remote = RemoteInput(session, run, control)
+                send = remote.input
+            else:
+                native('windowfocus', '--sync', session['host_window'])
+                send = native
+            def state():
+                return control.state()['state']
 
-                snapshot = wait(recovered, "fresh Shell snapshot", 5)
-                duration = time.monotonic() - started
-                application = next(w for w in snapshot["state"]["windows"] if w["id"] == app["id"])
-                assert {key: application[key] for key in expected} == expected, application
-                assert snapshot["epoch"] == original_epoch
-                assert (run / "input.txt").read_text() == "survives-shell-restart"
-                assert duration < 2, duration
-                result["cycles"].append({"cycle": cycle + 1, "seconds": round(duration, 4), "window_retained": True})
-                if (cycle + 1) % 10 == 0:
-                    print(f"Recovered {cycle + 1}/{args.cycles}", flush=True)
+            def ready(previous=None):
+                details = manifest()
+                pid = details['shell_pid']
+                if pid == previous or details['shell_status'] != 'running' or not details['shell_ready_ns']:
+                    return None
+                view = state()
+                roots = panels(view, pid)
+                if not {'dock', 'menu_bar'} <= roots.keys() or not view['shell_connected']:
+                    return None
+                ui = json.loads((run/'shell-state.json').read_text())
+                if not ui.get('application_service_ready') or not {'dock', 'menu_bar'} <= panels(ui['state'], pid).keys():
+                    return None
+                metrics = control.request('metrics')
+                registration = metrics['shell_registration']
+                if not registration or registration['pid'] != pid:
+                    return None
+                if not all(roots[role]['id'] in metrics['presented_windows'] for role in ('dock', 'menu_bar')):
+                    return None
+                return details, roots, ui, registration['generation']
 
-            reply = control.request("activate", window=app["id"], epoch="previous-session")
-            assert reply.get("reason") == "stale_epoch", reply
-            result["checks"].append({"name": "reject_stale_epoch", "passed": True})
-            invalid = socket.socket(socket.AF_UNIX)
-            invalid.settimeout(3)
-            invalid.connect(str(Path(session["runtime"]) / "control.sock"))
-            invalid.sendall(b'{"command":"hello","version":1,"token":"invalid"}\n')
-            assert invalid.recv(1) == b""
-            invalid.close()
-            result["checks"].append({"name": "reject_invalid_token", "passed": True})
+            initial = wait(ready, 'original ready Shell with both presented panels', 25)
+            result['initial_shell'] = initial[0]['shell_pid']
+            result['initial_ready_ns'] = initial[0]['shell_ready_ns']
+            last_generation = initial[3]
+            epoch = control.epoch
+            def all_apps():
+                found = original_windows(state(), pids)
+                return found if {w['pid'] for w in found.values()} == pids else None
 
-            # A real Dock click must activate the existing application.
-            snapshot, _, shell = ready()
-            subprocess.run(["xdotool", "mousemove", str(shell["x"] + 260), str(shell["y"] + 42), "click", "1"], env=env, check=True)
-            wait(lambda: any(w["id"] == app["id"] and w["active"] for w in control.state()["state"]["windows"]), "Dock activation")
-            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "30", "--", "-still-editable"], env=env, check=True)
-            wait(lambda: (run / "input.txt").read_text() == "survives-shell-restart-still-editable", "application still accepts keyboard")
-            result["checks"].append({"name": "dock_activation_and_retained_input", "passed": True})
+            expected = wait(all_apps, 'all original applications commit buffers', 25)
+            note = next(w for w in expected.values() if w['pid'] == session['demo_pid'])
+            activate_window_menu(control, run, note['id'], send)
+            expected = original_windows(state(), pids)
+            result['original_windows'] = expected
+            text_path = run/'input.txt'
+            text = 'survives-shell-restart'
+            send('type', '--clearmodifiers', text)
+            wait(lambda: text_path.is_file() and text_path.read_text() == text, 'real baseline input')
+            record('original Shell panels, app identities and Notes input ready', app_count=len(pids))
+            next_failure = 0
+            for cycle in range(1, args.cycles + 1):
+                # Stay outside the unchanged five exits per ten seconds budget.
+                time.sleep(max(0, next_failure - time.monotonic()))
+                previous = manifest()['shell_pid']
+                replaced.append(previous)
+                assert text_path.read_text() == text
+                fd = os.pidfd_open(previous)
+                try:
+                    failed_ns = time.monotonic_ns()
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                finally:
+                    os.close(fd)
+                next_failure = failed_ns/1e9 + 2.1
+                details, roots, ui, shell_generation = wait(lambda: ready(previous),
+                    f'generation {cycle} authenticated and presented', 5)
+                exit_record = details['shell_last_exit']
+                assert exit_record['pid'] == previous and exit_record['exit_code'] == -signal.SIGKILL
+                assert exit_record['generation'] == cycle - 1
+                assert failed_ns <= exit_record['detected_ns'] <= details['shell_ready_ns']
+                assert details['shell_restarts'] == cycle
+                assert shell_generation > last_generation
+                last_generation = shell_generation
+                assert control.epoch == epoch and original_windows(state(), pids) == expected
+                dock, menu = roots['dock'], roots['menu_bar']
+                launcher = ui['switcher_ui']['buttons']['launcher']
+                points = {
+                    'Dock': (dock['x'] + launcher['x'] + 9, dock['y'] + launcher['y'] + launcher['height']/2, 'accent'),
+                    'menu bar': (menu['x'] + menu['width'] - 8, menu['y'] + 14, 'header'),
+                }
+                def painted():
+                    image = capture(session['display'], session['xauthority'], run/'latest.png', session['host_window'])
+                    actual = {name: image.getpixel((round(x), round(y)))[:3] for name, (x,y,_) in points.items()}
+                    return actual if all(actual[name] == tuple(bytes.fromhex(palette[token][1:]))
+                                         for name, (_,_,token) in points.items()) else None
+                pixels = wait(painted, 'both replacement panels paint their expected colors', 3)
+                painted_ns = time.monotonic_ns()
+                duration = (painted_ns - exit_record['detected_ns']) / 1e9
+                result['cycles'].append(dict(cycle=cycle, old_pid=previous, pid=details['shell_pid'],
+                    shell_generation=shell_generation, fault_sent_ns=failed_ns, detected_ns=exit_record['detected_ns'],
+                    ready_ns=details['shell_ready_ns'], pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
+                    dock=dock['id'], menu_bar=menu['id'], pixels=pixels))
+                assert duration < 2, result['cycles'][-1]
+                assert text_path.read_text() == text
+                suffix = str(cycle % 10)
+                send('type', '--clearmodifiers', suffix)
+                text += suffix
+                wait(lambda: text_path.read_text() == text, 'real application input after Shell replacement')
+                if remote:
+                    active = control.request('remote_input_status')['remote_input']
+                    assert active['phase'] == 'active' and active['browser_lease'] == remote.lease
+                if cycle % 10 == 0 or cycle == args.cycles:
+                    print(f'Recovered {cycle}/{args.cycles}', flush=True)
 
-            subprocess.run(["xdotool", "mousemove", "1200", "100", "click", "1"], env=env, check=True)
-            time.sleep(0.3)
-            frames = control.request("metrics")["rendered_frames"]
-            time.sleep(0.8)
-            frames_after = control.request("metrics")["rendered_frames"]
-            assert frames_after - frames <= 1, (frames, frames_after)
-            result["checks"].append({"name": "idle_does_not_redraw_continuously", "frames_in_800ms": frames_after - frames, "passed": True})
-            capture(session["display"], session["xauthority"], run / "recovered.png")
-            durations = [c["seconds"] for c in result["cycles"]]
-            result.update(passed=True, maximum_seconds=max(durations), median_seconds=statistics.median(durations))
+            record('all original application windows and real editor input survive every Shell replacement')
+            for item in expected.values():
+                activate_window_menu(control, run, item['id'], send)
+            activate_window_menu(control, run, note['id'], send)
+            send('type', '--clearmodifiers', '--', '-still-editable')
+            wait(lambda: text_path.read_text() == text + '-still-editable', 'same Notes resumes after real Dock activation')
+            record('replacement Dock can activate every original application')
+
+            reply = control.request('activate', window=note['id'], epoch='previous-session')
+            assert reply.get('reason') == 'stale_epoch', reply
+            with socket.socket(socket.AF_UNIX) as invalid:
+                invalid.settimeout(3)
+                invalid.connect(str(Path(session['runtime'])/'control.sock'))
+                invalid.sendall(b'{"command":"hello","version":1,"token":"invalid"}\n')
+                assert invalid.recv(1) == b''
+            record('stale epoch and invalid token remain rejected')
+            send('mousemove', 1200, 100, 'click', 1)
+            time.sleep(.3)
+            frames = control.request('metrics')['rendered_frames']
+            time.sleep(.8)
+            additional = control.request('metrics')['rendered_frames'] - frames
+            assert additional <= 1, additional
+            record('idle scene does not redraw continuously', frames_in_800ms=additional)
+            if remote:
+                result['remote_terminal'] = remote.close(control)
+            capture(session['display'], session['xauthority'], run/'recovered.png', session['host_window'])
+        durations = sorted(c['detected_to_pixels_seconds'] for c in result['cycles'])
+        result.update(passed=True, maximum_seconds=max(durations), median_seconds=statistics.median(durations),
+                      p95_seconds=durations[math.ceil(len(durations)*.95) - 1],
+                      p99_seconds=durations[math.ceil(len(durations)*.99) - 1])
     except Exception as error:
-        result.update(passed=False, error=str(error))
-        raise
+        result.update(passed=False, error=str(error), traceback=traceback.format_exc())
     finally:
-        if run.exists():
-            (run / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-        if session_process.poll() is None:
-            os.killpg(session_process.pid, signal.SIGTERM)
-        try:
-            session_process.communicate(timeout=12)
-        except subprocess.TimeoutExpired:
-            session_process.kill()
-            session_process.communicate()
-        print(run)
+        if remote and remote.socket:
+            remote.socket.close()
+        if process.poll() is None:
+            if session:
+                os.kill(session['session_pid'], signal.SIGTERM)
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=20)
+        run.mkdir(parents=True, exist_ok=True)
+        (run/'launcher.log').write_bytes(stdout + stderr)
+        result['cleanup'] = False
+        if session:
+            latest = manifest()
+            owned = replaced + [latest['shell_pid']]
+            if xvfb := latest.get('host_keyboard', {}).get('xvfb_pid'):
+                owned.append(xvfb)
+            owned += [pid for field, pid in session.items() if field.endswith('_pid') and type(pid) is int]
+            owned += session.get('remote_pids', [])
+            displays = [str(session[key]).removeprefix(':') for key in ('display', 'xwayland_display') if session[key]]
+            result['cleanup'] = (process.returncode == 0 and not Path(session['runtime']).exists()
+                                 and all(not Path('/proc', str(pid)).exists() for pid in owned)
+                                 and all(not Path('/tmp/.X11-unix/X'+d).exists()
+                                         and not Path('/tmp/.X'+d+'-lock').exists() for d in displays))
+        result['sources_unchanged'] = all(digest(ROOT/name) == sha for name,sha in hashes.items())
+        result['passed'] = result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
+        (run/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(run, flush=True)
+    return 0 if result['passed'] else 1
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    raise SystemExit(main())

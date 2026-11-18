@@ -221,6 +221,7 @@ def main():
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.pop(WORKER_PID, None)
     env.pop(WORKER_CAPABILITY, None)
+    env.pop('LUMA_SHELL_READY_FD', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
     # Resolve once for this session, including future Shell/worker restarts.
     # Font registration remains local to Luma Qt applications.
@@ -263,6 +264,7 @@ def main():
     backend_paths = None
     portal_documents=None;document_state=None;portal_prefix=None
     worker_capability = secrets.token_hex(32)
+    shell_ready_fd = None
 
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
         log = (run / f"{name}.log").open("wb")
@@ -445,7 +447,24 @@ def main():
         for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                     'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             shell_env[key] = shell_qt_environment[key]
-        shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], "shell", shell_env)
+        def launch_shell(name):
+            nonlocal shell_ready_fd
+            if shell_ready_fd is not None:
+                os.close(shell_ready_fd)
+                shell_ready_fd = None
+            read_fd, write_fd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+            try:
+                process = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], name,
+                                 dict(shell_env, LUMA_SHELL_READY_FD=str(write_fd)), pass_fds=(write_fd,))
+            except BaseException:
+                os.close(read_fd)
+                raise
+            finally:
+                os.close(write_fd)
+            shell_ready_fd = read_fd
+            return process
+
+        shell = launch_shell("shell")
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
         # Pin our built-in client explicitly. Arbitrary desktop entries must
         # retain their own Qt/PySide libraries and need no project bootstrap.
@@ -705,6 +724,9 @@ def main():
             temporary.replace(run / "session.json")
 
         manifest["shell_restarts"] = 0
+        manifest["shell_status"] = "starting"
+        manifest["shell_last_exit"] = None
+        manifest["shell_ready_ns"] = None
         manifest["ime_restarts"] = 0
         manifest["ime_status"] = "running" if ime else "disabled"
         save_manifest()
@@ -736,14 +758,23 @@ def main():
                 circuit_open = False
                 if shell.poll() is None:
                     shell.terminate()
-            if shell.poll() is not None and not circuit_open:
+            exit_code = shell.poll()
+            if exit_code is not None and not circuit_open:
+                previous_exit = manifest["shell_last_exit"]
+                if previous_exit is None or previous_exit["generation"] != manifest["shell_restarts"]:
+                    manifest["shell_last_exit"] = dict(pid=shell.pid, exit_code=exit_code,
+                                                       detected_ns=time.monotonic_ns(),
+                                                       generation=manifest["shell_restarts"])
+                manifest["shell_ready_ns"] = None
+                if shell_ready_fd is not None:
+                    os.close(shell_ready_fd)
+                    shell_ready_fd = None
                 now = time.monotonic()
                 restarts = [stamp for stamp in restarts if now - stamp < 10]
                 if len(restarts) < 5:
                     restarts.append(now)
                     children.remove(shell)
-                    shell = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"],
-                                   f"shell-{manifest['shell_restarts'] + 1}", shell_env)
+                    shell = launch_shell(f"shell-{manifest['shell_restarts'] + 1}")
                     manifest["shell_pid"] = shell.pid
                     manifest["shell_restarts"] += 1
                     manifest["shell_status"] = "restarting"
@@ -752,9 +783,18 @@ def main():
                     circuit_open = True
                     manifest["shell_status"] = "restart_limited"
                     save_manifest()
-            elif shell.poll() is None and manifest.get("shell_status") != "running":
-                manifest["shell_status"] = "running"
-                save_manifest()
+            elif exit_code is None and shell_ready_fd is not None:
+                try:
+                    ready = os.read(shell_ready_fd, 1)
+                except BlockingIOError:
+                    ready = None
+                if ready is not None:
+                    os.close(shell_ready_fd)
+                    shell_ready_fd = None
+                    if ready == b'R':
+                        manifest["shell_status"] = "running"
+                        manifest["shell_ready_ns"] = time.monotonic_ns()
+                        save_manifest()
             if ime_restart_requested:
                 ime_restart_requested = False
                 ime_restarts.clear()
@@ -852,6 +892,8 @@ def main():
     except KeyboardInterrupt:
         return 0
     finally:
+        if shell_ready_fd is not None:
+            os.close(shell_ready_fd)
         if supervisor is not None:
             try:
                 fail_remote_source('session_shutdown')

@@ -226,6 +226,8 @@ def main():
             ev('key','F11');mode(False,True)
             old_shell=session['shell_pid'];os.kill(old_shell,signal.SIGKILL)
             wait(lambda:manifest()['shell_pid']!=old_shell and shell() and shell()['pid']==manifest()['shell_pid'],'Shell restarts behind fullscreen')
+            wait(lambda:manifest()['shell_status']=='running' and manifest()['shell_ready_ns'],
+                 'supervisor acknowledges mapped Shell panels even while fullscreen keeps them hidden')
             shells.add(manifest()['shell_pid'])
             assert not shell()['visible'];wait(lambda:presented([original['id']]),'restarted Dock stays outside fullscreen scene')
             command('minimize');wait(lambda:note()['minimized'] and shell()['visible'],'fullscreen minimize reveals Dock')

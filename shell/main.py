@@ -343,8 +343,9 @@ class Desktop(QObject):
     workspaceActionFinished = Signal(str, bool, str)
     launchActionFinished = Signal(str, bool, str)
 
-    def __init__(self):
+    def __init__(self, startup_fd=None):
         super().__init__()
+        self._startup_fd = startup_fd
         self._applications = ApplicationModel(self)
         self._window_models = {}
         self._next_dock_id = 0
@@ -815,6 +816,19 @@ class Desktop(QObject):
             self.record_state()
 
     def record_state(self):
+        if self._startup_fd is not None and self.ready and self._directory.ready:
+            # The synchronized Core model identifies both original panels, even
+            # when fullscreen intentionally keeps them outside presentation.
+            panels = {window.get('shell_panel') for window in self.last_snapshot['state']['windows']
+                      if window['pid'] == os.getpid() and window['mapped'] and window['buffer']}
+            if {'dock', 'menu_bar'} <= panels:
+                fd, self._startup_fd = self._startup_fd, None
+                try:
+                    os.write(fd, b'R')
+                except (BrokenPipeError, BlockingIOError):
+                    pass
+                finally:
+                    os.close(fd)
         if self.last_snapshot and os.environ.get('LUMA_SHELL_STATE_LOG'):
             destination = Path(os.environ['LUMA_SHELL_STATE_LOG'])
             temporary = destination.with_suffix('.tmp')
@@ -1536,6 +1550,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
+    startup_value = os.environ.pop('LUMA_SHELL_READY_FD', None)
+    startup_fd = int(startup_value) if startup_value is not None and not args.demo else None
+    if startup_fd is not None:
+        os.set_inheritable(startup_fd, False)
     if args.demo:
         os.environ.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
         app = QGuiApplication(sys.argv)
@@ -1550,7 +1568,7 @@ def main():
     engine.rootContext().setContextProperty("theme", appearance)
     probe = Probe()
     engine.rootContext().setContextProperty("probe", probe)
-    desktop = None if args.demo else Desktop()
+    desktop = None if args.demo else Desktop(startup_fd)
     if desktop:
         engine.rootContext().setContextProperty("desktop", desktop)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
