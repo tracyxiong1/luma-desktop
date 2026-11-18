@@ -275,6 +275,17 @@ def main():
     shell_started_ns = None
     shell_stop_reason = None
 
+    def save_manifest():
+        temporary = run / "session.json.tmp"
+        temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+        temporary.replace(run / "session.json")
+
+    def publish_shutdown():
+        try:
+            save_manifest()
+        except OSError as error:
+            print(f'Cannot update session shutdown status: {error}', file=sys.stderr)
+
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
         log = (run / f"{name}.log").open("wb")
         try:
@@ -696,6 +707,7 @@ def main():
                     initial_remote_status = 'restart_limited'
                 print(f'Remote startup failed; preserving applications: {error}', file=sys.stderr)
         manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
+                    "session_status": "running", "session_failure": None,
                     "host_window": int(host_window), "max_output_size": maximum_output,
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
@@ -727,11 +739,6 @@ def main():
                     "remote_pids": remote_pids(),
                     "dbus_address": env.get('DBUS_SESSION_BUS_ADDRESS'),
                     "backend": "Xvfb + Mesa software / Smithay winit", "gpu_validation": False}
-        def save_manifest():
-            temporary = run / "session.json.tmp"
-            temporary.write_text(json.dumps(manifest, indent=2) + "\n")
-            temporary.replace(run / "session.json")
-
         manifest["shell_restarts"] = 0
         manifest["shell_status"] = "starting"
         manifest["shell_last_exit"] = None
@@ -762,9 +769,12 @@ def main():
                     manifest['portal_status']='failed'
                     manifest['portal_exits']={name:p.poll()for name,p in [('backend',portal_backend),('frontend',portal_frontend),('permission_store',portal_permission),('documents',portal_documents)]if p is not None}
                     save_manifest()
-            for process in (xvfb, compositor):
-                if process.poll() is not None:
-                    raise RuntimeError(f"Core process {process.args[0]} exited: {process.returncode}")
+            for component, process in (('display_backend', xvfb), ('compositor', compositor)):
+                exit_code = process.poll()
+                if exit_code is not None:
+                    manifest['session_failure'] = dict(component=component, pid=process.pid, exit_code=exit_code,
+                                                       detected_ns=time.monotonic_ns())
+                    raise RuntimeError(f"Core process {process.args[0]} exited: {exit_code}")
             if restart_requested:
                 restart_requested = False
                 restarts.clear()
@@ -944,21 +954,41 @@ def main():
             time.sleep(0.1)
     except KeyboardInterrupt:
         return 0
+    except Exception as error:
+        if manifest is not None and manifest['session_failure'] is None:
+            manifest['session_failure'] = dict(component='session_supervisor', error=type(error).__name__,
+                                               detected_ns=time.monotonic_ns())
+        raise
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if manifest is not None:
+            manifest['session_status'] = 'stopping'
+            manifest['remote'] = None
+            if supervisor is not None:
+                manifest['remote_status'] = 'stopping'
+            publish_shutdown()
         if shell_health is not None:
             shell_health.close()
         if supervisor is not None:
             try:
-                fail_remote_source('session_shutdown')
-                if manifest is not None:
-                    manifest['remote_status'] = 'source_blocked'
-                    save_manifest()
+                if compositor.poll() is None:
+                    fail_remote_source('session_shutdown')
+                else:
+                    supervisor_metadata['source_failures'].append(dict(
+                        reason='compositor_exited', acknowledged=False, monotonic=time.monotonic()))
+                    persist_supervisor()
             except Exception as error:
                 print(f'Remote supervisor shutdown failed: {error}', file=sys.stderr)
             finally:
                 # Closing only after the request preserves the distinction
                 # between accepted quarantine and supervisor-loss fallback.
                 supervisor.close()
+        if gateway is not None:
+            try:
+                stop_gateway()
+            except OSError as error:
+                print(f'Cannot close remote gateway during shutdown: {error}', file=sys.stderr)
         application_model_stop.set()
         if application_model_worker is not None:
             application_model_worker.join(timeout=7)
@@ -1015,6 +1045,7 @@ def main():
             except FileNotFoundError:
                 pass
         (run / 'remote-url').unlink(missing_ok=True)
+        (run / 'remote.json').unlink(missing_ok=True)
         if args.with_document_portal:
             from portal_documents import unmount as unmount_documents
             cleanup=unmount_documents(runtime,portal_prefix,document_state)
@@ -1022,6 +1053,18 @@ def main():
         shutil.rmtree(runtime)
         for lease in display_leases:
             lease.close()
+        if manifest is not None:
+            manifest['session_status'] = 'failed' if manifest['session_failure'] else 'stopped'
+            manifest['session_finished_ns'] = time.monotonic_ns()
+            manifest['remote_pids'] = []
+            if supervisor is not None:
+                manifest['remote_status'] = 'source_blocked'
+            manifest['shell_status'] = 'stopped'
+            manifest['shell_ready_ns'] = None
+            for key in ('ime_status', 'portal_status', 'portal_documents'):
+                if manifest[key] == 'running':
+                    manifest[key] = 'stopped'
+            publish_shutdown()
 
 
 if __name__ == "__main__":

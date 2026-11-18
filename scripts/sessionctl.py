@@ -12,6 +12,10 @@ parser.add_argument("session", type=Path)
 parser.add_argument("command", choices=["status", "stop", "restart-shell", "restart-ime", "restart-remote"])
 args = parser.parse_args()
 manifest = json.loads((args.session / "session.json").read_text())
+status = manifest.get('session_status')
+if status in ('stopped', 'failed') and args.command == 'status':
+    print(json.dumps(manifest, indent=2))
+    raise SystemExit(0)
 process = Path(f"/proc/{manifest['session_pid']}")
 try:
     ticks = (process / "stat").read_text().split(") ", 1)[1].split()[19]
@@ -24,6 +28,8 @@ if not valid:
     raise SystemExit("Session owner is no longer running; no signal sent")
 if args.command == "status":
     print(json.dumps(manifest, indent=2))
+elif status in ('stopping', 'stopped', 'failed'):
+    raise SystemExit("Session is shutting down or has exited; no signal sent")
 else:
     signals = {'stop': signal.SIGTERM, 'restart-shell': signal.SIGUSR1, 'restart-ime': signal.SIGUSR2,
                'restart-remote': signal.SIGRTMIN}
