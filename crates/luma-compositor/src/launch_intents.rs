@@ -475,6 +475,16 @@ impl LaunchIntents {
 }
 
 impl Luma {
+    pub(crate) fn trusted_root_desktop(&self, window: &Window) -> Option<&str> {
+        let instance = self.launch_window_instance(window)?;
+        let instance = self.launch_intents.instances.get(&instance)?;
+        let worker = self.launch_intents.worker.as_ref()?;
+        (!instance.retired
+            && instance.worker == worker.generation
+            && self.window_pid(window) == Some(instance.process.as_ref()?.pid))
+        .then_some(instance.desktop.as_str())
+    }
+
     pub(crate) fn content_input_window(
         &self,
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,

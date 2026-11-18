@@ -17,6 +17,7 @@ mod launch_intents;
 mod modal;
 mod native_host_keys;
 mod pointer_focus;
+mod profile_storage;
 mod remote_input;
 mod remote_seat;
 mod session_watchdog;
@@ -30,6 +31,7 @@ mod switcher_input;
 mod tiling;
 mod window_layout;
 mod window_owners;
+mod window_placement;
 mod window_state;
 mod winit;
 mod workspace_storage;
@@ -64,6 +66,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     data.remote_input = remote_input;
     if let Some(path) = std::env::var_os("LUMA_WORKSPACE_LAYOUT_PATH") {
         data.workspaces.restore(path.into());
+    }
+    if let Some(path) = std::env::var_os("LUMA_WINDOW_PLACEMENT_PATH") {
+        data.window_placements.restore(path.into());
     }
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;

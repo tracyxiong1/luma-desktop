@@ -906,7 +906,7 @@ impl Luma {
         {
             workspace_model["last_window"] = Value::Null;
         }
-        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "window_placement_storage":self.window_placements.model(), "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "launch_intents":self.launch_intents.snapshot(),
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),

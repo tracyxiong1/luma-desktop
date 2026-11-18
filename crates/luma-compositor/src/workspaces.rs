@@ -1,7 +1,7 @@
 //! Session-wide desktops for the current single-output backend. Window identity,
 //! buffers and geometry survive switching; rendering and seat focus are separate.
-use crate::workspace_storage::{Layout, Writer};
 use crate::Luma;
+use crate::{profile_storage::Writer, workspace_storage::Layout};
 use serde_json::{json, Value};
 use smithay::desktop::Window;
 use std::{collections::HashMap, path::PathBuf};
@@ -11,7 +11,7 @@ pub const MAX_WORKSPACES: usize = 16;
 enum Storage {
     Disabled,
     Unavailable,
-    Active(Writer),
+    Active(Writer<Layout>),
 }
 
 pub struct Workspaces {
@@ -449,6 +449,7 @@ impl Luma {
                 self.workspaces.assign(window_id, id);
             }
         }
+        self.save_window_placement(&self.window_group_root(window));
         self.workspace_scene_boundary();
         self.restore_workspace_focus();
         true

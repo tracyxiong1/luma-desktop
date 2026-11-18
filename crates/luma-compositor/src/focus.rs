@@ -428,7 +428,10 @@ impl Luma {
         let (launch_foreground, launch_authority) = self.launch_first_map(window);
         let parent = self.refresh_window_parent(window);
         if parent.is_none() {
-            if let Some(location) = self.space.element_location(window) {
+            let location = self
+                .restored_window_location(window)
+                .or_else(|| self.space.element_location(window));
+            if let Some(location) = location {
                 // The first committed buffer supplies the actual window size.
                 // Use the same bounds as output changes and restore, without
                 // raising a newly mapped background window here.
@@ -498,6 +501,7 @@ impl Luma {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.window_placements.forget(window);
         self.window_owners.remove(window);
         self.withdraw_window(window);
         if let Some(id) = self.window_ids.remove(window) {

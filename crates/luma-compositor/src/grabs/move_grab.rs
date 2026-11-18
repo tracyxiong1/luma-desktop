@@ -102,6 +102,13 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                     data.tile_window(window, tile, self.initial_window_rect);
                 } else if data.tile_preview.is_none() {
                     data.finish_tiled_drag(window, true);
+                    if data
+                        .space
+                        .element_location(window)
+                        .is_some_and(|location| location != self.initial_window_rect.loc)
+                    {
+                        data.save_window_placement(window);
+                    }
                 }
             }
             handle.unset_grab(self, data, event.serial, event.time, true);

@@ -54,6 +54,11 @@ impl CompositorHandler for Luma {
                 .cloned();
             if let Some(window) = window {
                 window.on_commit();
+                if window.toplevel().is_some_and(|top| {
+                    top.wl_surface() == surface && !top.is_initial_configure_sent()
+                }) {
+                    self.prepare_window_placement(&window);
+                }
                 if window.toplevel().is_some()
                     && self.mapped_windows.contains(&window)
                     && !self.window_has_buffer(&window)

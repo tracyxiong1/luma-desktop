@@ -406,7 +406,10 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface) -> Option<()> {
             .unwrap()
             .current_serial
     });
-    let (edges, initial_rect) = ResizeSurfaceState::with(surface, |state| state.commit(committed))?;
+    let ((edges, initial_rect), finished) = ResizeSurfaceState::with(surface, |state| {
+        let geometry = state.commit(committed)?;
+        Some((geometry, *state == ResizeSurfaceState::Idle))
+    })?;
 
     let size = window.geometry().size;
     let mut anchored = location;
@@ -418,6 +421,9 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface) -> Option<()> {
     }
     if anchored != location {
         data.relocate_window(&window, anchored);
+    }
+    if finished && size != initial_rect.size {
+        data.save_window_placement(&window);
     }
 
     Some(())
