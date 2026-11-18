@@ -280,6 +280,8 @@ Shell 就绪后，Qt 主事件循环持续应答监管探测。探测等待超�
 
 合成器或私有显示后端退出时，监管器关闭远程入口并回收会话。收尾后仍可用 `sessionctl.py <会话目录> status` 查看 `session_failure` 或正常停止状态。需要重新使用桌面时，运行原启动命令创建新会话。[会话退出验证](docs/verification/2026-11-19-m0-core-session-exit.md)
 
+合成器主事件循环超过 5 秒未应答监管探测时，会话也会按故障流程收尾，并在终态记录 `health_timeout`。[合成器卡死验证](docs/verification/2026-11-19-m0-core-health-timeout.md)
+
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
