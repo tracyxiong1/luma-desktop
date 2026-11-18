@@ -165,6 +165,7 @@ x11vnc 自动速率探测导致的重连等待已修复；证据及未覆盖范�
 .local/venv/bin/python scripts/verify-remote.py
 .local/venv/bin/python scripts/verify-remote.py --network
 .local/venv/bin/python scripts/verify-remote.py --display
+python3 scripts/verify-output-churn.py --cycles 500
 .local/venv/bin/python scripts/verify-remote-input-integration.py
 .local/venv/bin/python scripts/verify-transport.py
 python3 scripts/verify-remote-owner.py
@@ -281,6 +282,7 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 /usr/bin/python3 scripts/verify-recovery.py --cycles 100
 /usr/bin/python3 scripts/verify-supervision.py
 /usr/bin/python3 scripts/verify-scaling.py
+python3 scripts/measure-idle-resources.py --seconds 35
 .local/venv/bin/python scripts/verify-ime-focus.py --cycles 40
 .local/venv/bin/python scripts/verify-ime-gate.py
 source scripts/env.sh
