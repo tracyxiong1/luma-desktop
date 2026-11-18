@@ -23,6 +23,25 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def contrast_minima(palette):
+    def relative_luminance(role):
+        channels = [value / 255 for value in bytes.fromhex(palette[role][1:])]
+        linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in channels]
+        return sum(component * weight for component, weight in zip(linear, (.2126, .7152, .0722)))
+
+    def ratio(foreground, background):
+        low, high = sorted((relative_luminance(foreground), relative_luminance(background)))
+        return (high + .05) / (low + .05)
+
+    surfaces = ('window', 'surface', 'panel', 'dock', 'header', 'sidebar', 'selection')
+    text = [(role, surface) for role in ('text', 'muted', 'accent', 'error', 'errorStrong') for surface in surfaces]
+    text += [('onAccent', 'accent'), ('onAccent', 'accentPressed')]
+    controls = [(role, surface) for role in ('border', 'focus') for surface in surfaces]
+    controls += [('chromeSymbol', button) for button in ('chromeClose', 'chromeMinimize', 'chromeFullscreen', 'chromeInactive')]
+    controls.append(('focusContrast', 'focus'))
+    return dict(text=min(ratio(*pair) for pair in text), controls=min(ratio(*pair) for pair in controls))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -30,6 +49,7 @@ def main():
     parser.add_argument('--interaction',choices=['pointer','keyboard','atspi'],default='pointer')
     parser.add_argument('--small-output',action='store_true')
     parser.add_argument('--motion', action='store_true')
+    parser.add_argument('--contrast', action='store_true', help='exercise persisted high contrast and rendered palettes')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
@@ -41,7 +61,7 @@ def main():
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
-        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion,
+        with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion, contrast=args.contrast,
         input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
     process = session = remote = app_pid = actor = None
@@ -62,7 +82,7 @@ def main():
         result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
         result['qt_build'] = session['qt_build']
         assert result['running_core_sha256'] == result['compositor_build']['sha256']
-        if args.motion:
+        if args.motion or args.contrast:
             # Use the isolated session's own config and the previous build's schema.
             preference.parent.mkdir(parents=True, exist_ok=True)
             legacy = preference.with_suffix('.legacy')
@@ -90,8 +110,10 @@ def main():
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             def state():return control.state()['state']
             wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
+            root=wait(lambda:next((w for w in state()['windows'] if w['pid']==session['shell_pid']
+                                  and w['shell_panel']=='dock' and w['mapped'] and w['visible'] and w['buffer']),None),
+                      'original authenticated Dock maps and commits a buffer')
             if args.interaction=='pointer':
-                root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
                 launcher=shell()['switcher_ui']['buttons']['launcher']
                 ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
             else:
@@ -129,7 +151,8 @@ def main():
                             shot=capture(session['display'],session['xauthority'],run/'appearance-keyboard-focus.png',session['host_window'])
                             point=(round((w['x']+box['x']+1)*scale),round((w['y']+box['y']+box['height']/2)*scale))
                             actual=shot.getpixel(point)[:3]
-                            token=json.loads((ROOT/'ui/tokens.json').read_text())['colors'][view['scheme']]['focus']
+                            palette_key='highContrastColors' if view['high_contrast'] else 'colors'
+                            token=json.loads((ROOT/'ui/tokens.json').read_text())[palette_key][view['scheme']]['focus']
                             expected=tuple(bytes.fromhex(token.lstrip('#')))
                             result['keyboard_focus_pixel']=dict(point=point,actual=actual,expected=expected,ui=view)
                             assert actual==expected
@@ -139,8 +162,8 @@ def main():
                 raise AssertionError('actual keyboard cannot reach '+name)
             def click(name):
                 if args.interaction=='atspi':
-                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply','motion_control':'Reduce motion'}
-                    roles={'light':'radio button','dark':'radio button','width':'spin box','height':'spin box','motion_control':'check box'}
+                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply','motion_control':'Reduce motion','contrast_control':'Increase contrast'}
+                    roles={'light':'radio button','dark':'radio button','width':'spin box','height':'spin box','motion_control':'check box','contrast_control':'check box'}
                     node=actor.node(names[name],roles.get(name,'push button'))
                     result.setdefault('atspi_actions',[]).append(dict(control=name,node=node))
                     assert actor.request('press',path=node['path'])is True
@@ -175,7 +198,7 @@ def main():
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
             if args.small_output:
-                if remote:remote.configure_output(640,480,1.5 if args.motion else 1.0)
+                if remote:remote.configure_output(640,480,1.5 if args.motion or args.contrast else 1.0)
                 else:
                     for name,value in [('width',640),('height',480)]:
                         if args.interaction=='atspi':
@@ -201,6 +224,11 @@ def main():
             activate_window_menu(control,run,original['id'],ev)
             click('appearance');wait(lambda:settings()['ui']['section']=='appearance','actual Appearance navigation')
             reduce_expected = False
+            contrast_expected = False
+
+            def colors(scheme):
+                return tokens['highContrastColors' if contrast_expected else 'colors'][scheme]
+
             def theme_states(scheme):
                 states=[]
                 for pid in (json.loads((run/'session.json').read_text())['shell_pid'],session['demo_pid'],app_pid):
@@ -208,15 +236,18 @@ def main():
                     if not path.exists():return None
                     value=json.loads(path.read_text())
                     if (value['scheme']!=scheme or value['reduce_motion'] is not reduce_expected
+                            or value.get('high_contrast') is not contrast_expected
                             or value['error'] or value['token_sha256']!=token_sha):return None
-                    assert value['palette']['Window']==tokens['colors'][scheme]['window']
-                    assert value['palette']['Text']==tokens['colors'][scheme]['text']
+                    assert value['colors'] == colors(scheme)
+                    assert value['palette']['Window']==colors(scheme)['window']
+                    assert value['palette']['Text']==colors(scheme)['text']
+                    assert value['palette']['Highlight']==colors(scheme)['accent']
                     states.append(value)
                 return states
-            if args.motion:
+            if args.motion or args.contrast:
                 assert json.loads(preference.read_text()) == {'version': 1, 'scheme': 'dark'}
                 wait(lambda:theme_states('dark'),'three original UIs load the old scheme-only preference')
-                record('a saved version 1 scheme without a motion field defaults to ordinary motion')
+                record('a saved version 1 scheme applies with default motion and contrast')
             def pixels(label,points,scheme):
                 time.sleep(.15)
                 shot=capture(session['display'],session['xauthority'],run/(label+'.png'),session['host_window'])
@@ -224,9 +255,9 @@ def main():
                 values={}
                 for name,(x,y,role)in points.items():
                     actual=shot.getpixel((round(x*scale),round(y*scale)))[:3]
-                    expected=tuple(bytes.fromhex(tokens['colors'][scheme][role].lstrip('#')))
+                    expected=tuple(bytes.fromhex(colors(scheme)[role].lstrip('#')))
                     values[name]=dict(point=[x,y],role=role,actual=actual,expected=expected)
-                result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,values=values))
+                result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,high_contrast=contrast_expected,values=values))
                 assert all(tuple(item['actual'])==tuple(item['expected'])for item in values.values()),values
             for index,scheme in enumerate(('dark','light','dark')):
                 click(scheme)
@@ -259,10 +290,60 @@ def main():
                 wait(lambda:(run/'input.txt').read_text()==expected_note,'same original Notes retains and appends actual text across live appearance change')
                 record('actual '+scheme+' selection updates three processes, native surfaces and editor without replacing windows')
                 activate_window_menu(control,run,original['id'],ev)
+            if args.contrast:
+                measured = {scheme: contrast_minima(palette) for scheme,palette in tokens['highContrastColors'].items()}
+                assert all(row['text'] >= 7 and row['controls'] >= 3 for row in measured.values()), measured
+                record('high contrast palettes meet the declared text and control pair ratios', minima=measured)
+                with preference.with_name('appearance.lock').open('rb') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    before = preference.read_bytes()
+                    click('contrast_control')
+                    wait(lambda: settings()['ui']['theme_error'], 'locked preference save fails without applying contrast')
+                    assert preference.read_bytes() == before and settings()['ui']['high_contrast'] is False
+                    if actor:
+                        assert 'checked' not in actor.node('Increase contrast', 'check box')['states']
+                record('a locked preference leaves the real contrast control and saved bytes unchanged')
+
+                click('contrast_control')
+                contrast_expected = True
+                wait(lambda: theme_states('dark'), 'three live processes apply high contrast')
+                assert json.loads(preference.read_text())['high_contrast'] is True
+                if actor:
+                    assert 'checked' in actor.node('Increase contrast', 'check box')['states']
+
+                original_motion = reduce_expected
+                click('motion_control')
+                reduce_expected = not original_motion
+                wait(lambda: theme_states('dark'), 'changing motion keeps the original contrast')
+                click('motion_control')
+                reduce_expected = original_motion
+                wait(lambda: theme_states('dark'), 'restoring motion keeps the original contrast')
+                record('real contrast and motion controls save independent values across the three original processes')
+
+                for scheme in ('light', 'dark'):
+                    click(scheme)
+                    wait(lambda: theme_states(scheme), 'high contrast preserves the chosen light or dark scheme')
+                    tab_to('appearance')
+                    current = app()
+                    focus = settings()['ui']['appearance']
+                    pixels('contrast-settings-'+scheme, dict(
+                        window=(current['x']+170,current['y']+80,'window'),
+                        sidebar=(current['x']+8,current['y']+100,'sidebar'),
+                        focus=(current['x']+focus['x']+1,current['y']+focus['y']+focus['height']/2,'focus')), scheme)
+                    activate_window_menu(control,run,note['id'],ev)
+                    current = next(w for w in state()['windows'] if w['id']==note['id'])
+                    dock = next(w for w in state()['windows'] if w['shell_panel']=='dock' and w['visible'])
+                    pixels('contrast-notes-dock-'+scheme, dict(
+                        editor=(current['x']+40,current['y']+240,'surface'),
+                        header=(current['x']+100,current['y']+20,'header'),
+                        dock=(dock['x']+8,dock['y']+dock['height']/2,'dock')), scheme)
+                    assert (run/'input.txt').read_text()==expected_note and current['pid']==note['pid']
+                    activate_window_menu(control,run,original['id'],ev)
+                    record(f'live high contrast {scheme} updates native settings, editor and Dock pixels while retaining the editor')
             if args.motion:
                 def exercise_motion(reduced):
                     sample=verify_switcher_motion(control=control,run=run,session=session,ev=ev,shell=shell,
-                                                 note=note,reduced=reduced,colors=tokens['colors']['dark'])
+                                                 note=note,reduced=reduced,colors=colors('dark'))
                     activate_window_menu(control,run,original['id'],ev)
                     return sample
 
@@ -274,7 +355,8 @@ def main():
                 click('motion_control')
                 reduce_expected = True
                 observations=wait(lambda:theme_states('dark'),'real Reduce motion choice reaches the live Shell and both applications')
-                assert json.loads(preference.read_text()) == {'version':1,'scheme':'dark','reduce_motion':True}
+                assert json.loads(preference.read_text()) == dict(version=1,scheme='dark',reduce_motion=True,
+                    **({'high_contrast': True} if contrast_expected else {}))
                 if actor:
                     checkbox=actor.node('Reduce motion','check box')
                     assert 'checked' in checkbox['states'], checkbox
@@ -305,10 +387,13 @@ def main():
             # A malformed persisted preference must not mix or reset live colors.
             temporary=preference.with_suffix('.invalid')
             invalid='{"version":1,"scheme":"light","reduce_motion":"false"}' if args.motion else '{invalid'
+            if args.contrast:
+                invalid='{"version":1,"scheme":"light","high_contrast":"true"}'
             temporary.write_text(invalid);temporary.replace(preference)
             def errors_retained():
                 rows=[json.loads((run/'appearance'/f'{pid}.json').read_text())for pid in (session['shell_pid'],session['demo_pid'],app_pid)]
                 return rows if all(row['scheme']=='dark' and row['reduce_motion'] is reduce_expected
+                                   and row.get('high_contrast') is contrast_expected
                                    and row['error'] for row in rows)else None
             result['invalid_preference']=wait(errors_retained,'all native UIs retain valid colors and report original preference read failure')
             activate_window_menu(control,run,original['id'],ev);click('dark')
@@ -333,6 +418,16 @@ def main():
             activate_window_menu(control,run,original['id'],ev);click('light')
             wait(lambda:theme_states('light'),'new Shell and both original apps observe the next actual light choice')
             record('actual light choice reaches replacement Shell and both original application windows')
+            if args.contrast:
+                assert json.loads(preference.read_text())['high_contrast'] is True
+                record('original Settings repairs invalid contrast and replacement Shell restores valid high contrast from disk')
+                click('contrast_control')
+                contrast_expected = False
+                wait(lambda: theme_states('light'), 'actual contrast toggle restores the normal light palette')
+                assert 'high_contrast' not in json.loads(preference.read_text())
+                if actor:
+                    assert 'checked' not in actor.node('Increase contrast', 'check box')['states']
+                record('disabling high contrast restores normal colors without resetting scheme or motion')
             if args.motion:
                 assert json.loads(preference.read_text()) == {'version':1,'scheme':'light','reduce_motion':True}
                 wait(lambda:shell().get('switcher_ui',{}).get('motion',{}).get('reduced') is True,

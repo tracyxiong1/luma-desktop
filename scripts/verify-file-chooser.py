@@ -21,7 +21,9 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--document-portal',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--document-portal',action='store_true')
+    parser.add_argument('--contrast', action='store_true', help='exercise both high contrast palettes in the live chooser')
+    args=parser.parse_args()
     if args.document_portal:
         from portal_documents import namespace
         from display_lease import user_key
@@ -41,10 +43,10 @@ def main():
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     original={str(p):sha(p)for p in folder.iterdir()if p.is_file()}
     sources=[Path(__file__),ROOT/'tests/clients/portal_qt.py',*sorted((ROOT/'files').glob('*.*')),*sorted((ROOT/'portal').glob('*')),*sorted((ROOT/'dependencies/portal').glob('*')),
-        ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
+        ROOT/'ui/tokens.json', ROOT/'scripts/appearance.py', *sorted((ROOT/'ui/Luma').glob('*')),
         *[ROOT/'scripts'/name for name in ('portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
-        checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
+        contrast=args.contrast, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def record(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
@@ -161,7 +163,34 @@ asyncio.run(probe())
             click('filter');ev('key','Home');ev('key','Return')
             wait(lambda:ui()['filter_index']==0 and not ui()['browser_busy']and'02-other.txt'in [r['name']for r in ui()['rows']],'actual glob filter restored')
             record('real filter controls switch between shared MIME filename filtering and glob filtering in the original chooser')
-            choose('01 <b>中文.txt');capture(session['display'],session['xauthority'],run/'chooser-open.png',session['host_window']);click('accept');value=response(0)
+            choose('01 <b>中文.txt')
+            if args.contrast:
+                original_window = window()
+                selection = ui()['selected']
+                preference = desktop/'config/luma/appearance.json'
+                theme_log = desktop/'appearance'/f"{current['pid']}.json"
+                tokens = read(ROOT/'ui/tokens.json')
+                for scheme, contrast in (('dark', True), ('light', True), ('light', False)):
+                    new = preference.with_suffix('.fixture')
+                    new.write_text(json.dumps(dict(version=1,scheme=scheme,high_contrast=contrast)))
+                    new.replace(preference)
+                    wait(lambda: (value:=read(theme_log)).get('scheme')==scheme and value.get('high_contrast') is contrast,
+                         'live portal chooser observes the session preference')
+                    palette = tokens['highContrastColors' if contrast else 'colors'][scheme]
+                    shot = run/f'chooser-contrast-{scheme}-{contrast}.png'
+
+                    def expected_frame():
+                        w=window();scale=state()['outputs'][0]['scale']
+                        image=capture(session['display'],session['xauthority'],shot,session['host_window'])
+                        origin=(w['x']-w['geometry_offset']['x'],w['y']-w['geometry_offset']['y'])
+                        roles={(6, 22): 'header', (6, 65): 'window'}
+                        return all(image.getpixel((round((origin[0]+x)*scale),round((origin[1]+y)*scale)))[:3]
+                                   == tuple(bytes.fromhex(palette[role][1:])) for (x,y),role in roles.items())
+
+                    wait(expected_frame,'actual chooser shows the current header and body colors')
+                    assert window()['id']==original_window['id'] and ui()['selected']==selection and ui()['choices']=={'flag':'false','encoding':'latin1'}
+                record('standard portal chooser changes both contrast palettes in place and retains the original selection and options')
+            capture(session['display'],session['xauthority'],run/'chooser-open.png',session['host_window']);click('accept');value=response(0)
             assert value['uris']==[(folder/'01 <b>中文.txt').as_uri()]and value['current_filter']==filters[0]and value['choices']==[['flag','false'],['encoding','latin1']]
             record('real standard OpenFile returns the selected literal Unicode file URI, actual filter and supplied choice through the Qt Quick window')
             request(multiple=True,filters=filters);navigate(folder);click('listing');ev('key','ctrl+a')

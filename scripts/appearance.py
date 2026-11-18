@@ -1,4 +1,4 @@
-"""Shared Luma tokens and live appearance and motion preferences."""
+"""Shared Luma tokens and live appearance, contrast and motion preferences."""
 import fcntl
 import hashlib
 import json
@@ -27,10 +27,14 @@ class Appearance(QObject):
             raise ValueError('Unsupported Luma token schema')
         if set(self.source['colors']['light']) != set(self.source['colors']['dark']):
             raise ValueError('Appearance palettes must expose identical roles')
+        contrast = self.source['highContrastColors']
+        if set(contrast) != set(self.source['colors']) or any(
+                set(contrast[scheme]) != set(palette) for scheme, palette in self.source['colors'].items()):
+            raise ValueError('High contrast palettes must expose the same schemes and roles')
         self.fonts, self.typography_state = configure(app, self.source)
         self.path = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'luma/appearance.json'
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._scheme, self._reduce_motion = 'light', False
+        self._scheme, self._reduce_motion, self._high_contrast = 'light', False, False
         self._error, self.revision = '', 0
         self.watcher = QFileSystemWatcher([str(self.path.parent)], self)
         self.watcher.directoryChanged.connect(self.reload)
@@ -43,6 +47,10 @@ class Appearance(QObject):
     @Property(bool, notify=changed)
     def reduceMotion(self):
         return self._reduce_motion
+
+    @Property(bool, notify=changed)
+    def highContrast(self):
+        return self._high_contrast
 
     @Property(str, notify=changed)
     def error(self):
@@ -62,43 +70,47 @@ class Appearance(QObject):
 
     @Property('QVariantMap', notify=changed)
     def tokens(self):
-        return dict(colors=self.source['colors'][self._scheme],
+        palettes = 'highContrastColors' if self._high_contrast else 'colors'
+        return dict(colors=self.source[palettes][self._scheme],
                     **{key: self.source[key] for key in ('space', 'radius', 'font', 'layer', 'motion')})
 
     def read_preference(self):
         try:
             preference = json.loads(self.path.read_text())
         except FileNotFoundError:
-            return 'light', False
+            return 'light', False, False
         if not isinstance(preference, dict):
             raise ValueError('Invalid appearance preference')
         scheme = preference.get('scheme')
         reduced = preference.get('reduce_motion', False)
+        contrast = preference.get('high_contrast', False)
         if (preference.get('version') != 1 or not isinstance(scheme, str)
-                or scheme not in self.source['colors'] or type(reduced) is not bool):
+                or scheme not in self.source['colors'] or type(reduced) is not bool
+                or type(contrast) is not bool):
             raise ValueError('Invalid appearance preference')
-        return scheme, reduced
+        return scheme, reduced, contrast
 
     @Slot()
     def reload(self):
         try:
-            scheme, reduced = self.read_preference()
+            scheme, reduced, contrast = self.read_preference()
         except (OSError, ValueError):
             if not self.revision:
-                self.apply('light', False)
+                self.apply('light', False, False)
             self._error = 'Appearance could not be loaded. Your current preferences have been kept.'
             self.changed.emit()
             self.record()
             return
-        if (scheme, reduced) == (self._scheme, self._reduce_motion) and self.revision:
+        if (scheme, reduced, contrast) == (self._scheme, self._reduce_motion, self._high_contrast) and self.revision:
             if self._error:
                 self._error = ''; self.changed.emit(); self.record()
             return
-        self.apply(scheme, reduced)
+        self.apply(scheme, reduced, contrast)
 
-    def apply(self, scheme, reduced):
-        update_palette = not self.revision or scheme != self._scheme
-        self._scheme, self._reduce_motion, self._error = scheme, reduced, ''
+    def apply(self, scheme, reduced, contrast):
+        update_palette = not self.revision or (scheme, contrast) != (self._scheme, self._high_contrast)
+        self._scheme, self._reduce_motion, self._high_contrast = scheme, reduced, contrast
+        self._error = ''
         self.revision += 1
         if update_palette:
             self.apply_palette()
@@ -128,7 +140,11 @@ class Appearance(QObject):
     def chooseReducedMotion(self, reduced):
         return self.save_preference(reduced=reduced)
 
-    def save_preference(self, *, scheme=None, reduced=None):
+    @Slot(bool, result=bool)
+    def chooseHighContrast(self, contrast):
+        return self.save_preference(contrast=contrast)
+
+    def save_preference(self, *, scheme=None, reduced=None, contrast=None):
         temporary = None
         try:
             # A Settings window may be stale. Merge the individual change
@@ -137,11 +153,14 @@ class Appearance(QObject):
             with os.fdopen(lock, 'rb+') as stream:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 try:
-                    previous_scheme, previous_reduced = self.read_preference()
+                    previous_scheme, previous_reduced, previous_contrast = self.read_preference()
                 except ValueError:
-                    previous_scheme, previous_reduced = self._scheme, self._reduce_motion
+                    previous_scheme, previous_reduced, previous_contrast = self._scheme, self._reduce_motion, self._high_contrast
                 preference = dict(version=1, scheme=previous_scheme if scheme is None else scheme,
                                   reduce_motion=previous_reduced if reduced is None else reduced)
+                selected_contrast = previous_contrast if contrast is None else contrast
+                if selected_contrast:
+                    preference['high_contrast'] = True
                 fd, temporary = tempfile.mkstemp(prefix='.appearance-', dir=self.path.parent)
                 with os.fdopen(fd, 'w') as output:
                     json.dump(preference, output)
@@ -168,7 +187,7 @@ class Appearance(QObject):
             destination = path / (str(os.getpid()) + '.json')
             temporary = destination.with_suffix('.tmp')
             temporary.write_text(json.dumps(dict(pid=os.getpid(), scheme=self._scheme,
-                reduce_motion=self._reduce_motion, revision=self.revision,
+                reduce_motion=self._reduce_motion, high_contrast=self._high_contrast, revision=self.revision,
                 token_sha256=self.digest, error=self._error, colors=self.tokens['colors'],
                 typography=self.typography_state,
                 palette={role: self.app.palette().color(getattr(QPalette.ColorRole, role)).name()

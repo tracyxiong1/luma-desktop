@@ -60,7 +60,7 @@ ApplicationWindow {
         }
     }
     function revealFocusedControl() {
-        const controls = section === "appearance" ? [lightAppearance, darkAppearance, reduceMotionCheck] : (section === "applications" ? defaultApplicationsPage.focusControls : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
+        const controls = section === "appearance" ? [lightAppearance, darkAppearance, contrastCheck, reduceMotionCheck] : (section === "applications" ? defaultApplicationsPage.focusControls : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -76,6 +76,7 @@ ApplicationWindow {
             close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
+            high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
             native_focused: displays.windowFocused(window),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
@@ -181,8 +182,17 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
-                    text: "Applies to Luma’s Dock, menus, Notes, Files, and System Settings."
+                    text: "Applies to Luma’s Dock, menus, Notes, Files, System Settings, and file chooser."
                     color: theme.tokens.colors.muted
+                }
+                CheckBox {
+                    id: contrastCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: "Increase contrast"
+                    Accessible.description: "Increase contrast for Luma text, focus indicators, and controls."
+                    checked: theme.highContrast
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseHighContrast(!theme.highContrast)
                 }
                 CheckBox {
                     id: reduceMotionCheck

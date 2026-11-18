@@ -28,6 +28,7 @@ def main():
     parser.add_argument('--held-read', action='store_true')
     parser.add_argument('--large-directory', action='store_true')
     parser.add_argument('--recovery', action='store_true')
+    parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
     parser.add_argument('--close-error', action='store_true')
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
@@ -35,6 +36,7 @@ def main():
     parser.add_argument('--batch-tasks', action='store_true')
     parser.add_argument('--preview', action='store_true')
     args = parser.parse_args()
+    args.recovery = args.recovery or args.contrast
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
@@ -49,7 +51,7 @@ def main():
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(ROOT)):digest(p)for p in sources},
-        held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,close_error=args.close_error,
+        held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,close_error=args.close_error,
         references=_transport.reference_processes())
     process = session = remote = fixture = app_pid = None
     readers = {};preview_workers = {}
@@ -784,9 +786,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 settings_click('appearance')
                 wait(lambda:read('display-settings.json')['ui'].get('section')=='appearance'and not read('display-settings.json')['ui']['scrolling'],'actual Appearance navigation and stable controls')
                 settings_click('dark')
-                def files_theme(scheme):
+                if args.contrast:
+                    settings_click('contrast_control')
+                def files_theme(scheme, contrast=args.contrast):
                     p=run/'appearance'/(str(app_pid)+'.json')
-                    return p.exists()and json.loads(p.read_text())['scheme']==scheme
+                    value=read(p.relative_to(run))
+                    return value.get('scheme')==scheme and value.get('high_contrast') is contrast
                 wait(lambda:files_theme('dark'),'original Files observes actual theme preference')
                 activate_window_menu(control,run,original['id'],ev)
                 wait(lambda:files()['ui']['nativeFocused'],'original Files focused after real Dock action')
@@ -794,7 +799,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 shot=capture(session['display'],session['xauthority'],run/'files-dark.png',session['host_window'])
                 w=window();scale=state()['outputs'][0]['scale']
                 actual=shot.getpixel((round((w['x']-w['geometry_offset']['x']+4)*scale),round((w['y']-w['geometry_offset']['y']+34)*scale)))[:3]
-                expected=tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())['colors']['dark']['header'][1:]))
+                palette_key='highContrastColors' if args.contrast else 'colors'
+                expected=tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())[palette_key]['dark']['header'][1:]))
                 assert actual==expected,(actual,expected)
                 result['dark_header_pixel']=dict(actual=actual,expected=expected)
                 original_state=files()
@@ -812,6 +818,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('actual dark preference reaches original Files pixels; Shell replacement preserves the app, tabs and usable path input')
                 activate_window_menu(control,run,settings_original['id'],ev)
                 settings_click('light');wait(lambda:files_theme('light'),'original Files returns to actual light preference')
+                if args.contrast:
+                    settings_click('contrast_control')
+                    wait(lambda:files_theme('light', False),'original Files restores the ordinary light palette')
+                    record('real contrast toggle, Light and Shell replacement preserve the original Files path and tabs')
                 settings_click('close');wait(lambda:settings_window()is None,'standard Settings close')
                 activate_window_menu(control,run,original['id'],ev)
                 record('real Settings light choice and close preserve the original Files process and window')
