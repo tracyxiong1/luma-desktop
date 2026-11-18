@@ -15,7 +15,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 
 from control_client import ControlClient
-from validation import wait
+from validation import path_identity, wait
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,17 +46,12 @@ def still_owned(pid, before):
 def references():
     result = {'processes': {str(pid): identity(pid) for pid in (4011, 4870)}, 'paths': {}}
     for name in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock'):
-        path = Path(name)
-        if path.exists():
-            stat = path.stat()
-            result['paths'][name] = [stat.st_dev, stat.st_ino, stat.st_uid]
-        else:
-            result['paths'][name] = None
+        result['paths'][name] = path_identity(Path(name))
     return result
 
 
 def source_hashes():
-    names = ('scripts/verify-supervision.py', 'scripts/run-session.sh', 'scripts/run-session.py',
+    names = ('scripts/verify-supervision.py', 'scripts/validation.py', 'scripts/run-session.sh', 'scripts/run-session.py',
              'scripts/remote_exporter.py', 'scripts/control_client.py', 'scripts/sessionctl.py',
              'scripts/display_lease.py', 'scripts/validation_shell_supervision.py',
              'scripts/validation_remote.py', 'scripts/validation_dock.py', 'scripts/application_model.py', 'scripts/application_service.py',
@@ -363,11 +358,14 @@ finally:
     result['reference_after'] = references()
     result['reference_unchanged'] = result['reference_after'] == result['reference_before']
     display_number = original['display'].removeprefix(':') if original else None
+    backend_stamp = json.loads((run/'backend-display.json').read_text())['files'] if display_number else {}
+    display_socket = f'/tmp/.X11-unix/X{display_number}'
+    display_lock = f'/tmp/.X{display_number}-lock'
     result['cleanup'] = dict(supervisor_exit=process.returncode, owned_processes=owned,
         remaining_pids=remaining, forced_pids=forced, errors=cleanup_errors,
         runtime_removed=original is not None and not Path(original['runtime']).exists(),
-        display_socket_removed=display_number is not None and not Path('/tmp/.X11-unix/X' + display_number).exists(),
-        display_lock_removed=display_number is not None and not Path('/tmp/.X' + display_number + '-lock').exists(),
+        display_socket_removed=display_socket in backend_stamp and path_identity(Path(display_socket)) != backend_stamp[display_socket],
+        display_lock_removed=display_lock in backend_stamp and path_identity(Path(display_lock)) != backend_stamp[display_lock],
         remote_url_removed=not (run / 'remote-url').exists())
     cleanup = result['cleanup']
     result['passed'] = (result.get('passed', False) and result['sources_unchanged'] and result['reference_unchanged'] and
