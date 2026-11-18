@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise terminal session cleanup with actual Core and display failures."""
+import argparse
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from control_client import ControlClient
-from validation import wait
+from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -37,16 +38,8 @@ def sources():
     return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
-def identity(path):
-    try:
-        value = path.stat()
-        return value.st_dev, value.st_ino, value.st_uid
-    except FileNotFoundError:
-        return None
-
-
 def reference_display():
-    return {name: identity(Path(name)) for name in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')}
+    return {name: path_identity(Path(name)) for name in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')}
 
 
 def status(run, command='status'):
@@ -71,9 +64,10 @@ def session_code(url, *, cookie=None, token=None):
             return error.code
 
 
-def verify_exit(run, fault, previous):
+def verify_exit(run, fault, previous, remote_input):
+    remote_flags = ['--with-remote'] if remote_input else []
     process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-                                '--with-chromium', '--with-x11', '--with-remote', '--output-dir', str(run)],
+                                '--with-chromium', '--with-x11', *remote_flags, '--output-dir', str(run)],
                                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     client = None
     descriptors = {}
@@ -89,31 +83,41 @@ def verify_exit(run, fault, previous):
             return state if state['shell_status'] == 'running' else None
         original = wait(ready, 'Shell has published readiness', 35)
         assert original['session_status'] == 'running'
-        url = original['remote']['url']
+        credentials = None
         with ControlClient(original['runtime']) as control:
-            for old in previous:
-                assert control.epoch != old['core_epoch']
-                assert original['remote_input_source'] != old['remote_source']
-                assert original['runtime'] != old['runtime']
-                assert session_code(url, cookie=old['cookie']) == 401
-                assert session_code(url, token=old['cookie'].split('=', 1)[1]) == 403
-            client = RemoteInput(original, run, control)
-            if previous:
+            if remote_input:
+                url = original['remote']['url']
+                for old in previous:
+                    assert control.epoch != old['core_epoch']
+                    assert original['remote_input_source'] != old['remote_source']
+                    assert original['runtime'] != old['runtime']
+                    assert session_code(url, cookie=old['cookie']) == 401
+                    assert session_code(url, token=old['cookie'].split('=', 1)[1]) == 403
+                client = RemoteInput(original, run, control)
                 assert all(client.lease != old['lease'] for old in previous)
+                send = client.input
+                credentials = dict(cookie=client.cookie, lease=client.lease, core_epoch=control.epoch,
+                                   runtime=original['runtime'], remote_source=original['remote_input_source'])
+            else:
+                env = dict(os.environ, DISPLAY=original['display'], XAUTHORITY=original['xauthority'])
+                def send(*args):
+                    subprocess.run(['xdotool', *map(str, args)], env=env, check=True, timeout=5)
+                send('windowfocus', '--sync', original['host_window'])
             resolved_pids = {key: original[key] for key in PROCESS_KEYS}
             display_number = original['display'][1:]
             xvfb_pid = int(Path(f'/tmp/.X{display_number}-lock').read_text().strip())
             child_stat = Path(f'/proc/{xvfb_pid}/stat').read_text().rsplit(') ', 1)[1].split()
             assert int(child_stat[1]) == original['session_pid']
             resolved_pids['xvfb_pid'] = xvfb_pid
-            resolved_pids['gateway_pid'] = original['remote']['pid']
-            resolved_pids['exporter_pid'] = original['remote_exporter']['pid']
+            if remote_input:
+                resolved_pids['gateway_pid'] = original['remote']['pid']
+                resolved_pids['exporter_pid'] = original['remote_exporter']['pid']
             for name, pid in resolved_pids.items():
                 descriptors[name] = os.pidfd_open(pid)
             displays = ('display', 'xwayland_display')
-            display_paths = [p for key in displays for p in (
-                Path('/tmp/.X11-unix/X'+original[key][1:]), Path('/tmp/.X'+original[key][1:]+'-lock'))]
-            assert all(p.exists() for p in display_paths)
+            display_paths = {path: path_identity(path) for key in displays for path in (
+                Path('/tmp/.X11-unix/X'+original[key][1:]), Path('/tmp/.X'+original[key][1:]+'-lock'))}
+            assert all(display_paths.values())
 
             def windows():
                 mapped = {w['pid']: w for w in control.state()['state']['windows'] if w['mapped'] and w['buffer']}
@@ -124,21 +128,45 @@ def verify_exit(run, fault, previous):
                 return notes if toolkits and chromium_window else None
 
             note = wait(windows, 'original Qt, GTK, Chromium and XWayland windows', 15)
-            activate_window_menu(control, run, note['id'], client.input)
+            activate_window_menu(control, run, note['id'], send)
             text = 'editable-before-exit'
-            client.input('type', '--clearmodifiers', '--', text)
+            send('type', '--clearmodifiers', '--', text)
             wait(lambda: (run/'input.txt').is_file() and (run/'input.txt').read_text() == text,
-                 'live authenticated RFB input reaches original Notes')
-            credentials = dict(cookie=client.cookie, lease=client.lease, core_epoch=control.epoch,
-                               runtime=original['runtime'], remote_source=original['remote_input_source'])
+                 'live input reaches original Notes')
+            core_pidfd = descriptors['compositor_pid']
+            core_stat = Path('/proc', str(original['compositor_pid']), 'stat')
+            def core_stopped():
+                return core_stat.read_text().rsplit(') ', 1)[1].startswith('T ')
+            if fault == 'core_stall':
+                signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
+                try:
+                    wait(core_stopped, 'Core is actually stopped')
+                    time.sleep(.8)
+                finally:
+                    signal.pidfd_send_signal(core_pidfd, signal.SIGCONT)
+                time.sleep(5.2)
+                assert windows()['id'] == note['id']
+                current = json.loads((run/'session.json').read_text())
+                assert current['session_status'] == 'running' and current['compositor_pid'] == original['compositor_pid']
+                if client:
+                    active = control.request('remote_input_status')['remote_input']
+                    assert active['phase'] == 'active' and active['browser_lease'] == client.lease
+                send('type', '--clearmodifiers', '--', '-after-brief-pause')
+                wait(lambda: (run/'input.txt').read_text() == text+'-after-brief-pause',
+                     'original Notes receives input after a short Core pause')
             fired_ns = time.monotonic_ns()
-            if fault:
+            if fault == 'core_stall':
+                signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
+                wait(core_stopped, 'Core stays stopped until the watchdog acts')
+            elif fault:
                 target = 'compositor_pid' if fault == 'compositor' else 'xvfb_pid'
                 signal.pidfd_send_signal(descriptors[target], signal.SIGKILL)
             else:
                 status(run, 'stop').check_returncode()
-            wait(lambda: not client.socket.thread.is_alive(), 'original authenticated WebSocket closes', 6)
-            websocket_closed_ns = time.monotonic_ns()
+            websocket_elapsed_ns = None
+            if client:
+                wait(lambda: not client.socket.thread.is_alive(), 'original authenticated WebSocket closes', 9)
+                websocket_elapsed_ns = time.monotonic_ns() - fired_ns
         _, error = process.communicate(timeout=18)
         (run/'supervisor-stderr.log').write_bytes(error)
         assert process.returncode == (1 if fault else 0), error.decode(errors='replace')
@@ -146,37 +174,47 @@ def verify_exit(run, fault, previous):
         for name, fd in descriptors.items():
             wait(lambda: select.select([fd], [], [], 0)[0], name + ' original process exited', 5)
         assert not Path(original['runtime']).exists()
-        assert not any(p.exists() for p in display_paths)
+        assert all(path_identity(path) != stamp for path, stamp in display_paths.items())
         assert not (run/'remote-url').exists() and not (run/'remote.json').exists()
-        address = urlsplit(url)
-        try:
-            with socket.create_connection((address.hostname, address.port), timeout=1):
-                raise AssertionError('Stopped session still accepts HTTP connections')
-        except ConnectionRefusedError:
-            pass
+        if remote_input:
+            address = urlsplit(url)
+            try:
+                with socket.create_connection((address.hostname, address.port), timeout=1):
+                    raise AssertionError('Stopped session still accepts HTTP connections')
+            except ConnectionRefusedError:
+                pass
         command = status(run)
         command.check_returncode()
         terminal = json.loads(command.stdout)
         assert terminal['session_status'] == ('failed' if fault else 'stopped')
-        assert terminal['remote_status'] == 'source_blocked'
+        assert terminal['remote_status'] == ('source_blocked' if remote_input else 'disabled')
         assert terminal['remote'] is None and terminal['remote_pids'] == []
         assert terminal['shell_status'] == 'stopped' and terminal['shell_ready_ns'] is None
         assert terminal['session_finished_ns'] >= fired_ns
         assert status(run, 'restart-shell').returncode != 0
-        remote = json.loads((run/'remote-supervisor.json').read_text())['source_failures'][-1]
+        remote = json.loads((run/'remote-supervisor.json').read_text())['source_failures'][-1] if remote_input else {}
+        failure = terminal['session_failure']
         if fault:
-            failure = terminal['session_failure']
-            assert failure['component'] == fault and failure['pid'] == resolved_pids[target]
             assert failure['exit_code'] == -signal.SIGKILL
             assert fired_ns <= failure['detected_ns'] <= terminal['session_finished_ns']
-            if fault == 'compositor':
-                assert remote['reason'] == 'compositor_exited' and not remote['acknowledged']
+            if fault == 'core_stall':
+                assert failure['component'] == 'compositor' and failure['pid'] == original['compositor_pid']
+                assert failure['reason'] == 'health_timeout'
+                assert 5_000_000_000 <= failure['detected_ns'] - failure['probe_sent_ns'] < 7_000_000_000
+                if remote_input:
+                    assert remote['reason'] == 'compositor_unresponsive' and not remote['acknowledged']
+            else:
+                assert failure['component'] == fault and failure['pid'] == resolved_pids[target]
+                if fault == 'compositor':
+                    assert remote['reason'] == 'compositor_exited' and not remote['acknowledged']
         else:
-            assert terminal['session_failure'] is None
-            assert remote['reason'] == 'session_shutdown' and remote['acknowledged']
-        return dict(scenario=fault or 'normal_stop', exit=process.returncode, finished_ns=elapsed_ns,
-                    websocket_closed_ns=websocket_closed_ns-fired_ns, failure=terminal['session_failure'],
-                    remote_reason=remote['reason'], remote_fence_acknowledged=remote['acknowledged'],
+            assert failure is None
+            if remote_input:
+                assert remote['reason'] == 'session_shutdown' and remote['acknowledged']
+        return dict(scenario=fault or 'normal_stop', input='RFB' if remote_input else 'Native XTEST',
+                    exit=process.returncode, finished_ns=elapsed_ns, fired_ns=fired_ns,
+                    websocket_closed_ns=websocket_elapsed_ns, failure=failure,
+                    remote_reason=remote.get('reason'), remote_fence_acknowledged=remote.get('acknowledged'),
                     tested_pids=resolved_pids, prior_credentials_rejected=len(previous),
                     source_sha256=original['compositor_build']['sha256'], cleanup=True), credentials
     finally:
@@ -193,17 +231,25 @@ def verify_exit(run, fault, previous):
 
 
 def main():
-    root = ROOT/'.local/verification'/f"core-session-exit-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--core-stall', action='store_true')
+    args = parser.parse_args()
+    scope = 'core-stall' if args.core_stall else 'core-session-exit'
+    root = ROOT/'.local/verification'/f"{scope}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     root.mkdir(parents=True, mode=0o700)
     result = dict(passed=False, source_hashes=sources(), checks=[])
     reference = reference_display()
     previous = []
+    scenarios = (('core_stall', False), ('core_stall', True), (None, True)) if args.core_stall else (
+        ('compositor', True), ('display_backend', True), (None, True))
     try:
-        for fault in ('compositor', 'display_backend', None):
-            entry, old = verify_exit(root/(fault or 'normal-stop'), fault, previous)
+        for fault, remote_input in scenarios:
+            name = (fault or 'normal-stop') + ('-rfb' if remote_input else '-native')
+            entry, old = verify_exit(root/name, fault, previous, remote_input)
             result['checks'].append(entry)
-            previous.append(old)
-            print(entry['scenario'], 'verified', flush=True)
+            if old:
+                previous.append(old)
+            print(name, 'verified', flush=True)
         assert reference_display() == reference
         result['reference_unchanged'] = True
         assert sources() == result['source_hashes']

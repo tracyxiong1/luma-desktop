@@ -19,6 +19,7 @@ mod native_host_keys;
 mod pointer_focus;
 mod remote_input;
 mod remote_seat;
+mod session_watchdog;
 mod shell_actions;
 mod shell_gestures;
 mod shell_identity;
@@ -55,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut event_loop: EventLoop<Luma> = EventLoop::try_new()?;
+    session_watchdog::install(&event_loop.handle())?;
 
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);

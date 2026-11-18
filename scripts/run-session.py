@@ -30,8 +30,9 @@ from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, defa
 ROOT = Path(__file__).resolve().parents[1]
 
 HOST_KEYBOARD_SOURCE = 'LUMA_PRIVATE_X11_KEYBOARD_SOURCE'
+PROBE_INTERVAL_NS = 1_000_000_000
+CORE_PROBE_TIMEOUT_NS = 5_000_000_000
 SHELL_STARTUP_TIMEOUT_NS = 10_000_000_000
-SHELL_PROBE_INTERVAL_NS = 1_000_000_000
 SHELL_PROBE_TIMEOUT_NS = 5_000_000_000
 SHELL_HEALTH_RESET_NS = 10_000_000_000
 SHELL_RESTART_GRACE_NS = 2_000_000_000
@@ -228,6 +229,7 @@ def main():
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.pop(WORKER_PID, None)
     env.pop(WORKER_CAPABILITY, None)
+    env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
     # Resolve once for this session, including future Shell/worker restarts.
@@ -267,6 +269,8 @@ def main():
     application_model_worker = None
     application_service = None
     compositor = None
+    core_health = None
+    core_unresponsive = False
     xvfb = None
     backend_paths = None
     portal_documents=None;document_state=None;portal_prefix=None
@@ -403,8 +407,14 @@ def main():
         compositor_env[WORKER_CAPABILITY] = worker_capability
         if source_epoch is None:
             compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
-        compositor = launch([str(compositor_binary)], "compositor", process_env=compositor_env,
-                            pass_fds=compositor_fds)
+        core_health, watchdog_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
+        try:
+            watchdog_fd = watchdog_peer.fileno()
+            compositor_env['LUMA_CORE_HEALTH_FD'] = str(watchdog_fd)
+            compositor = launch([str(compositor_binary)], "compositor", process_env=compositor_env,
+                                pass_fds=(*compositor_fds, watchdog_fd))
+        finally:
+            watchdog_peer.close()
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
         if source_epoch is not None:
             # This socket must be created in the compositor's actual parent.
@@ -757,6 +767,8 @@ def main():
         ime_circuit_open = False
         remote_restarts = []
         remote_circuit_open = initial_remote_status in ('restart_limited', 'source_blocked')
+        core_probe_sent_ns = None
+        next_core_probe_ns = time.monotonic_ns()
         while True:
             if portal_documents and portal_documents.poll()is not None and manifest['portal_documents']!='failed':
                 manifest['portal_documents']='failed'
@@ -775,6 +787,28 @@ def main():
                     manifest['session_failure'] = dict(component=component, pid=process.pid, exit_code=exit_code,
                                                        detected_ns=time.monotonic_ns())
                     raise RuntimeError(f"Core process {process.args[0]} exited: {exit_code}")
+            now_ns = time.monotonic_ns()
+            if core_probe_sent_ns is not None:
+                try:
+                    response = core_health.recv(2)
+                except (BlockingIOError, ConnectionError):
+                    response = None
+                if response == b'A':
+                    next_core_probe_ns = core_probe_sent_ns + PROBE_INTERVAL_NS
+                    core_probe_sent_ns = None
+                elif now_ns - core_probe_sent_ns >= CORE_PROBE_TIMEOUT_NS:
+                    core_unresponsive = True
+                    manifest['session_failure'] = dict(component='compositor', pid=compositor.pid,
+                                                       reason='health_timeout', probe_sent_ns=core_probe_sent_ns,
+                                                       detected_ns=now_ns)
+                    compositor.kill()
+                    raise RuntimeError("Compositor event loop did not answer its watchdog probe")
+            elif now_ns >= next_core_probe_ns:
+                try:
+                    core_health.send(b'P')
+                except (BlockingIOError, ConnectionError):
+                    pass
+                core_probe_sent_ns = now_ns
             if restart_requested:
                 restart_requested = False
                 restarts.clear()
@@ -847,7 +881,7 @@ def main():
                     if response == b'A':
                         if now_ns - healthy_since_ns >= SHELL_HEALTH_RESET_NS:
                             health_retries = 0
-                        next_probe_ns = probe_sent_ns + SHELL_PROBE_INTERVAL_NS
+                        next_probe_ns = probe_sent_ns + PROBE_INTERVAL_NS
                         probe_sent_ns = None
                     elif now_ns - probe_sent_ns >= SHELL_PROBE_TIMEOUT_NS:
                         shell_stop_reason = 'health_timeout'
@@ -970,13 +1004,16 @@ def main():
             publish_shutdown()
         if shell_health is not None:
             shell_health.close()
+        if core_health is not None:
+            core_health.close()
         if supervisor is not None:
             try:
-                if compositor.poll() is None:
+                if not core_unresponsive and compositor.poll() is None:
                     fail_remote_source('session_shutdown')
                 else:
+                    reason = 'compositor_unresponsive' if core_unresponsive else 'compositor_exited'
                     supervisor_metadata['source_failures'].append(dict(
-                        reason='compositor_exited', acknowledged=False, monotonic=time.monotonic()))
+                        reason=reason, acknowledged=False, monotonic=time.monotonic()))
                     persist_supervisor()
             except Exception as error:
                 print(f'Remote supervisor shutdown failed: {error}', file=sys.stderr)
@@ -1003,6 +1040,8 @@ def main():
             except subprocess.TimeoutExpired:
                 os.killpg(compositor.pid, signal.SIGKILL)
                 compositor.wait()
+            if core_unresponsive:
+                manifest['session_failure']['exit_code'] = compositor.returncode
         if application_model_worker is not None and application_model_worker.is_alive():
             application_model_worker.join(timeout=7)
         if application_service is not None and not (application_model_worker and application_model_worker.is_alive()):
