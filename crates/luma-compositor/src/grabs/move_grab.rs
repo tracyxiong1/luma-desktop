@@ -1,5 +1,5 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
-use crate::{pointer_focus::PointerFocus, Luma};
+use crate::{pointer_focus::PointerFocus, tiling::TileDrag, Luma};
 use smithay::{
     desktop::Window,
     input::pointer::{
@@ -16,6 +16,7 @@ pub struct MoveSurfaceGrab {
     /// None drains a cancelled press sequence until all buttons are released.
     pub window: Option<Window>,
     pub initial_window_rect: Rectangle<i32, Logical>,
+    pub tile_drag: Option<TileDrag>,
 }
 
 impl PointerGrab<Luma> for MoveSurfaceGrab {
@@ -42,6 +43,22 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         };
 
         let delta = event.location - self.start_data.location;
+        if let Some(mut drag) = self.tile_drag {
+            if data.active_tiled_drag(window) {
+                data.move_tiled_drag(window, event.location);
+            } else {
+                const DETACH_DISTANCE: f64 = 8.0;
+                if delta.x.hypot(delta.y) < DETACH_DISTANCE {
+                    return;
+                }
+                drag.pointer = event.location;
+                if !data.begin_tiled_drag(window, drag) {
+                    return;
+                }
+            }
+            data.update_tile_preview(window, event.location);
+            return;
+        }
         let new_location = self.initial_window_rect.loc.to_f64() + delta;
         if let Some(x11) = window.x11_surface() {
             let _ = x11.configure(smithay::utils::Rectangle::new(
@@ -79,17 +96,15 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         if (self.window.is_none() && handle.current_pressed().is_empty())
             || (self.window.is_some() && !handle.current_pressed().contains(&BTN_LEFT))
         {
-            let tile = self
-                .window
-                .as_ref()
-                .and_then(|window| data.tile_at_release(window));
-            if tile.is_some() {
-                data.clear_tile_preview();
+            if let Some(window) = &self.window {
+                if let Some(tile) = data.tile_at_release(window) {
+                    data.clear_tile_preview();
+                    data.tile_window(window, tile, self.initial_window_rect);
+                } else if data.tile_preview.is_none() {
+                    data.finish_tiled_drag(window, true);
+                }
             }
             handle.unset_grab(self, data, event.serial, event.time, true);
-            if let (Some(window), Some(tile)) = (&self.window, tile) {
-                data.tile_window(window, tile, self.initial_window_rect);
-            }
         }
     }
 
@@ -183,7 +198,9 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
     }
 
     fn unset(&mut self, data: &mut Luma) {
-        if let Some(window) = self.window.as_ref().filter(|window| {
+        if let Some(window) = self.window.as_ref().filter(|_| self.tile_drag.is_some()) {
+            data.finish_tiled_drag(window, false);
+        } else if let Some(window) = self.window.as_ref().filter(|window| {
             data.tile_preview
                 .as_ref()
                 .is_some_and(|p| p.window == **window)

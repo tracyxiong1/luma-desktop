@@ -359,6 +359,7 @@ impl XwmHandler for Luma {
             start_data,
             initial_window_rect: Rectangle::new(initial_window_location, window.geometry().size),
             window: Some(window),
+            tile_drag: None,
         };
         self.seat.get_pointer().unwrap().set_grab(
             self,

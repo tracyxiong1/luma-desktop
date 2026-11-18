@@ -43,7 +43,8 @@ def main():
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
         process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo',
-                                    *flags, '--output-dir', str(run)], start_new_session=True)
+                                    *flags, '--output-dir', str(run)], start_new_session=True,
+                                   env=dict(os.environ, WAYLAND_DEBUG='client'))
 
         def ready():
             if process.poll() is not None:
@@ -107,7 +108,7 @@ def main():
             original = layout(None)
             floating = rect(original)
 
-            def begin_drag():
+            def title():
                 path = run / 'qt-ime.json'
                 drag = wait(lambda: json.loads(path.read_text()).get('chrome', {}).get('chrome', {}).get('drag')
                             if path.exists() else None, 'actual Notes title drag region')
@@ -120,11 +121,44 @@ def main():
                 move(x, y)
                 wait(lambda: control.request('metrics')['pointer_window'] == window['id'],
                      'pointer reaches the actual Notes title')
+                return x, y, window
+
+            def begin_drag():
+                x, y, window = title()
                 send('mousedown', 1)
                 for step in (12, 23, 35):
                     send('sleep', .04)
                     move(x + step, y + 5)
                 wait(lambda: note()['x'] != window['x'], 'actual system move from title')
+
+            def begin_tiled_drag():
+                log = run / 'demo.log'
+
+                def requests():
+                    return [line for line in log.read_text().splitlines()
+                            if 'xdg_toplevel' in line and '.move(' in line]
+
+                count = len(requests())
+                tx, ty, window = title()
+                send('mousedown', 1)
+                send('sleep', .06)
+                move(tx - 26, ty + 2)
+                new = wait(lambda: (lines if len(lines := requests()) > count else None),
+                           'original Notes sends xdg_toplevel.move')
+                assert note()['tile'] == window['tile'] and not note()['layout_pending']
+                return tx, ty, window, new[-1]
+
+            def paused_note(operation):
+                pid = session['demo_pid']
+                pidfd = os.pidfd_open(pid)
+                try:
+                    signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+                    wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),
+                         'original Notes really stopped')
+                    return operation()
+                finally:
+                    signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+                    os.close(pidfd)
 
             def offer(name, point, expected, refusal=None):
                 move(*point)
@@ -288,6 +322,72 @@ def main():
             layout('right', destinations[1][2])
             record('pointer menu selects a half tile and fullscreen restores the prior tile on exit')
 
+            tx, ty, tiled = title()
+            send('click', 1)
+            clear()
+            assert layout('right', rect(tiled))['buffer'] == tiled['buffer']
+            record('a title click leaves the tiled window at its current rectangle')
+
+            tx, ty, tiled, move_request = begin_tiled_drag()
+            destination = (720, 235)
+
+            def detach_and_release():
+                move(800, 260)
+                pending = wait(lambda: (window if (window := note())['layout_pending'] else None),
+                               'tile detach pending while original Notes is stopped')
+                assert pending['tile'] == 'right' and rect(pending) == rect(tiled), pending
+                move(*destination)
+                send('mouseup', 1)
+                clear()
+                move(820, 290)
+                released = note()
+                assert released['layout_pending'] and rect(released) == rect(tiled), released
+                return pending
+
+            pending = paused_note(detach_and_release)
+            detached = layout(None)
+            detached_rect = rect(detached)
+            expected_x = destination[0] - (tx - tiled['x']) / tiled['width'] * (floating[2] - 1)
+            expected_y = destination[1] - (ty - tiled['y'])
+            assert abs(detached['x'] - expected_x) <= 1 and abs(detached['y'] - expected_y) <= 1, detached
+            assert detached_rect[2:] == floating[2:] and detached['id'] == original['id']
+            assert [detached['buffer']['width'], detached['buffer']['height']] == floating[2:]
+            capture(session['display'], session['xauthority'], run / 'detached.png', session['host_window'])
+            record('detached window uses the latest held point after the original client commits',
+                   pending=rect(pending), restored=detached_rect, released_at=destination, xdg_move=move_request)
+
+            action('tile_right')
+            layout('right', destinations[1][2])
+            begin_tiled_drag()
+            move(730, 260)
+            layout(None)
+            assert preview() is None
+            send('key', 'Escape')
+            layout('right', destinations[1][2])
+            send('mouseup', 1)
+            clear()
+            record('Escape restores the original tile after the floating buffer already committed')
+
+            begin_tiled_drag()
+
+            def retile_before_restore_commit():
+                move(730, 260)
+                wait(lambda: note()['layout_pending'], 'pending detachment before choosing a different tile')
+                offered = offer(*destinations[0])
+                send('mouseup', 1)
+                clear()
+                assert note()['layout_pending'] and note()['tile'] == 'right', note()
+                return offered
+
+            offered = paused_note(retile_before_restore_commit)
+            layout('left', destinations[0][2])
+            action('untile')
+            layout(None, detached_rect)
+            record('release onto a second tile supersedes a paused detach and retains the saved floating rectangle',
+                   preview=offered, restored=detached_rect)
+            action('tile_right')
+            layout('right', destinations[1][2])
+
             small = configure(640, 480, 1.5)
             restored = layout(None)
             assert rect(restored)[2:] == floating[2:] and restored['id'] == original['id'], restored
@@ -316,6 +416,17 @@ def main():
                 clear()
                 layout(None, original_position)
                 record('disconnect with the RFB button held cancels the available tile and restores the drag origin')
+                remote = RemoteInput(session, run, control)
+                action('tile_right')
+                layout('right', destinations[1][2])
+                begin_tiled_drag()
+                move(730, 260)
+                layout(None)
+                assert preview() is None
+                result['detach_remote_terminal'] = remote.close(control)
+                clear()
+                layout('right', destinations[1][2])
+                record('retiring a fresh RFB lease cancels a detached drag and restores the original tile')
             result['final'] = note()
         result['passed'] = True
     except Exception as error:

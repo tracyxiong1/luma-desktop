@@ -653,6 +653,7 @@ impl Luma {
                     start_data,
                     window: None,
                     initial_window_rect: Default::default(),
+                    tile_drag: None,
                 },
                 serial,
                 Focus::Clear,

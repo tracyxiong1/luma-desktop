@@ -3,17 +3,26 @@ use smithay::{
     desktop::{space::SpaceElement, Window},
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
     utils::{Logical, Point, Rectangle, Serial},
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
+    },
 };
 
 use crate::{
-    tiling::{size_refusal, Tile},
+    tiling::{size_refusal, Tile, TileDrag},
     Luma,
 };
 
 pub const MENU_BAR_HEIGHT: i32 = 28;
 pub const DOCK_HEIGHT: i32 = 88;
 pub const DOCK_MARGIN: i32 = 16;
+
+fn has_tiled_edge(top: &ToplevelSurface) -> bool {
+    let states = top.current_state().states;
+    states.contains(xdg_toplevel::State::TiledLeft)
+        || states.contains(xdg_toplevel::State::TiledRight)
+}
 
 #[derive(Clone, Default)]
 pub struct WindowLayout {
@@ -25,6 +34,7 @@ pub struct WindowLayout {
     tile: Option<Tile>,
     configured_tile: Option<(Tile, Rectangle<i32, Logical>)>,
     applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
+    drag_restore: Option<TileDrag>,
 }
 
 impl Luma {
@@ -82,13 +92,14 @@ impl Luma {
                 || s.fullscreen
                 || s.tile.is_some()
                 || s.applied_tile.is_some()
+                || s.drag_restore.is_some()
         }) || self.window_is_maximized(window)
             || self.x11_applied_layout(window).0 != (false, false)
             || self.window_is_fullscreen(window)
     }
 
     pub fn window_tile(&self, window: &Window) -> Option<Tile> {
-        if self.window_is_fullscreen(window) || self.window_is_maximized(window) {
+        if !window.toplevel().is_some_and(has_tiled_edge) {
             return None;
         }
         self.window_layouts
@@ -101,12 +112,77 @@ impl Luma {
         size_refusal(window, tile.rect(self.work_area()?).size)
     }
 
+    pub fn tile_drag_floating_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        let layout = self.window_layouts.get(window)?;
+        if layout.pending.is_some()
+            || layout.drag_restore.is_some()
+            || self.window_tile(window).is_none()
+        {
+            return None;
+        }
+        layout.floating
+    }
+
+    pub fn active_tiled_drag(&self, window: &Window) -> bool {
+        self.window_layouts
+            .get(window)
+            .and_then(|layout| layout.drag_restore)
+            .is_some_and(|drag| !drag.released)
+    }
+
+    pub fn begin_tiled_drag(&mut self, window: &Window, drag: TileDrag) -> bool {
+        if self.tile_drag_floating_rect(window).is_none() || !self.can_tile(window) {
+            return false;
+        }
+        self.window_layouts.get_mut(window).unwrap().drag_restore = Some(drag);
+        self.configure_window_layout(window);
+        true
+    }
+
+    pub fn move_tiled_drag(&mut self, window: &Window, position: Point<f64, Logical>) {
+        let Some(layout) = self.window_layouts.get_mut(window) else {
+            return;
+        };
+        let Some(drag) = layout.drag_restore.as_mut() else {
+            return;
+        };
+        drag.pointer = position;
+        let location = drag.location(window.geometry().size);
+        if layout.pending.is_none() {
+            self.relocate_window(window, location);
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn finish_tiled_drag(&mut self, window: &Window, keep_floating: bool) {
+        let Some(layout) = self.window_layouts.get_mut(window) else {
+            return;
+        };
+        let Some(drag) = layout.drag_restore.as_mut() else {
+            return;
+        };
+        if drag.released {
+            return;
+        }
+        if keep_floating {
+            drag.released = true;
+            layout.tile = None;
+            if layout.pending.is_none() {
+                self.window_layouts.remove(window);
+            }
+        } else {
+            layout.drag_restore = None;
+            self.configure_window_layout(window);
+        }
+    }
+
     /// Also called inside the pointer grab, so this must not re-enter the seat
     /// or cancel the grab. The caller has already ended its interaction.
     pub fn tile_window(&mut self, window: &Window, tile: Tile, floating: Rectangle<i32, Logical>) {
         let layout = self.window_layouts.entry(window.clone()).or_default();
         layout.floating.get_or_insert(floating);
         layout.tile = Some(tile);
+        layout.drag_restore = None;
         layout.maximized = (false, false);
         self.configure_window_layout(window);
     }
@@ -122,6 +198,7 @@ impl Luma {
             return false;
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
+        layout.drag_restore = None;
         match command {
             "maximize" => {
                 layout.maximized = (true, true);
@@ -180,7 +257,7 @@ impl Luma {
         } else if layout.maximized == (true, true) {
             self.work_area()
         } else {
-            if let Some(tile) = layout.tile {
+            if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
                 configured_tile = self
                     .work_area()
                     .map(|area| tile.rect(area))
@@ -293,8 +370,14 @@ impl Luma {
                 .map(|r| r.loc + Point::from(((r.size.w - size.w) / 2, (r.size.h - size.h) / 2)))
         } else if self.window_is_maximized(window) {
             self.work_area().map(|r| r.loc)
+        } else if let Some(drag) = layout.drag_restore {
+            layout
+                .applied_tile
+                .filter(|_| has_tiled_edge(top))
+                .map(|(_, rect)| rect.loc)
+                .or_else(|| latest_committed.then(|| drag.location(size)))
         } else if let Some((_, rect)) = layout.applied_tile {
-            Some(rect.loc)
+            has_tiled_edge(top).then_some(rect.loc)
         } else if !latest_committed && layout.configured_tile.is_some() {
             // An older floating commit must not move a dragged window back
             // to its original location before the tile configure is applied.

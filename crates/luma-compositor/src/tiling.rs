@@ -18,6 +18,32 @@ pub enum Tile {
     BottomRight,
 }
 
+#[derive(Clone, Copy)]
+pub struct TileDrag {
+    pub pointer: Point<f64, Logical>,
+    horizontal: f64,
+    vertical: f64,
+    pub released: bool,
+}
+
+impl TileDrag {
+    pub fn new(pressed: Point<f64, Logical>, tiled: Rectangle<i32, Logical>) -> Self {
+        let local = pressed - tiled.loc.to_f64();
+        Self {
+            pointer: pressed,
+            horizontal: (local.x / f64::from(tiled.size.w.max(1))).clamp(0.0, 1.0),
+            vertical: local.y.max(0.0),
+            released: false,
+        }
+    }
+
+    pub fn location(self, size: Size<i32, Logical>) -> Point<i32, Logical> {
+        let x = self.horizontal * f64::from((size.w - 1).max(0));
+        let y = self.vertical.min(f64::from((size.h - 1).max(0)));
+        (self.pointer - Point::from((x, y))).to_i32_round()
+    }
+}
+
 impl Tile {
     const EDGE: f64 = 18.0;
     const CORNER: f64 = 30.0;
@@ -106,7 +132,7 @@ impl Luma {
     pub fn update_tile_preview(&mut self, window: &Window, position: Point<f64, Logical>) {
         let candidate = self
             .output_rect()
-            .filter(|_| self.can_tile(window) && !self.window_is_constrained(window))
+            .filter(|_| self.can_preview_tile(window))
             .and_then(|output| Tile::at_pointer(output, position))
             .zip(self.work_area());
         let Some((tile, area)) = candidate else {
@@ -156,25 +182,36 @@ impl Luma {
         (preview.window == *window
             && preview.refusal.is_none()
             && rect == preview.rect
-            && self.can_tile(window)
-            && !self.window_is_constrained(window)
+            && self.can_preview_tile(window)
             && size_refusal(window, rect.size).is_none())
         .then_some(preview.tile)
     }
 
     pub fn cancel_tile_drag(&mut self) -> bool {
-        let Some(window) = self.tile_preview.as_ref().map(|p| p.window.clone()) else {
+        let window = self
+            .seat
+            .get_pointer()
+            .unwrap()
+            .with_grab(|_, grab| {
+                let moving = grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()?;
+                let window = moving.window.as_ref()?;
+                (moving.tile_drag.is_some()
+                    || self
+                        .tile_preview
+                        .as_ref()
+                        .is_some_and(|p| p.window == *window))
+                .then(|| window.clone())
+            })
+            .flatten();
+        let Some(window) = window else {
             return false;
         };
-        let moving = self.seat.get_pointer().unwrap().with_grab(|_, grab| {
-            grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()
-                .is_some_and(|grab| grab.window.as_ref() == Some(&window))
-        });
-        if moving != Some(true) {
-            self.clear_tile_preview();
-            return false;
-        }
         self.cancel_window_interactions(&window);
         true
+    }
+
+    fn can_preview_tile(&self, window: &Window) -> bool {
+        self.can_tile(window)
+            && (!self.window_is_constrained(window) || self.active_tiled_drag(window))
     }
 }

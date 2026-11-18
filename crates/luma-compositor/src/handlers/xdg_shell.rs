@@ -30,6 +30,7 @@ use smithay::{
 use crate::{
     focus::KeyboardFocus,
     grabs::{resize_grab, MoveSurfaceGrab, ResizeSurfaceGrab},
+    tiling::TileDrag,
     Luma,
 };
 
@@ -155,25 +156,30 @@ impl XdgShellHandler for Luma {
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
                 .cloned();
-            let Some(window) = window.filter(|w| {
-                self.mapped_windows.contains(w)
-                    && self.on_current_workspace(w)
-                    && !self.window_is_constrained(w)
-            }) else {
+            let Some(window) =
+                window.filter(|w| self.mapped_windows.contains(w) && self.on_current_workspace(w))
+            else {
                 return;
             };
-            let initial_window_location = self.space.element_location(&window).unwrap();
+            let initial_window_rect = Rectangle::new(
+                self.space.element_location(&window).unwrap(),
+                window.geometry().size,
+            );
+            let tile_drag = (self.tile_drag_floating_rect(&window).is_some()
+                && self.can_tile(&window))
+            .then(|| TileDrag::new(start_data.location, initial_window_rect));
+            if self.window_is_constrained(&window) && tile_drag.is_none() {
+                return;
+            }
 
             // A late commit from the previous resize must not undo this move.
             resize_grab::cancel(wl_surface);
 
             let grab = MoveSurfaceGrab {
                 start_data,
-                initial_window_rect: smithay::utils::Rectangle::new(
-                    initial_window_location,
-                    window.geometry().size,
-                ),
+                initial_window_rect,
                 window: Some(window),
+                tile_drag,
             };
 
             pointer.set_grab(self, grab, serial, Focus::Clear);
