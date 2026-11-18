@@ -45,7 +45,10 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
             if view['right'] - view['left'] > 16:
                 break
             shell, area, scale = (view[k] for k in ('shell', 'area', 'scale'))
-            direction = -1 if view['button']['x'] >= area['x'] + area['width'] else 1
+            # A button near the right edge can begin inside the viewport and
+            # still need a leftward drag to bring enough of it into view.
+            direction = 1 if view['button']['x'] < area['x'] else -1
+            visible_width = max(0, view['right'] - view['left'])
             x = round((shell['x'] + area['x'] + area['width'] / 2) * scale)
             y = round((shell['y'] + area['y'] + area['height'] / 2) * scale)
             distance = min(130, area['width'] / 3) * scale
@@ -65,7 +68,7 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
             after = view['ui']['dock_scroll']['position']
             assert abs(after - before) > 1, 'Actual Dock pointer drag did not move content'
             drags.append(dict(start=[x, y], direction=direction, motions=12,
-                              position_before=before, position_after=after))
+                              visible_width_before=visible_width, position_before=before, position_after=after))
         else:
             raise AssertionError('Original target not exposed by real Dock dragging')
     elif view['right'] - view['left'] <= 16:
