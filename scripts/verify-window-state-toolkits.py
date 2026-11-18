@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import time
@@ -22,25 +23,33 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--tile-drag', action='store_true', help='exercise real GTK and Chromium Wayland title drags')
     args = parser.parse_args()
-    run = ROOT/'.local/verification'/f'window-state-toolkits-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/WorkspaceMenu.qml',
-               ROOT/'shell/Probe.qml', ROOT/'tests/clients/gtk_probe.py', ROOT/'tests/clients/chromium.html',
+    scenario = 'wayland-toolkit-tiling' if args.tile_drag else 'window-state-toolkits'
+    run = ROOT/'.local/verification'/f'{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    sources = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')),
+               ROOT/'tests/clients/gtk_probe.py', ROOT/'tests/clients/chromium.html',
                *[ROOT/'scripts'/name for name in ('validation_dock.py', 'validation_remote.py',
                  'verify-remote-input-integration.py', 'control_client.py', 'validation.py', 'capture.py',
                  'run-session.py', 'run-session.sh')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    result = dict(scope='Qt/GTK3/Chromium/XWayland real Shell state menu, software rendering',
+    result = dict(scope=('GTK3 and Chromium Wayland title drag, software rendering' if args.tile_drag
+                         else 'Qt/GTK3/Chromium/XWayland real Shell state menu, software rendering'),
                   gpu_validation=False, input_mode='RFB' if args.remote_input else 'native XTEST',
                   checks=[], actions=[], observations=[],
                   source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
     process = session = remote = None
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-            '--with-chromium', '--with-x11', *flags, '--output-dir', str(run)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        clients = ['--with-gtk', '--with-chromium']
+        env = os.environ.copy()
+        if args.tile_drag:
+            env.update(WAYLAND_DEBUG='client', LUMA_CLIENT_WAYLAND_DEBUG='client')
+        else:
+            clients += ['--with-demo', '--with-x11']
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), *clients, *flags, '--output-dir', str(run)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=env)
 
         def ready():
             if process.poll() is not None:
@@ -73,8 +82,9 @@ def main():
             def window(identity):
                 return next((w for w in state()['windows'] if w['id']==identity), None)
 
-            titles = {'qt':'Luma Notes', 'gtk':'Luma GTK Probe', 'chromium':'Luma Chromium Probe',
-                      'x11':'Luma X11 Probe'}
+            titles = {'gtk':'Luma GTK Probe', 'chromium':'Luma Chromium Probe'}
+            if not args.tile_drag:
+                titles = {'qt':'Luma Notes', **titles, 'x11':'Luma X11 Probe'}
 
             def originals():
                 windows = state()['windows']
@@ -82,8 +92,9 @@ def main():
                     and w['role']=='application' and w['buffer']), None) for kind, title in titles.items()}
                 return targets if all(targets.values()) else None
 
-            targets = wait(originals, 'four original application roots')
+            targets = wait(originals, 'original application roots')
             result['original_windows'] = targets
+            wait(lambda: (run/'shell-state.json').is_file(), 'original Shell UI state')
             if not remote:
                 ev('windowfocus', '--sync', session['host_window'])
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host focus')
@@ -98,12 +109,12 @@ def main():
             def rect(w):
                 return [w[k] for k in ('x','y','width','height')]
 
-            def layout(identity, maximized, fullscreen, expected):
+            def layout(identity, maximized, fullscreen, expected, tile=None):
                 def matches():
                     w = window(identity)
                     return (w and w['mapped'] and not w['minimized'] and not w['layout_pending']
                             and w['maximized']==maximized and w['fullscreen']==fullscreen
-                            and rect(w)==expected and w)
+                            and rect(w)==expected and w['tile']==tile and w)
                 committed = wait(matches, f'original {identity} layout {maximized}/{fullscreen}/{expected}')
                 result['observations'].append(dict(time_ns=time.monotonic_ns(), window=committed))
                 return committed
@@ -125,7 +136,129 @@ def main():
                 else:
                     wait(lambda: json.loads((run/f'{kind}-state.json').read_text())['text']==value, 'original GTK/X11 text')
 
-            for scale in (1, 1.5, 2):
+            def verify_title_drag(kind, original, scale, work):
+                identity = original['id']
+                start = window(identity)
+                assert start['backend'] == 'wayland' and start['can_tile'], start
+                floating = rect(start)
+                left = [work[0], work[1], work[2] // 2, work[3]]
+                right = [work[0] + left[2], work[1], work[2] - left[2], work[3]]
+                edge_right = right[0] + right[2] - 3
+
+                def record(name, **data):
+                    result['checks'].append(dict(name=f'{kind} {scale:g}x {name}', passed=True, **data))
+                    print(f'{kind} {scale:g}x {name}', flush=True)
+
+                def move(x, y):
+                    ev('mousemove', round(x * scale), round(y * scale))
+
+                def begin(horizontal=150):
+                    log = run / f'{kind}.log'
+
+                    def requests():
+                        return [line.strip() for line in log.read_text().splitlines()
+                                if 'xdg_toplevel' in line and '.move(' in line]
+
+                    previous = len(requests())
+                    w = window(identity)
+                    # The GTK header is taller than Chromium's app frame.
+                    x, y = w['x'] + horizontal, w['y'] + (24 if kind == 'gtk' else 11)
+                    move(x - 20, y)
+                    move(x, y)
+                    wait(lambda: control.request('metrics')['pointer_window'] == identity,
+                         'actual pointer over original title')
+                    ev('mousedown', 1)
+                    for delta in (12, 26, 45):
+                        ev('sleep', .065)
+                        move(x - delta, y + 1)
+                    request = wait(lambda: (lines[-1] if len(lines := requests()) > previous else None),
+                                   f'actual {kind} xdg_toplevel.move')
+                    return x, y, request
+
+                def offer(tile, edge, expected):
+                    move(edge, 215)
+                    offered = wait(lambda: (p if (p := state()['tile_preview']) and p['window'] == identity
+                                             and p['tile'] == tile else None), f'{kind} {tile} preview')
+                    assert offered['refusal'] is None and rect(offered) == expected, offered
+                    x, y, w, h = expected
+                    point = (round((x + w / 2) * scale), round((y + h / 2) * scale))
+
+                    def sampled():
+                        rgb = capture(session['display'], session['xauthority'],
+                                      run/f'{kind}-{scale:g}x-{tile}-preview.png',
+                                      session['host_window']).getpixel(point)
+                        return rgb if rgb[2] - rgb[0] > 40 else None
+                    return wait(sampled, 'actual blue compositor preview')
+
+                def release():
+                    ev('mouseup', 1)
+                    wait(lambda: not control.request('metrics')['pointer_grabbed'] and state()['tile_preview'] is None,
+                         'original drag and preview cleared')
+
+                def assert_original(w):
+                    assert w['pid'] == original['pid'] and w['window_generation'] == original['window_generation']
+                    assert w['buffer'] and w['buffer']['width'] >= round(w['width'] * scale), w
+                    assert w['buffer']['height'] >= round(w['height'] * scale), w
+
+                action(identity)
+                original_text = f'{kind}-{scale}-before-tile'
+                text(kind, identity, scale, original_text)
+                _, _, request = begin()
+                rgb = offer('left', work[0] + 3, left)
+                release()
+                tiled = layout(identity, False, False, left, tile='left')
+                assert_original(tiled)
+                record('title drag places the left tile with its own buffer', tile=left, buffer=tiled['buffer'],
+                       wire=request, pixel=rgb)
+
+                px, py, request = begin()
+                cursor = (work[0] + work[2] * 3 // 5, work[1] + 180)
+                move(*cursor)
+                expected_x = round(cursor[0] - (px - left[0]) / left[2] * (floating[2] - 1))
+                expected_y = cursor[1] - (py - left[1])
+
+                def detached():
+                    w = window(identity)
+                    return (w and not w['layout_pending'] and w['tile'] is None and rect(w)[2:] == floating[2:]
+                            and abs(w['x'] - expected_x) <= 1 and abs(w['y'] - expected_y) <= 1 and w)
+
+                restored = wait(detached, 'original floating size follows the grabbed title point')
+                assert_original(restored)
+                ev('key', 'Escape')
+                layout(identity, False, False, left, tile='left')
+                release()
+                record('detached buffer follows its title point and Escape restores the original tile',
+                       wire=request, floating=rect(restored), cursor=cursor)
+
+                # Separate the title presses around cancellation by more
+                # than the toolkit's same-position double-click distance.
+                _, _, request = begin(horizontal=225)
+                rgb = offer('right', edge_right, right)
+                release()
+                assert_original(layout(identity, False, False, right, tile='right'))
+                action(identity, 'untile', pointer=True)
+                assert_original(layout(identity, False, False, floating))
+                ev('key', 'Escape')
+                if kind == 'gtk':
+                    assert json.loads((run/'gtk-state.json').read_text())['text'] == original_text
+                else:
+                    assert window(identity)['title'] == 'Luma Chromium | ' + original_text
+                text(kind, identity, scale, f'{kind}-{scale}-after-restore')
+                record('opposite tile and menu restore preserve the original editor and its text',
+                       wire=request, tile=right, pixel=rgb, restored=floating, retained_text=original_text)
+
+                action(identity, 'tile_left')
+                layout(identity, False, False, left, tile='left')
+                ev('key', 'Escape')
+                begin()
+                move(*cursor)
+                wait(detached, 'floating title follows the pointer before an ordinary release')
+                release()
+                final = wait(detached, 'ordinary release keeps the same anchored floating geometry')
+                record('release outside the edges keeps the original floating size and current position',
+                       floating=rect(final))
+
+            for scale in ((1, 1.25, 1.5, 2) if args.tile_drag else (1, 1.5, 2)):
                 change = (remote.configure_output(1280,800,scale) if remote else
                           control.request('configure_output', width=1280, height=800, scale=scale))
                 assert change['status']=='accepted', change
@@ -135,6 +268,15 @@ def main():
                 output = state()['outputs'][0]
                 fill = [output['work_area'][k] for k in ('x','y','width','height')]
                 full = [0,0,output['width'],output['height']]
+                if args.tile_drag:
+                    if remote and scale != 1:
+                        exporter = run/'remote-exporter-1.log'
+                        pixels = f'{output["physical_width"]}, {output["physical_height"]},'
+                        wait(lambda: re.search(r'rfbNewFramebuffer\([^,]+, [^,]+, ' + pixels,
+                                               exporter.read_text()), 'RFB exporter uses the new physical size')
+                    for kind, original in targets.items():
+                        verify_title_drag(kind, original, scale, fill)
+                    continue
                 for kind, original in targets.items():
                     identity = original['id']
                     action(identity)
@@ -189,7 +331,7 @@ def main():
             result['supervisor_exit'] = process.returncode
         if session:
             result['cleanup'] = process.returncode==0 and not Path(session['runtime']).exists()
-            for display in [session['display'], session['xwayland_display']]:
+            for display in filter(None, (session['display'], session['xwayland_display'])):
                 number = display[1:].split('.')[0]
                 result['cleanup'] &= not Path('/tmp/.X11-unix/X'+number).exists() and not Path('/tmp/.X'+number+'-lock').exists()
             result['checks'].append(dict(name='owned runtime/display cleanup', passed=result['cleanup']))
