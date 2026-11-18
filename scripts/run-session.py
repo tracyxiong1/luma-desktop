@@ -26,6 +26,7 @@ from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cl
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
+from session_profile import SessionProfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -163,6 +164,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
+    parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
     parser.add_argument("--with-demo", action="store_true")
     parser.add_argument("--with-gtk", action="store_true")
     parser.add_argument("--with-chromium", action="store_true")
@@ -216,6 +218,10 @@ def main():
             raise RuntimeError('Host Fcitx/Pinyin packages differ from dependencies/ime-host-packages.tsv')
     run = args.output_dir or ROOT / ".local" / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     run = run.resolve()
+    if args.session_profile:
+        profile_path = args.session_profile.expanduser().resolve()
+        if run.is_relative_to(profile_path) or profile_path.is_relative_to(run):
+            parser.error('--session-profile and --output-dir must be separate directories')
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     # AF_UNIX paths are limited to 108 bytes on Linux; deep workspaces cannot
     # safely contain the Wayland socket. mkdtemp creates a private 0700 directory.
@@ -265,6 +271,7 @@ def main():
     xwayland_pid = xwayland_pidfd = None
 
     display_leases = []
+    session_profile = None
     application_model_stop = threading.Event()
     application_model_worker = None
     application_service = None
@@ -350,6 +357,12 @@ def main():
     signal.signal(signal.SIGUSR2, request_ime_restart)
     signal.signal(signal.SIGRTMIN, request_remote_restart)
     try:
+        if args.session_profile:
+            try:
+                session_profile = SessionProfile(args.session_profile)
+            except (OSError, RuntimeError) as error:
+                parser.error(f'Cannot use session profile: {error}')
+            env.update(session_profile.environment())
         token = secrets.token_urlsafe(32)
         token_path = runtime / "control.token"
         token_path.write_text(token)
@@ -366,9 +379,10 @@ def main():
         # larger private backing screen so that its native pixels can grow.
         maximum_output = '3200x2400' if args.with_remote else (args.max_output_size or '1280x800')
         env['LUMA_MAX_OUTPUT_SIZE'] = maximum_output
+        backend_fds = (display_lease.fd, session_profile.fd) if session_profile else (display_lease.fd,)
         xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", maximum_output + 'x24',
                        "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
-                      pass_fds=(display_lease.fd,))
+                      pass_fds=backend_fds)
         wait_xserver(xvfb, display)
         backend_paths = snapshot_xserver_paths(xvfb, display)
         (run / 'backend-display.json').write_text(json.dumps(backend_paths, indent=2) + '\n')
@@ -448,15 +462,19 @@ def main():
             if xwayland_pidfd is None:
                 raise RuntimeError('Cannot supervise the private XWayland process')
         subprocess.run(["dbus-update-activation-environment", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY",
-                        "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+                        "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                         "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"], env=env, check=True, capture_output=True)
         ime = None
         if args.with_ime:
-            config = run / 'config/fcitx5'
+            config = Path(env['XDG_CONFIG_HOME']) / 'fcitx5'
             config.mkdir(parents=True, exist_ok=True)
-            (config / 'profile').write_text('[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n'
-                                           '[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n'
-                                           '[Groups/0/Items/1]\nName=pinyin\nLayout=\n[GroupOrder]\n0=Default\n')
+            try:
+                with (config / 'profile').open('x') as initial_ime:
+                    initial_ime.write('[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n'
+                                      '[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n'
+                                      '[Groups/0/Items/1]\nName=pinyin\nLayout=\n[GroupOrder]\n0=Default\n')
+            except FileExistsError:
+                pass
             ime_env = dict(env, WAYLAND_DEBUG=os.environ.get('LUMA_IME_WAYLAND_DEBUG', '0'))
             ime_env.pop('DISPLAY', None)
             ime = launch(['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui'], 'ime', ime_env)
@@ -718,6 +736,7 @@ def main():
                 print(f'Remote startup failed; preserving applications: {error}', file=sys.stderr)
         manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
                     "session_status": "running", "session_failure": None,
+                    "session_profile": str(session_profile.path) if session_profile else None,
                     "host_window": int(host_window), "max_output_size": maximum_output,
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
@@ -1092,6 +1111,8 @@ def main():
         shutil.rmtree(runtime)
         for lease in display_leases:
             lease.close()
+        if session_profile is not None:
+            session_profile.close()
         if manifest is not None:
             manifest['session_status'] = 'failed' if manifest['session_failure'] else 'stopped'
             manifest['session_finished_ns'] = time.monotonic_ns()

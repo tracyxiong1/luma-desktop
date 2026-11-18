@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Use actual Settings and Files across a failed session and a fresh Core."""
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = str(ROOT/'scripts/run-session.sh')
+
+
+def read(path):
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def command(run, action):
+    return subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/sessionctl.py'), str(run), action],
+                          text=True, capture_output=True, timeout=5)
+
+
+def profile_rejected(profile, run, expected):
+    proc = subprocess.run([SESSION, '--session-profile', str(profile), '--output-dir', str(run)],
+                          cwd=ROOT, text=True, capture_output=True, timeout=12)
+    assert proc.returncode == 2 and expected in proc.stderr, proc.stderr
+    assert not (run/'session.json').exists() and not (run/'backend-display.json').exists()
+
+
+def sources():
+    paths = [Path(__file__).resolve()]
+    paths += [ROOT/'scripts'/f for f in ('run-session.py', 'run-session.sh', 'session_profile.py', 'sessionctl.py',
+                                       'validation.py', 'validation_remote.py', 'validation_dock.py',
+                                       'application_model.py', 'appearance.py', 'appearance_preferences.py')]
+    paths += [ROOT/'files'/f for f in ('Files.qml', 'main.py', 'tasks.py', 'task_worker.py', 'recovery.py')]
+    paths += [ROOT/'ui/tokens.json']
+    paths += sorted((ROOT/'settings').glob('*.qml'))
+    return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+
+
+@contextmanager
+def launch(run, home, profile, *, remote=False):
+    args = ['--with-demo', '--output-dir', str(run)]
+    if profile is not None:
+        args += ['--session-profile', str(profile)]
+    if remote:
+        args.append('--with-remote')
+    environment = dict(os.environ, HOME=str(home), LUMA_FILES_STATE_LOG=str(run/'files-state.json'))
+    process = subprocess.Popen([SESSION, *args], cwd=ROOT, env=environment,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    session = None
+    try:
+        def ready():
+            if process.poll() is not None:
+                raise RuntimeError(process.communicate()[1].decode(errors='replace'))
+            state = read(run/'session.json')
+            return state if state.get('shell_status') == 'running' else None
+        session = wait(ready, 'Shell ready', 35)
+        yield process, session
+    finally:
+        if process.poll() is None:
+            stopped = command(run, 'stop') if session else None
+            if not stopped or stopped.returncode != 0:
+                os.killpg(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=18)
+        if run.is_dir():
+            (run/'launcher-stdout.log').write_bytes(stdout)
+            (run/'launcher-stderr.log').write_bytes(stderr)
+        if session:
+            assert not Path(session['runtime']).exists()
+
+
+class Desktop:
+    def __init__(self, run, session, control, remote=None):
+        self.run, self.session, self.control = run, session, control
+        self.remote = remote
+        self.env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+        if remote is None:
+            self.send('windowfocus', '--sync', session['host_window'])
+
+    def send(self, *args):
+        if self.remote:
+            self.remote.input(*args)
+        else:
+            subprocess.run(['xdotool', *map(str, args)], env=self.env, check=True, timeout=5)
+
+    def state(self):
+        return self.control.state()['state']
+
+    def window(self, app_id):
+        return next((w for w in self.state()['windows']
+                     if w['app_id'] == app_id and w['mapped'] and w['visible'] and w['buffer']), None)
+
+    def click(self, window, box):
+        scale = self.state()['outputs'][0]['scale']
+        offset = window['geometry_offset']
+        self.send('mousemove', round((window['x']-offset['x']+box['x']+box['width']/2)*scale),
+                  round((window['y']-offset['y']+box['y']+box['height']/2)*scale), 'click', 1)
+
+    def open_app(self, name, app_id):
+        def shell():
+            return read(self.run/'shell-state.json')
+        ui = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'Launcher geometry')
+        dock = wait(lambda: next((w for w in self.state()['windows']
+                                  if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None),
+                    'mapped Dock')
+        self.click(dock, ui)
+        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher focus')
+        self.send('key', 'ctrl+a')
+        self.send('type', '--clearmodifiers', '--', app_id+'.desktop')
+        wait(lambda: len(shell().get('filtered_catalog', [])) == 1
+             and shell()['filtered_catalog'][0]['desktop_id'] == app_id+'.desktop', 'actual catalog entry')
+        self.send('key', 'Return')
+        return wait(lambda: self.window(app_id), name+' mapped')
+
+    def control_click(self, path, app_id, name):
+        def target():
+            w = self.window(app_id)
+            box = read(self.run/path).get('ui', {}).get(name, {})
+            return (w, box) if w and box.get('width', 0) > 0 and box.get('enabled', True) else None
+        w, box = wait(target, 'real button '+name)
+        self.click(w, box)
+
+
+def no_old_cookie(remote, cookie):
+    request = Request(remote['url']+'session', headers={'Origin': remote['url'].rstrip('/'), 'Cookie': cookie})
+    try:
+        with urlopen(request, timeout=3):
+            return False
+    except HTTPError as error:
+        with error:
+            return error.code == 401
+
+
+def profile_paths(pid):
+    raw = Path(f'/proc/{pid}/environ').read_bytes()
+    variables = ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME')
+    pairs = dict(part.split(b'=', 1) for part in raw.split(b'\0') if b'=' in part)
+    return {key: Path(os.fsdecode(pairs[key.encode()])) for key in variables}
+
+
+def main():
+    base = ROOT/'.local/verification'/f'session-profile-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    base.mkdir(parents=True, mode=0o700)
+    profile, home = base/'profile', base/'home'
+    home.mkdir(mode=0o700)
+    source = home/'keep.txt'
+    source.write_bytes(b'keep original bytes\n')
+    original_inode = source.stat().st_ino
+    contents = sources()
+    result = dict(passed=False, source_sha256=contents, checks=[])
+    reference = [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
+
+    def record(name):
+        result['checks'].append(dict(name=name, passed=True))
+        print(name, flush=True)
+
+    def check_paths(paths, run, session, profile_root):
+        expected = dict(XDG_CONFIG_HOME=profile_root/'config', XDG_DATA_HOME=profile_root/'data',
+                        XDG_STATE_HOME=profile_root/'state', XDG_CACHE_HOME=run/'cache',
+                        XDG_RUNTIME_DIR=Path(session['runtime']))
+        assert paths == expected
+
+    try:
+        wrong = base/'unrelated'
+        wrong.mkdir(mode=0o700)
+        unrelated = wrong/'unrelated.txt'
+        unrelated.write_text('untouched')
+        profile_rejected(wrong, base/'unrelated-run', 'Use an empty directory')
+        assert list(wrong.iterdir()) == [unrelated]
+        alias = base/'alias'
+        alias.symlink_to(wrong, target_is_directory=True)
+        profile_rejected(alias, base/'alias-run', 'Cannot use session profile')
+        record('unrelated populated and symlink profile roots are rejected without adopting their files')
+
+        first = base/'first'
+        with launch(first, home, profile, remote=True) as (process, old):
+            assert old['session_profile'] == str(profile)
+            check_paths(profile_paths(old['shell_pid']), first, old, profile)
+            profile_rejected(profile, base/'duplicate', 'Session profile is already in use')
+            backend = read(first/'backend-display.json')['server_pid']
+            lock = path_identity(profile/'.luma-session-profile')
+            assert any(path_identity(fd.resolve()) == lock for fd in Path(f'/proc/{backend}/fd').iterdir()
+                       if fd.is_symlink() and fd.readlink().is_absolute() and not str(fd.readlink()).endswith(' (deleted)'))
+            record('active profile rejects a second real launcher and the original display holds the same lock')
+            with ControlClient(old['runtime']) as control:
+                old_epoch = control.epoch
+                remote = RemoteInput(old, first, control)
+                old_cookie = remote.cookie
+                try:
+                    desk = Desktop(first, old, control, remote)
+                    settings_name = 'display-settings.json'
+                    desk.open_app('System Settings', 'org.luma.Settings')
+                    desk.control_click(settings_name, 'org.luma.Settings', 'appearance')
+                    wait(lambda: read(first/settings_name).get('ui', {}).get('section') == 'appearance',
+                         'Settings Appearance page')
+                    desk.control_click(settings_name, 'org.luma.Settings', 'dark')
+                    preference = profile/'config/luma/appearance.json'
+                    wait(lambda: read(preference).get('scheme') == 'dark', 'actual dark choice saved in profile')
+                    record('real Settings commits appearance to the selected profile')
+
+                    files_name = 'files-state.json'
+                    files = desk.open_app('Files', 'org.luma.Files')
+                    check_paths(profile_paths(files['pid']), first, old, profile)
+                    def listing():
+                        state = read(first/files_name)
+                        rows = state.get('rows', [])
+                        return state if not state.get('busy', True) and rows and rows[0]['name'] == source.name else None
+                    state = wait(listing, 'Files original private home lists the disposable file')
+                    desk.click(files, state['ui']['listing'])
+                    desk.send('key', 'Home')
+                    wait(lambda: read(first/files_name).get('selected') == 0, 'actual file selection')
+                    desk.control_click(files_name, 'org.luma.Files', 'trashTask')
+                    wait(lambda: read(first/files_name).get('ui', {}).get('operationKind') == 'trash'
+                         and read(first/files_name)['ui']['operationVisible'], 'real Trash confirmation')
+                    desk.control_click(files_name, 'org.luma.Files', 'operationAccept')
+                    def trashed():
+                        state = read(first/files_name)
+                        task = state.get('task', {})
+                        return task if not state.get('task_busy', True) and task.get('state') == 'completed' else None
+                    task_id = wait(trashed, 'actual Trash worker completed')['id']
+                    assert not source.exists()
+                    assert any(p.read_bytes() == b'keep original bytes\n' for p in (profile/'data/Trash/files').iterdir())
+                    record('real Files Trash publishes its receipt and preserved data inside the profile')
+
+                    fd = os.pidfd_open(old['compositor_pid'])
+                    try:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        assert process.wait(timeout=15) == 1
+                    finally:
+                        os.close(fd)
+                finally:
+                    remote.socket.close()
+            assert json.loads(command(first, 'status').stdout)['session_status'] == 'failed'
+            assert not (first/'remote-url').exists()
+            record('actual Core loss cleans the first session and leaves the profile available')
+
+        second = base/'second'
+        with launch(second, home, profile, remote=True) as (_, renewed):
+            check_paths(profile_paths(renewed['shell_pid']), second, renewed, profile)
+            assert renewed['runtime'] != old['runtime'] and renewed['session_profile'] == str(profile)
+            assert renewed['remote_input_source'] != old['remote_input_source'] and no_old_cookie(renewed['remote'], old_cookie)
+            with ControlClient(renewed['runtime']) as control:
+                assert control.epoch != old_epoch
+                remote = RemoteInput(renewed, second, control)
+                try:
+                    desk = Desktop(second, renewed, control, remote)
+                    appearance = second/'appearance'/f"{renewed['shell_pid']}.json"
+                    wait(lambda: read(appearance).get('scheme') == 'dark', 'new Shell starts with committed Dark')
+                    desk.open_app('System Settings', 'org.luma.Settings')
+                    desk.control_click('display-settings.json', 'org.luma.Settings', 'appearance')
+                    wait(lambda: read(second/'display-settings.json').get('ui', {}).get('scheme') == 'dark',
+                         'new Settings shows committed Dark')
+                    record('fresh RFB session rejects the old cookie and applies saved appearance to new clients')
+                    desk.open_app('Files', 'org.luma.Files')
+                    desk.control_click('files-state.json', 'org.luma.Files', 'taskHistory')
+                    def item(expected):
+                        diag = read(second/'files-state.json')
+                        if not diag.get('task_busy', True):
+                            return next((t for t in diag['task_history'] if t['id'] == task_id and t['state'] == expected), None)
+                    wait(lambda: read(second/'files-state.json').get('ui', {}).get('historyVisible')
+                         and item('completed'), 'new Files presents the original completed receipt in History')
+                    assert not source.exists()
+                    desk.send('key', 'Escape')
+                    wait(lambda: not read(second/'files-state.json')['ui']['historyVisible'], 'History closes')
+                    desk.control_click('files-state.json', 'org.luma.Files', 'undoTask')
+                    wait(lambda: item('undone'), 'new Files completes the original Undo')
+                    assert source.read_bytes() == b'keep original bytes\n' and source.stat().st_ino == original_inode
+                    record('new Files finds the original receipt and restores the original inode and bytes via Undo')
+                finally:
+                    remote.close(control)
+
+        default = base/'default'
+        with launch(default, home, None) as (_, isolated):
+            assert isolated['session_profile'] is None
+            check_paths(profile_paths(isolated['shell_pid']), default, isolated, default)
+            appearance = default/'appearance'/f"{isolated['shell_pid']}.json"
+            wait(lambda: read(appearance).get('scheme') == 'light', 'default independent session starts in Light')
+        record('standard launch keeps independent profile-free per-run storage')
+        assert reference == [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
+        result['reference_unchanged'] = True
+        assert sources() == contents
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()
