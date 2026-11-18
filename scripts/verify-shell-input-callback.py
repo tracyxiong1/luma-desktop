@@ -96,7 +96,7 @@ def prepare_private_shell(run, wsi_probe=None):
     source=(ROOT/'scripts/run-session.py').read_text()
     source=source.replace('ROOT = Path(__file__).resolve().parents[1]',f'ROOT = Path({str(ROOT)!r})')
     needle='launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"],'
-    assert source.count(needle)==2
+    assert source.count(needle)==1
     source=source.replace(needle,f'launch([str(ROOT / ".local/venv/bin/python"), {str(main)!r}],')
     launcher.write_text(source)
     return private,launcher
@@ -110,10 +110,12 @@ def main():
     run=ROOT/'.local/verification'/f'shell-input-callback-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     prepared=run.with_name(run.name+'-source')
     prepared.mkdir(parents=True)
+    (prepared/'ui').symlink_to(ROOT/'ui', target_is_directory=True)
     gate=prepared/'callback-gate'
     gate.mkdir()
     private,launcher=prepare_private_shell(prepared,wsi_probe)
     sources=[Path(__file__),*sorted((ROOT/'shell').glob('*.py')),ROOT/'shell/Shell.qml',ROOT/'shell/Probe.qml',
+             *sorted(path for path in (ROOT/'ui').rglob('*') if path.is_file()),
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
              *[ROOT/'scripts'/name for name in ('control_client.py','validation.py','validation_dock.py',
                'validation_remote.py','verify-remote-input-integration.py','run-session.py','run-session.sh',
@@ -137,9 +139,12 @@ def main():
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll() is not None:raise RuntimeError(process.communicate())
-            return (run/'session.json').exists()
-        wait(ready,'isolated private Shell session',40)
-        session=json.loads((run/'session.json').read_text())
+            manifest = run/'session.json'
+            if not manifest.exists():
+                return None
+            state = json.loads(manifest.read_text())
+            return state if state.get('shell_status') == 'running' else None
+        session=wait(ready,'isolated private Shell ready',40)
         result['private_bus']=session['dbus_address']!=os.environ.get('DBUS_SESSION_BUS_ADDRESS')
         assert result['private_bus']
         result['compositor_build'],result['qt_build']=session['compositor_build'],session['qt_build']
