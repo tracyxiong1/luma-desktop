@@ -9,6 +9,7 @@ import re
 import signal
 import socket
 import statistics
+import struct
 import subprocess
 import time
 import traceback
@@ -48,6 +49,38 @@ def framebuffer_matches(log, offset, physical):
     return bool(updates) and list(map(int, updates[-1])) == physical
 
 
+class FramebufferSample:
+    """Request one lossless RFB pixel after each output change."""
+    def __init__(self, remote):
+        self.remote = remote
+        self.size = [remote.handshake['width'], remote.handshake['height']]
+        # Little-endian RGB888 in four bytes. Negotiate only Raw and DesktopSize
+        # so the response cannot substitute a cached rectangle.
+        remote.send(struct.pack('!BxxxBBBBHHHBBBxxx', 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0),
+                    'RFB pixel format')
+        remote.send(struct.pack('!BxHii', 2, 2, 0, -223), 'RFB Raw and DesktopSize')
+
+    def read(self, x, y):
+        self.remote.send(struct.pack('!BBHHHH', 3, 0, x, y, 1, 1), 'actual RFB single-pixel refresh')
+        socket = self.remote.socket
+        message, rectangles = struct.unpack('!BxH', socket.receive(4))
+        assert message == 0, message
+        color = None
+        for _ in range(rectangles):
+            left, top, width, height, encoding = struct.unpack('!HHHHi', socket.receive(12))
+            if encoding == -223:
+                self.size = [width, height]
+            else:
+                assert encoding == 0 and 0 < width <= self.size[0] - left and 0 < height <= self.size[1] - top
+                # An unnegotiated cursor can add a second Raw rectangle.
+                pixels = socket.receive(width * height * 4)
+                if left <= x < left + width and top <= y < top + height:
+                    offset = ((y - top) * width + x - left) * 4
+                    blue, green, red, _ = pixels[offset:offset + 4]
+                    color = (red, green, blue)
+        return color
+
+
 def exercise(control, remote, session, run, count, result):
     def state():
         return control.state()['state']
@@ -67,6 +100,8 @@ def exercise(control, remote, session, run, count, result):
     note = originals['qt']['id']
     wait(lambda: shell().get('application_service_ready'), 'actual Shell directory ready')
     activate_window_menu(control, run, note, remote.input)
+    display = FramebufferSample(remote)
+    wait(lambda: display.read(0, 0) is not None, 'initial RFB framebuffer')
     exporter = run / 'remote-exporter-1.log'
     accent = json.loads((ROOT / 'ui/tokens.json').read_text())['colors']['light']['accent']
     rgb = tuple(bytes.fromhex(accent.lstrip('#')))
@@ -144,8 +179,11 @@ def exercise(control, remote, session, run, count, result):
 
         point = [round((dock['x'] + launcher['x'] + launcher['width'] / 2) * scale),
                  round((dock['y'] + launcher['y'] + launcher['height'] / 2) * scale)]
+        sample = (round(point[0] - 18 * scale), point[1])
+        wait(lambda: display.read(*sample) == rgb and display.size == physical,
+             'exact visible Launcher pixel and size through the live RFB connection', 8)
+        check['rfb_sample'] = dict(point=sample, pixel=rgb, physical=display.size)
         if mode not in seen_modes or index + 1 == count:
-            sample = (round(point[0] - 18 * scale), point[1])
             path = run / f'mode-{index + 1:04}.png'
 
             def frame():
@@ -205,7 +243,7 @@ def main():
                   'validation_dock.py', 'validation_remote.py', 'verify-remote-input-integration.py',
                   'control_client.py', 'capture.py'))]
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in sources}
-    result = dict(scope='isolated Xvfb output, RFB output and input, native screenshot samples',
+    result = dict(scope='isolated Xvfb output, RFB output, input and lossless pixel samples, native screenshot samples',
                   requested_cycles=args.cycles, source_sha256=hashes, cycles=[], passed=False)
     env = dict(os.environ)
     for name in ('WAYLAND_DEBUG', 'LUMA_CLIENT_WAYLAND_DEBUG', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS'):
@@ -226,7 +264,9 @@ def main():
             remote = RemoteInput(session, run, control)
             result['handshake'] = remote.handshake
             try:
+                started = time.monotonic()
                 exercise(control, remote, session, run, args.cycles, result)
+                result['exercise_seconds'] = round(time.monotonic() - started, 3)
             finally:
                 result['terminal'] = remote.close(control)
         result['passed'] = True
