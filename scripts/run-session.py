@@ -29,6 +29,8 @@ from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, defa
 ROOT = Path(__file__).resolve().parents[1]
 
 HOST_KEYBOARD_SOURCE = 'LUMA_PRIVATE_X11_KEYBOARD_SOURCE'
+SHELL_STARTUP_TIMEOUT_NS = 10_000_000_000
+SHELL_RESTART_LIMIT = 5
 
 
 def private_x11_keyboard_profile(environment, lease, server):
@@ -265,6 +267,8 @@ def main():
     portal_documents=None;document_state=None;portal_prefix=None
     worker_capability = secrets.token_hex(32)
     shell_ready_fd = None
+    shell_started_ns = None
+    shell_stop_reason = None
 
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
         log = (run / f"{name}.log").open("wb")
@@ -448,7 +452,7 @@ def main():
                     'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             shell_env[key] = shell_qt_environment[key]
         def launch_shell(name):
-            nonlocal shell_ready_fd
+            nonlocal shell_ready_fd, shell_started_ns, shell_stop_reason
             if shell_ready_fd is not None:
                 os.close(shell_ready_fd)
                 shell_ready_fd = None
@@ -462,6 +466,8 @@ def main():
             finally:
                 os.close(write_fd)
             shell_ready_fd = read_fd
+            shell_started_ns = time.monotonic_ns()
+            shell_stop_reason = None
             return process
 
         shell = launch_shell("shell")
@@ -726,6 +732,7 @@ def main():
         manifest["shell_restarts"] = 0
         manifest["shell_status"] = "starting"
         manifest["shell_last_exit"] = None
+        manifest["shell_started_ns"] = shell_started_ns
         manifest["shell_ready_ns"] = None
         manifest["ime_restarts"] = 0
         manifest["ime_status"] = "running" if ime else "disabled"
@@ -733,6 +740,7 @@ def main():
         print(str(run), flush=True)
         restarts = []
         circuit_open = False
+        startup_retries = 0
         ime_restarts = []
         ime_circuit_open = False
         remote_restarts = []
@@ -756,45 +764,61 @@ def main():
                 restart_requested = False
                 restarts.clear()
                 circuit_open = False
+                startup_retries = 0
                 if shell.poll() is None:
-                    shell.terminate()
+                    shell_stop_reason = shell_stop_reason or 'restart_requested'
+                    if manifest['shell_ready_ns'] is None:
+                        shell.kill()
+                    else:
+                        shell.terminate()
             exit_code = shell.poll()
             if exit_code is not None and not circuit_open:
                 previous_exit = manifest["shell_last_exit"]
                 if previous_exit is None or previous_exit["generation"] != manifest["shell_restarts"]:
                     manifest["shell_last_exit"] = dict(pid=shell.pid, exit_code=exit_code,
                                                        detected_ns=time.monotonic_ns(),
-                                                       generation=manifest["shell_restarts"])
+                                                       generation=manifest["shell_restarts"],
+                                                       reason=shell_stop_reason or 'process_exit')
                 manifest["shell_ready_ns"] = None
                 if shell_ready_fd is not None:
                     os.close(shell_ready_fd)
                     shell_ready_fd = None
                 now = time.monotonic()
                 restarts = [stamp for stamp in restarts if now - stamp < 10]
-                if len(restarts) < 5:
+                # A startup timeout can outlast the crash window. Also bound
+                # the attempts since the last successful readiness report.
+                if len(restarts) < SHELL_RESTART_LIMIT and startup_retries < SHELL_RESTART_LIMIT:
                     restarts.append(now)
+                    startup_retries += 1
                     children.remove(shell)
                     shell = launch_shell(f"shell-{manifest['shell_restarts'] + 1}")
                     manifest["shell_pid"] = shell.pid
                     manifest["shell_restarts"] += 1
                     manifest["shell_status"] = "restarting"
+                    manifest["shell_started_ns"] = shell_started_ns
                     save_manifest()
                 elif manifest.get("shell_status") != "restart_limited":
                     circuit_open = True
                     manifest["shell_status"] = "restart_limited"
                     save_manifest()
-            elif exit_code is None and shell_ready_fd is not None:
-                try:
-                    ready = os.read(shell_ready_fd, 1)
-                except BlockingIOError:
-                    ready = None
-                if ready is not None:
-                    os.close(shell_ready_fd)
-                    shell_ready_fd = None
-                    if ready == b'R':
-                        manifest["shell_status"] = "running"
-                        manifest["shell_ready_ns"] = time.monotonic_ns()
-                        save_manifest()
+            elif exit_code is None and shell_stop_reason is None and manifest['shell_ready_ns'] is None:
+                ready = None
+                if shell_ready_fd is not None:
+                    try:
+                        ready = os.read(shell_ready_fd, 1)
+                    except BlockingIOError:
+                        pass
+                    if ready is not None:
+                        os.close(shell_ready_fd)
+                        shell_ready_fd = None
+                if ready == b'R':
+                    startup_retries = 0
+                    manifest["shell_status"] = "running"
+                    manifest["shell_ready_ns"] = time.monotonic_ns()
+                    save_manifest()
+                elif time.monotonic_ns() - shell_started_ns >= SHELL_STARTUP_TIMEOUT_NS:
+                    shell_stop_reason = 'startup_timeout'
+                    shell.kill()
             if ime_restart_requested:
                 ime_restart_requested = False
                 ime_restarts.clear()

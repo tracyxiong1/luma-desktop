@@ -58,7 +58,8 @@ def references():
 def source_hashes():
     names = ('scripts/verify-supervision.py', 'scripts/run-session.sh', 'scripts/run-session.py',
              'scripts/remote_exporter.py', 'scripts/control_client.py', 'scripts/sessionctl.py',
-             'scripts/display_lease.py', 'scripts/application_model.py', 'scripts/application_service.py',
+             'scripts/display_lease.py', 'scripts/validation_shell_startup.py',
+             'scripts/validation_remote.py', 'scripts/validation_dock.py', 'scripts/application_model.py', 'scripts/application_service.py',
              'scripts/application_process.py', 'scripts/desktop_catalog.py', 'scripts/qt_runtime.py',
              'shell/main.py', 'shell/Shell.qml', 'shell/Probe.qml', 'remote/gateway.py', 'remote/input_owner.py',
              'remote/input_state.py', 'remote/transport.py', 'dependencies/remote-exporter/source.json',
@@ -71,15 +72,23 @@ def source_hashes():
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--component', choices=['shell', 'ime', 'remote'], default='shell')
+parser.add_argument('--shell-startup-timeout', action='store_true')
+parser.add_argument('--remote-input', action='store_true', help='keep one RFB lease during Shell startup timeout testing')
 args = parser.parse_args()
+if (args.shell_startup_timeout and args.component != 'shell') or (args.remote_input and not args.shell_startup_timeout):
+    parser.error('startup timeout and RFB lease tests apply to the Shell component')
 component = args.component
-run = ROOT / ".local/verification" / f"supervision-{component}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+scope = 'shell-startup-timeout' if args.shell_startup_timeout else component
+run = ROOT / ".local/verification" / f"supervision-{scope}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 flags = ['--with-' + component] if component in ('ime', 'remote') else []
+if args.remote_input:
+    flags.append('--with-remote')
 result = {"component": component, "checks": [], "passed": False,
           "command": [sys.executable, *sys.argv], "source_sha256": source_hashes(),
           "reference_before": references(), "observations": []}
 owned = {}
 original = None
+remote_client = None
 
 def remember_tree(pid):
     value = identity(pid)
@@ -167,38 +176,56 @@ try:
             return {'dock', 'menu_bar'} <= panels
 
         wait(component_ready, component + ' ready')
-        killed_at = []
-        for cycle in range(6):
-            previous = component_pid()
-            assert previous is not None
-            remember_tree(process.pid)
-            observe_remote(f'before_kill_{cycle + 1}')
-            killed_at.append(time.monotonic())
-            os.kill(previous, signal.SIGKILL)
-            if cycle < 5:
-                wait(lambda: component_pid() is not None and component_pid() != previous, "limited automatic restart", 3)
-                if component == 'shell' and cycle == 0:
-                    replacement = manifest()
-                    assert replacement['shell_status'] == 'restarting'
-                    descriptor = os.pidfd_open(replacement['shell_pid'])
-                    try:
-                        signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
-                        time.sleep(.3)  # More than two supervisor polling turns.
-                        stopped = manifest()
-                        assert stopped['shell_pid'] == replacement['shell_pid']
-                        assert stopped['shell_status'] == 'restarting' and stopped['shell_ready_ns'] is None
-                    finally:
-                        signal.pidfd_send_signal(descriptor, signal.SIGCONT)
-                        os.close(descriptor)
-                    result['checks'].append(dict(name='live paused replacement stays restarting', passed=True))
-                wait(component_ready, 'new ' + component + ' ready', 3)
-                assert manifest()[component + '_restarts'] == cycle + 1
-                remember_tree(process.pid)
-                observe_remote(f'automatic_restart_{cycle + 1}')
+        if args.shell_startup_timeout:
+            from validation_dock import activate_window_menu
+            from validation_shell_startup import exercise
+            if args.remote_input:
+                from validation_remote import RemoteInput
+                remote_client = RemoteInput(original, run, control)
+                send = remote_client.input
             else:
-                wait(lambda: manifest()[component + '_status'] == "restart_limited", "circuit breaker", 3)
+                environment = dict(os.environ, DISPLAY=original['display'], XAUTHORITY=original['xauthority'])
+                def send(*keys):
+                    subprocess.run(['xdotool', *map(str, keys)], env=environment, check=True, timeout=5)
+
+                send('windowfocus', '--sync', original['host_window'])
+            note_id = exercise(run, original, manifest, control, send, component_ready, remember_tree, result)
+        else:
+            killed_at = []
+            for cycle in range(6):
+                previous = component_pid()
+                assert previous is not None
+                remember_tree(process.pid)
+                observe_remote(f'before_kill_{cycle + 1}')
+                killed_at.append(time.monotonic())
+                os.kill(previous, signal.SIGKILL)
+                if cycle < 5:
+                    wait(lambda: component_pid() is not None and component_pid() != previous, "limited automatic restart", 3)
+                    if component == 'shell' and cycle == 0:
+                        replacement = manifest()
+                        assert replacement['shell_status'] == 'restarting'
+                        descriptor = os.pidfd_open(replacement['shell_pid'])
+                        try:
+                            signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                            time.sleep(.3)  # More than two supervisor polling turns.
+                            stopped = manifest()
+                            assert stopped['shell_pid'] == replacement['shell_pid']
+                            assert stopped['shell_status'] == 'restarting' and stopped['shell_ready_ns'] is None
+                        finally:
+                            signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                            os.close(descriptor)
+                        result['checks'].append(dict(name='live paused replacement stays restarting', passed=True))
+                    wait(component_ready, 'new ' + component + ' ready', 3)
+                    assert manifest()[component + '_restarts'] == cycle + 1
+                    remember_tree(process.pid)
+                    observe_remote(f'automatic_restart_{cycle + 1}')
+                else:
+                    wait(lambda: manifest()[component + '_status'] == "restart_limited", "circuit breaker", 3)
         stopped = manifest()
-        result['kill_monotonic'] = killed_at
+        limited_restarts = stopped[component + '_restarts']
+        if not args.shell_startup_timeout:
+            assert limited_restarts == 5
+            result['kill_monotonic'] = killed_at
         # The same unchanged 5-in-10-second budget must actually be exercised.
         if component == 'remote':
             assert killed_at[-1] - killed_at[0] < 10
@@ -217,10 +244,10 @@ try:
         else:
             time.sleep(10.2)
         assert component_pid() == component_pid(stopped)
-        assert manifest()[component + '_restarts'] == 5
+        assert manifest()[component + '_restarts'] == limited_restarts
         windows = control.state()["state"]["windows"]
         assert any(w["pid"] == original["demo_pid"] for w in windows)
-        result["checks"].append({"name": "burst_limit_preserves_application_and_stops_retry", "passed": True})
+        result["checks"].append({"name": "restart limit preserves applications and persists after ten seconds", "passed": True})
         if component == 'ime':
             probe = ROOT / '.local/registry-probe-revocation'
             subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / '.local/sysroot/usr/include'),
@@ -250,7 +277,7 @@ os.execv(sys.argv[1], [sys.argv[1], 'revoke', str(fd)])
                 acknowledged=manifest()['remote_restart_requests'],
                 outcome=manifest()['remote_restart_request_outcome'])
         wait(component_ready, 'explicit ' + component + ' recovery', 5)
-        assert manifest()[component + '_restarts'] == 6
+        assert manifest()[component + '_restarts'] == limited_restarts + 1
         if component == 'shell':
             assert manifest()['shell_last_exit'] == stopped['shell_last_exit']
         assert manifest()["compositor_pid"] == original["compositor_pid"]
@@ -258,6 +285,17 @@ os.execv(sys.argv[1], [sys.argv[1], 'revoke', str(fd)])
         remember_tree(process.pid)
         observe_remote('explicit_restart_complete')
         result["checks"].append({"name": "explicit_restart_preserves_core", "passed": True})
+        if args.shell_startup_timeout:
+            activate_window_menu(control, run, note_id, send)
+            send('type', '--clearmodifiers', '--', '-after-explicit')
+            wait(lambda: (run/'input.txt').read_text() == result['retained_note_input'] + '-after-explicit',
+                 'original Notes input survives manual recovery of the limited Shell')
+            result['checks'].append(dict(name='original Dock activation and Notes input survive manual recovery', passed=True))
+            if remote_client:
+                active = control.request('remote_input_status')['remote_input']
+                assert active['phase'] == 'active' and active['browser_lease'] == remote_client.lease
+                result['remote_terminal'] = remote_client.close(control)
+                result['checks'].append(dict(name='the original RFB lease survives all stalled startups', passed=True))
     subprocess.run(["/usr/bin/python3", "scripts/sessionctl.py", str(run), "stop"], cwd=ROOT, check=True)
     assert process.wait(timeout=12) == 0
     assert not Path(original["runtime"]).exists()
@@ -272,6 +310,8 @@ except Exception as error:
     result.update(passed=False, error=str(error), traceback=traceback.format_exc())
     raise
 finally:
+    if remote_client and remote_client.socket:
+        remote_client.socket.close()
     forced = []
     cleanup_errors = []
     try:
