@@ -1,58 +1,20 @@
 """Shared Luma tokens and live appearance, contrast and motion preferences."""
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import fcntl
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import re
 import tempfile
 import time
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette, QFont
 
+from appearance_preferences import (MODES, TOKENS_PATH, Preferences, palette_colors,
+                                    preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from typography import configure
-
-TOKENS_PATH = Path(__file__).resolve().parents[1] / 'ui/tokens.json'
-MODES = ('light', 'dark', 'auto')
-
-
-def valid_schedule(light_at, dark_at):
-    clock = r'(?:[01][0-9]|2[0-3]):[0-5][0-9]'
-    return light_at != dark_at and all(isinstance(value, str) and re.fullmatch(clock, value)
-                                       for value in (light_at, dark_at))
-
-
-@dataclass(frozen=True)
-class Preferences:
-    mode: str = 'light'
-    reduce_motion: bool = False
-    high_contrast: bool = False
-    light_at: str = '07:00'
-    dark_at: str = '19:00'
-    accent: str = 'default'
-
-    def effective_scheme(self, wall_time):
-        if self.mode != 'auto':
-            return self.mode
-        now = time.strftime('%H:%M', time.localtime(wall_time))
-        if self.light_at < self.dark_at:
-            light = self.light_at <= now < self.dark_at
-        else:
-            light = now >= self.light_at or now < self.dark_at
-        return 'light' if light else 'dark'
-
-    def document(self):
-        value = dict(version=1, scheme=self.mode, reduce_motion=self.reduce_motion)
-        if self.high_contrast:
-            value['high_contrast'] = True
-        if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
-            value.update(light_at=self.light_at, dark_at=self.dark_at)
-        if self.accent != Preferences.accent:
-            value['accent'] = self.accent
-        return value
 
 
 class Appearance(QObject):
@@ -74,7 +36,7 @@ class Appearance(QObject):
             raise ValueError('High contrast palettes must expose the same schemes and roles')
         self._accents = self.source['accents']
         self.fonts, self.typography_state = configure(app, self.source)
-        self.path = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'luma/appearance.json'
+        self.path = preference_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._preference = Preferences()
         self._scheme = 'light'
@@ -137,35 +99,13 @@ class Appearance(QObject):
 
     @Property('QVariantMap', notify=changed)
     def tokens(self):
-        palettes = 'highContrastColors' if self.highContrast else 'colors'
-        overrides = self._accents[self.accent].get(palettes, {}).get(self._scheme, {})
-        return dict(colors=self.source[palettes][self._scheme] | overrides,
+        return dict(colors=palette_colors(self.source, self._preference, self._scheme),
                     **{key: self.source[key] for key in ('space', 'radius', 'font', 'layer', 'motion')})
-
-    def read_preference(self):
-        try:
-            preference = json.loads(self.path.read_text())
-        except FileNotFoundError:
-            return Preferences()
-        if not isinstance(preference, dict):
-            raise ValueError('Invalid appearance preference')
-        scheme = preference.get('scheme')
-        reduced = preference.get('reduce_motion', False)
-        contrast = preference.get('high_contrast', False)
-        light_at = preference.get('light_at', Preferences.light_at)
-        dark_at = preference.get('dark_at', Preferences.dark_at)
-        accent = preference.get('accent', Preferences.accent)
-        if (preference.get('version') != 1 or not isinstance(scheme, str)
-                or scheme not in MODES or type(reduced) is not bool or type(contrast) is not bool
-                or not valid_schedule(light_at, dark_at)
-                or not isinstance(accent, str) or accent not in self._accents):
-            raise ValueError('Invalid appearance preference')
-        return Preferences(scheme, reduced, contrast, light_at, dark_at, accent)
 
     @Slot()
     def reload(self):
         try:
-            preference = self.read_preference()
+            preference = read_preference(self.path, self.source)
         except (OSError, ValueError):
             if not self.revision:
                 self.apply(Preferences())
@@ -182,7 +122,7 @@ class Appearance(QObject):
         scheme = preference.effective_scheme(now)
         if preference.mode == 'auto':
             # Re-evaluate wall time once per local minute. Manual modes need no timer.
-            self.clock.start(max(1, math.ceil((60 - now % 60) * 1000)))
+            self.clock.start(max(1, math.ceil(seconds_until_local_minute(now) * 1000)))
         else:
             self.clock.stop()
         error = '' if clear_error else self._error
@@ -252,7 +192,7 @@ class Appearance(QObject):
             with os.fdopen(lock, 'rb+') as stream:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 try:
-                    previous = self.read_preference()
+                    previous = read_preference(self.path, self.source)
                 except ValueError:
                     previous = self._preference
                 if expected_schedule is not None and (previous.light_at, previous.dark_at) != expected_schedule:

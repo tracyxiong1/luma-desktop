@@ -160,7 +160,7 @@ def main():
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
-    parser.add_argument("--with-portal", action="store_true", help="Start the isolated Luma FileChooser backend and locked standard frontend")
+    parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser and Settings backends with the locked frontend")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")

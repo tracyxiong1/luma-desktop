@@ -42,7 +42,7 @@ def main():
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
         *sorted((ROOT/'ui/Luma').glob('*')),
-        *[ROOT/'scripts'/name for name in ('appearance.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
+        *[ROOT/'scripts'/name for name in ('appearance.py', 'appearance_preferences.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
           'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
           'validation_remote.py', 'validation_dock.py', 'preview_runtime.py', 'preview_fixtures.py', 'control_client.py', 'output_observer.py', 'capture.py')]]

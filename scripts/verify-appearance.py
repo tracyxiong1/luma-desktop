@@ -53,25 +53,33 @@ def main():
     parser.add_argument('--contrast', action='store_true', help='exercise persisted high contrast and rendered palettes')
     parser.add_argument('--auto', action='store_true', help='exercise the schedule editor and wait for both real local-time transitions')
     parser.add_argument('--accent', action='store_true', help='exercise accent colors and retained preferences')
+    parser.add_argument('--portal-settings', action='store_true', help='read and subscribe through the standard Settings portal')
     args = parser.parse_args()
+    if args.portal_settings:
+        args.auto = args.accent = True
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
+    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/appearance_preferences.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'ui/Luma').glob('*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')),
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py','validation_motion.py',
         'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
+    if args.portal_settings:
+        sources.extend([*(ROOT/'portal').glob('*.portal'), *(ROOT/'dependencies/portal').glob('*.json'),
+                        *[ROOT/'scripts'/name for name in ('portal_settings_validation.py', 'portal_settings.py',
+                                                          'portal_backend.py', 'portal_frontend.py', 'portal_runtime.py')]])
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
         with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion, contrast=args.contrast, automatic=args.auto, accent=args.accent,
-        input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
+        input_mode='RFB' if args.remote_input else 'Native XTEST', portal_settings=args.portal_settings, checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
-    process = session = remote = app_pid = actor = None
+    process = session = remote = app_pid = actor = portal = None
     preference = run / 'config/luma/appearance.json'
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         if args.with_ime:flags.append('--with-ime')
+        if args.portal_settings:flags.append('--with-portal')
         environment=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
         for key in ('DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE'):environment.pop(key,None)
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
@@ -104,6 +112,13 @@ def main():
             return json.loads(path.read_text())if path.exists()else{}
         def record(name,**values):
             result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
+        if args.portal_settings:
+            from portal_settings_validation import SettingsClient
+            portal = SettingsClient(session['dbus_address'])
+            version, values = portal.version_and_filters()
+            assert version == 1
+            record('standard Settings frontend serves typed Read, ReadAll namespace filters and NotFound',
+                   version=version, values=values)
         with ControlClient(session['runtime']) as control:
             if args.remote_input:
                 remote=RemoteInput(session,run,control)
@@ -245,6 +260,16 @@ def main():
                 key = 'highContrastColors' if contrast_expected else 'colors'
                 return tokens[key][scheme] | tokens['accents'][accent_expected].get(key, {}).get(scheme, {})
 
+            def portal_snapshot(scheme):
+                return portal.snapshot(scheme, colors(scheme)['accent'], contrast_expected, reduce_expected)
+
+            def portal_change(mark, previous, scheme, description):
+                value = wait(lambda: portal_snapshot(scheme), description)
+                change = wait(lambda: portal.expected_changes(mark, previous, value),
+                              'frontend emits exactly one signal per changed key')
+                record(description, values=value, **change)
+                return value
+
             def theme_states(scheme, mode=None):
                 states=[]
                 for pid in (json.loads((run/'session.json').read_text())['shell_pid'],session['demo_pid'],app_pid):
@@ -264,6 +289,8 @@ def main():
                     assert value['palette']['Accent']==colors(scheme)['accent']
                     assert value['palette']['HighlightedText']==colors(scheme)['onAccent']
                     states.append(value)
+                if portal and not portal_snapshot(scheme):
+                    return None
                 return states
             if args.motion or args.contrast:
                 assert json.loads(preference.read_text()) == {'version': 1, 'scheme': 'dark'}
@@ -431,17 +458,28 @@ def main():
 
                 was_contrast = contrast_expected
                 for variant in ('teal', 'purple', 'amber', 'rose'):
+                    if portal and variant == 'teal':
+                        previous = wait(lambda: portal_snapshot('dark'), 'initial portal accent before a real change')
+                        mark = len(portal.changes)
                     select_accent(variant)
                     accent_expected = variant
                     wait(lambda: theme_states(settings()['ui']['scheme']), 'all three processes apply the selected accent')
                     assert json.loads(preference.read_text())['accent'] == variant
                     assert settings()['ui']['accent_displayed'] == variant
                     if variant == 'teal':
+                        if portal:
+                            previous = portal_change(mark, previous, 'dark', 'real accent choice changes the standard accent signal')
+                            mark = len(portal.changes)
                         click('contrast_control')
                         contrast_expected = not was_contrast
                         wait(lambda: theme_states('dark'), 'high contrast toggles independently of the chosen accent')
+                        if portal:
+                            previous = portal_change(mark, previous, 'dark', 'contrast choice signals contrast and the effective accent')
+                            mark = len(portal.changes)
                         click('light')
                         wait(lambda: theme_states('light'), 'light mode keeps the chosen high contrast accent')
+                        if portal:
+                            portal_change(mark, previous, 'light', 'light choice signals the changed scheme and effective accent')
                     current = app()
                     nav = settings()['ui']['appearance']
                     dock = next(w for w in state()['windows'] if w['shell_panel'] == 'dock' and w['visible'])
@@ -457,6 +495,16 @@ def main():
                 contrast_expected = was_contrast
                 wait(lambda: theme_states('dark'), 'restoring the original contrast keeps the selected accent')
                 record('four real accent choices update original Shell and Settings pixels and the Notes palette')
+                if portal:
+                    previous = wait(lambda: portal_snapshot('dark'), 'portal steady before motion toggle')
+                    mark = len(portal.changes)
+                    click('motion_control')
+                    reduce_expected = not reduce_expected
+                    previous = portal_change(mark, previous, 'dark', 'motion choice signals only the standardized motion value')
+                    mark = len(portal.changes)
+                    click('motion_control')
+                    reduce_expected = not reduce_expected
+                    portal_change(mark, previous, 'dark', 'restoring motion signals only the standardized motion value')
             # Open the real desktop menu in dark mode and sample its native popup.
             root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
             if args.interaction=='pointer':
@@ -482,6 +530,9 @@ def main():
                 invalid='{"version":1,"scheme":"light","high_contrast":"true"}'
             if args.accent:
                 invalid='{"version":1,"scheme":"light","accent":"unknown"}'
+            if portal:
+                previous = wait(lambda: portal_snapshot('dark'), 'valid appearance immediately before an invalid file')
+                mark = len(portal.changes)
             temporary.write_text(invalid);temporary.replace(preference)
             def errors_retained():
                 rows=[json.loads((run/'appearance'/f'{pid}.json').read_text())for pid in (session['shell_pid'],session['demo_pid'],app_pid)]
@@ -490,6 +541,8 @@ def main():
                                    and row.get('accent') == accent_expected
                                    and row['error'] for row in rows)else None
             result['invalid_preference']=wait(errors_retained,'all native UIs retain valid colors and report original preference read failure')
+            if portal:
+                portal_change(mark, previous, 'dark', 'invalid preference preserves all four exported settings without a signal')
             activate_window_menu(control,run,original['id'],ev);click('dark')
             wait(lambda:theme_states('dark'),'actual user choice repairs invalid preference in all live processes')
             record('malformed preference preserves live colors and actual user choice repairs persistence')
@@ -610,6 +663,10 @@ def main():
                 click('contrast_control')
                 contrast_expected = not contrast_expected
                 wait(auto_states, 'the original contrast control preserves saved Auto and reaches every live client')
+                if portal:
+                    select_accent('amber')
+                    accent_expected = 'amber'
+                    wait(auto_states, 'Auto retains its schedule when the standard portal starts reporting Amber')
                 now = datetime.now()
                 first = now.replace(second=0, microsecond=0) + timedelta(minutes=1 if now.second <= 35 else 2)
                 second = first + timedelta(minutes=1)
@@ -624,6 +681,9 @@ def main():
                 before = (preference.read_bytes(), preference.stat().st_ino, preference.stat().st_mtime_ns)
                 record('actual edited local times persist with the independent contrast preference',
                        scheduled=(first.isoformat(), second.isoformat()), states=start)
+                if portal:
+                    previous = wait(lambda: portal_snapshot('dark'), 'portal sees the scheduled Amber dark palette')
+                    mark = len(portal.changes)
                 for boundary, scheme in [(first, 'light'), (second, 'dark')]:
                     applied = wait(lambda: auto_states(scheme), f'real local clock crosses the {scheme} boundary', 125)
                     observed_at = datetime.now()
@@ -640,6 +700,9 @@ def main():
                         assert 'checked' in actor.node('Auto appearance', 'radio button')['states']
                     record(f'the real clock switches the original UI to {scheme} without rewriting the schedule',
                            seen=observed_at.isoformat(), states=applied)
+                    if portal:
+                        previous = portal_change(mark, previous, scheme, f'Auto {scheme} boundary signals scheme and Amber to the portal subscriber')
+                        mark = len(portal.changes)
                 if args.interaction == 'keyboard':
                     tab_to('automatic')
                 click('dark')
@@ -647,6 +710,9 @@ def main():
                 assert all((row['light_at'], row['dark_at']) == (light, dark) for row in manual)
                 assert app()['id'] == original['id'] and (run/'input.txt').read_text() == expected_note
                 record('choosing fixed Dark keeps the saved times and stops all three timers', states=manual)
+                if portal:
+                    portal_change(mark, previous, 'dark', 'choosing fixed Dark with identical output sends no spurious portal signal')
+                    result['portal_signals'] = portal.changes
             result['expected_note']=expected_note
             capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
             result['final_settings']=settings()
@@ -692,6 +758,8 @@ def main():
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as observation_error:result['observation_error']=repr(observation_error)
     finally:
+        if portal:
+            portal.close()
         if actor:actor.close();result['atspi_exit']=actor.process.returncode
         if remote and remote.socket:
             with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)

@@ -1,0 +1,81 @@
+"""Appearance preferences and palette shared by the desktop and Settings portal."""
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+TOKENS_PATH = Path(__file__).resolve().parents[1] / 'ui/tokens.json'
+MODES = ('light', 'dark', 'auto')
+
+
+def valid_schedule(light_at, dark_at):
+    clock = r'(?:[01][0-9]|2[0-3]):[0-5][0-9]'
+    return light_at != dark_at and all(isinstance(value, str) and re.fullmatch(clock, value)
+                                       for value in (light_at, dark_at))
+
+
+@dataclass(frozen=True)
+class Preferences:
+    mode: str = 'light'
+    reduce_motion: bool = False
+    high_contrast: bool = False
+    light_at: str = '07:00'
+    dark_at: str = '19:00'
+    accent: str = 'default'
+
+    def effective_scheme(self, wall_time):
+        if self.mode != 'auto':
+            return self.mode
+        now = time.strftime('%H:%M', time.localtime(wall_time))
+        if self.light_at < self.dark_at:
+            light = self.light_at <= now < self.dark_at
+        else:
+            light = now >= self.light_at or now < self.dark_at
+        return 'light' if light else 'dark'
+
+    def document(self):
+        value = dict(version=1, scheme=self.mode, reduce_motion=self.reduce_motion)
+        if self.high_contrast:
+            value['high_contrast'] = True
+        if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
+            value.update(light_at=self.light_at, dark_at=self.dark_at)
+        if self.accent != Preferences.accent:
+            value['accent'] = self.accent
+        return value
+
+
+def preference_path():
+    return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'luma/appearance.json'
+
+
+def seconds_until_local_minute(wall_time):
+    return 60 - wall_time % 60
+
+
+def palette_colors(source, preference, scheme):
+    key = 'highContrastColors' if preference.high_contrast else 'colors'
+    overrides = source['accents'][preference.accent].get(key, {}).get(scheme, {})
+    return source[key][scheme] | overrides
+
+
+def read_preference(path, source):
+    try:
+        preference = json.loads(path.read_text())
+    except FileNotFoundError:
+        return Preferences()
+    if not isinstance(preference, dict):
+        raise ValueError('Invalid appearance preference')
+    scheme = preference.get('scheme')
+    reduced = preference.get('reduce_motion', False)
+    contrast = preference.get('high_contrast', False)
+    light_at = preference.get('light_at', Preferences.light_at)
+    dark_at = preference.get('dark_at', Preferences.dark_at)
+    accent = preference.get('accent', Preferences.accent)
+    if (preference.get('version') != 1 or not isinstance(scheme, str)
+            or scheme not in MODES or type(reduced) is not bool or type(contrast) is not bool
+            or not valid_schedule(light_at, dark_at)
+            or not isinstance(accent, str) or accent not in source['accents']):
+        raise ValueError('Invalid appearance preference')
+    return Preferences(scheme, reduced, contrast, light_at, dark_at, accent)

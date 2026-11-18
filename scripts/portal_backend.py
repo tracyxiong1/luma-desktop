@@ -1,4 +1,4 @@
-"""Session-local FileChooser backend; requests must originate at the frontend."""
+"""Session-local FileChooser and Settings backends for the standard portal."""
 import argparse
 import asyncio
 import ctypes
@@ -12,6 +12,7 @@ from portal_runtime import verify
 sys.path.insert(0,str(verify()))
 from dbus_next import Message,MessageType,Variant,NameFlag,RequestNameReply
 from dbus_next.aio import MessageBus
+import portal_settings
 from qt_runtime import prepare
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ XML='''<node><interface name="org.freedesktop.impl.portal.FileChooser">
 <method name="OpenFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
 <method name="SaveFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
 <method name="SaveFiles"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
-<property name="version" type="u" access="read"/></interface>
+<property name="version" type="u" access="read"/></interface>''' + portal_settings.XML + '''
 <interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" direction="out"/></method></interface>
 <interface name="org.freedesktop.DBus.Properties"><method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method><method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method></interface></node>'''
 
@@ -65,6 +66,23 @@ def request_data(message):
 class Backend:
     def __init__(self,bus,environment,output):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
+        self.settings = portal_settings.PortalSettings(self.publish_setting)
+
+    def publish_setting(self, key, value):
+        self.bus.send(Message.new_signal(OBJECT, portal_settings.INTERFACE, 'SettingChanged',
+                                         'ssv', [portal_settings.NAMESPACE, key, value]))
+
+    async def read_settings(self, message):
+        if not await self.authorized(message):
+            reply = Message.new_error(message, 'org.freedesktop.DBus.Error.AccessDenied',
+                                      'Settings requests must originate at the session portal frontend.')
+        elif message.member == 'ReadAll':
+            reply = Message.new_method_return(message, 'a{sa{sv}}', [self.settings.read_all(message.body[0])])
+        elif (value := self.settings.read(*message.body)) is not None:
+            reply = Message.new_method_return(message, 'v', [value])
+        else:
+            reply = Message.new_error(message, 'org.freedesktop.portal.Error.NotFound', 'Requested setting not found.')
+        self.bus.send(reply)
 
     def record(self):
         if not self.output:return
@@ -148,6 +166,17 @@ class Backend:
                     self.bus.send(Message.new_method_return(message,signature='v',body=[Variant('u',2)]));return True
                 if message.member=='GetAll'and message.body==[INTERFACE]:
                     self.bus.send(Message.new_method_return(message,signature='a{sv}',body=[{'version':Variant('u',2)}]));return True
+                if message.member == 'Get' and message.body == [portal_settings.INTERFACE, 'version']:
+                    self.bus.send(Message.new_method_return(message, 'v', [Variant('u', portal_settings.VERSION)]))
+                    return True
+                if message.member == 'GetAll' and message.body == [portal_settings.INTERFACE]:
+                    self.bus.send(Message.new_method_return(message, 'a{sv}', [{'version': Variant('u', portal_settings.VERSION)}]))
+                    return True
+            if message.interface == portal_settings.INTERFACE:
+                signatures = {'Read': 'ss', 'ReadAll': 'as'}
+                if signatures.get(message.member) == message.signature:
+                    self.spawn(self.read_settings(message))
+                    return True
             if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
         if message.interface=='org.freedesktop.impl.portal.Request'and message.member=='Close'and message.signature=='':self.spawn(self.request(message));return True
         return False
@@ -164,7 +193,10 @@ async def serve(output):
     for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,stopped.set)
     backend.record();print('LUMA_PORTAL_READY',flush=True)
     disconnected=asyncio.create_task(bus.wait_for_disconnect());stopping=asyncio.create_task(stopped.wait())
-    await asyncio.wait([disconnected,stopping],return_when=asyncio.FIRST_COMPLETED)
+    try:
+        await asyncio.wait([disconnected,stopping],return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        backend.settings.close()
     backend.stopping=True
     for value in list(backend.active.values()):await backend.stop_request(value)
     if backend.tasks:await asyncio.gather(*list(backend.tasks),return_exceptions=True)
