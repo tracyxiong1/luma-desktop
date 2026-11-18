@@ -272,6 +272,8 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 /usr/bin/python3 scripts/sessionctl.py <会话目录> stop
 ```
 
+`sessionctl.py <会话目录> status` 会区分 Shell 正在启动、正在恢复和已就绪。`running` 表示本代 Shell 已注册、应用目录已同步，Dock 和菜单栏已提交缓冲。最近一次 Shell 退出和就绪时间记录在会话状态中。[Shell 恢复验证](docs/verification/2026-11-19-m0-shell-readiness.md)
+
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
