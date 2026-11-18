@@ -98,7 +98,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 启动时使用 `--max-output-size 3200x2400`。远程会话的设置页只读，尺寸仍通过浏览器显示选项调整。
 目前不保存跨会话偏好，不代表物理显示器模式管理。详见[显示设置与真实验证](docs/verification/2026-11-16-m1-display-settings.md)。
 
-System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独立开启 **Increase contrast**。Auto 按本地时间切换，默认 07:00 开始浅色、19:00 开始深色。可编辑两项时间后选择 **Save schedule**。Dock、菜单、Notes、Files、设置和标准文件选择器共用配色。偏好保存在本次会话的配置目录，Shell 重启后继续使用。可用 Tab 和 Space 操作选项，左右方向键切换外观模式。强调色选择和第三方应用主题仍待交付。[自动明暗验证](docs/verification/2026-11-19-m1-automatic-appearance.md) · [高对比度验证](docs/verification/2026-11-19-m1-high-contrast.md)
+System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独立设置 **Accent color** 和 **Increase contrast**。Auto 默认 07:00 开始浅色、19:00 开始深色。可编辑两项本地时间后选择 **Save schedule**。Dock、菜单、Notes、Files、设置和标准文件选择器共用配色。偏好保存在本次会话的配置目录，Shell 重启后继续使用。可用 Tab 和 Space 操作选项，左右方向键切换外观模式。[强调色验证](docs/verification/2026-11-19-m1-accent-colors.md) · [自动明暗验证](docs/verification/2026-11-19-m1-automatic-appearance.md) · [高对比度验证](docs/verification/2026-11-19-m1-high-contrast.md)
 
 原生中文输入可使用本会话独立的 Fcitx：
 
