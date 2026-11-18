@@ -226,7 +226,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 原生子进程准入可用 `python3 scripts/verify-workspaces.py --wayland-child-admission` 验证；附加 `--native-owner-admission` 暂扣原owner登记，附加 `--remote-input` 检查真实RFB。两级暂停、实际父子进程和独立原生应用范围见[原生连接准入](docs/verification/2026-11-16-m1-workspace-native-child.md)。
 当前策略为单输出上的全局工作区，窗口状态保留在当前会话中。真实 Qt/GTK/Chromium/XWayland 指定操作已验证；多屏、工作区持久化、总览和完整故障/输入矩阵仍待实现或验收。运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
-运行脚本新建的私有 Xvfb 会话已验证[窗口外松键后首次恢复](docs/verification/2026-11-06-m1-native-host-keys.md)；共享宿主、物理多键盘和 Orca 未验收，I06 保持部分失败。
+运行脚本新建的私有 Xvfb 会话已验证窗口外松键后首次恢复。[原生输入验证](docs/verification/2026-11-06-m1-native-host-keys.md)
+Orca 已在原生会话中播报四角平铺、还原及两个窗口菜单的窄屏尺寸限制。I06 仍有历史失败，完整读屏、共享宿主与物理多键盘待验收。[Orca 验证](docs/verification/2026-11-19-m2-orca-window-tiling.md)
 复现专项可运行 `python3 scripts/verify-shell-accessibility.py --with-ime`、
 `python3 scripts/verify-shell-accessibility.py --with-ime --rapid-reopen-only 40` 和
 `python3 scripts/verify-popup-focus.py`。
