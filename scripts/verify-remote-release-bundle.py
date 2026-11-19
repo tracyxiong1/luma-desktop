@@ -79,7 +79,7 @@ def check_release(session, root, manifest):
 
     remote = session['remote']
     environment = Path('/proc', str(remote['pid']))
-    assert (environment/'cwd').resolve() == root
+    assert (environment/'cwd').resolve() == root/'remote'
     assert b'remote/gateway.py' in (environment/'cmdline').read_bytes().split(b'\0')
     base = remote['url'].rstrip('/')
     for url, path in (
