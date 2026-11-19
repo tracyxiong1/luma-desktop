@@ -8,19 +8,10 @@ use std::{
 
 use smithay::{
     backend::{
-        renderer::{
-            damage::OutputDamageTracker,
-            element::{
-                render_elements,
-                solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
-                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
-                AsRenderElements, Id, Kind,
-            },
-            gles::GlesRenderer,
-        },
+        renderer::gles::GlesRenderer,
         winit::{self, WinitEvent},
     },
+    input::pointer::MotionEvent,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
@@ -29,25 +20,17 @@ use smithay::{
         },
         wayland_server::{backend::GlobalId, DisplayHandle},
     },
-    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
 };
 
 use crate::{window_state::fit_window_origin, Luma};
 
+mod render;
 mod virtual_secondary;
 pub(crate) use virtual_secondary::VirtualSecondary;
 
 pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
 const SECONDARY_NAME: &str = "winit-right";
-
-type CanvasSurface =
-    RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
-
-render_elements! {
-    DesktopElement<=GlesRenderer>;
-    Surface=CanvasSurface,
-    Tile=SolidColorRenderElement,
-}
 
 #[derive(Clone, Copy)]
 pub struct OutputRequest {
@@ -86,8 +69,10 @@ impl Luma {
             .host_output_regions()
             .find(|(_, region)| region.to_f64().contains(pixel))?;
         let logical = self.space.output_geometry(output)?.to_f64();
-        let relative =
-            (pixel - region.loc.to_f64()).to_logical(output.current_scale().fractional_scale());
+        let relative = output
+            .current_transform()
+            .transform_point_in(pixel - region.loc.to_f64(), &region.size.to_f64())
+            .to_logical(output.current_scale().fractional_scale());
         // A fractional conversion can round the advertised logical mode down.
         // Keep its final host pixel inside the associated logical output.
         Some(
@@ -97,6 +82,44 @@ impl Luma {
                     relative.y.min((logical.size.h - 0.001).max(0.0)),
                 )),
         )
+    }
+
+    fn pointer_host_position(&self) -> Option<Point<f64, Physical>> {
+        let position = self.seat.get_pointer()?.current_location();
+        self.host_output_regions().find_map(|(output, region)| {
+            let area = self.space.output_geometry(output)?.to_f64();
+            let transform = output.current_transform();
+            area.contains(position).then(|| {
+                let relative =
+                    (position - area.loc).to_physical(output.current_scale().fractional_scale());
+                let extent = transform.transform_size(region.size.to_f64());
+                let pixel = transform.invert().transform_point_in(relative, &extent);
+                region.loc.to_f64()
+                    + Point::from((
+                        pixel.x.clamp(0.0, f64::from(region.size.w) - 0.001),
+                        pixel.y.clamp(0.0, f64::from(region.size.h) - 0.001),
+                    ))
+            })
+        })
+    }
+
+    fn restore_pointer_at_host_position(&mut self, position: Option<Point<f64, Physical>>) {
+        if let Some((pointer, location)) = self
+            .seat
+            .get_pointer()
+            .zip(position.and_then(|point| self.host_to_logical(point)))
+        {
+            pointer.motion(
+                self,
+                self.surface_under(location),
+                &MotionEvent {
+                    location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: self.start_time.elapsed().as_millis() as u32,
+                },
+            );
+            pointer.frame(self);
+        }
     }
 
     pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
@@ -162,9 +185,16 @@ impl Luma {
             } else {
                 right.current_scale().fractional_scale()
             };
-            self.apply_virtual_modes(&output, &right, size, scale, right_scale);
+            self.apply_virtual_modes(
+                &output,
+                &right,
+                size,
+                scale,
+                right_scale,
+                right.current_transform(),
+            );
         } else {
-            update_mode(&output, size, scale, 0);
+            update_mode(&output, size, scale, 0, Transform::Normal);
         }
         if let Some(request) = self.pending_output.take() {
             self.output_applied_serial = request.serial;
@@ -175,7 +205,12 @@ impl Luma {
         !self.remote_input.enabled() && self.space.outputs().nth(1) == Some(output)
     }
 
-    pub fn configure_virtual_output_scale(&mut self, name: &str, scale: f64) -> Option<u64> {
+    pub(crate) fn configure_virtual_output(
+        &mut self,
+        name: &str,
+        scale: f64,
+        rotation: Option<u64>,
+    ) -> Option<u64> {
         if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
             return None;
         }
@@ -184,12 +219,26 @@ impl Luma {
         if name != right.name() || !self.can_configure_virtual_scale(&right) {
             return None;
         }
+        // The Wayland transform maps the physical output into logical space.
+        // The setting describes the clockwise rotation of the visible image.
+        let transform = match rotation {
+            None => right.current_transform(),
+            Some(0) => Transform::Normal,
+            Some(90) => Transform::_270,
+            Some(180) => Transform::_180,
+            Some(270) => Transform::_90,
+            _ => return None,
+        };
         let mut size = left.current_mode()?.size;
         size.w += right.current_mode()?.size.w;
         let serial = self.output_request_serial.checked_add(1)?;
-        if right.current_scale().fractional_scale() != scale {
-            self.apply_virtual_modes(&left, &right, size, 1.0, scale);
+        if right.current_scale().fractional_scale() != scale
+            || right.current_transform() != transform
+        {
+            let position = self.pointer_host_position();
+            self.apply_virtual_modes(&left, &right, size, 1.0, scale, transform);
             self.refresh_output_surfaces();
+            self.restore_pointer_at_host_position(position);
         }
         self.output_request_serial = serial;
         self.output_applied_serial = serial;
@@ -203,6 +252,7 @@ impl Luma {
         size: Size<i32, Physical>,
         left_scale: f64,
         right_scale: f64,
+        right_transform: Transform,
     ) {
         let left_width = size.w / 2;
         let left_size: Size<i32, Physical> = (left_width, size.h).into();
@@ -210,7 +260,8 @@ impl Luma {
         let old_x = self.space.output_geometry(right).unwrap().loc.x;
         let shift = new_x - old_x;
         let left_scale_changed = left.current_scale().fractional_scale() != left_scale;
-        let right_scale_changed = right.current_scale().fractional_scale() != right_scale;
+        let right_changed = right.current_scale().fractional_scale() != right_scale
+            || right.current_transform() != right_transform;
         let remote = self.remote_input.enabled();
         let track_output = |output: Option<&Output>| match output {
             Some(output) if output == right => Some(true),
@@ -253,16 +304,17 @@ impl Luma {
             })
             .collect();
         for (window, _, use_right) in &relocate {
-            if (*use_right && right_scale_changed) || (!*use_right && left_scale_changed) {
+            if (*use_right && right_changed) || (!*use_right && left_scale_changed) {
                 self.cancel_window_interactions(window);
             }
         }
-        update_mode(left, left_size, left_scale, 0);
+        update_mode(left, left_size, left_scale, 0, Transform::Normal);
         update_mode(
             right,
             (size.w - left_width, size.h).into(),
             right_scale,
             new_x,
+            right_transform,
         );
         self.space.map_output(right, (new_x, 0));
         let left_area = self.space.output_geometry(left).unwrap();
@@ -270,7 +322,7 @@ impl Luma {
         let adjust = |mut rect: Rectangle<i32, Logical>, use_right: bool| {
             if use_right {
                 rect.loc.x += shift;
-                if right_scale_changed || remote {
+                if right_changed || remote || right_transform != Transform::Normal {
                     return fit_window_origin(rect, right_area);
                 }
             } else {
@@ -311,14 +363,20 @@ impl Luma {
     }
 }
 
-fn update_mode(output: &Output, size: Size<i32, Physical>, scale: f64, x: i32) {
+fn update_mode(
+    output: &Output,
+    size: Size<i32, Physical>,
+    scale: f64,
+    x: i32,
+    transform: Transform,
+) {
     let mode = Mode {
         size,
         refresh: 60_000,
     };
     output.change_current_state(
         Some(mode),
-        Some(Transform::Flipped180),
+        Some(transform),
         Some(Scale::Fractional(scale)),
         Some((x, 0).into()),
     );
@@ -336,6 +394,7 @@ fn create_output(
     size: Size<i32, Physical>,
     scale: f64,
     x: i32,
+    transform: Transform,
 ) -> (Output, GlobalId) {
     let output = Output::new(
         name.into(),
@@ -346,7 +405,7 @@ fn create_output(
             model: "Winit".into(),
         },
     );
-    update_mode(&output, size, scale, x);
+    update_mode(&output, size, scale, x, transform);
     let global = output.create_global::<Luma>(display);
     (output, global)
 }
@@ -432,14 +491,20 @@ pub fn init_winit(
         if width == 0 {
             continue;
         }
-        let (output, global) =
-            create_output(&display_handle, name, (width, size.h).into(), scale, x);
+        let (output, global) = create_output(
+            &display_handle,
+            name,
+            (width, size.h).into(),
+            scale,
+            x,
+            Transform::Normal,
+        );
         state.space.map_output(&output, (x, 0));
         if name == SECONDARY_NAME {
             state.virtual_secondary = Some(VirtualSecondary::new(global, scale));
         }
     }
-    let mut canvas = None;
+    let mut canvas = render::Canvas::default();
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -510,89 +575,17 @@ pub fn init_winit(
                     });
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        let tracker = canvas.get_or_insert_with(|| {
-                            (size, OutputDamageTracker::new(size, 1.0, Transform::Flipped180))
-                        });
-                        if tracker.0 != size {
-                            *tracker = (size, OutputDamageTracker::new(size, 1.0, Transform::Flipped180));
-                        }
-                        let mut elements = Vec::new();
-                        for (output, clip) in state.host_output_regions() {
-                            let logical = state.space.output_geometry(output).unwrap();
-                            let scale = output.current_scale().fractional_scale();
-                            let fullscreen = state.foreground_fullscreen_on(output);
-                            if let Some(preview) =
-                                state.tile_preview.as_ref().filter(|p| &p.output == output)
-                            {
-                                let mut rect = preview.rect;
-                                rect.loc -= logical.loc;
-                                let mut pixels = rect.to_physical_precise_round(scale);
-                                pixels.loc += clip.loc;
-                                let color = if preview.refusal.is_some() {
-                                    [0.31, 0.04, 0.06, 0.34]
-                                } else {
-                                    [0.05, 0.18, 0.32, 0.34]
-                                };
-                                elements.extend(CropRenderElement::from_element(
-                                    DesktopElement::Tile(SolidColorRenderElement::new(
-                                        preview.id.clone(),
-                                        pixels,
-                                        smithay::backend::renderer::utils::CommitCounter::default(),
-                                        color,
-                                        Kind::Unspecified,
-                                    )),
-                                    1.0,
-                                    clip,
-                                ));
-                            }
-                            for window in presented.iter().rev().filter(|w| {
-                                state.window_is_presented_on(w, output, fullscreen.as_ref())
-                            }) {
-                                let location = state.space.element_location(window).unwrap()
-                                    - window.geometry().loc - logical.loc;
-                                elements.extend(
-                                    window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                                        renderer, location.to_physical(1), 1.0.into(), 1.0,
-                                    ).into_iter().filter_map(|surface| {
-                                        // Rasterize each logical surface into this output's
-                                        // pixel region, then clip against the host seam.
-                                        let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
-                                        let translated = RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
-                                        CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
-                                    }),
-                                );
-                            }
-                            if fullscreen.is_some() {
-                                elements.extend(CropRenderElement::from_element(
-                                    DesktopElement::Tile(SolidColorRenderElement::new(
-                                        Id::new(),
-                                        clip,
-                                        smithay::backend::renderer::utils::CommitCounter::default(),
-                                        [0.0, 0.0, 0.0, 1.0],
-                                        Kind::Unspecified,
-                                    )),
-                                    1.0,
-                                    clip,
-                                ));
-                            }
-                        }
-                        tracker
-                            .1
-                            .render_output(
-                                renderer,
-                                &mut framebuffer,
-                                0,
-                                &elements,
-                                [0.1, 0.1, 0.1, 1.0],
-                            )
-                            .unwrap();
+                        canvas.render(state, &presented, renderer, &mut framebuffer, size);
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
                     if state.virtual_secondary.is_some()
                         && state.output_presented_serial != state.output_applied_serial
                         && presented.iter().all(|window| {
-                            state.window_layouts.get(window).is_none_or(|layout| !layout.is_pending())
+                            state
+                                .window_layouts
+                                .get(window)
+                                .is_none_or(|layout| !layout.is_pending())
                         })
                     {
                         state.output_presented_serial = state.output_applied_serial;

@@ -1,12 +1,11 @@
 use std::{collections::HashSet, time::Duration};
 
 use smithay::{
-    input::pointer::MotionEvent,
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::backend::GlobalId,
     },
-    utils::{Physical, Point, Rectangle, Size, SERIAL_COUNTER},
+    utils::{Physical, Point, Rectangle, Size, Transform},
 };
 
 use super::{create_output, update_mode, SECONDARY_NAME};
@@ -18,6 +17,7 @@ const MAX_RETIRED_GLOBALS: usize = 32;
 pub(crate) struct VirtualSecondary {
     global: Option<GlobalId>,
     scale: f64,
+    transform: Transform,
     retired: usize,
 }
 
@@ -26,6 +26,7 @@ impl VirtualSecondary {
         Self {
             global: Some(global),
             scale,
+            transform: Transform::Normal,
             retired: 0,
         }
     }
@@ -52,15 +53,7 @@ impl Luma {
         let primary_scale = primary.current_scale().fractional_scale();
         let right = self.space.outputs().nth(1).cloned();
         let size = self.host_canvas_size()?.to_physical(1);
-        let pointer = self.seat.get_pointer()?;
-        let position = pointer.current_location();
-        let host_position = self.host_output_regions().find_map(|(output, region)| {
-            let area = self.space.output_geometry(output)?.to_f64();
-            area.contains(position).then(|| {
-                region.loc.to_f64()
-                    + (position - area.loc).to_physical(output.current_scale().fractional_scale())
-            })
-        });
+        let host_position = self.pointer_host_position();
         let origin = right
             .as_ref()
             .and_then(|output| self.space.output_geometry(output))
@@ -128,21 +121,23 @@ impl Luma {
         if let Some((right, global)) = right.as_ref().zip(retiring) {
             secondary.global = None;
             secondary.scale = right.current_scale().fractional_scale();
+            secondary.transform = right.current_transform();
             secondary.retired += 1;
             self.space.unmap_output(right);
-            update_mode(&primary, size, primary_scale, 0);
+            update_mode(&primary, size, primary_scale, 0, Transform::Normal);
             self.display_handle.disable_global::<Self>(global);
         } else {
             let half = size.w / 2;
             let left: Size<i32, Physical> = (half, size.h).into();
             let seam = left.to_f64().to_logical(primary_scale).to_i32_ceil().w;
-            update_mode(&primary, left, primary_scale, 0);
+            update_mode(&primary, left, primary_scale, 0, Transform::Normal);
             let (output, global) = create_output(
                 &self.display_handle,
                 SECONDARY_NAME,
                 (size.w - half, size.h).into(),
                 scale,
                 seam,
+                secondary.transform,
             );
             self.space.map_output(&output, (seam, 0));
             secondary.global = Some(global);
@@ -190,18 +185,7 @@ impl Luma {
         self.output_request_serial = serial;
         self.output_applied_serial = serial;
         self.refresh_output_surfaces();
-        if let Some(location) = host_position.and_then(|position| self.host_to_logical(position)) {
-            pointer.motion(
-                self,
-                self.surface_under(location),
-                &MotionEvent {
-                    location,
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: self.start_time.elapsed().as_millis() as u32,
-                },
-            );
-            pointer.frame(self);
-        }
+        self.restore_pointer_at_host_position(host_position);
         Some(serial)
     }
 }

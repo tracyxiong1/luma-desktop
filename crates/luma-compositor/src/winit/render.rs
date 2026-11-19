@@ -1,0 +1,207 @@
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            damage::OutputDamageTracker,
+            element::{
+                render_elements,
+                solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement,
+                texture::{TextureBuffer, TextureRenderElement},
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+                AsRenderElements, Id, Kind,
+            },
+            gles::{GlesRenderer, GlesTarget, GlesTexture},
+            Bind, Offscreen,
+        },
+    },
+    desktop::Window,
+    output::Output,
+    utils::{Physical, Rectangle, Size, Transform},
+};
+
+use crate::Luma;
+
+type CanvasSurface =
+    RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
+
+render_elements! {
+    DesktopElement<=GlesRenderer>;
+    Surface=CanvasSurface,
+    Tile=SolidColorRenderElement,
+    Output=TextureRenderElement<GlesTexture>,
+}
+
+const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
+
+struct RotatedTarget {
+    size: Size<i32, Physical>,
+    texture: GlesTexture,
+    tracker: OutputDamageTracker,
+}
+
+#[derive(Default)]
+pub(super) struct Canvas {
+    host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
+    rotated: Option<RotatedTarget>,
+}
+
+impl Canvas {
+    pub(super) fn render(
+        &mut self,
+        state: &Luma,
+        presented: &[Window],
+        renderer: &mut GlesRenderer,
+        framebuffer: &mut GlesTarget<'_>,
+        size: Size<i32, Physical>,
+    ) {
+        let mut elements = Vec::new();
+        let mut used_rotated_target = false;
+        for (output, region) in state.host_output_regions() {
+            let transform = output.current_transform();
+            if transform == Transform::Normal {
+                output_elements(state, output, region, presented, renderer, &mut elements);
+                continue;
+            }
+            // Compose in logical orientation first so clients retain their own
+            // buffer transforms. Rotate the completed texture into this host region.
+            used_rotated_target = true;
+            let extent = transform.transform_size(region.size);
+            if self
+                .rotated
+                .as_ref()
+                .is_none_or(|target| target.size != extent)
+            {
+                self.rotated = Some(RotatedTarget {
+                    size: extent,
+                    texture: renderer
+                        .create_buffer(Fourcc::Abgr8888, (extent.w, extent.h).into())
+                        .unwrap(),
+                    tracker: OutputDamageTracker::new(extent, 1.0, Transform::Normal),
+                });
+            }
+            let target = self.rotated.as_mut().unwrap();
+            let offscreen = Rectangle::from_size(extent);
+            let mut layer = Vec::new();
+            output_elements(state, output, offscreen, presented, renderer, &mut layer);
+            {
+                let mut framebuffer = renderer.bind(&mut target.texture).unwrap();
+                target
+                    .tracker
+                    .render_output(renderer, &mut framebuffer, 0, &layer, CLEAR)
+                    .unwrap();
+            }
+            let texture = TextureBuffer::from_texture(
+                renderer,
+                target.texture.clone(),
+                1,
+                transform.invert(),
+                None,
+            );
+            let rotated = TextureRenderElement::from_texture_buffer(
+                region.loc.to_f64(),
+                &texture,
+                None,
+                None,
+                Some(region.size.to_logical(1)),
+                Kind::Unspecified,
+            );
+            elements.extend(CropRenderElement::from_element(
+                DesktopElement::Output(rotated),
+                1.0,
+                region,
+            ));
+        }
+        if !used_rotated_target {
+            self.rotated = None;
+        }
+        if self
+            .host
+            .as_ref()
+            .is_none_or(|(current, _)| *current != size)
+        {
+            self.host = Some((
+                size,
+                OutputDamageTracker::new(size, 1.0, Transform::Flipped180),
+            ));
+        }
+        self.host
+            .as_mut()
+            .unwrap()
+            .1
+            .render_output(renderer, framebuffer, 0, &elements, CLEAR)
+            .unwrap();
+    }
+}
+
+fn output_elements(
+    state: &Luma,
+    output: &Output,
+    clip: Rectangle<i32, Physical>,
+    presented: &[Window],
+    renderer: &mut GlesRenderer,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
+    let logical = state.space.output_geometry(output).unwrap();
+    let scale = output.current_scale().fractional_scale();
+    let fullscreen = state.foreground_fullscreen_on(output);
+    if let Some(preview) = state.tile_preview.as_ref().filter(|p| &p.output == output) {
+        let mut rect = preview.rect;
+        rect.loc -= logical.loc;
+        let mut pixels = rect.to_physical_precise_round(scale);
+        pixels.loc += clip.loc;
+        let color = if preview.refusal.is_some() {
+            [0.31, 0.04, 0.06, 0.34]
+        } else {
+            [0.05, 0.18, 0.32, 0.34]
+        };
+        elements.extend(CropRenderElement::from_element(
+            DesktopElement::Tile(SolidColorRenderElement::new(
+                preview.id.clone(),
+                pixels,
+                smithay::backend::renderer::utils::CommitCounter::default(),
+                color,
+                Kind::Unspecified,
+            )),
+            1.0,
+            clip,
+        ));
+    }
+    for window in presented
+        .iter()
+        .rev()
+        .filter(|w| state.window_is_presented_on(w, output, fullscreen.as_ref()))
+    {
+        let location =
+            state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
+        elements.extend(
+            window
+                .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                    renderer,
+                    location.to_physical(1),
+                    1.0.into(),
+                    1.0,
+                )
+                .into_iter()
+                .filter_map(|surface| {
+                    let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
+                    let translated =
+                        RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
+                    CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
+                }),
+        );
+    }
+    if fullscreen.is_some() {
+        elements.extend(CropRenderElement::from_element(
+            DesktopElement::Tile(SolidColorRenderElement::new(
+                Id::new(),
+                clip,
+                smithay::backend::renderer::utils::CommitCounter::default(),
+                [0.0, 0.0, 0.0, 1.0],
+                Kind::Unspecified,
+            )),
+            1.0,
+            clip,
+        ));
+    }
+}

@@ -74,7 +74,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
-                : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, resetButton, applyButton])
+                : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -93,6 +93,7 @@ ApplicationWindow {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             virtual_scale: box(virtualScaleChoice), virtual_scale_popup: virtualScaleChoice.popup.visible,
+            rotation: box(rotationChoice), rotation_popup: rotationChoice.popup.visible,
             secondary_toggle: box(secondaryToggle),
             close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
@@ -452,6 +453,7 @@ ApplicationWindow {
                         text: (modelData.primary ? qsTr("Primary display") : qsTr("Secondary display"))
                             + "   " + modelData.width + " × " + modelData.height
                             + " · " + Math.round(modelData.scale * 100) + "%"
+                            + (modelData.rotation ? " · " + modelData.rotation + "°" : "")
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
                     }
@@ -526,6 +528,23 @@ ApplicationWindow {
                         Accessible.name: qsTr("Secondary display scale")
                         Accessible.onPressAction: if (enabled) popup.open()
                         onActivated: displays.edit_virtual_scale(window.displayState.supported_scales[index])
+                    }
+                }
+                RowLayout {
+                    visible: window.displayState.virtual_scale_supported
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    Label { text: qsTr("Secondary display rotation") }
+                    ComboBox {
+                        id: rotationChoice
+                        Layout.fillWidth: true
+                        model: window.displayState.supported_rotations.map(value => value + "°")
+                        currentIndex: window.displayState.supported_rotations.indexOf(window.displayState.draft.rotation)
+                        enabled: window.displayState.can_edit_virtual_scale
+                        Accessible.name: qsTr("Secondary display rotation")
+                        Accessible.onPressAction: if (enabled) popup.open()
+                        onActivated: displays.edit_virtual_rotation(window.displayState.supported_rotations[index])
                     }
                 }
                 Label {

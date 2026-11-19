@@ -235,6 +235,7 @@ impl Control {
                     "configure_output"
                         | "set_scale"
                         | "configure_virtual_output_scale"
+                        | "configure_virtual_output"
                         | "set_virtual_secondary_connected"
                 );
                 let remote_authorization = if output_command {
@@ -502,6 +503,7 @@ impl Control {
                         }
                         "configure_output"
                         | "configure_virtual_output_scale"
+                        | "configure_virtual_output"
                         | "set_virtual_secondary_connected" => {
                             let serial = match command {
                                 "set_virtual_secondary_connected" => {
@@ -511,9 +513,19 @@ impl Control {
                                 }
                                 "configure_virtual_output_scale" => {
                                     request["scale"].as_f64().and_then(|scale| {
-                                        state.configure_virtual_output_scale(
+                                        state.configure_virtual_output(
                                             request["output"].as_str()?,
                                             scale,
+                                            None,
+                                        )
+                                    })
+                                }
+                                "configure_virtual_output" => {
+                                    request["scale"].as_f64().and_then(|scale| {
+                                        state.configure_virtual_output(
+                                            request["output"].as_str()?,
+                                            scale,
+                                            Some(request["rotation"].as_u64()?),
                                         )
                                     })
                                 }
@@ -971,6 +983,7 @@ impl Luma {
                 "primary":self.space.outputs().next() == Some(output),
                 "width":geometry.size.w, "height":geometry.size.h,
                 "scale":output.current_scale().fractional_scale(),
+                "rotation":output.current_transform().invert().degrees(),
                 "virtual_scale_editable":self.can_configure_virtual_scale(output),
                 "physical_width":output.current_mode().map(|mode| mode.size.w),
                 "physical_height":output.current_mode().map(|mode| mode.size.h),

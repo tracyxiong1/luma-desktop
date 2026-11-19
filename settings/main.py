@@ -24,6 +24,9 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 
 SCALES = (1.0, 1.25, 1.5, 2.0)
+ROTATIONS = (0, 90, 180, 270)
+DISPLAY_CHANGES = ('configure_output', 'configure_virtual_output_scale', 'configure_virtual_output',
+                   'set_virtual_secondary_connected')
 
 
 class Displays(QObject):
@@ -73,7 +76,7 @@ class Displays(QObject):
         encoded = (json.dumps(dict(command=command, id=self.sequence, epoch=self.epoch, **values)) + '\n').encode()
         if self.socket.write(encoded) != len(encoded):
             self.socket.abort()
-        elif command in ('configure_output', 'configure_virtual_output_scale', 'set_virtual_secondary_connected'):
+        elif command in DISPLAY_CHANGES:
             self.audit(dict(event='queued', request=dict(id=self.sequence, **values)))
         return self.sequence
 
@@ -156,7 +159,7 @@ class Displays(QObject):
                 self.message = self.change_error or (
                     'Use the display options in your browser to resize this remote desktop.' if self.remote else '')
                 self.publish()
-        elif command in ('configure_output', 'configure_virtual_output_scale', 'set_virtual_secondary_connected'):
+        elif command in DISPLAY_CHANGES:
             self.audit(dict(event='reply', reply={key: value.get(key) for key in
                 ('id', 'status', 'reason', 'configuration_id')}))
             if self.pending is None or value.get('id') != self.pending['request']:
@@ -178,7 +181,7 @@ class Displays(QObject):
             keys = ()
         elif 'output' in self.pending:
             target = self.virtual_scale_output
-            keys = ('scale',)
+            keys = ('scale', 'rotation') if 'rotation' in self.pending else ('scale',)
             if target.get('name') != self.pending['output']:
                 self.fail_change('The selected display is no longer available.')
                 return
@@ -205,6 +208,8 @@ class Displays(QObject):
         output = self.virtual_scale_output or self.output
         if output:
             self.draft = {key: output[key] for key in ('width', 'height', 'scale')}
+            if self.virtual_scale_output:
+                self.draft['rotation'] = output['rotation']
 
     def fail_change(self, message):
         self.pending = self.deadline = None
@@ -241,6 +246,7 @@ class Displays(QObject):
                     can_apply=self.dirty and ((can_edit and valid)
                                               or (can_edit_virtual_scale and scale in SCALES)),
                     max_width=maximum_width, max_height=maximum_height,
+                    supported_rotations=list(ROTATIONS),
                     supported_scales=list(SCALES) if self.virtual_scale_output else
                         [s for s in SCALES if 640*s <= maximum[0] and 480*s <= maximum[1]],
                     message=message, error=self.error)
@@ -279,10 +285,18 @@ class Displays(QObject):
     @Slot(float)
     def edit_virtual_scale(self, scale):
         if self.model['can_edit_virtual_scale'] and scale in SCALES:
-            self.draft = dict(self.draft, scale=scale)
-            self.dirty = scale != self.virtual_scale_output['scale']
-            self.message = self.change_error
-            self.error = bool(self.change_error)
+            self.edit_virtual(scale=scale)
+
+    @Slot(int)
+    def edit_virtual_rotation(self, rotation):
+        if self.model['can_edit_virtual_scale'] and rotation in ROTATIONS:
+            self.edit_virtual(rotation=rotation)
+
+    def edit_virtual(self, **change):
+        self.draft = dict(self.draft, **change)
+        self.dirty = any(self.draft[key] != self.virtual_scale_output[key] for key in ('scale', 'rotation'))
+        self.message = self.change_error
+        self.error = bool(self.change_error)
         self.publish()
 
     @Slot()
@@ -293,6 +307,9 @@ class Displays(QObject):
         if self.virtual_scale_output:
             command = 'configure_virtual_output_scale'
             values = dict(output=self.virtual_scale_output['name'], scale=self.draft['scale'])
+            if self.draft['rotation'] != self.virtual_scale_output['rotation']:
+                command = 'configure_virtual_output'
+                values['rotation'] = self.draft['rotation']
         else:
             command = 'configure_output'
             values = self.draft
