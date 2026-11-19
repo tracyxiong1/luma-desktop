@@ -62,6 +62,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 安装 GTK 兼容运行时后，导出原生菜单的 GTK 3 和 GTK 4 Wayland 应用可从顶部栏的 **App Menu** 使用菜单动作。点击按钮打开，也可按 **Super+F2** 进入顶部栏，用方向键选择 **App Menu**，再按 **↓** 打开。选择子菜单后按 **→** 或 **Enter** 进入，按 **←** 返回上一级。菜单显示应用当前的勾选和单选状态。用 `scripts/run-session.sh --with-gtk4` 启动 GTK 4 菜单样例。[GTK 菜单状态验证](docs/verification/2026-11-20-m3-gtk-menu-state.md)
 
+通过 XWayland 运行的 GTK 3 应用导出菜单后，也可从 **App Menu** 使用。Shell 通过 XRes 核对菜单所属进程。[GTK XWayland 菜单验证](docs/verification/2026-11-20-m3-gtk-xwayland-menu.md)
+
 ## 项目资料
 
 - [持续开发与交付 Handoff](HANDOFF.md)
