@@ -6,21 +6,34 @@ use crate::{
     Luma,
 };
 use smithay::{
+    backend::input::KeyState,
     delegate_xwayland_shell,
     desktop::Window,
-    input::pointer::{Focus, GrabStartData},
-    reexports::{calloop::EventLoop, wayland_server::protocol::wl_surface::WlSurface},
-    utils::{Logical, Rectangle, SERIAL_COUNTER},
+    input::{
+        keyboard::{FilterResult, Keycode},
+        pointer::{ClickGrab, Focus, GrabStartData},
+    },
+    reexports::{
+        calloop::EventLoop,
+        wayland_server::protocol::{wl_data_device_manager::DndAction, wl_surface::WlSurface},
+    },
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         selection::{data_device, primary_selection, SelectionTarget},
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
-        xwm::{Reorder, ResizeEdge as X11ResizeEdge, XwmId},
+        xwm::{Reorder, ResizeEdge as X11ResizeEdge, XdndImportEvent, XdndImportTarget, XwmId},
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
     },
 };
 use std::process::Stdio;
+
+pub(crate) struct FileOffer {
+    id: u64,
+    target: XdndImportTarget,
+    drag: data_device::ServerDnDGrab<Luma>,
+}
 
 pub fn start(
     event_loop: &mut EventLoop<'static, Luma>,
@@ -92,6 +105,163 @@ impl XWaylandShellHandler for Luma {
 delegate_xwayland_shell!(Luma);
 
 impl Luma {
+    fn xwayland_drop_site(&self, location: Point<f64, Logical>) -> Option<XdndImportTarget> {
+        let (surface, offset) = self.surface_under(location)?;
+        let (window, _) = self.window_under(location)?;
+        window.toplevel()?;
+        Some(XdndImportTarget {
+            surface: surface.0,
+            offset,
+            bounds: self.space.element_bbox(window)?,
+        })
+    }
+
+    fn xwayland_drag_origin(&self) -> Option<(X11Surface, Serial, Point<f64, Logical>)> {
+        if !self.remote_input.allows_input() || !self.pressed_pointer_buttons.contains(&0x110) {
+            return None;
+        }
+        let pointer = self.seat.get_pointer()?;
+        let grab = pointer
+            .with_grab(|serial, grab| grab.downcast_ref::<ClickGrab<Self>>().map(|_| serial))??;
+        let start = pointer.grab_start_data()?;
+        let (focus, _) = start.focus?;
+        if start.button != 0x110 {
+            return None;
+        }
+        self.mapped_windows
+            .iter()
+            .filter_map(Window::x11_surface)
+            .find(|x11| x11.wl_surface().as_ref() == Some(&focus.0))
+            .map(|x11| (x11.clone(), grab, pointer.current_location()))
+    }
+
+    fn xwayland_file_drag_has_grab(&self) -> bool {
+        self.xwm
+            .as_ref()
+            .and_then(X11Wm::xdnd_import_held)
+            .is_some_and(|serial| {
+                self.seat
+                    .get_pointer()
+                    .is_some_and(|pointer| pointer.has_grab(serial))
+            })
+    }
+
+    pub(crate) fn move_xwayland_file_drag(
+        &mut self,
+        location: Point<f64, Logical>,
+        serial: Serial,
+        time: u32,
+    ) {
+        if !self.xwayland_file_drag_has_grab() {
+            return;
+        }
+        let site = self.xwayland_drop_site(location);
+        let wm = self.xwm.as_mut().unwrap();
+        if let Err(error) = wm.move_xdnd_import(site.clone()) {
+            tracing::warn!(%error, "failed to position the XWayland drop site");
+            self.cancel_xwayland_file_drag();
+            return;
+        }
+        let current = site.and_then(|site| wm.xdnd_import_offer(&site));
+        if let Some(offer) = self.xwayland_file_offer.as_mut() {
+            if current == Some(offer.id) {
+                offer.drag.external_motion(
+                    (offer.target.surface.clone(), offer.target.offset),
+                    location,
+                    serial,
+                    time,
+                );
+            } else {
+                self.withdraw_xwayland_file_offer();
+            }
+        }
+    }
+
+    pub(crate) fn release_xwayland_file_drag(&mut self, location: Point<f64, Logical>) {
+        if self.xwayland_file_drag_has_grab() {
+            let target = self.xwayland_drop_site(location);
+            let wm = self.xwm.as_mut().unwrap();
+            wm.release_xdnd_import(target.as_ref(), &self.loop_handle);
+            if !wm.xdnd_import_pending() {
+                self.withdraw_xwayland_file_offer();
+            }
+        }
+    }
+
+    pub(crate) fn withdraw_xwayland_file_offer(&mut self) {
+        if let Some(offer) = self.xwayland_file_offer.take() {
+            offer.drag.external_cancel();
+        }
+    }
+
+    pub(crate) fn withdraw_xwayland_file_offer_id(&mut self, id: u64) {
+        if self
+            .xwayland_file_offer
+            .as_ref()
+            .is_some_and(|offer| offer.id == id)
+        {
+            self.withdraw_xwayland_file_offer();
+        }
+    }
+
+    pub(crate) fn expire_xwayland_file_drag(&mut self) {
+        let Some(wm) = self.xwm.as_mut() else {
+            return;
+        };
+        let lost_grab = wm.xdnd_import_held().is_some_and(|serial| {
+            !self
+                .seat
+                .get_pointer()
+                .is_some_and(|pointer| pointer.has_grab(serial))
+        });
+        if lost_grab {
+            self.cancel_xwayland_file_drag();
+        } else if wm.expire_xdnd_import(&self.loop_handle).is_some() {
+            self.withdraw_xwayland_file_offer();
+        }
+    }
+
+    pub(crate) fn cancel_xwayland_file_drag(&mut self) {
+        if let Some(wm) = self.xwm.as_mut() {
+            wm.cancel_xdnd_import(&self.loop_handle);
+        }
+        self.withdraw_xwayland_file_offer();
+    }
+
+    pub(crate) fn retire_xwayland_file_drag_input(&mut self, time: u32) -> bool {
+        let grabbed = self.xwayland_file_drag_has_grab();
+        let pointer = self.seat.get_pointer().filter(|_| grabbed);
+        let over_native_target = pointer.as_ref().is_some_and(|pointer| {
+            self.xwayland_file_offer.as_ref().is_some_and(|offer| {
+                self.xwayland_drop_site(pointer.current_location()).as_ref() == Some(&offer.target)
+            })
+        });
+        let origin = pointer
+            .and_then(|pointer| pointer.grab_start_data())
+            .and_then(|start| start.focus.map(|(focus, _)| focus.0));
+        self.cancel_xwayland_file_drag();
+
+        // The X11 toolkit also holds an input grab. Cancel it while the original
+        // XWayland keyboard focus can still receive the event.
+        if let Some(keyboard) = self.seat.get_keyboard().filter(|keyboard| {
+            keyboard.current_focus().is_some_and(|focus| {
+                matches!(&focus, KeyboardFocus::X11(surface, _) if Some(surface) == origin.as_ref())
+            })
+        }) {
+            for state in [KeyState::Pressed, KeyState::Released] {
+                keyboard.input::<(), _>(
+                    self,
+                    Keycode::from(9u32),
+                    state,
+                    SERIAL_COUNTER.next_serial(),
+                    time,
+                    |_, _, _| FilterResult::Forward,
+                );
+            }
+        }
+        over_native_target
+    }
+
     fn x11_window(&self, x11: &X11Surface) -> Option<Window> {
         self.window_ids
             .keys()
@@ -135,6 +305,84 @@ impl Luma {
 }
 
 impl XwmHandler for Luma {
+    fn xdnd_import(&mut self, xwm: XwmId, event: XdndImportEvent) {
+        if self.xwm.as_ref().map(X11Wm::id) != Some(xwm) {
+            return;
+        }
+        match event {
+            XdndImportEvent::Owner { owner, timestamp } => {
+                self.cancel_xwayland_file_drag();
+                let Some((window, grab, location)) =
+                    self.xwayland_drag_origin().filter(|_| owner != 0)
+                else {
+                    return;
+                };
+                if self
+                    .xwm
+                    .as_mut()
+                    .unwrap()
+                    .begin_xdnd_import(&window, grab, owner, timestamp)
+                {
+                    self.clear_dock_folder_release();
+                    self.move_xwayland_file_drag(
+                        location,
+                        SERIAL_COUNTER.next_serial(),
+                        self.start_time.elapsed().as_millis() as u32,
+                    );
+                }
+            }
+            XdndImportEvent::Enter { id, target } => {
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
+                let location = pointer.current_location();
+                if !self.xwayland_file_drag_has_grab() {
+                    return;
+                }
+                self.withdraw_xwayland_file_offer();
+                let metadata = data_device::SourceMetadata {
+                    mime_types: vec!["text/uri-list".to_owned()],
+                    dnd_action: DndAction::Copy,
+                };
+                let mut drag = data_device::ServerDnDGrab::new_external(
+                    &self.display_handle,
+                    self.seat.clone(),
+                    id,
+                    metadata,
+                );
+                drag.external_motion(
+                    (target.surface.clone(), target.offset),
+                    location,
+                    SERIAL_COUNTER.next_serial(),
+                    self.start_time.elapsed().as_millis() as u32,
+                );
+                self.xwayland_file_offer = Some(FileOffer { id, target, drag });
+            }
+            XdndImportEvent::Leave { id } => {
+                self.withdraw_xwayland_file_offer_id(id);
+            }
+            XdndImportEvent::Drop { id } => {
+                if self
+                    .xwayland_file_offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.id == id)
+                {
+                    let offer = self.xwayland_file_offer.take().unwrap();
+                    let validated = if self.remote_input.allows_input() {
+                        offer.drag.external_drop()
+                    } else {
+                        offer.drag.external_cancel();
+                        false
+                    };
+                    self.record_dock_folder_release(Some(&offer.target.surface), validated);
+                    if validated {
+                        return;
+                    }
+                }
+                self.cancel_xwayland_file_drag();
+            }
+        }
+    }
     fn lifecycle_fence(
         &mut self,
         xwm: XwmId,
@@ -436,6 +684,7 @@ impl XwmHandler for Luma {
         );
     }
     fn disconnected(&mut self, xwm: XwmId) {
+        self.cancel_xwayland_file_drag();
         if let Some(wm) = self.xwm.as_mut() {
             wm.cancel_xdnd(&self.loop_handle);
         }

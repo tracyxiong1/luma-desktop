@@ -22,7 +22,7 @@ spec.loader.exec_module(application)
 helpers = application.helpers
 
 
-def exercise(desk, source, external, record, xwayland=False):
+def exercise(desk, source, external, record, xwayland=False, xwayland_source=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -50,6 +50,16 @@ def exercise(desk, source, external, record, xwayland=False):
     def activate(window_id):
         activate_window_menu(control, run, window_id, desk.send)
 
+    def stop_x11_probe():
+        target = window(gtk_id)
+        assert target['pid'] == desk.session['x11_pid']
+        pidfd = os.pidfd_open(target['pid'])
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        finally:
+            os.close(pidfd)
+        wait(lambda: all(w['id'] != gtk_id for w in desk.state()['windows']), 'the actual XDND client exits')
+
     def point(window_id, box, x_fraction=.5, y_offset=None):
         state = window(window_id)
         offset = state['geometry_offset']
@@ -63,9 +73,11 @@ def exercise(desk, source, external, record, xwayland=False):
     def list_point(y_offset=None, window_id=files_id, slot=1):
         return point(window_id, files(slot)['ui']['listing'], .4, y_offset)
 
-    def drag(src, dest, ready):
+    def drag(src, dest, ready, started=None):
         desk.send('mousemove', *src, 'mousedown', 1)
         desk.send('sleep', .06, 'mousemove', src[0]+25, src[1])
+        if started:
+            wait(started, 'actual GTK source starts its drag before crossing')
         desk.send('sleep', .1, 'mousemove', *dest)
         desk.send('sleep', .08, 'mousemove', dest[0]+2, dest[1])
         if ready:
@@ -85,7 +97,7 @@ def exercise(desk, source, external, record, xwayland=False):
     assert len(files()['selected_rows']) == 2
     record('dragging an already selected Files row sends both exact original URIs to GTK and keeps selection and clipboard')
 
-    if xwayland:
+    if xwayland and not xwayland_source:
         drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
         desk.send('key', 'Escape')
         wait(lambda: not gtk_state().get('file_drop_active'), 'Escape retracts the X11 offer')
@@ -132,24 +144,21 @@ def exercise(desk, source, external, record, xwayland=False):
         record('an incremental X11 transfer delivers every URI in a batch above 64 KiB')
 
         drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
-        target = window(gtk_id)
-        assert target['pid'] == desk.session['x11_pid']
-        pidfd = os.pidfd_open(target['pid'])
-        try:
-            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
-        finally:
-            os.close(pidfd)
-        wait(lambda: all(w['id'] != gtk_id for w in desk.state()['windows']), 'the actual XDND destination exits')
+        stop_x11_probe()
         desk.send('mouseup', 1)
         wait(lambda: not control.request('metrics')['pointer_grabbed'], 'no drag grab after the target exits')
         assert gtk_state()['file_drops'] == 3 and control.request('metrics')['clipboard_generation'] == generation
         record('the original X11 target can exit during a drag without leaving a grab or another drop')
         return
 
-    def incoming():
-        activate(gtk_id)
-        drag(gtk_point('file_drag_source'), list_point(), lambda: files()['ui']['fileDropActive'])
+    def incoming(accepts=True):
+        started = gtk_state()['file_drags_started']
+        destination_accepts = lambda: files()['ui']['fileDropActive'] and (
+            not xwayland_source or gtk_state()['file_drag_accepted'])
+        drag(gtk_point('file_drag_source'), list_point(), destination_accepts if accepts else None,
+             lambda: gtk_state()['file_drags_started'] > started)
 
+    finished = gtk_state()['file_drags_finished']
     incoming()
     desk.send('mouseup', 1)
     wait(lambda: any(b['state'] == 'completed' and b['counts'] == {'completed': 2} for b in files()['batches']),
@@ -157,25 +166,53 @@ def exercise(desk, source, external, record, xwayland=False):
     for path in external.iterdir():
         assert (source/path.name).read_bytes() == path.read_bytes()
         assert (source/path.name).stat().st_ino != path.stat().st_ino
+    if xwayland_source:
+        wait(lambda: gtk_state()['file_drags_finished'] == finished + 1, 'GTK completes the original XDND drop')
+        assert gtk_state()['file_drag_reads'] == 1 and control.request('metrics')['clipboard_generation'] == generation
     record('a GTK file drop copies both original files through the real Files queue')
 
     original_batches = {b['id'] for b in files()['batches']}
+    finished = gtk_state()['file_drags_finished']
     incoming()
     desk.send('key', 'Escape')
     wait(lambda: not files()['ui']['fileDropActive'], 'Escape cancels negotiated drag before pointer release')
     desk.send('mouseup', 1)
     assert {b['id'] for b in files()['batches']} == original_batches
+    if xwayland_source:
+        wait(lambda: gtk_state()['file_drags_finished'] == finished + 1, 'GTK cancels the original XDND source')
+        assert gtk_state()['file_drag_reads'] == 1
     record('Escape over an accepted target cancels the drag without admitting a copy')
 
     if desk.remote:
+        finished = gtk_state()['file_drags_finished']
         incoming()
         desk.remote.close(control)
         wait(lambda: not files()['ui']['fileDropActive'], 'retiring the RFB lease withdraws the accepted drag')
         assert {b['id'] for b in files()['batches']} == original_batches
+        if xwayland_source:
+            wait(lambda: gtk_state()['file_drags_finished'] == finished + 1, 'lease retirement releases the original X11 grab')
+            assert gtk_state()['file_drag_reads'] == 1
         desk.remote = RemoteInput(desk.session, run, control)
         record('disconnect while the RFB button is held withdraws the offer and admits no copy')
 
     activate(files_id)
+    if xwayland_source:
+        fresh = source.parent/'fresh'
+        fresh.mkdir()
+        application.navigate(desk, fresh)
+        application.expect_tabs(run, [fresh], 0)
+        finished = gtk_state()['file_drags_finished']
+        incoming()
+        desk.send('mouseup', 1)
+        wait(lambda: all((fresh/path.name).is_file() for path in external.iterdir()), 'new XDND drop after cancellation')
+        wait(lambda: gtk_state()['file_drags_finished'] == finished + 1, 'GTK finishes the fresh XDND drop')
+        assert all((fresh/path.name).read_bytes() == path.read_bytes() for path in external.iterdir())
+        assert gtk_state()['file_drag_reads'] == 2 and control.request('metrics')['clipboard_generation'] == generation
+        record('the same GTK and Files windows can complete a new XDND copy after cancellation')
+        original_batches = {b['id'] for b in files()['batches']}
+        activate(files_id)
+        application.navigate(desk, source)
+        application.expect_tabs(run, [source], 0)
     wait(lambda: not files()['busy'] and files()['path'] == str(source)
          and files()['ui']['listingFocused'] and files()['ui']['nativeFocused'],
          'the original Files listing regains keyboard focus after cancellation')
@@ -192,9 +229,8 @@ def exercise(desk, source, external, record, xwayland=False):
     readonly.mkdir(mode=0o555)
     application.navigate(desk, readonly)
     wait(lambda: application.expect_tabs(run, [readonly], 0).get('read_only'), 'actual read-only directory')
-    activate(gtk_id)
     finished = gtk_state()['file_drags_finished']
-    drag(gtk_point('file_drag_source'), list_point(), None)
+    incoming(accepts=False)
     assert not files()['ui']['fileDropActive']
     desk.send('mouseup', 1)
     wait(lambda: gtk_state()['file_drags_finished'] > finished, 'the rejected GTK drag ends')
@@ -204,6 +240,16 @@ def exercise(desk, source, external, record, xwayland=False):
     activate(files_id)
     application.navigate(desk, source)
     application.expect_tabs(run, [source], 0)
+    if xwayland_source:
+        incoming()
+        stop_x11_probe()
+        wait(lambda: not files()['ui']['fileDropActive'], 'the X11 source exit withdraws the native offer')
+        desk.send('mouseup', 1)
+        wait(lambda: not control.request('metrics')['pointer_grabbed'], 'no drag grab after the X11 source exits')
+        assert {b['id'] for b in files()['batches']} == original_batches
+        assert control.request('metrics')['clipboard_generation'] == generation
+        record('the real X11 source can exit without copying files or leaving a grab')
+        activate(files_id)
     desk.send('key', 'ctrl+n')
     second = wait(lambda: next((w for w in application.windows(control, application.FILES)
                                 if w['id'] != files_id), None), 'second actual Files window')
@@ -233,8 +279,11 @@ def exercise(desk, source, external, record, xwayland=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
+    backend.add_argument('--xwayland-source', action='store_true', help='exercise XWayland GTK to Files copy drags')
     args = parser.parse_args()
+    xwayland = args.xwayland or args.xwayland_source
     base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -249,11 +298,13 @@ def main():
     extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','scripts/validation_dock.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
-              'dependencies/smithay/0015-xwayland-file-drag-export.patch',str(Path(__file__).relative_to(ROOT)))
+              'dependencies/smithay/0015-xwayland-file-drag-export.patch',
+              'dependencies/smithay/0016-xwayland-file-drag-import.patch',str(Path(__file__).relative_to(ROOT)))
     hashes = application.sources() | {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in extras}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
-    result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=args.xwayland,
+    result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
+                  xwayland_source=args.xwayland_source,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -262,14 +313,14 @@ def main():
 
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=('--with-x11' if args.xwayland else '--with-gtk',),
+                            extra_args=('--with-x11' if xwayland else '--with-gtk',),
                             extra_env={'LUMA_GTK_FILE_DRAG': payload}) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(desk, source, external, record, args.xwayland)
+                    exercise(desk, source, external, record, xwayland, args.xwayland_source)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

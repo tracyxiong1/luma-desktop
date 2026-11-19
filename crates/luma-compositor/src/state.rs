@@ -112,6 +112,7 @@ pub struct Luma {
     pub seat: Seat<Self>,
     pub xwayland_shell_state: XWaylandShellState,
     pub xwm: Option<X11Wm>,
+    pub(crate) xwayland_file_offer: Option<crate::xwayland::FileOffer>,
     pub xdisplay: Option<u32>,
     pub xwayland_source: Option<smithay::reexports::calloop::RegistrationToken>,
 }
@@ -243,6 +244,7 @@ impl Luma {
             seat,
             xwayland_shell_state,
             xwm: None,
+            xwayland_file_offer: None,
             xdisplay: None,
             xwayland_source: None,
         }

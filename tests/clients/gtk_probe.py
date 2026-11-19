@@ -85,6 +85,9 @@ class Probe(Gtk.Application):
     def setup_file_drag(self, box):
         self.file_drops = 0
         self.file_drags_finished = 0
+        self.file_drags_started = 0
+        self.file_drag_reads = 0
+        self.file_drag_accepted = False
         self.file_drop_active = False
         self.file_drop_data = ''
         targets = [Gtk.TargetEntry.new('text/uri-list', 0, 0)]
@@ -95,6 +98,7 @@ class Probe(Gtk.Application):
             box.pack_start(area, False, False, 0)
             setattr(self, attribute, area)
         self.file_drag_source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.COPY)
+        self.file_drag_source.connect('drag-begin', self.start_file_drag)
         self.file_drag_source.connect('drag-data-get', self.send_files)
         self.file_drag_source.connect('drag-end', self.finish_file_drag)
         self.file_drop_target.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
@@ -102,10 +106,23 @@ class Probe(Gtk.Application):
         self.file_drop_target.connect('drag-leave', self.file_drag_leave)
         self.file_drop_target.connect('drag-data-received', self.receive_files)
 
+    def start_file_drag(self, _widget, context):
+        self.file_drags_started += 1
+        self.file_drag_accepted = False
+        context.connect('action-changed', self.file_drag_action_changed)
+        self.record()
+
+    def file_drag_action_changed(self, _context, action):
+        self.file_drag_accepted = action == Gdk.DragAction.COPY
+        self.record()
+
     def send_files(self, _widget, _context, selection, _info, _time):
         selection.set(selection.get_target(), 8, os.environ['LUMA_GTK_FILE_DRAG'].encode('ascii'))
+        self.file_drag_reads += 1
+        self.record()
 
     def finish_file_drag(self, *_):
+        self.file_drag_accepted = False
         self.file_drags_finished += 1
         self.record()
 
@@ -151,6 +168,8 @@ class Probe(Gtk.Application):
             data['image_pastes'] = self.image_pastes
         if hasattr(self, 'file_drop_target'):
             data.update(file_drops=self.file_drops, file_drags_finished=self.file_drags_finished,
+                        file_drags_started=self.file_drags_started,
+                        file_drag_accepted=self.file_drag_accepted, file_drag_reads=self.file_drag_reads,
                         file_drop_active=self.file_drop_active,
                         file_drop_data=self.file_drop_data)
         destination = Path(os.environ["LUMA_GTK_STATE_LOG"])

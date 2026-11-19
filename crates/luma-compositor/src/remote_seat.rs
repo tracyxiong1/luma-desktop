@@ -28,6 +28,8 @@ impl Luma {
 
     fn quarantine_remote_seat(&mut self) {
         debug_assert!(!self.remote_input.allows_input());
+        let time = self.start_time.elapsed().as_millis() as u32;
+        let xwayland_drag = self.retire_xwayland_file_drag_input(time);
         if let Some(xwm) = self.xwm.as_mut() {
             xwm.cancel_xdnd(&self.loop_handle);
         }
@@ -35,6 +37,21 @@ impl Luma {
         self.launch_intents.revoke_foreground();
         self.shell_input.revoke();
         self.shell_input_delivery = None;
+        if xwayland_drag && self.pressed_pointer_buttons.remove(&0x110) {
+            if let Some(pointer) = self.seat.get_pointer() {
+                // The X11 source receives the paired release while its implicit grab is live.
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button: 0x110,
+                        state: ButtonState::Released,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time,
+                    },
+                );
+                pointer.frame(self);
+            }
+        }
         if let Some(target) = self.remote_focus_target() {
             self.remote_return_target = Some(target);
         }
@@ -49,7 +66,6 @@ impl Luma {
         // IME. It could echo that event asynchronously into the next lease.
         self.ime_gate.quarantine();
         self.ime_keyboard_grab = None;
-        let time = self.start_time.elapsed().as_millis() as u32;
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.unset_grab(self);
             keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());

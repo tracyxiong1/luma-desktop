@@ -605,6 +605,7 @@ pub fn init_winit(
             if let Some(xwm) = data.xwm.as_mut() {
                 xwm.expire_xdnd(&data.loop_handle);
             }
+            data.expire_xwayland_file_drag();
             if let Some(request) = data.pending_output {
                 let backend = frame_backend.borrow();
                 if backend.window_size() == request.size {
@@ -643,6 +644,9 @@ pub fn init_winit(
                 WinitEvent::Focus(false) => {
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
                     state.clear_dock_folder_release();
+                    state.retire_xwayland_file_drag_input(
+                        state.start_time.elapsed().as_millis() as u32
+                    );
                     state.cancel_client_drag(state.start_time.elapsed().as_millis() as u32);
                     if let Some(xwm) = state.xwm.as_mut() {
                         xwm.cancel_xdnd(&state.loop_handle);

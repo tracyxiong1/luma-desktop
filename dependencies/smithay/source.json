@@ -63,6 +63,10 @@
     {
       "path": "dependencies/smithay/0015-xwayland-file-drag-export.patch",
       "sha256": "0ebc0d6bb3cd158beff504715e532af0f7c65d0f085df0505bc10c4b7cc178b3"
+    },
+    {
+      "path": "dependencies/smithay/0016-xwayland-file-drag-import.patch",
+      "sha256": "6e9007a272ffd9863f603e5ad413a5e6bf08d88052f22b856457bb080bc4adc9"
     }
   ]
 }

@@ -44,9 +44,11 @@ impl Luma {
                 }
                 if event.key_code().raw().saturating_sub(8) == 1
                     && event.state() == smithay::backend::input::KeyState::Pressed
-                    && self.cancel_client_drag(Event::time_msec(&event))
                 {
-                    return;
+                    self.cancel_xwayland_file_drag();
+                    if self.cancel_client_drag(Event::time_msec(&event)) {
+                        return;
+                    }
                 }
                 let gesture = self.shell_input.observe(
                     origin,
@@ -89,6 +91,7 @@ impl Luma {
                 let pointer = self.seat.get_pointer().unwrap();
 
                 let under = self.surface_under(pos);
+                self.move_xwayland_file_drag(pos, serial, event.time_msec());
 
                 pointer.motion(
                     self,
@@ -215,6 +218,7 @@ impl Luma {
                 };
 
                 let dismiss_menu = if button_state == ButtonState::Released && button == 0x110 {
+                    self.release_xwayland_file_drag(pointer.current_location());
                     let physical = self
                         .surface_under(pointer.current_location())
                         .map(|(focus, _)| focus.0);

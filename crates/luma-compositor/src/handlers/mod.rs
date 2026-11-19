@@ -20,7 +20,7 @@ use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{
     set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
-    ServerDndGrabHandler,
+    ExternalOfferEvent, ServerDndGrabHandler,
 };
 use smithay::wayland::selection::primary_selection::{
     set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
@@ -153,7 +153,24 @@ impl ClientDndGrabHandler for Luma {
         })
     }
 }
-impl ServerDndGrabHandler for Luma {}
+impl ServerDndGrabHandler for Luma {
+    fn external_offer(&mut self, id: u64, event: ExternalOfferEvent, seat: Seat<Self>) {
+        if seat != self.seat || !self.remote_input.allows_input() {
+            return;
+        }
+        let Some(wm) = self.xwm.as_mut() else {
+            return;
+        };
+        if let Err(error) = wm.xdnd_import_reply(id, event, &self.loop_handle) {
+            tracing::warn!(%error, "XWayland offer reply failed");
+            if let Some(id) = wm.cancel_xdnd_import(&self.loop_handle) {
+                // The receiving client's offer lock is held during this callback.
+                self.loop_handle
+                    .insert_idle(move |state| state.withdraw_xwayland_file_offer_id(id));
+            }
+        }
+    }
+}
 
 delegate_data_device!(Luma);
 

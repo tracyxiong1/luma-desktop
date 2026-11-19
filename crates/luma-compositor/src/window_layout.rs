@@ -13,6 +13,7 @@ use smithay::{
         compositor::with_states,
         shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
     },
+    xwayland::xwm::WmWindowType,
 };
 
 use crate::{
@@ -633,7 +634,10 @@ impl Luma {
         let output = self.output_at(pos)?;
         let fullscreen = self.foreground_fullscreen_on(output);
         let windows = self.space.elements().rev().filter(|w| {
-            self.window_is_presented_on(w, output, fullscreen.as_ref()) && !self.is_wallpaper(w)
+            self.window_is_presented_on(w, output, fullscreen.as_ref())
+                && !self.is_wallpaper(w)
+                // The X11 drag icon can follow the pointer across a native drop site.
+                && !w.x11_surface().is_some_and(|x11| x11.window_type() == Some(WmWindowType::Dnd))
         });
         let mut desktop_items = None;
         for window in windows {
