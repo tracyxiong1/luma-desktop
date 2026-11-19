@@ -23,14 +23,15 @@ def encode(value):
 
 
 class SearchIndexCache:
-    def __init__(self, preference, home, roots, exclusions, max_files):
+    def __init__(self, preference, home, roots, exclusions, max_files, ocr_runtime=''):
         self.preference = preference
         self.path = preferences_path()
         try:
             pdf_runtime = load_lock()['sha256']
         except (OSError, ValueError, KeyError):
             pdf_runtime = ''
-        self.header = dict(version=4, unicode=unicodedata.unidata_version, pdf_runtime=pdf_runtime,
+        self.header = dict(version=5, unicode=unicodedata.unidata_version, pdf_runtime=pdf_runtime,
+                           ocr_runtime=ocr_runtime,
                            preference=preference.document(),
                            home=str(home), roots=sorted(map(str, roots)), excluded=sorted(map(str, exclusions)))
         self.max_files = max_files

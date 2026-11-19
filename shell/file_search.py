@@ -83,7 +83,7 @@ class FileSearch(QObject):
         self.clear()
         self.error = False
         self.deadline.stop()
-        self.deadline.setInterval(15000 if self.contents else 8000)
+        self.deadline.setInterval(22000 if self.contents else 8000)
         if restart:
             self.stop()
         if self.query is None or not self.locations.enabled:

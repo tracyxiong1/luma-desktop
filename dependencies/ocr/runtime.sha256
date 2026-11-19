@@ -1,0 +1,6 @@
+40d98c070b8fd4abad2d7d56ce2664a536252e5ae1fd63f28fad582ea30a3e39  usr/lib/x86_64-linux-gnu/libarchive.so.13
+0df633fac4ababc59518fb41c476e296af70abd4b3bee4883a5980075c296492  usr/lib/x86_64-linux-gnu/libgif.so.7
+8bc9d7fc7246b0d38de2fd99ff0273bfce35158f83279bbd03464c40736d3501  usr/lib/x86_64-linux-gnu/liblept.so.5
+caf99587c86adceb8e082fabb99c6da69439c6e618a7f762107db1cb060ac901  usr/lib/x86_64-linux-gnu/libtesseract.so.5
+a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730  usr/share/tesseract-ocr/5/tessdata/chi_sim.traineddata
+7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  usr/share/tesseract-ocr/5/tessdata/eng.traineddata

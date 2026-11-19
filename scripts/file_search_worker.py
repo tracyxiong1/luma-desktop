@@ -15,7 +15,9 @@ import time
 
 from application_catalog_watch import ENTRY_EVENTS, EVENT, IN_IGNORED, IN_ONLYDIR, IN_Q_OVERFLOW, SELF_EVENTS
 from application_content import FIELDS, current_identity
-from document_search_extract import FORMATS, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_TEXT, UNSUPPORTED
+from document_search_extract import (DOCUMENT_MEMORY, FORMATS, LIMITED, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_TEXT,
+                                     OCR_MEMORY, SCANNED, UNSUPPORTED)
+from ocr_runtime import verify as verify_ocr
 from search_index_cache import SearchIndexCache
 from search_preferences import SearchPreferences
 
@@ -36,6 +38,8 @@ TEXT_MAX_FILES = 512
 DOCUMENT_MAX_FILES = 12
 DOCUMENT_TOTAL_BYTES = 16 * 1024 * 1024
 DOCUMENT_TIMEOUT = 0.8
+OCR_TIMEOUT = 3.5
+OCR_MAX_FILES = 2
 BINARY_CONTROLS = re.compile(rb'[\x00-\x08\x0b\x0e-\x1f\x7f]')
 
 
@@ -66,33 +70,53 @@ def read_text(data):
         return ''
 
 
-def read_structured_document(data, mode):
-    if not data:
-        return '', False
+def extract_document(data, mode, timeout, environment):
     try:
         fd = os.memfd_create('luma-document-text', os.MFD_CLOEXEC)
         with os.fdopen(fd, 'rb+') as result:
             child = subprocess.run(
                 [sys.executable, '-Es', str(Path(__file__).with_name('document_search_extract.py')),
                  str(os.getpid()), mode],
-                input=data, stdout=result, stderr=subprocess.DEVNULL, timeout=DOCUMENT_TIMEOUT,
-                env={'LANG': 'C.UTF-8'})
+                input=data, stdout=result, stderr=subprocess.DEVNULL, timeout=timeout, env=environment)
             if child.returncode:
-                return '', child.returncode != UNSUPPORTED
+                return '', child.returncode
             result.seek(0)
             text = result.read(MAX_DOCUMENT_TEXT+1)
             if len(text) > MAX_DOCUMENT_TEXT:
-                return '', True
-            return search_text(text.decode('utf-8')), False
+                return '', LIMITED
+            return search_text(text.decode('utf-8')), 0
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
-        return '', True
+        return '', LIMITED
+
+
+class OcrBudget:
+    def __init__(self):
+        self.remaining = OCR_MAX_FILES
+
+    def extract(self, data):
+        if not self.remaining:
+            return '', LIMITED
+        self.remaining -= 1
+        return extract_document(data, 'pdf-ocr', OCR_TIMEOUT, {'LANG': 'C.UTF-8', 'OMP_THREAD_LIMIT': '1'})
+
+
+def read_structured_document(data, mode, ocr=None):
+    if not data:
+        return '', False
+    if mode == 'pdf' and ocr is not None:
+        mode = 'pdf-detect-scan'
+    body, status = extract_document(data, mode, DOCUMENT_TIMEOUT, {'LANG': 'C.UTF-8'})
+    if status == SCANNED:
+        body, status = ocr.extract(data)
+    return body, status not in (0, UNSUPPORTED)
 
 
 class Contents:
-    def __init__(self, cache=None):
+    def __init__(self, cache=None, ocr=None):
         self.refresh = True
         self.pending = collections.deque()
         self.cache = cache
+        self.ocr = ocr
         self.entries = cache.load() if cache is not None else {}
         self.loaded = set(self.entries)
         self.cache_hits = 0
@@ -151,7 +175,7 @@ class Contents:
         except OSError:
             pass
         if structured:
-            body, limited = read_structured_document(data, mode)
+            body, limited = read_structured_document(data, mode, self.ocr)
             if limited:
                 self.document_limits.add((directory, name))
         else:
@@ -195,9 +219,17 @@ class Index:
         self.queued = set(self.roots)
         self.limit = False
         self.rows = 0
-        cache = (SearchIndexCache(preference, home, self.roots, self.exclusions, TEXT_MAX_FILES + DOCUMENT_MAX_FILES)
+        ocr, ocr_signature = None, ''
+        if contents:
+            try:
+                _, ocr_signature = verify_ocr()
+                ocr = OcrBudget()
+            except (OSError, ValueError, RuntimeError):
+                pass  # The optional OCR runtime does not gate other document searches.
+        cache = (SearchIndexCache(preference, home, self.roots, self.exclusions, TEXT_MAX_FILES + DOCUMENT_MAX_FILES,
+                                  ocr_signature)
                  if contents and preference is not None and preference.cache_token else None)
-        self.contents = Contents(cache) if contents else None
+        self.contents = Contents(cache, ocr) if contents else None
 
     @property
     def busy(self):
@@ -396,7 +428,7 @@ def main():
     parser.add_argument('--exclude', type=Path, nargs='*', default=[])
     parser.add_argument('--cache-policy', type=lambda value: SearchPreferences.parse(json.loads(value)))
     args = parser.parse_args()
-    resource.setrlimit(resource.RLIMIT_AS, (192 * 1024 * 1024,) * 2)
+    resource.setrlimit(resource.RLIMIT_AS, (DOCUMENT_MEMORY, OCR_MEMORY))
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != args.parent:
         return 1
     index = Index(args.home, args.roots, contents=args.mode == 'contents', exclude=args.exclude,

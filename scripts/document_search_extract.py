@@ -10,14 +10,18 @@ MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_DOCUMENT_TEXT = 64 * 1024
 UNSUPPORTED = 2
 LIMITED = 3
+SCANNED = 4
+DOCUMENT_MEMORY = 192 * 1024 * 1024
+OCR_MEMORY = 384 * 1024 * 1024
 
 
 def main():
     parent, mode = sys.argv[1:]
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != int(parent):
         return LIMITED
-    resource.setrlimit(resource.RLIMIT_CPU, (1, 1))
-    resource.setrlimit(resource.RLIMIT_AS, (192 * 1024 * 1024,) * 2)
+    ocr = mode == 'pdf-ocr'
+    resource.setrlimit(resource.RLIMIT_CPU, (3, 3) if ocr else (1, 1))
+    resource.setrlimit(resource.RLIMIT_AS, (OCR_MEMORY if ocr else DOCUMENT_MEMORY,) * 2)
     resource.setrlimit(resource.RLIMIT_NOFILE, (48, 48))
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_DOCUMENT_TEXT, MAX_DOCUMENT_TEXT))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -25,9 +29,14 @@ def main():
         data = sys.stdin.buffer.read(MAX_DOCUMENT_BYTES+1)
         if len(data) > MAX_DOCUMENT_BYTES:
             return LIMITED
-        if mode == 'pdf':
-            from pdf_search_extract import extract
+        if mode == 'pdf-ocr':
+            from pdf_search_ocr import extract
             body, limited = extract(data, MAX_DOCUMENT_TEXT)
+        elif mode in ('pdf', 'pdf-detect-scan'):
+            from pdf_search_extract import extract
+            body, limited, scanned = extract(data, MAX_DOCUMENT_TEXT, detect_scans=mode == 'pdf-detect-scan')
+            if scanned:
+                return SCANNED
         elif mode in FORMATS:
             from office_search_extract import extract
             body, limited = extract(data, mode, MAX_DOCUMENT_TEXT)
