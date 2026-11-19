@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise session-issued XDG activation on two real Wayland toplevels."""
+"""Exercise XDG activation on real Wayland clients and original input."""
 import argparse
 import hashlib
 import importlib.util
@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EARLY = 'org.luma.EarlyTokenProbe'
 LATE = 'org.luma.LateTokenProbe'
 BUS = 'org.luma.TokenBusProbe'
+SOURCE = 'org.luma.ClientActivationSource'
+DESTINATION = 'org.luma.ClientActivationTarget'
 spec = importlib.util.spec_from_file_location('session_validation', ROOT/'scripts/verify-session-profile.py')
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
@@ -49,6 +51,32 @@ def build_probe(build):
     subprocess.run([*command, '-o', binary], check=True)
     subprocess.run([*command, '-shared', '-fPIC', '-o', build/'token-probe.so'], check=True)
     return binary, hashes
+
+
+def click_window(desk, window_id):
+    state = desk.state()
+    windows = state['windows']
+    index = next(index for index, w in enumerate(windows) if w['id'] == window_id)
+    original = windows[index]
+    # Core reports the mapped space from bottom to top. Only higher windows
+    # can cover the pointer target, including any visible Shell surfaces.
+    above = [w for w in windows[index+1:] if w['visible']]
+    point = next(((x, y)
+                  for inset in (35, 12, 4)
+                  for x in (original['x']+original['width']-inset, original['x']+inset)
+                  for y in (original['y']+original['height']-inset, original['y']+inset)
+                  if not any(w['x'] <= x < w['x']+w['width'] and w['y'] <= y < w['y']+w['height']
+                             for w in above)), None)
+    assert point, f'window {window_id} has an exposed corner'
+    x, y = point
+    before = state['launch_intents']['focus_choice_generation']
+    scale = state['outputs'][0]['scale']
+    desk.send('mousemove', round(x*scale), round(y*scale), 'click', 1)
+    def selected():
+        current = desk.state()
+        return (current['launch_intents']['focus_choice_generation'] != before
+                and any(w['id'] == window_id and w['active'] for w in current['windows']))
+    wait(selected, f'a real click selects window {window_id} as a new choice')
 
 
 def exercise(desk, binary, owners, record):
@@ -98,23 +126,6 @@ def exercise(desk, binary, owners, record):
     def actives():
         return {w['id'] for w in desk.state()['windows'] if w['active']}
 
-    def return_to_notes():
-        state = desk.state()
-        original = next(w for w in state['windows'] if w['id'] == note['id'])
-        others = [w for w in state['windows'] if w['id'] != note['id'] and w['visible']]
-        inset = 35
-        x, y = next((x, y)
-                    for x in (original['x']+original['width']-inset, original['x']+inset)
-                    for y in (original['y']+original['height']-inset, original['y']+inset)
-                    if not any(w['x'] <= x < w['x']+w['width'] and w['y'] <= y < w['y']+w['height']
-                               for w in others))
-        before = state['launch_intents']['focus_choice_generation']
-        scale = state['outputs'][0]['scale']
-        desk.send('mousemove', round(x*scale), round(y*scale), 'click', 1)
-        wait(lambda: note['id'] in actives()
-             and desk.state()['launch_intents']['focus_choice_generation'] != before,
-             'a real click selects the original Notes window as a new choice')
-
     note = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window')
     directory, first = start(EARLY)
     sibling = wait(lambda: window(EARLY, 'sibling'), 'an earlier unrequested window maps')
@@ -126,7 +137,7 @@ def exercise(desk, binary, owners, record):
     assert target['pid'] == first['pid'] and target['id'] != sibling['id']
     record('the token selects a later mapped toplevel of the same process')
 
-    return_to_notes()
+    click_window(desk, note['id'])
     (directory/'replay').touch()
     wait((directory/'replayed').is_file, 'real Wayland replay round trip')
     assert note['id'] in actives() and sibling['id'] not in actives()
@@ -137,7 +148,7 @@ def exercise(desk, binary, owners, record):
     record('a token constructed by the unfocused client without launch authority cannot take focus')
 
     delayed, second = start(LATE)
-    return_to_notes()
+    click_window(desk, note['id'])
     (delayed/'request').touch()
     (delayed/'show-target').touch()
     later = wait(lambda: window(LATE, 'target'), 'late target still maps without taking the front')
@@ -161,20 +172,144 @@ def exercise(desk, binary, owners, record):
     record('the public worker diagnostic omits token values')
 
 
+def exercise_client_input(desk, binary, owners, record):
+    run = desk.run
+    for app in (SOURCE, DESTINATION):
+        install_fixture_entry(run/'data', app+'.desktop', app, [binary, app, 'client-input'], visible=True)
+
+    def open_probe(app):
+        window = desk.open_app(app, app)
+        row = wait(lambda: next((row for row in helpers.read(run/'application-service-state.json').get('launches', [])
+                                 if row['desktop_id'] == app+'.desktop' and row['pid']), None),
+                   app+' registered by the application service')
+        assert window['pid'] == row['pid']
+        owners[row['pid']] = os.pidfd_open(row['pid'])
+        directory = run/'applications'/row['instance']
+        wait((directory/'ready').is_file, app+' bound the original Wayland seat')
+        return directory, window['id']
+
+    def send(directory, command):
+        request = directory/'request'
+        done = directory/'done'
+        done.unlink(missing_ok=True)
+        staging = request.with_suffix('.next')
+        staging.touch(mode=0o600)
+        staging.write_text(command+'\n')
+        staging.replace(request)
+        try:
+            wait(done.is_file, 'the probe completed '+command.split()[0])
+        finally:
+            request.unlink(missing_ok=True)
+
+    def issue(directory, serial, source=0, mode='surface'):
+        token = directory/'token'
+        try:
+            send(directory, f'issue {source} {serial} {mode}')
+            value = token.read_text()
+            assert len(value) == 32 and value.isalnum()
+            return value
+        finally:
+            token.unlink(missing_ok=True)
+
+    def active():
+        return next((row['id'] for row in desk.state()['windows'] if row['active']), None)
+
+    def key():
+        (source/'key-down').unlink(missing_ok=True)
+        (source/'key-up').unlink(missing_ok=True)
+        desk.send('key', 'a')
+        return tuple(wait(lambda: int((source/file).read_text() or '0') if (source/file).is_file() else None,
+                          'the original source received '+file) for file in ('key-down', 'key-up'))
+
+    destination, target_id = open_probe(DESTINATION)
+    source, source_id = open_probe(SOURCE)
+    wait(lambda: active() == source_id, 'the real launch selected the issuing application')
+    down, up = key()
+
+    forged = issue(destination, down)
+    send(destination, f'apply 0 {forged}')
+    assert active() == source_id
+    wrong_surface = issue(source, down, source=1)
+    send(destination, f'apply 0 {wrong_surface}')
+    assert active() == source_id
+    entered = issue(source, int((source/'key-enter').read_text()))
+    send(destination, f'apply 0 {entered}')
+    assert active() == source_id
+    record('another connection, an unrelated source surface and a focus-enter serial cannot issue a usable token')
+
+    pressed = issue(source, down)
+    repeated = issue(source, up)
+    send(destination, f'apply 0 {repeated}')
+    assert active() == source_id
+    send(destination, f'apply 0 {pressed}')
+    wait(lambda: active() == target_id, 'key press issued a token usable by the other client')
+    record('one delivered keyboard gesture transfers focus across clients exactly once')
+
+    click_window(desk, source_id)
+    send(destination, f'apply 0 {pressed}')
+    assert active() == source_id
+    record('replaying a consumed token cannot replace a later user choice')
+
+    (source/'button-up').unlink(missing_ok=True)
+    click_window(desk, source_id)
+    released = wait(lambda: int((source/'button-up').read_text() or '0') if (source/'button-up').is_file() else None,
+                    'the source received the real pointer release')
+    clicked = issue(source, released, mode='omit')
+    send(destination, f'apply 1 {clicked}')
+    assert active() == source_id
+    send(destination, 'show 1')
+    delayed_target = wait(lambda: next((w for w in desk.state()['windows']
+                                       if w['active'] and w['app_id'] == DESTINATION and w['id'] != target_id), None),
+                          'the later mapped recipient window becomes active')
+    assert delayed_target['title'] == 'Launch token target'
+    record('a delivered pointer release can authorize a later mapped recipient without an explicit source surface')
+
+    click_window(desk, source_id)
+    pending = issue(source, key()[0])
+    click_window(desk, target_id)
+    click_window(desk, source_id)
+    send(destination, f'apply 0 {pending}')
+    assert active() == source_id
+    record('leaving and returning to the issuing window does not revive an unused token')
+
+    expiring = issue(source, key()[0])
+    time.sleep(5.2)
+    send(destination, f'apply 0 {expiring}')
+    assert active() == source_id
+    record('an unused client token expires while the source retains focus')
+
+    if desk.remote:
+        retiring = issue(source, key()[0])
+        lease = desk.remote.lease
+        retired = desk.remote.close(desk.control)
+        desk.remote = RemoteInput(desk.session, run, desk.control)
+        assert desk.remote.lease != lease and desk.remote.active['terminal_count'] == retired['terminal_count']
+        wait(lambda: active() == source_id, 'the original source regained focus under the new lease')
+        send(destination, f'apply 0 {retiring}')
+        assert active() == source_id
+        current = issue(source, key()[0])
+        send(destination, f'apply 0 {current}')
+        wait(lambda: active() == target_id, 'fresh remote input under the replacement lease transfers focus')
+        record('an old RFB lease cannot transfer focus after reconnection and a new delivered key can')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--client-input', action='store_true')
     args = parser.parse_args()
-    base = ROOT/'.local/verification'/f'launch-token-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    suite = 'client-activation' if args.client_input else 'launch-token'
+    base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), ROOT/'tests/clients/launch_token_probe.c', ROOT/'tests/clients/dbus_launcher_probe.py',
                *[ROOT/'scripts'/name for name in ('verify-session-profile.py', 'validation_dock.py',
                  'validation_remote.py', 'application_service.py', 'application_dbus.py', 'run-session.py')],
                *[ROOT/'crates/luma-compositor/src'/name for name in
-                 ('xdg_activation.rs', 'launch_intents.rs', 'state.rs', 'focus.rs')]]
+                 ('xdg_activation.rs', 'launch_intents.rs', 'state.rs', 'focus.rs', 'main.rs',
+                  'shell_input.rs', 'shell_gestures.rs', 'pointer_focus.rs', 'ime_gate.rs', 'remote_seat.rs')]]
     hashes = {str(path.relative_to(ROOT)): sha(path) for path in sources}
-    result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input)
+    result = dict(passed=False, checks=[], source_sha256=hashes, suite=suite, remote=args.remote_input)
     owners = {}
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference = [path_identity(path) for path in paths]
@@ -193,16 +328,19 @@ def main():
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
+                desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(helpers.Desktop(run, session, control, remote), binary, owners, record)
+                    test = exercise_client_input if args.client_input else exercise
+                    test(desk, binary, owners, record)
                 except Exception:
                     state = control.state()['state']
                     result['failure'] = {key: state[key] for key in ('launch_intents', 'windows', 'applications')}
                     raise
                 finally:
-                    if remote:
-                        remote.close(control)
-        assert len(owners) == 3 and all(select.select([fd], [], [], 3)[0] for fd in owners.values())
+                    if desk.remote:
+                        desk.remote.close(control)
+        assert len(owners) == (2 if args.client_input else 3)
+        assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(path) for path in paths] == reference
         assert all(sha(ROOT/path) == expected for path, expected in hashes.items())
         record('all original clients stop with the private session and the reference display stays intact')

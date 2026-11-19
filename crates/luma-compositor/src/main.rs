@@ -103,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             control.pump(data);
             data.control = Some(control);
         }
+        data.refresh_client_activation();
         if let Err(error) = data.display_handle.flush_clients() {
             tracing::warn!(%error, "Wayland client flush failed");
         }

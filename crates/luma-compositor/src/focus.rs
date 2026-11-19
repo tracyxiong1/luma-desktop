@@ -380,6 +380,7 @@ impl Luma {
         let previous = self.active_window.clone();
         self.active_window = focused.and_then(|focus| self.window_for_keyboard_focus(focus));
         if previous != self.active_window {
+            self.revoke_client_activation();
             self.cancel_switcher_input();
         }
         if let Some(window) = self.active_window.as_ref().filter(|w| !self.is_shell(w)) {

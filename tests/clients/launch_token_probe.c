@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include "xdg-activation-client.h"
@@ -15,6 +16,7 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *shell;
 static struct xdg_activation_v1 *activation;
+static struct wl_seat *seat;
 
 struct window {
     struct wl_surface *surface;
@@ -42,6 +44,8 @@ static void registry_global(void *unused, struct wl_registry *registry, uint32_t
         shell = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
     else if (!strcmp(name, xdg_activation_v1_interface.name))
         activation = wl_registry_bind(registry, id, &xdg_activation_v1_interface, 1);
+    else if (!strcmp(name, wl_seat_interface.name))
+        seat = wl_registry_bind(registry, id, &wl_seat_interface, 1);
 }
 static const struct wl_registry_listener registry_listener = {.global = registry_global};
 
@@ -143,12 +147,139 @@ static void token_done(void *data, struct xdg_activation_token_v1 *request, cons
 }
 static const struct xdg_activation_token_v1_listener token_listener = {.done = token_done};
 
+static void record_serial(const char *path, uint32_t serial) {
+    char value[16];
+    snprintf(value, sizeof(value), "%u", serial);
+    record(path, value);
+}
+
+static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
+                            int fd, uint32_t size) {
+    (void)data; (void)keyboard; (void)format; (void)size;
+    close(fd);
+}
+
+static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                           struct wl_surface *surface, struct wl_array *keys) {
+    (void)data; (void)keyboard; (void)surface; (void)keys;
+    record_serial("key-enter", serial);
+}
+
+static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                         uint32_t time, uint32_t key, uint32_t state) {
+    (void)data; (void)keyboard; (void)time; (void)key;
+    record_serial(state == WL_KEYBOARD_KEY_STATE_PRESSED ? "key-down" : "key-up", serial);
+}
+
+static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                           struct wl_surface *surface) {
+    (void)data; (void)keyboard; (void)serial; (void)surface;
+}
+
+static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                               uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
+    (void)data; (void)keyboard; (void)serial; (void)depressed; (void)latched; (void)locked; (void)group;
+}
+
+static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
+                          struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
+    (void)data; (void)pointer; (void)serial; (void)surface; (void)x; (void)y;
+}
+
+static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
+                          struct wl_surface *surface) {
+    (void)data; (void)pointer; (void)serial; (void)surface;
+}
+
+static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time,
+                           wl_fixed_t x, wl_fixed_t y) {
+    (void)data; (void)pointer; (void)time; (void)x; (void)y;
+}
+
+static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial,
+                           uint32_t time, uint32_t button, uint32_t state) {
+    (void)data; (void)pointer; (void)time; (void)button;
+    record_serial(state == WL_POINTER_BUTTON_STATE_PRESSED ? "button-down" : "button-up", serial);
+}
+
+static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time,
+                         uint32_t axis, wl_fixed_t value) {
+    (void)data; (void)pointer; (void)time; (void)axis; (void)value;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = keyboard_keymap, .enter = keyboard_enter, .leave = keyboard_leave,
+    .key = keyboard_key, .modifiers = keyboard_modifiers,
+};
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter, .leave = pointer_leave, .motion = pointer_motion,
+    .button = pointer_button, .axis = pointer_axis,
+};
+
+static void export_token(void *data, struct xdg_activation_token_v1 *request, const char *token) {
+    (void)data;
+    record("token", token);
+    xdg_activation_token_v1_destroy(request);
+}
+
+static const struct xdg_activation_token_v1_listener export_listener = {.done = export_token};
+
+static int client_input(const char *application) {
+    struct window windows[2] = {0};
+    connect_windows(&windows[0], &windows[1], application);
+    if (!seat)
+        return 2;
+    wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &keyboard_listener, NULL);
+    wl_pointer_add_listener(wl_seat_get_pointer(seat), &pointer_listener, NULL);
+    show(&windows[0], 0xff6a4545);
+    record("ready", "connected");
+    for (;;) {
+        unsigned serial, index;
+        char command[12], value[33];
+        wait_for_file("request");
+        FILE *input = fopen("request", "r");
+        if (!input || fscanf(input, "%11s %u", command, &index) != 2 || index > 1)
+            return 5;
+        if (!strcmp(command, "issue")) {
+            if (fscanf(input, "%u %32s", &serial, value) != 2)
+                return 5;
+            struct xdg_activation_token_v1 *request = xdg_activation_v1_get_activation_token(activation);
+            xdg_activation_token_v1_add_listener(request, &export_listener, NULL);
+            xdg_activation_token_v1_set_serial(request, serial, seat);
+            if (strcmp(value, "omit"))
+                xdg_activation_token_v1_set_surface(request, windows[index].surface);
+            xdg_activation_token_v1_set_app_id(request, application);
+            xdg_activation_token_v1_commit(request);
+        } else if (!strcmp(command, "apply")) {
+            if (fscanf(input, "%32s", value) != 1)
+                return 5;
+            xdg_activation_v1_activate(activation, value, windows[index].surface);
+        } else if (!strcmp(command, "show")) {
+            show(&windows[index], 0xff456a54);
+        } else {
+            return 5;
+        }
+        fclose(input);
+        unlink("request");
+        roundtrip();
+        roundtrip();
+        record("done", "complete");
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc != 3)
         return 2;
     const char *directory = getenv("LUMA_APPLICATION_STATE_DIR");
     const char *delivered = getenv("XDG_ACTIVATION_TOKEN");
-    if (!directory || !delivered || strlen(delivered) != 32 || chdir(directory) != 0)
+    if (!directory || chdir(directory) != 0)
+        return 2;
+    if (!strcmp(argv[2], "client-input")) {
+        unsetenv("XDG_ACTIVATION_TOKEN");
+        umask(0077);
+        return client_input(argv[1]);
+    }
+    if (!delivered || strlen(delivered) != 32)
         return 2;
     char *token = strdup(delivered);
     if (!token)

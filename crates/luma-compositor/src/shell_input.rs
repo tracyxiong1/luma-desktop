@@ -605,9 +605,43 @@ impl Luma {
         let Some(origin) = current.filter(|current| event.origin == Some(*current)) else {
             return;
         };
-        let pid = surface
-            .client()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+        let Some(client) = surface.client() else {
+            return;
+        };
+        if let Some((edge, started)) = event
+            .gesture
+            .filter(|_| expected.kind != InputKind::Key || expected.code != 1)
+            .and_then(|edge| {
+                self.shell_input
+                    .gestures
+                    .inspect(edge, current, Instant::now())
+                    .ok()
+                    .map(|gesture| (edge, gesture.started()))
+            })
+        {
+            // These iterators use the resource list locks, like the Wayland
+            // target that sends the event immediately after this callback.
+            let delivered = match expected.kind {
+                InputKind::Key => seat
+                    .get_keyboard()
+                    .is_some_and(|keyboard| keyboard.client_keyboards(&client).next().is_some()),
+                InputKind::Button => seat
+                    .get_pointer()
+                    .is_some_and(|pointer| pointer.client_pointers(&client).next().is_some()),
+            };
+            if delivered {
+                self.note_client_activation_input(
+                    surface,
+                    client.id(),
+                    edge,
+                    started,
+                    expected.serial,
+                );
+            }
+        }
+        let pid = client
+            .get_credentials(&self.display_handle)
+            .ok()
             .map(|credentials| credentials.pid);
         if pid != Some(origin.shell.pid) && self.content_input_window(surface).is_none() {
             return;

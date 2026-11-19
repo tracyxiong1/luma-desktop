@@ -1,24 +1,230 @@
-//! Standard Wayland delivery for foreground authority issued with a launch.
+//! Wayland activation from a session launch or a fresh input delivered to an app.
+use std::time::{Duration, Instant};
+
 use smithay::{
     delegate_xdg_activation,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    desktop::Window,
+    input::Seat,
+    reexports::wayland_server::{backend::ClientId, protocol::wl_surface::WlSurface, Resource},
+    utils::IsAlive,
     wayland::xdg_activation::{
         XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
     },
 };
 
-use crate::Luma;
+use crate::{
+    focus::KeyboardFocus,
+    shell_gestures::{EdgePhase, GestureEdge},
+    shell_input::InputOrigin,
+    Luma,
+};
+
+const CLIENT_INPUT_TTL: Duration = Duration::from_secs(5);
 
 pub(crate) struct LaunchToken(pub u64);
+
+struct ClientInput {
+    window: Window,
+    surface: WlSurface,
+    client: ClientId,
+    edge: GestureEdge<InputOrigin>,
+    started: Instant,
+    choice: u64,
+    press: u32,
+    release: Option<u32>,
+    issued: bool,
+}
+
+struct ClientGrant {
+    token: XdgActivationToken,
+    source: Window,
+    origin: InputOrigin,
+    started: Instant,
+    choice: u64,
+    pending: Option<Window>,
+}
+
+#[derive(Default)]
+pub(crate) struct ClientActivation {
+    input: Option<ClientInput>,
+    grant: Option<ClientGrant>,
+}
+
+impl Luma {
+    pub(crate) fn note_client_activation_input(
+        &mut self,
+        surface: &WlSurface,
+        client: ClientId,
+        edge: GestureEdge<InputOrigin>,
+        started: Instant,
+        serial: u32,
+    ) {
+        if started.elapsed() >= CLIENT_INPUT_TTL || edge.entry_order() < self.focus_choice_order() {
+            return;
+        }
+        let Some(window) = self.active_window.as_ref().filter(|w| !self.is_shell(w)) else {
+            return;
+        };
+        if self
+            .window_for_keyboard_focus(&KeyboardFocus::Wayland(surface.clone()))
+            .as_ref()
+            != Some(window)
+        {
+            return;
+        }
+        let choice = self.launch_intents.choice;
+        match edge.phase() {
+            EdgePhase::Press => {
+                self.client_activation.input = Some(ClientInput {
+                    window: window.clone(),
+                    surface: surface.clone(),
+                    client,
+                    edge,
+                    started,
+                    choice,
+                    press: serial,
+                    release: None,
+                    issued: false,
+                });
+            }
+            EdgePhase::Release => {
+                if let Some(input) = self.client_activation.input.as_mut().filter(|input| {
+                    input.edge.id() == edge.id()
+                        && input.choice == choice
+                        && input.window == *window
+                        && input.surface == *surface
+                }) {
+                    input.release = Some(serial);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn revoke_client_activation(&mut self) {
+        self.client_activation.input = None;
+        self.clear_client_activation_grant();
+    }
+
+    fn clear_client_activation_grant(&mut self) {
+        if let Some(grant) = self.client_activation.grant.take() {
+            self.xdg_activation_state.remove_token(&grant.token);
+        }
+    }
+
+    pub(crate) fn refresh_client_activation(&mut self) {
+        let Some(grant) = self.client_activation.grant.as_ref() else {
+            return;
+        };
+        if self.capture_shell_input_origin() != Some(grant.origin)
+            || self.launch_intents.choice != grant.choice
+            || grant.started.elapsed() >= CLIENT_INPUT_TTL
+            || self.active_window.as_ref() != Some(&grant.source)
+            || !self.popup_return_target_valid(&grant.source)
+        {
+            self.clear_client_activation_grant();
+            return;
+        }
+        let Some(window) = grant.pending.as_ref() else {
+            return;
+        };
+        if !window.alive() || !self.window_ids.contains_key(window) {
+            self.clear_client_activation_grant();
+            return;
+        }
+        if !self.mapped_windows.contains(window) || !self.window_workspace_admitted(window) {
+            return;
+        }
+        let window = window.clone();
+        self.clear_client_activation_grant();
+        if self.on_current_workspace(&window)
+            && !self.workspaces.desktop_shown
+            && !self.group_is_restoring(&window)
+        {
+            self.note_control_focus_choice();
+            self.activate(&window);
+        }
+    }
+
+    fn request_client_activation(&mut self, token: XdgActivationToken, surface: &WlSurface) {
+        self.refresh_client_activation();
+        if !self
+            .client_activation
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.token == token && grant.pending.is_none())
+        {
+            return;
+        };
+        let Some(window) = self
+            .window_ids
+            .keys()
+            .find(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == surface)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        if self.is_shell(&window) {
+            return;
+        }
+        self.client_activation.grant.as_mut().unwrap().pending = Some(window);
+        self.xdg_activation_state.remove_token(&token);
+        self.refresh_client_activation();
+    }
+}
 
 impl XdgActivationHandler for Luma {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.xdg_activation_state
     }
 
-    fn token_created(&mut self, _: XdgActivationToken, _: XdgActivationTokenData) -> bool {
-        // A client-provided serial does not carry Luma's launch authority.
-        false
+    fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        let (Some((serial, seat)), Some(client), Some(origin), Some(input)) = (
+            data.serial,
+            data.client_id,
+            self.capture_shell_input_origin(),
+            self.client_activation.input.as_ref(),
+        ) else {
+            return false;
+        };
+        if Seat::from_resource(&seat).as_ref() != Some(&self.seat)
+            || seat.client().is_none_or(|owner| owner.id() != client)
+            || input.client != client
+            || input.issued
+            || input.edge.origin() != Some(origin)
+            || input.choice != self.launch_intents.choice
+            || input.started.elapsed() >= CLIENT_INPUT_TTL
+            || (input.press != u32::from(serial) && input.release != Some(serial.into()))
+            || self.active_window.as_ref() != Some(&input.window)
+            || !self.popup_return_target_valid(&input.window)
+            || data.surface.as_ref().is_some_and(|surface| {
+                surface != &input.surface
+                    && input
+                        .window
+                        .toplevel()
+                        .is_none_or(|top| top.wl_surface() != surface)
+            })
+        {
+            return false;
+        }
+
+        let grant = ClientGrant {
+            token,
+            source: input.window.clone(),
+            origin,
+            started: input.started,
+            choice: input.choice,
+            pending: None,
+        };
+        self.client_activation.input.as_mut().unwrap().issued = true;
+        if let Some(previous) = self.client_activation.grant.replace(grant) {
+            self.xdg_activation_state.remove_token(&previous.token);
+        }
+        true
     }
 
     fn request_activation(
@@ -31,6 +237,8 @@ impl XdgActivationHandler for Luma {
             if self.request_launch_activation(launch.0, &surface) {
                 self.xdg_activation_state.remove_token(&token);
             }
+        } else {
+            self.request_client_activation(token, &surface);
         }
     }
 }
