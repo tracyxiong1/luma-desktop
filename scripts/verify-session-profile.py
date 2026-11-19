@@ -48,8 +48,10 @@ def sources():
 
 
 @contextmanager
-def launch(run, home, profile, *, remote=False, restore_apps=False):
-    args = ['--with-demo', '--output-dir', str(run)]
+def launch(run, home, profile, *, remote=False, restore_apps=False, demo=True, extra_env=None):
+    args = ['--output-dir', str(run)]
+    if demo:
+        args.append('--with-demo')
     if profile is not None:
         args += ['--session-profile', str(profile)]
     if remote:
@@ -57,6 +59,7 @@ def launch(run, home, profile, *, remote=False, restore_apps=False):
     if restore_apps:
         args.append('--restore-apps')
     environment = dict(os.environ, HOME=str(home), LUMA_FILES_STATE_LOG=str(run/'files-state.json'))
+    environment.update(extra_env or {})
     process = subprocess.Popen([SESSION, *args], cwd=ROOT, env=environment,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = None
@@ -108,7 +111,7 @@ class Desktop:
         self.send('mousemove', round((window['x']-offset['x']+box['x']+box['width']/2)*scale),
                   round((window['y']-offset['y']+box['y']+box['height']/2)*scale), 'click', 1)
 
-    def open_app(self, name, app_id):
+    def open_app(self, name, app_id, *, desktop_id=None):
         def shell():
             return read(self.run/'shell-state.json')
         ui = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'Launcher geometry')
@@ -118,9 +121,10 @@ class Desktop:
         self.click(dock, ui)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher focus')
         self.send('key', 'ctrl+a')
-        self.send('type', '--clearmodifiers', '--', app_id+'.desktop')
+        desktop_id = desktop_id or app_id+'.desktop'
+        self.send('type', '--clearmodifiers', '--', desktop_id)
         wait(lambda: len(shell().get('filtered_catalog', [])) == 1
-             and shell()['filtered_catalog'][0]['desktop_id'] == app_id+'.desktop', 'actual catalog entry')
+             and shell()['filtered_catalog'][0]['desktop_id'] == desktop_id, 'actual catalog entry')
         self.send('key', 'Return')
         return wait(lambda: self.window(app_id), name+' mapped')
 

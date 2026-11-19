@@ -551,18 +551,20 @@ def main():
         ], 'LUMA_SHELL_INPUT_RECEIPTS=1', str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
             files_command, visible=True, app_ids=['org.luma.Files'])
+        env.pop('LUMA_MANAGED_NOTES', None)
+        env.pop('LUMA_MANAGED_FILES_TABS', None)
         demo = None
         if args.with_demo:
             demo_env = dict(qt_env, LUMA_TEST_INPUT_LOG=str(run / "input.txt"),
                             LUMA_IME_STATE_LOG=str(run / 'qt-ime.json'))
             demo_env.pop("LUMA_CONTROL_TOKEN", None)
+            demo_env.pop('LUMA_MANAGED_NOTES', None)
             demo = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py", "--demo"], "demo", demo_env,
                           hold_application=True)
             application_model.track(demo, 'org.luma.Notes.desktop', 'default', 'Luma Notes', ['org.luma.Probe'])
         app_env = dict(env)
         app_env.pop("LUMA_CONTROL_TOKEN", None)
         app_env.pop("DISPLAY", None)
-        app_env.pop('LUMA_MANAGED_FILES_TABS', None)
         gtk = chromium = x11 = None
         if args.with_gtk or args.with_x11:
             compat = ROOT / ".local/compat/usr"

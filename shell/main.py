@@ -1,5 +1,6 @@
 """Independent Qt Quick process; Wayland owns all native surfaces and input."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1533,12 +1534,15 @@ class Desktop(QObject):
 
 
 class Probe(QObject):
-    def __init__(self):
+    def __init__(self, notes=None):
         super().__init__()
+        self.notes = notes
         self.text = self.preedit_text = ''
         self.focused = False
         self.selection_start = self.selection_end = 0
         self.chrome = {}
+        if notes is not None:
+            notes.changed.connect(self.record_ime)
 
     @Property(bool, constant=True)
     def diagnostics(self):
@@ -1548,9 +1552,15 @@ class Probe(QObject):
         if os.environ.get('LUMA_IME_STATE_LOG'):
             destination = Path(os.environ['LUMA_IME_STATE_LOG'])
             temporary = destination.with_suffix('.tmp')
-            temporary.write_text(json.dumps({'text':self.text, 'preedit':self.preedit_text,
-                                             'focused': self.focused,
-                                             'selection': [self.selection_start, self.selection_end], 'chrome':self.chrome}, ensure_ascii=False))
+            snapshot = dict(focused=self.focused, selection=[self.selection_start, self.selection_end], chrome=self.chrome)
+            if self.notes is None:
+                snapshot.update(text=self.text, preedit=self.preedit_text)
+            else:
+                snapshot['note'] = dict(name=self.notes.name, dirty=self.notes.dirty,
+                                        reopened=self.notes.reopened, message=self.notes.message)
+                if os.environ.get('LUMA_VERIFY_NOTE_DIGEST') == '1':
+                    snapshot['note']['text_sha256'] = hashlib.sha256(self.text.encode('utf-8')).hexdigest()
+            temporary.write_text(json.dumps(snapshot, ensure_ascii=False))
             temporary.replace(destination)
 
     @Slot('QVariantMap')
@@ -1576,10 +1586,11 @@ class Probe(QObject):
 
     @Slot(str)
     def record(self, text):
-        # This is the dedicated input fixture, never ordinary application content.
-        if os.environ.get("LUMA_TEST_INPUT_LOG"):
-            Path(os.environ["LUMA_TEST_INPUT_LOG"]).write_text(text)
         self.text = text
+        if self.notes is not None:
+            self.notes.edit(text)
+        elif os.environ.get('LUMA_TEST_INPUT_LOG'):
+            Path(os.environ['LUMA_TEST_INPUT_LOG']).write_text(text)
         self.record_ime()
 
 
@@ -1606,7 +1617,13 @@ def main():
     appearance = Appearance(app)
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("theme", appearance)
-    probe = Probe()
+    notes = None
+    note_mode = os.environ.get('LUMA_MANAGED_NOTES')
+    if args.demo and note_mode in ('save', 'restore'):
+        from note_document import NoteDocument
+        notes = NoteDocument(Path(os.environ['XDG_STATE_HOME'])/'notes-document.json', restore=note_mode == 'restore')
+    probe = Probe(notes)
+    engine.rootContext().setContextProperty('noteDocument', notes)
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(health_channel)
     if desktop:
@@ -1616,6 +1633,8 @@ def main():
         return 1
     if desktop:
         desktop.bind_root_window(engine.rootObjects()[0])
+    if notes is not None:
+        notes.start()
     return app.exec()
 
 

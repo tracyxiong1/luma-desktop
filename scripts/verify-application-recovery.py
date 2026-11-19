@@ -29,7 +29,7 @@ def sources():
     files += [ROOT/'scripts'/name for name in ('application_recovery.py', 'application_service.py',
               'application_exec_gate.py', 'application_journal.py', 'application_model.py', 'run-session.py',
               'session_profile.py', 'verify-window-placement.py', 'verify-workspace-profile.py',
-              'verify-session-profile.py', 'validation.py', 'validation_remote.py')]
+              'verify-session-profile.py', 'profile_record.py', 'validation.py', 'validation_remote.py')]
     files += list((ROOT/'crates/luma-compositor/src').rglob('*.rs'))
     return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)}
 

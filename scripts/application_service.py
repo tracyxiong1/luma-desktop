@@ -649,10 +649,13 @@ class ApplicationService(NativeWindowOwners):
             environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=slot.instance,
                 LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
-            if (self.recovery and slot.desktop_id == 'org.luma.Files.desktop' and slot.content is None
-                    and slot.app_ids == ('org.luma.Files',)
-                    and self.recovery.entries.get(slot.desktop_id) == (slot.argv, 'org.luma.Files')):
-                environment['LUMA_MANAGED_FILES_TABS'] = 'restore' if slot.restored else 'save'
+            profile_app = {
+                'org.luma.Files.desktop': 'LUMA_MANAGED_FILES_TABS',
+                'org.luma.Notes.desktop': 'LUMA_MANAGED_NOTES',
+            }.get(slot.desktop_id)
+            if (self.recovery and profile_app and slot.content is None and slot.desktop_id in self.recovery.entries
+                    and self.recovery.matches_entry(slot.desktop_id, slot.argv, slot.app_ids)):
+                environment[profile_app] = 'restore' if slot.restored else 'save'
             go_read, go_write = os.pipe2(os.O_CLOEXEC)
             status_read, status_write = os.pipe2(os.O_CLOEXEC)
             command = [sys.executable, str(Path(__file__).with_name('application_exec_gate.py')),
@@ -736,8 +739,7 @@ class ApplicationService(NativeWindowOwners):
                 if entry is None:
                     raise EntryError('Built-in desktop entry is unavailable')
                 fingerprint, argv, cwd = self.entry_plan(entry)
-                expected, app_id = recovery.entries[desktop]
-                if argv != expected or entry.app_ids != (app_id,) or entry.directory:
+                if not recovery.matches_entry(desktop, argv, entry.app_ids) or entry.directory:
                     raise EntryError('Built-in desktop entry does not match the session command')
                 if self.worker_control is None or self.worker_failed:
                     raise EntryError('The application execution worker is unavailable')

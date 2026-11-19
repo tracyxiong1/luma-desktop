@@ -1,10 +1,8 @@
 """Save the navigation state of the managed Files window in a Luma profile."""
-import json
 import os
 from pathlib import Path
-import stat
 
-from task_worker import save
+from profile_record import read_private_json, write_private_json
 
 
 MAX_TABS = 16
@@ -36,18 +34,9 @@ class TabSession:
 
     def load(self):
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+            value = read_private_json(self.path, MAX_RECORD_BYTES)
         except FileNotFoundError:
             return None
-        with os.fdopen(fd, 'rb') as stream:
-            info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
-                raise ValueError('Files tab record is not private')
-            data = stream.read(MAX_RECORD_BYTES + 1)
-        if len(data) > MAX_RECORD_BYTES:
-            raise ValueError('Files tab record is too large')
-        value = json.loads(data)
         if (not isinstance(value, dict) or set(value) != {'version', 'paths', 'active'}
                 or type(value['version']) is not int or value['version'] != 1):
             raise ValueError('Unknown Files tab record format')
@@ -68,7 +57,7 @@ class TabSession:
             self.error = 'A folder path is too long to save the Files tabs.'
             return
         try:
-            save(self.path, dict(version=1, paths=paths, active=active))
+            write_private_json(self.path, dict(version=1, paths=paths, active=active))
         except OSError:
             self.error = 'The Files tabs could not be saved.'
         else:

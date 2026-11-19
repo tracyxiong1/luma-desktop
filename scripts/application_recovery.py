@@ -17,6 +17,12 @@ class ApplicationRecovery:
         self.outcomes = {}
         self.error = None
 
+    def matches_entry(self, desktop, argv, app_ids):
+        expected, app_id = self.entries[desktop]
+        # Catalog entries always include the desktop basename as the first ID.
+        identities = tuple(dict.fromkeys((desktop.removesuffix('.desktop'), app_id)))
+        return argv == expected and app_ids == identities
+
     def load(self):
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
