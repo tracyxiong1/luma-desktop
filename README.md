@@ -247,6 +247,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 应用目录打开后可用 Tab、Shift+Tab、方向键、Home/End 和 Enter 搜索、选择、重试与关闭。
 列表提供真实 AT-SPI 角色、名称、选中状态和 Press 动作；Escape 或关闭按钮会把焦点交还仍有效的原应用。
 [启动器辅助技术入口](docs/verification/2026-11-19-m1-launcher-accessible-entry.md)记录原生 AT-SPI 从原应用焦点直接打开启动器、搜索和启动，以及关闭后的焦点恢复。
+Orca 可读出启动器入口、选中结果、空结果和具体启动失败原因。条目修复后可以从当前查询直接重试。[Orca 播报与失败恢复](docs/verification/2026-11-19-m1-launcher-orca.md)
 [键盘与无障碍验证](docs/verification/2026-11-06-m1-shell-accessibility.md)包含实际 AT-SPI 操作、
 1.5×/2×、关闭后中文输入、原生嵌套弹窗、40 轮快速关闭重开及相关回归。
 按 **Super+F6** 可从应用进入 Dock，用 Tab/Shift+Tab 或左右键导航，Space 操作当前项。
