@@ -12,6 +12,7 @@ use smithay::{
                 AsRenderElements, Id, Kind,
             },
             gles::{GlesRenderer, GlesTarget, GlesTexture},
+            utils::CommitCounter,
             Bind, Offscreen,
         },
     },
@@ -147,6 +148,12 @@ fn output_elements(
 ) {
     let logical = state.space.output_geometry(output).unwrap();
     let scale = output.current_scale().fractional_scale();
+    if let Some(scene) = state.overview.scene.as_ref() {
+        if &scene.output == output {
+            overview_elements(state, scene, logical, scale, clip, renderer, elements);
+        }
+        return;
+    }
     let fullscreen = state.foreground_fullscreen_on(output);
     let thumbnail = state.dock_thumbnail_region();
     if let Some(preview) = state.tile_preview.as_ref().filter(|p| &p.output == output) {
@@ -180,27 +187,7 @@ fn output_elements(
             viewport.loc -= logical.loc;
             let mut pixels = viewport.to_physical_precise_round(scale);
             pixels.loc += clip.loc;
-            if let Some(destination) = pixels.intersection(clip) {
-                if let Some(snapshot) = state.retained_dock_thumbnail(target) {
-                    let source = snapshot.size.to_logical(1);
-                    let (fitted, _) = thumbnail_fit(source, pixels);
-                    let image = TextureRenderElement::from_texture_buffer(
-                        fitted.loc.to_f64(),
-                        &snapshot.texture,
-                        None,
-                        Some(Rectangle::from_size(source.to_f64())),
-                        Some(fitted.size.to_logical(1)),
-                        Kind::Unspecified,
-                    );
-                    elements.extend(CropRenderElement::from_element(
-                        DesktopElement::Output(image),
-                        1.0,
-                        destination,
-                    ));
-                } else {
-                    render_thumbnail(renderer, target, pixels, destination, elements);
-                }
-            }
+            append_thumbnail(state, renderer, target, pixels, clip, elements);
         }
         let location =
             state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
@@ -236,6 +223,93 @@ fn output_elements(
     }
 }
 
+fn overview_elements(
+    state: &Luma,
+    scene: &crate::overview::Scene,
+    logical: Rectangle<i32, Logical>,
+    scale: f64,
+    clip: Rectangle<i32, Physical>,
+    renderer: &mut GlesRenderer,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
+    let fill = |elements: &mut Vec<_>, id: &Id, rect, color| {
+        elements.extend(CropRenderElement::from_element(
+            DesktopElement::Tile(SolidColorRenderElement::new(
+                id.clone(),
+                rect,
+                CommitCounter::default(),
+                color,
+                Kind::Unspecified,
+            )),
+            1.0,
+            clip,
+        ));
+    };
+    for (slot, card) in scene.slots.iter().enumerate() {
+        let Some(card) = card else {
+            continue;
+        };
+        let mut rect = scene.rect(slot, logical);
+        if rect.size.w < 8 || rect.size.h < 8 {
+            continue;
+        }
+        rect.loc -= logical.loc;
+        let mut pixels = rect.to_physical_precise_round(scale);
+        pixels.loc += clip.loc;
+        let inset = (3.0 * scale).round() as i32;
+        let inner = Rectangle::new(
+            pixels.loc + Point::from((inset, inset)),
+            (pixels.size.w - 2 * inset, pixels.size.h - 2 * inset).into(),
+        );
+        append_thumbnail(state, renderer, &card.window, inner, clip, elements);
+        fill(elements, &card.backdrop, inner, [0.10, 0.12, 0.16, 1.0]);
+        let (id, border) = if slot == scene.selected {
+            (&card.selected_border, [0.45, 0.73, 1.0, 1.0])
+        } else {
+            (&card.border, [0.22, 0.26, 0.34, 1.0])
+        };
+        fill(elements, id, pixels, border);
+    }
+    fill(
+        elements,
+        &scene.background,
+        clip,
+        [0.035, 0.044, 0.066, 1.0],
+    );
+}
+
+fn append_thumbnail(
+    state: &Luma,
+    renderer: &mut GlesRenderer,
+    target: &Window,
+    viewport: Rectangle<i32, Physical>,
+    clip: Rectangle<i32, Physical>,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
+    let Some(destination) = viewport.intersection(clip) else {
+        return;
+    };
+    if let Some(snapshot) = state.retained_dock_thumbnail(target) {
+        let source = snapshot.size.to_logical(1);
+        let (fitted, _) = thumbnail_fit(source, viewport);
+        let image = TextureRenderElement::from_texture_buffer(
+            fitted.loc.to_f64(),
+            &snapshot.texture,
+            None,
+            Some(Rectangle::from_size(source.to_f64())),
+            Some(fitted.size.to_logical(1)),
+            Kind::Unspecified,
+        );
+        elements.extend(CropRenderElement::from_element(
+            DesktopElement::Output(image),
+            1.0,
+            destination,
+        ));
+    } else {
+        render_thumbnail(renderer, target, viewport, destination, elements);
+    }
+}
+
 fn render_thumbnail(
     renderer: &mut GlesRenderer,
     window: &Window,
@@ -247,6 +321,9 @@ fn render_thumbnail(
         return;
     };
     let geometry = window.geometry();
+    if geometry.size.w <= 0 || geometry.size.h <= 0 {
+        return;
+    }
     let (fitted, ratio) = thumbnail_fit(geometry.size, viewport);
     let Some(clip) = clip.intersection(fitted) else {
         return;

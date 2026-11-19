@@ -18,6 +18,7 @@ mod input;
 mod launch_intents;
 mod modal;
 mod native_host_keys;
+mod overview;
 mod placement_protocol;
 mod pointer_focus;
 mod profile_storage;

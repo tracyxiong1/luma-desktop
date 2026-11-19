@@ -113,6 +113,7 @@ impl Luma {
         if self.system_keys.cancel_key == Some(event.code.raw()) {
             if pressed {
                 self.cancel_switcher_input();
+                self.cancel_overview();
             }
             return true;
         }
@@ -161,6 +162,20 @@ impl Luma {
                 self.system_keys.gesture = false;
             }
             return true;
+        }
+        if self.overview.scene.is_some() {
+            if pressed {
+                if matches!(event.code.raw(), 36 | 104) {
+                    self.note_input_focus_choice(event.gesture);
+                }
+                self.overview_key(event.code.raw(), logo_down, reverse);
+                self.system_keys.consumed.insert(event.code);
+                if self.overview.scene.is_none() {
+                    self.refresh_modal_pointer();
+                }
+                return true;
+            }
+            return false;
         }
         if self.system_keys.passthrough && !self.switcher.active {
             if !prefix_down {
@@ -233,6 +248,31 @@ impl Luma {
                 self.flush_system_prefix();
             }
             return true;
+        }
+        if let Some(scope) = crate::overview::Scope::shortcut(event.code.raw()).filter(|_| {
+            pressed
+                && logo_down
+                && !self.system_keys.prefix.is_empty()
+                && self
+                    .system_keys
+                    .physical
+                    .iter()
+                    .all(|key| logo(*key) || *key == event.code)
+                && self
+                    .shell_input
+                    .fresh_key_press(event, self.capture_shell_input_origin())
+                && self.system_keys.prefix.iter().all(|prefix| {
+                    self.shell_input
+                        .fresh_key_press(*prefix, self.capture_shell_input_origin())
+                })
+        }) {
+            if self.start_overview(scope) {
+                self.system_keys.prefix.clear();
+                self.system_keys.gesture = true;
+                self.system_keys.consumed.insert(event.code);
+                self.note_input_focus_choice(event.gesture);
+                return true;
+            }
         }
         if let Some(kind) = ShellEntryTarget::shortcut(event.code.raw()).filter(|kind| {
             pressed

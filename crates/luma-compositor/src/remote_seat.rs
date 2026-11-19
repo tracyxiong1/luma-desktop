@@ -57,6 +57,7 @@ impl Luma {
         }
         self.cancel_dock_keyboard();
         self.cancel_switcher_input();
+        self.reset_overview_input();
         self.cancel_pending_activation();
         self.shell_popup_focus = None;
         if let Some(mut popup) = self.popup_grab.take() {

@@ -71,7 +71,7 @@ impl Luma {
         {
             return false;
         }
-        if self.switcher.active {
+        if self.switcher.active || self.overview.scene.is_some() {
             return false;
         }
         if let Some(grab) = self.popup_grab.as_mut() {

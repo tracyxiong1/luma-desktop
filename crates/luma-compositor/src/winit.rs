@@ -656,6 +656,11 @@ pub fn init_winit(
                 WinitEvent::Redraw => {
                     let trace = state.frame_trace.begin();
                     state.needs_redraw = false;
+                    let was_overview = state.overview.scene.is_some();
+                    state.refresh_overview();
+                    if was_overview && state.overview.scene.is_none() {
+                        state.refresh_modal_pointer();
+                    }
                     let mut backend = backend.borrow_mut();
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
@@ -696,21 +701,33 @@ pub fn init_winit(
                     }
                     let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;
-                    state.presented_windows = presented
-                        .iter()
-                        .filter_map(|window| state.window_ids.get(window).copied())
-                        .collect();
-
-                    for window in &presented {
-                        if let Some(output) = state.window_output(window) {
-                            window.send_frame(
-                                output,
-                                state.start_time.elapsed(),
-                                Some(Duration::ZERO),
-                                |_, _| Some(output.clone()),
-                            );
+                    let elapsed = state.start_time.elapsed();
+                    let send_frame = |window: &Window, output: &Output| {
+                        window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| {
+                            Some(output.clone())
+                        });
+                    };
+                    state.presented_windows = if let Some(scene) = state.overview.scene.as_ref() {
+                        scene
+                            .slots
+                            .iter()
+                            .flatten()
+                            .filter_map(|card| {
+                                send_frame(&card.window, &scene.output);
+                                state.window_ids.get(&card.window).copied()
+                            })
+                            .collect()
+                    } else {
+                        for window in &presented {
+                            if let Some(output) = state.window_output(window) {
+                                send_frame(window, output);
+                            }
                         }
-                    }
+                        presented
+                            .iter()
+                            .filter_map(|window| state.window_ids.get(window).copied())
+                            .collect()
+                    };
 
                     state.space.refresh();
                     state.popups.cleanup();

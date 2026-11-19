@@ -479,6 +479,7 @@ impl Control {
                             reply["frame_trace"] = state.frame_trace.snapshot();
                             reply["ime_gate"] = state.ime_gate.snapshot();
                             reply["system_keys"] = state.system_keys.snapshot();
+                            reply["overview"] = state.overview_snapshot();
                             reply["native_host_keys"] = state.native_host_keys.snapshot();
                             reply["remote_input"] = state.remote_input.snapshot();
                             let keyboard = state.seat.get_keyboard().unwrap();
@@ -585,6 +586,7 @@ impl Control {
                 state.shell_pid = None;
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
+                state.cancel_overview();
                 state.needs_redraw = true;
             }
             if peer.closed {

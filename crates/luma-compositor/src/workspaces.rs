@@ -432,6 +432,7 @@ impl Luma {
     }
     pub(crate) fn workspace_scene_boundary(&mut self) {
         self.cancel_pending_activation();
+        self.cancel_overview();
         self.cancel_switcher_input();
         self.cancel_dock_keyboard();
         self.shell_popup_focus = None;

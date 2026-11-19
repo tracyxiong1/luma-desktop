@@ -124,6 +124,11 @@ impl Luma {
                     self.pressed_pointer_buttons.remove(&button);
                 }
 
+                if self.overview_pointer(button, button_state, pointer.current_location()) {
+                    self.refresh_modal_pointer();
+                    return;
+                }
+
                 let shell_target = self
                     .window_under(pointer.current_location())
                     .is_some_and(|(window, _)| self.is_shell(window));
@@ -260,6 +265,9 @@ impl Luma {
                 self.refresh_modal_pointer();
             }
             InputEvent::PointerAxis { event, .. } => {
+                if self.overview.scene.is_some() {
+                    return;
+                }
                 self.flush_system_prefix();
                 self.cancel_switcher_input();
                 let source = event.source();

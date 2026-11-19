@@ -631,6 +631,9 @@ impl Luma {
     }
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
+        if self.overview.scene.is_some() {
+            return None;
+        }
         let output = self.output_at(pos)?;
         let fullscreen = self.foreground_fullscreen_on(output);
         let windows = self.space.elements().rev().filter(|w| {

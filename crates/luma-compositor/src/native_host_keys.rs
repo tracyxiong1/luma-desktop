@@ -230,6 +230,7 @@ impl crate::Luma {
             self.shell_input_delivery = None;
             self.cancel_pending_activation();
             self.cancel_switcher_input();
+            self.cancel_overview();
             if let Some(grab) = self.popup_grab.as_mut() {
                 grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
             }
