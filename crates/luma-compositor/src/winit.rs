@@ -581,7 +581,10 @@ pub fn init_winit(
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
-                WinitEvent::Focus(false) => state.release_host_keys(),
+                WinitEvent::Focus(false) => {
+                    state.cancel_client_drag(state.start_time.elapsed().as_millis() as u32);
+                    state.release_host_keys();
+                }
                 WinitEvent::Redraw => {
                     let trace = state.frame_trace.begin();
                     state.needs_redraw = false;

@@ -1,0 +1,115 @@
+--- a/src/wayland/selection/data_device/dnd_grab.rs
++++ b/src/wayland/selection/data_device/dnd_grab.rs
+@@ -45,6 +45,7 @@
+     icon: Option<WlSurface>,
+     origin: WlSurface,
+     seat: Seat<D>,
++    finished: bool,
+ }
+ 
+ impl<D: SeatHandler + 'static> fmt::Debug for DnDGrab<D> {
+@@ -83,6 +84,7 @@
+             offer_data: None,
+             origin,
+             icon,
++            finished: false,
+             seat,
+         }
+     }
+@@ -105,6 +107,7 @@
+             offer_data: None,
+             origin,
+             icon,
++            finished: false,
+             seat,
+         }
+     }
+@@ -123,6 +126,9 @@
+         serial: Serial,
+         time: u32,
+     ) {
++        if self.data_source.as_ref().is_some_and(|source| !source.alive()) {
++            return;
++        }
+         let seat_data = self
+             .seat
+             .user_data()
+@@ -224,20 +230,27 @@
+         }
+     }
+ 
+-    fn drop(&mut self, data: &mut D) {
+-        // the user dropped, proceed to the drop
++    fn finish(&mut self, data: &mut D, release: bool) {
++        if self.finished {
++            return;
++        }
++        self.finished = true;
++        // Only physical release of the initiating grab can commit a drop.
++        // External grab removal (lease retirement, focus loss) cancels it.
+         let seat_data = self
+             .seat
+             .user_data()
+             .get::<RefCell<SeatData<D::SelectionUserData>>>()
+             .unwrap()
+             .borrow_mut();
+-        let validated = if let Some(ref data) = self.offer_data {
+-            let data = data.lock().unwrap();
+-            data.accepted && (!data.chosen_action.is_empty())
+-        } else {
+-            false
+-        };
++        let validated = release
++            && self.origin.alive()
++            && self.current_focus.as_ref().is_some_and(IsAlive::alive)
++            && self.data_source.as_ref().is_some_and(IsAlive::alive)
++            && self.offer_data.as_ref().is_some_and(|offer| {
++                let offer = offer.lock().unwrap();
++                offer.accepted && !offer.chosen_action.is_empty()
++            });
+         if let Some(ref surface) = self.current_focus {
+             if self.data_source.is_some() || self.origin.id().same_client_as(&surface.id()) {
+                 for device in seat_data.known_data_devices() {
+@@ -309,7 +322,7 @@
+ 
+     fn button(&mut self, data: &mut D, handle: &mut PointerInnerHandle<'_, D>, event: &ButtonEvent) {
+         if handle.current_pressed().is_empty() {
+-            // the user dropped, proceed to the drop
++            self.finish(data, true);
+             handle.unset_grab(self, data, event.serial, event.time, true);
+         }
+     }
+@@ -400,7 +413,7 @@
+     }
+ 
+     fn unset(&mut self, data: &mut D) {
+-        self.drop(data);
++        self.finish(data, false);
+     }
+ }
+ 
+@@ -433,6 +446,7 @@
+             return;
+         }
+ 
++        self.finish(data, true);
+         handle.unset_grab(self, data);
+     }
+ 
+@@ -465,7 +479,6 @@
+         handle: &mut crate::input::touch::TouchInnerHandle<'_, D>,
+         _seq: crate::utils::Serial,
+     ) {
+-        // TODO: should we cancel something here?
+         handle.unset_grab(self, data);
+     }
+ 
+@@ -492,7 +505,7 @@
+     }
+ 
+     fn unset(&mut self, data: &mut D) {
+-        self.drop(data);
++        self.finish(data, false);
+     }
+ }
+ 

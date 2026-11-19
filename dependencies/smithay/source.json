@@ -55,6 +55,10 @@
     {
       "path": "dependencies/smithay/0013-xwm-metadata-window-birth.patch",
       "sha256": "13879e2b7b4c80e5c649435d978c7d9e31641e7971919392f36f8903413da909"
+    },
+    {
+      "path": "dependencies/smithay/0014-client-dnd-cancellation.patch",
+      "sha256": "965939c25c2953b4fd7942008cbc97729d3215bec397c4c1154b6213e164f40b"
     }
   ]
 }

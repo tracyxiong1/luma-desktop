@@ -42,6 +42,12 @@ impl Luma {
                 {
                     return;
                 }
+                if event.key_code().raw().saturating_sub(8) == 1
+                    && event.state() == smithay::backend::input::KeyState::Pressed
+                    && self.cancel_client_drag(Event::time_msec(&event))
+                {
+                    return;
+                }
                 let gesture = self.shell_input.observe(
                     origin,
                     crate::shell_gestures::GestureKind::Key,
@@ -292,5 +298,21 @@ impl Luma {
             }
             _ => {}
         }
+    }
+}
+
+impl Luma {
+    pub(crate) fn cancel_client_drag(&mut self, time: u32) -> bool {
+        use smithay::wayland::selection::data_device::DnDGrab;
+
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        if pointer.with_grab(|_, grab| grab.downcast_ref::<DnDGrab<Self>>().is_some()) != Some(true)
+        {
+            return false;
+        }
+        pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        true
     }
 }
