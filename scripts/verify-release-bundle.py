@@ -32,8 +32,10 @@ def cli(store, *args, failure=''):
 
 
 @contextmanager
-def launch(store, run, home, profile, *, with_registrar=False, bundle=None):
+def launch(store, run, home, profile, *, with_registrar=False, bundle=None, remote=False):
     flags = ['--with-x11', '--with-qt-appmenu'] if with_registrar else []
+    if remote:
+        flags.append('--with-remote')
     environment = dict(os.environ, HOME=str(home))
     command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store), 'launch']
     if bundle:
@@ -49,6 +51,8 @@ def launch(store, run, home, profile, *, with_registrar=False, bundle=None):
                 if process.poll() is not None:
                     raise RuntimeError(log.read_text())
                 selected = SESSION['read'](run/'session.json')
+                if remote and selected.get('remote_status') in ('source_blocked', 'restart_limited'):
+                    raise RuntimeError(log.read_text())
                 return selected if selected.get('shell_status') == 'running' else None
             session = wait(ready, 'bundle Shell is ready', 35)
             yield session

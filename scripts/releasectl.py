@@ -24,6 +24,7 @@ OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'termi
                     'document-ocr', 'document-ocr-runtimes')
 BUILD_CACHE = ('cargo', 'rustup', 'downloads')
 MANIFEST = 'bundle.json'
+REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 
 
 def version_name(value):
@@ -73,6 +74,38 @@ def prepare_runtime(candidate):
     shutil.copytree(font, local/'font-builds'/font.name)
     for name in BUILD_CACHE:
         (local/name).symlink_to((runtime/name).resolve(strict=True), target_is_directory=True)
+
+
+def prepare_remote(candidate):
+    from remote_exporter import ExporterBuild, default_exporter_build
+
+    # Validate the producer before copying, then validate the copy using the
+    # selected revision's launcher and its own dependency lock.
+    source = ExporterBuild(default_exporter_build())
+    exporter = candidate/'.local/remote-exporter'
+    shutil.copytree(source.directory, exporter, symlinks=True)
+    checked = json.loads(subprocess.check_output(
+        ['/usr/bin/python3', '-EBs', str(candidate/'scripts/remote_exporter.py'), '--check-build', str(exporter)],
+        cwd=candidate, text=True))
+    if (checked['binary_sha256'] != source.binary_sha256
+            or checked['build_manifest_sha256'] != source.manifest_sha256):
+        raise ValueError('The selected remote exporter changed while staging')
+
+    depot = ROOT/'.local/remote-debs'
+    remote = candidate/'.local/remote'
+    remote.mkdir()
+    with tempfile.TemporaryDirectory(prefix='.remote-packages-', dir=candidate) as temporary:
+        for row in (candidate/REMOTE_PACKAGES).read_text().splitlines():
+            checksum, name = row.split()
+            if Path(name).name != name or not re.fullmatch(r'[0-9a-f]{64}', checksum):
+                raise ValueError('Invalid remote package lock entry')
+            package = Path(temporary)/name
+            shutil.copyfile(depot/name, package)
+            with package.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != checksum:
+                    raise ValueError(f'Remote package differs from the selected revision lock: {name}')
+            subprocess.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
+    return dict(exporter_sha256=checked['binary_sha256'], build_manifest_sha256=checked['build_manifest_sha256'])
 
 
 def build(candidate, profile):
@@ -168,7 +201,7 @@ class Releases:
                 version_name(value[name])
         return value
 
-    def stage(self, name, revision, profile):
+    def stage(self, name, revision, profile, *, with_remote=False):
         target = self.versions/name
         if os.path.lexists(target):
             raise FileExistsError(f'Bundle already exists: {name}')
@@ -176,9 +209,12 @@ class Releases:
             candidate = Path(temporary)
             commit = archive_revision(revision, candidate)
             prepare_runtime(candidate)
+            remote = prepare_remote(candidate) if with_remote else None
             build(candidate, profile)
             payload = fingerprint(candidate, seal=True)
             manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
+            if remote is not None:
+                manifest['remote'] = remote
             with (candidate/MANIFEST).open('x') as file:
                 json.dump(manifest, file, indent=2)
                 file.write('\n')
@@ -242,6 +278,10 @@ class Releases:
         if name is None:
             raise ValueError('Activate a desktop bundle or select one with --bundle')
         directory, manifest = self.validate(name)
+        if '--with-remote' in arguments:
+            if 'remote' not in manifest:
+                raise ValueError('Stage this version with --with-remote before launching a remote session')
+            arguments = [*arguments, '--remote-exporter-build', str(directory/'.local/remote-exporter')]
         run = self.store/'runs'/f'{name}-{os.getpid()}-{os.urandom(4).hex()}'
         launch = directory/'scripts/run-session.sh'
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
@@ -260,6 +300,7 @@ def main():
     stage.add_argument('name', type=version_name)
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
+    stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
     activate = commands.add_parser('activate', help='select the bundle for the next desktop launch')
     activate.add_argument('name', type=version_name)
     commands.add_parser('rollback', help='select the previous complete bundle')
@@ -271,7 +312,7 @@ def main():
     try:
         releases = Releases(args.store)
         if args.command == 'stage':
-            result = releases.stage(args.name, args.revision, args.profile)
+            result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote)
         elif args.command == 'status':
             result = releases.state()
         elif args.command == 'launch':
