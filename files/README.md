@@ -17,6 +17,8 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 
 自动重开也会恢复已确认的平铺、填满和全屏。退出全屏会先回到进入前的布局，退出平铺或填满再回到原浮动矩形。当前输出放不下保存的平铺时，窗口使用浮动布局，原记录仍可在兼容的输出上使用。[窗口布局恢复验证](../docs/verification/2026-11-19-m3-window-layout-recovery.md)
 
+此前最小化的窗口自动重开后留在 Dock。从 Dock 唤回可切到窗口所属工作区并显示原布局。[最小化恢复验证](../docs/verification/2026-11-19-m3-window-minimization-recovery.md)
+
 ## 打开方式
 
 选中文件后按 Enter/Return，或双击普通文件，可使用共同支持这些文件的默认应用打开；没有共同默认项时进入应用选择窗口。点击 **Open With…** 或按 Ctrl+O 可直接进入 Shell 的独立应用选择窗口。窗口显示固定的完整文件路径、共同支持这些文件的已安装应用和当前默认项；选择应用后点击 Open，或用 Tab 导航到 Open 后按 Space/Enter。Cancel 关闭且不启动应用。目录保持原浏览行为。
