@@ -32,14 +32,48 @@ def main():
                ROOT/'tests/clients/modal_probe.py', ROOT/'scripts/validation_dock.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
                ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/qt_runtime.py',
-               ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh',
+               ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh', ROOT/'scripts/env.sh',
                ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     process = fixture = session = remote = None
     try:
+        private = run.with_name(run.name+'-source')
+        gate = private/'owner-gate'
+        gate.mkdir(parents=True)
+        wrapper = private/'hold-owner-request.py'
+        wrapper.write_text(f'''
+import json, runpy, sys, time
+from pathlib import Path
+
+sys.path.insert(0, {str(ROOT/'scripts')!r})
+from application_service import ApplicationService
+
+gate = Path({str(gate)!r})
+original = ApplicationService.worker_request
+
+def request(self, command, **values):
+    arm = gate/'arm'
+    if command == 'worker_bind_native_window_owner' and arm.exists() and arm.read_text() == str(values['pid']):
+        arm.unlink()
+        waiting = gate/'waiting.tmp'
+        waiting.write_text(json.dumps(values))
+        waiting.replace(gate/'waiting.json')
+        deadline = time.monotonic() + 6
+        while not (gate/'release').exists() and time.monotonic() < deadline:
+            time.sleep(.005)
+        if not (gate/'release').exists():
+            raise RuntimeError('Native owner test did not release its original request')
+    return original(self, command, **values)
+
+ApplicationService.worker_request = request
+runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
+''')
+        result['owner_gate_sha256'] = hashlib.sha256(wrapper.read_bytes()).hexdigest()
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
-                                    '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        process = subprocess.Popen(['bash','-c','source "$1"; shift; cd "$LUMA_ROOT"; exec /usr/bin/python3 "$@"',
+                                    'modal-owner-test', str(ROOT/'scripts/env.sh'), str(wrapper),
+                                    '--with-demo', *flags, '--output-dir', str(run)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -108,6 +142,28 @@ def main():
             def create(name, parent=None, modal=False, size=None):
                 command('create', name=name, parent=parent, modal=modal, size=size or [320, 180])
                 return wait(lambda: window(name), 'mapped ' + name)
+            def create_before_admission(name, foreground, during_hold=None):
+                # Hold the worker's original request before it leaves the
+                # isolated session process. The compositor keeps running.
+                for file in ('release', 'waiting.json'):
+                    (gate/file).unlink(missing_ok=True)
+                (gate/'arm').write_text(str(fixture.pid))
+                try:
+                    modal = create(name, 'parent', True)
+                    waiting = gate/'waiting.json'
+                    wait(waiting.is_file, 'original native owner request held', 4)
+                    owner = json.loads(waiting.read_text())
+                    assert (owner['window'], owner['client_generation'], owner['pid']) == (
+                        str(modal['id']), modal['client_generation'], fixture.pid)
+                    assert active(foreground) and window('parent')['blocked_by'] is None
+                    assert window(name)['mapped'] and not window(name)['visible']
+                    before = dict(window=modal['id'], client_generation=modal['client_generation'],
+                                  foreground=window(foreground)['id'])
+                    if during_hold is not None:
+                        during_hold()
+                    return before
+                finally:
+                    (gate/'release').touch()
             def destroy(name):
                 command('destroy', name=name)
                 wait(lambda: not window(name), 'destroyed ' + name)
@@ -140,9 +196,12 @@ def main():
                      not window('parent')['layout_pending'] and [window('parent')[k] for k in geometry] == floating,
                      'Qt returns to floating geometry')
             record('Qt Widgets real fill/fullscreen requests resize, receive input and restore the exact floating rectangle')
-            dialog = create('dialog', 'parent', True)
+            held = create_before_admission('dialog', 'parent')
             wait(lambda: active('dialog'), 'initial modal focus')
+            dialog = window('dialog')
             assert dialog['parent'] == window('parent')['id'] and dialog['modal_hint']
+            record('admitting a previously hidden modal redirects the current parent focus to the original child',
+                   before=held, focused=dialog['id'])
             activate('parent', 'dialog')
             assert window('parent')['blocked_by'] == dialog['id']
             ev('type', '--clearmodifiers', 'first')
@@ -191,14 +250,31 @@ def main():
             record('non-modal transient does not block its parent or change focus when destroyed')
 
             activate('other')
-            create('background', 'parent', True)
+            held = create_before_admission('background', 'other')
+            wait(lambda: window('background')['visible'] and window('parent')['blocked_by'] == held['window'],
+                 'background modal admitted and blocks only its parent')
             assert active('other')
             ordered = [w['id'] for w in windows()]
             assert ordered.index(window('background')['id']) < ordered.index(window('other')['id'])
             activate('parent', 'background')
             destroy('background')
             wait(lambda: active('parent'), 'background modal closes')
-            record('background modal preserves foreground focus and stacking until explicit activation')
+            record('background modal preserves foreground focus and stacking until explicit activation', before=held)
+
+            def borrow_dock():
+                ev('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+                wait(lambda: (current := control.state()['state']['dock_keyboard'])['active']
+                     and current['return_window'] == window('parent')['id'], 'Dock receives the original focus', 4)
+
+            held = create_before_admission('dock', 'parent', borrow_dock)
+            wait(lambda: window('dock')['visible'] and window('parent')['blocked_by'] == held['window'],
+                 'modal admitted while Dock owns the keyboard')
+            assert control.state()['state']['dock_keyboard']['active'] and not active('dock')
+            ev('key', 'Escape')
+            wait(lambda: active('dock'), 'Dock return resolves to the newly admitted modal')
+            destroy('dock')
+            wait(lambda: active('parent'), 'Dock-test modal closes back to its parent')
+            record('late modal admission preserves an intervening Dock focus choice and redirects its return', before=held)
 
             create('hidden', 'parent', True)
             command('hide', name='hidden')
@@ -218,7 +294,9 @@ def main():
                 wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], 'output scale')
                 activate('parent')
                 create('scaled', 'parent', True)
-                wait(lambda: window('scaled')['buffer']['width'] == round(window('scaled')['width'] * scale), 'scaled client buffer')
+                wait(lambda: active('scaled') and
+                     window('scaled')['buffer']['width'] == round(window('scaled')['width'] * scale),
+                     'scaled modal admission, focus and client buffer')
                 activate('parent', 'scaled')
                 clicks = client()['windows']['parent']['clicks']
                 widget('parent', 'button', scale)

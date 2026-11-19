@@ -103,6 +103,9 @@ impl Luma {
             decimal(&v["start_ticks"])?,
         );
         self.enforce_workspace_admission();
+        // A transient can map before its window owner is verified. Once it
+        // becomes eligible to block its parent, reconcile the active chain.
+        self.enforce_modal_focus();
         Ok(json!({"owner_binding":binding.to_string()}))
     }
 }
