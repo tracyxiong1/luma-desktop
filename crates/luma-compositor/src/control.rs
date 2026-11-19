@@ -359,6 +359,7 @@ impl Control {
                         | "worker_prepare_plan"
                         | "worker_finish_plan"
                         | "worker_claim_launch"
+                        | "worker_complete_bus_open"
                         | "worker_register_instance"
                         | "worker_adopt_instance"
                         | "worker_register_process"

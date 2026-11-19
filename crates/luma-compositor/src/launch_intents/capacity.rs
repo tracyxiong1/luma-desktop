@@ -104,6 +104,79 @@ mod tests {
         assert_eq!(l.worker.as_ref().unwrap().plan_high_water, 1);
     }
     #[test]
+    fn document_plan_reuses_only_the_matching_registered_bus_instance() {
+        let mut l = ledger();
+        let mut first = packet(1, 1);
+        first["desktop_id"] = json!("org.luma.Fixture.desktop");
+        first["entry_fingerprint"] = json!("a".repeat(64));
+        first["bus_entry_fingerprint"] = json!("b".repeat(64));
+        l.prepare_plan(1, &first, 1).unwrap();
+        assert_eq!(l.instances[&1].fingerprint, "b".repeat(64));
+        let (id, _) = accept(&mut l, &first);
+        assert_eq!(
+            l.claim_plan(1, &claim(&first)).unwrap()["execution_mode"],
+            "spawn_once"
+        );
+
+        let mut second = packet(2, 1);
+        second["desktop_id"] = first["desktop_id"].clone();
+        second["mode"] = json!("existing");
+        second["trusted_existing_instance_generation"] = json!("1");
+        second["entry_fingerprint"] = json!("c".repeat(64));
+        second["bus_entry_fingerprint"] = first["bus_entry_fingerprint"].clone();
+        second["content_source"] =
+            json!({"window":"11","instance_generation":"7","pid":123,"press":"3","release":"4"});
+        let instance = l.instances.get_mut(&1).unwrap();
+        instance.process = Some(Process {
+            pid: 321,
+            start: 456,
+            handle: 1,
+        });
+        assert_eq!(
+            l.prepare_plan(1, &second, 1).unwrap_err(),
+            "launch_instance_conflict"
+        );
+
+        l.instances.get_mut(&1).unwrap().bus_app_id = Some("org.luma.Fixture".into());
+        let mut wrong = second.clone();
+        wrong["bus_entry_fingerprint"] = json!("d".repeat(64));
+        assert_eq!(
+            l.prepare_plan(1, &wrong, 1).unwrap_err(),
+            "launch_instance_conflict"
+        );
+        assert_eq!(
+            l.prepare_plan(1, &second, 1).unwrap()["instance_generation"],
+            "1"
+        );
+        assert_eq!(
+            l.prepare_plan(1, &wrong, 1).unwrap_err(),
+            "launch_plan_conflict"
+        );
+        let (second_id, _) = accept(&mut l, &second);
+        assert_ne!(id, second_id);
+        assert_eq!(
+            l.claim_plan(1, &claim(&second)).unwrap()["execution_mode"],
+            "existing"
+        );
+        assert_eq!(
+            l.launches[&second_id]
+                .content_source
+                .as_ref()
+                .unwrap()
+                .public(),
+            second["content_source"]
+        );
+        assert!(!l.consume_foreground(1, Some(origin())));
+        assert_eq!(l.launches[&second_id].foreground, "pending");
+        assert_eq!(
+            l.complete_bus_open(1, second_id, id).unwrap_err(),
+            "launch_claim_mismatch"
+        );
+        assert_eq!(l.complete_bus_open(1, second_id, second_id).unwrap(), 1);
+        assert!(l.consume_foreground(1, Some(origin())));
+        assert!(!l.consume_foreground(1, Some(origin())));
+    }
+    #[test]
     fn a_thousand_shows_reclaim_history_without_losing_spawn_owner() {
         let mut l = ledger();
         let first = packet(1, 1);
@@ -490,6 +563,7 @@ impl LaunchIntents {
                 "instance",
                 "desktop_id",
                 "entry_fingerprint",
+                "bus_entry_fingerprint",
                 "mode",
                 "trusted_existing_instance_generation",
                 "content_source",
@@ -505,6 +579,11 @@ impl LaunchIntents {
         let shell_generation = decimal(&v["shell_generation"])?;
         let action = hex(&v["action_id"], 32)?;
         let fingerprint = hex(&v["entry_fingerprint"], 64)?;
+        let bus_entry_fingerprint = v
+            .get("bus_entry_fingerprint")
+            .map(|value| hex(value, 64))
+            .transpose()?;
+        let instance_fingerprint = bus_entry_fingerprint.as_ref().unwrap_or(&fingerprint);
         let mode = text(&v["mode"], 16)?;
         let content_source = v
             .get("content_source")
@@ -513,7 +592,9 @@ impl LaunchIntents {
         if !["new", "starting", "existing"].contains(&mode.as_str()) {
             return Err("invalid_launch_mode");
         }
-        if content_source.is_some() && mode != "new" {
+        if content_source.is_some() && mode != "new" && bus_entry_fingerprint.is_none()
+            || bus_entry_fingerprint.is_some() && mode == "starting"
+        {
             return Err("invalid_launch_mode");
         }
         let trusted = if mode == "existing" {
@@ -530,6 +611,7 @@ impl LaunchIntents {
                 || p.shell_generation != shell_generation
                 || p.action != action
                 || p.fingerprint != fingerprint
+                || p.bus_entry_fingerprint != bus_entry_fingerprint
                 || p.mode != mode
                 || p.content_source != content_source
                 || trusted.is_some_and(|id| id != p.instance_generation)
@@ -571,11 +653,13 @@ impl LaunchIntents {
             let i = &self.instances[&id];
             if i.retired
                 || i.desktop != target.desktop
-                || !i.fingerprint.is_empty() && i.fingerprint != fingerprint
+                || !i.fingerprint.is_empty() && &i.fingerprint != instance_fingerprint
+                || bus_entry_fingerprint.is_some()
+                    && (mode != "existing" || i.bus_app_id.is_none() || i.process.is_none())
             {
                 return Err("launch_instance_conflict");
             }
-            if mode == "existing" && decimal(&v["trusted_existing_instance_generation"])? != id {
+            if trusted.is_some_and(|generation| generation != id) {
                 return Err("launch_instance_conflict");
             }
             id
@@ -601,7 +685,7 @@ impl LaunchIntents {
                     workspace: None,
                     name: target.instance.clone(),
                     desktop: target.desktop.clone(),
-                    fingerprint: fingerprint.clone(),
+                    fingerprint: instance_fingerprint.clone(),
                     worker,
                     process: None,
                     bus_app_id: None,
@@ -623,6 +707,7 @@ impl LaunchIntents {
                 content_source,
                 target: target.clone(),
                 fingerprint,
+                bus_entry_fingerprint,
                 mode,
                 instance_generation,
                 prepared: Instant::now(),

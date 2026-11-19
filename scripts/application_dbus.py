@@ -43,7 +43,7 @@ class BusProcess:
         return None if not self.disconnected and self.identity.live() else 0
 
 
-def activate(command, name, expected_owner=None):
+def activate(command, name, expected_owner=None, content=None):
     executable, address = command
     deadline = time.monotonic()+CALL_TIMEOUT
 
@@ -62,8 +62,18 @@ def activate(command, name, expected_owner=None):
             raise EntryError('D-Bus activation failed. '+detail.encode()[:176].decode(errors='ignore')) from error
         return shlex.split(reply.stdout)
 
+    def check_files():
+        try:
+            content.validate_files()
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise EntryError('The selected application content is no longer available') from error
+        except OSError as error:
+            raise EntryError('Could not read the selected application content') from error
+
     if expected_owner is None:
         if call(DAEMON, 'NameHasOwner', 's', name) == ['b', 'false']:
+            if content is not None:
+                check_files()
             call(DAEMON, 'StartServiceByName', 'su', name, '0')
     else:
         if call(DAEMON, 'NameHasOwner', 's', name) != ['b', 'true']:
@@ -84,7 +94,12 @@ def activate(command, name, expected_owner=None):
     target = (owner, '/'+name.replace('.', '/').replace('-', '_'), 'org.freedesktop.Application')
     if call(DAEMON, 'GetNameOwner', 's', name) != ['s', owner]:
         raise BusOwnerChanged('The D-Bus application changed owners. Choose it again.')
-    call(target, 'Activate', 'a{sv}', '0')
+    if content is None:
+        call(target, 'Activate', 'a{sv}', '0')
+    else:
+        check_files()
+        uris = content.uris
+        call(target, 'Open', 'asa{sv}', str(len(uris)), *uris, '0')
     if call(DAEMON, 'GetNameOwner', 's', name) != ['s', owner] or process_start(pid) != start:
         raise BusOwnerChanged('The D-Bus application changed during activation. Choose it again.')
     return owner, pid, start

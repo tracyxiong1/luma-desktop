@@ -15,6 +15,7 @@ import stat
 import sys
 from urllib.parse import urlsplit
 
+from application_content import launch_argv
 from desktop_catalog import EntryError, normalize_uri, scan_catalog
 from mime_associations import Associations
 
@@ -93,7 +94,7 @@ def resolve(request,environment):
     for identifier in dict.fromkeys(([default]if default else[])+associated):
         entry=entries.get(identifier)
         if entry is None:continue
-        try:argv=entry.argv(environment,targets)
+        try:argv=launch_argv(entry,environment,targets)
         except EntryError as error:
             rejected.append(dict(desktop_id=identifier,error=str(error)));continue
         handlers.append(dict(entry.public(),mime_types=list(entry.mime_types),argv=argv))

@@ -7,7 +7,7 @@ import stat
 import sys
 from desktop_catalog import EntryError, normalize_uri, read_entry, resolve_entry_path
 from content_handlers import Gio, inspect_uri, resolve
-from application_content import ContentIntent, FOLDER_HANDLER, entry_plan
+from application_content import ContentIntent, FOLDER_HANDLER, entry_plan, launch_argv
 from mime_preferences import snapshot
 
 parent=os.getppid()
@@ -40,7 +40,7 @@ def resolve_dock_drop(request):
                             target_identity=meta['target_identity']))
     version = 2 if desktop_id == FOLDER_HANDLER else 1
     content = ContentIntent.parse(dict(version=version, sources=sources))
-    entry.argv(os.environ, content.uris)
+    launch_argv(entry, os.environ, content.uris)
     return dict(status='ready', content=content.public(),
                 handlers=[dict(desktop_id=entry.desktop_id, name=entry.name)])
 
@@ -94,7 +94,7 @@ def main():
         for row in results[0]['handlers']:
             if row['desktop_id']not in common:continue
             entry=read_entry(row['desktop_id'],resolve_entry_path(row['desktop_id'],os.environ),os.environ,for_handlers=True)
-            try:entry.argv(os.environ,content.uris)
+            try:launch_argv(entry,os.environ,content.uris)
             except EntryError:continue
             handlers.append(dict(desktop_id=entry.desktop_id,name=entry.name,default=entry.desktop_id==default))
         handlers.sort(key=lambda row:(not row['default'],row['name'].casefold(),row['desktop_id']))

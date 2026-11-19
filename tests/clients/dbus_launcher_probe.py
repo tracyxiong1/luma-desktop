@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from dbus_next.aio import MessageBus
+from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
 from PySide6.QtWidgets import QApplication, QLineEdit
 
@@ -17,6 +18,7 @@ class LauncherProbe(ServiceInterface):
         self.output = output
         self.mode = mode
         self.calls = 0
+        self.opens = []
         self.window = QLineEdit()
         self.window.resize(500, 140)
         self.window.setWindowTitle(name)
@@ -24,7 +26,8 @@ class LauncherProbe(ServiceInterface):
 
     def publish(self):
         temporary = self.output.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(pid=os.getpid(), calls=self.calls, text=self.window.text())))
+        temporary.write_text(json.dumps(dict(pid=os.getpid(), calls=self.calls, opens=self.opens,
+                                             text=self.window.text())))
         temporary.replace(self.output)
 
     @method()
@@ -33,6 +36,14 @@ class LauncherProbe(ServiceInterface):
         if self.mode == 'slow':
             self.publish()
             await asyncio.sleep(.9)
+        self.window.show()
+        self.publish()
+
+    @method()
+    async def Open(self, uris: 'as', platform_data: 'a{sv}'):
+        if any(uri.endswith('/refuse.txt') for uri in uris):
+            raise DBusError('org.luma.Probe.OpenRefused', 'The probe refused this file')
+        self.opens.append(uris)
         self.window.show()
         self.publish()
 

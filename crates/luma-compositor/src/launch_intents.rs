@@ -100,6 +100,7 @@ struct Worker {
 struct Plan {
     target: LaunchTarget,
     fingerprint: String,
+    bus_entry_fingerprint: Option<String>,
     mode: String,
     instance_generation: u64,
     prepared: Instant,
@@ -171,6 +172,7 @@ struct Launch {
     claim: Option<u64>,
     execution: &'static str,
     content_source: Option<crate::content_input::ContentInput>,
+    bus_open_pending: bool,
 }
 struct WindowChallenge {
     id: u64,
@@ -314,6 +316,7 @@ impl LaunchIntents {
             id,
             Launch {
                 content_source: plan.content_source.clone(),
+                bus_open_pending: plan.bus_entry_fingerprint.is_some(),
                 workspace,
                 target,
                 instance: plan.instance_generation,
@@ -399,6 +402,7 @@ impl LaunchIntents {
     }
     fn valid_foreground(l: &Launch, origin: Option<InputOrigin>, choice: u64) -> bool {
         l.foreground == "pending"
+            && !l.bus_open_pending
             && origin == Some(l.origin)
             && l.choice == choice
             && l.started.elapsed() < HOST_TTL
@@ -409,7 +413,7 @@ impl LaunchIntents {
         for l in self
             .launches
             .values_mut()
-            .filter(|l| l.instance == instance && l.foreground == "pending")
+            .filter(|l| l.instance == instance && l.foreground == "pending" && !l.bus_open_pending)
         {
             if Self::valid_foreground(l, origin, choice) {
                 l.foreground = "claimed";
@@ -431,8 +435,34 @@ impl LaunchIntents {
             l.origin == authority.origin
                 && l.action == authority.action_id
                 && l.choice == authority.choice
+                && !l.bus_open_pending
                 && matches!(l.foreground, "pending" | "claimed")
         })
+    }
+    fn complete_bus_open(
+        &mut self,
+        worker: u64,
+        launch: u64,
+        claim: u64,
+    ) -> Result<u64, &'static str> {
+        let l = self
+            .launches
+            .get_mut(&launch)
+            .filter(|l| l.target.worker == worker && l.claim == Some(claim))
+            .ok_or("launch_claim_mismatch")?;
+        if !self
+            .plans
+            .get(&l.target.plan)
+            .is_some_and(|p| p.bus_entry_fingerprint.is_some())
+            || !self
+                .instances
+                .get(&l.instance)
+                .is_some_and(|i| !i.retired && i.process.is_some() && i.bus_app_id.is_some())
+        {
+            return Err("invalid_launch_request");
+        }
+        l.bus_open_pending = false;
+        Ok(l.instance)
     }
     pub(crate) fn finish_foreground(
         &mut self,
@@ -940,6 +970,16 @@ impl Luma {
                 Ok(result.reply)
             }
             "worker_claim_launch" => self.launch_intents.claim_plan(worker, v),
+            "worker_complete_bus_open" => {
+                fields(v, &["worker_generation", "launch_id", "claim_id"])?;
+                let instance = self.launch_intents.complete_bus_open(
+                    worker,
+                    decimal(&v["launch_id"])?,
+                    decimal(&v["claim_id"])?,
+                )?;
+                self.promote_launch_instance(instance);
+                Ok(json!({"completed":true}))
+            }
             "worker_register_instance" | "worker_adopt_instance" => {
                 let adopt = command == "worker_adopt_instance";
                 fields(
@@ -1071,6 +1111,15 @@ impl Luma {
                         .ok_or("launch_claim_mismatch")?;
                     if self.launch_intents.instances[&l.instance].claim != Some(claim) {
                         return Err("launch_claim_mismatch");
+                    }
+                    if self
+                        .launch_intents
+                        .plans
+                        .get(&l.target.plan)
+                        .is_some_and(|p| p.bus_entry_fingerprint.is_some())
+                        && bus_app_id.is_none()
+                    {
+                        return Err("invalid_launch_request");
                     }
                     l.instance
                 };
@@ -1491,6 +1540,7 @@ mod tests {
                 target: target.clone(),
                 fingerprint: "b".repeat(64),
                 mode: "new".into(),
+                bus_entry_fingerprint: None,
                 instance_generation: 1,
                 prepared: Instant::now(),
                 accepted: None,

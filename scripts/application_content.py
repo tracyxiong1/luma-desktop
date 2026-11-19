@@ -1,7 +1,7 @@
 """Immutable document intent for a prepared application launch.
 
-Parsing is pure: filesystem validation belongs in the disposable exec gate,
-never in the compositor or the application worker's event loop.
+Parsing is pure. Filesystem validation runs in the exec gate or off the
+application worker's event loop before D-Bus delivery.
 """
 from dataclasses import dataclass
 import hashlib
@@ -85,7 +85,7 @@ class ContentIntent:
     def digest(self):return hashlib.sha256(self.encoded()).hexdigest()
 
     def validate_files(self):
-        """Check immediately before exec; this does not reserve the later open."""
+        """Check before handing the URIs to an application."""
         for source in self.sources:
             _,path=normalize_uri(source.uri)
             if path is None:continue
@@ -99,15 +99,18 @@ def argv_digest(command):
     return hashlib.sha256(json.dumps(list(command),ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
 
 
+def launch_argv(entry, environment, uris=()):
+    if entry.dbus_name and not entry.unsupported:
+        from application_dbus import bus_command
+        bus_command(environment)
+        return []
+    return entry.argv(environment, uris)
+
+
 def entry_plan(entry,environment,content=None):
     """The same command binding for execution and explicit preference changes."""
     from pathlib import Path
-    if entry.dbus_name and content is None and not entry.unsupported:
-        from application_dbus import bus_command
-        bus_command(environment)
-        argv=()
-    else:
-        argv=tuple(entry.argv(environment,content.uris if content is not None else ()))
+    argv=tuple(launch_argv(entry,environment,content.uris if content is not None else ()))
     cwd=entry.directory or str(Path.home())
     value=dict(desktop_id=entry.desktop_id,path=str(entry.path),name=entry.name,
         command=entry.command,icon=entry.icon,app_ids=entry.app_ids,argv=argv,cwd=cwd)

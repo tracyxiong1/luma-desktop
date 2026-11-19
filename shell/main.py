@@ -1376,7 +1376,6 @@ class Desktop(QObject):
                     raise ActionError('action_transport_failed')
             elif command == 'commit_launch':
                 action = self._launch_actions.committed(request_id, message)
-                if action is not None:self._content_open.committed(action,message)
                 if action is not None:
                     cancelled = self._launch_actions.cancelled.pop(action.action_id, '')
                     if cancelled:
@@ -1385,7 +1384,10 @@ class Desktop(QObject):
                     if message.get('status') != 'accepted':
                         if action.plan.transport == 'dbus':
                             self.cancel_launch_foreground(action, message['launch_id'])
+                        self._content_open.committed(action, message)
                         self.reject_launch(message.get('reason') or 'launch_commit_rejected', action.action_id)
+                    elif action.owner.content:
+                        self._content_open.committed(action, message)
                     elif action.plan.transport == 'dbus':
                         self.finish_launch_ui(action)
             self.record_state()

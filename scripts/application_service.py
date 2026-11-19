@@ -547,6 +547,8 @@ class ApplicationService(NativeWindowOwners):
         fingerprint, argv, cwd = self.entry_plan(entry,content)
         if request.get('expected_entry_fingerprint', fingerprint) != fingerprint:
             raise EntryError('This application entry changed; choose it again')
+        bus_entry_fingerprint = self.entry_plan(entry)[0] if entry.dbus_name and content is not None else None
+        instance_fingerprint = bus_entry_fingerprint or fingerprint
         self.reclaim_plans(force=True)
         if len(self.plans) >= MAX_PLANS:
             raise EntryError('The session has reached its application-plan limit')
@@ -557,17 +559,20 @@ class ApplicationService(NativeWindowOwners):
         # Selection is among held process instances. Display membership cannot
         # introduce a new process or grant a window authority.
         available.sort(key=lambda slot: (bool(slot.bound_windows), slot.started), reverse=True)
-        # A document request must reach the application, not merely activate an
-        # existing window. D-Bus Open/reuse is a separate future contract.
-        slot = available[0] if available and content is None else None
+        # Exec handlers need a separate invocation for each document request.
+        # D-Bus handlers receive an Open call on the verified owner.
+        slot = available[0] if available and (content is None or entry.dbus_name) else None
         if slot is None:
             if len(self.slots) >= MAX_LAUNCHES:
                 raise EntryError('The session has reached its 64 application-instance limit')
-        elif slot.fingerprint and slot.fingerprint != fingerprint and not slot.spawned:
+        elif slot.fingerprint and slot.fingerprint != instance_fingerprint and not slot.spawned:
             raise EntryError('The reserved application entry changed; choose it after the pending plan retires')
-        if entry.dbus_name and (slot and any(self.plans[key].instance == slot.instance for key in self.bus_pending)
-                                or slot and slot.dbus_name != entry.dbus_name):
-            raise EntryError('The D-Bus application has another active launch')
+        if entry.dbus_name and slot:
+            if slot.dbus_name != entry.dbus_name or slot.fingerprint != instance_fingerprint:
+                raise EntryError('The running D-Bus application entry changed. Close it before retrying.')
+            if (bus_entry_fingerprint is not None and slot.process is None
+                    or any(self.plans[key].instance == slot.instance for key in self.bus_pending)):
+                raise EntryError('The D-Bus application has another active launch')
         mode = ('existing' if slot.instance_generation and slot.process else
                 ('starting' if slot.spawned else 'new')) if slot else 'new'
         record, fresh = self.journal_call('reserve', shell_generation, request_id, desktop_id,
@@ -575,8 +580,8 @@ class ApplicationService(NativeWindowOwners):
         if not fresh:
             raise EntryError('launch_plan_retired')
         if slot is None:
-            slot = LaunchSlot(desktop_id, record['instance'], entry.name, fingerprint, argv, cwd, entry.app_ids,
-                              content=content, dbus_name=entry.dbus_name)
+            slot = LaunchSlot(desktop_id, record['instance'], entry.name, instance_fingerprint, argv, cwd, entry.app_ids,
+                              content=None if entry.dbus_name else content, dbus_name=entry.dbus_name)
             self.slots[slot.instance] = slot
         plan = LaunchPlan(request_id, record['plan_id'], self.worker_generation, slot.instance,
             desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'],
@@ -591,6 +596,8 @@ class ApplicationService(NativeWindowOwners):
             desktop_id=desktop_id, entry_fingerprint=fingerprint, mode=mode)
         if mode == 'existing':
             fields['trusted_existing_instance_generation'] = slot.instance_generation
+        if bus_entry_fingerprint is not None:
+            fields['bus_entry_fingerprint'] = bus_entry_fingerprint
         if content_source is not None:fields['content_source']=content_source.public()
         try:
             reply = self.worker_request('worker_prepare_plan', **fields)
@@ -694,13 +701,13 @@ class ApplicationService(NativeWindowOwners):
                     self.plans[key].instance == slot.instance for key in self.bus_pending):
                 raise EntryError('The D-Bus application is busy. Choose it again.')
             self.refresh()
-            entry = self.catalog.get(slot.desktop_id)
-            if entry is None or self.entry_plan(entry)[0] != plan.entry_fingerprint:
+            entry = self.plan_entry(slot.desktop_id, plan.content)
+            if entry is None or self.entry_plan(entry, plan.content)[0] != plan.entry_fingerprint:
                 raise EntryError('The prepared D-Bus application changed before activation')
             owner = slot.process.owner if isinstance(slot.process, BusProcess) else None
             if slot.process is None:
                 slot.state, slot.detail, slot.execution_state = 'starting', 'Starting…', 'exec_pending'
-            future = self.bus_jobs.submit(activate, bus_command(self.environment), slot.dbus_name, owner)
+            future = self.bus_jobs.submit(activate, bus_command(self.environment), slot.dbus_name, owner, plan.content)
             self.bus_pending[plan.plan_id] = (future, {}, claim)
         except (EntryError, OSError, RuntimeError) as error:
             self.bus_failure(slot, plan, claim, error)
@@ -736,6 +743,11 @@ class ApplicationService(NativeWindowOwners):
                             self.binding_failures.pop(str(window['id']), None)
                 elif not slot.identity.live() or (pid, start, owner) != (slot.identity.pid, slot.identity.start_ticks, slot.process.owner):
                     raise BusOwnerChanged('The D-Bus application changed during activation. Choose it again.')
+                if plan.content is not None:
+                    reply = self.worker_request('worker_complete_bus_open', launch_id=claim['launch_id'],
+                                                claim_id=claim['claim_id'])
+                    if reply.get('completed') is not True:
+                        raise EntryError('D-Bus document delivery acknowledgement failed')
                 self.audit('bus_activation_completed', plan_id=key, pid=pid, owner=owner)
             except (ValueError, OSError, RuntimeError) as error:
                 self.bus_failure(slot, plan, claim, error)

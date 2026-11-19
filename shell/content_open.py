@@ -26,6 +26,7 @@ class ContentOpen(QObject):
     def __init__(self,desktop):
         super().__init__(desktop);self.desktop=desktop;self.peer=None;self.process=None;self.workers=set();self._window_identity=secrets.token_hex(16)
         self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
+        self.accepted_bus = False
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
         self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
@@ -313,12 +314,25 @@ class ContentOpen(QObject):
         if not accepted:self.failed('Could not open this application. '+reason);return
         # The exact accepted action is available in the committing ledger.
         pair=next((value for value in self.desktop._launch_actions.committing.values()if value[0].action_id==action_id),None)
-        if pair:self.accepted_instance=pair[0].plan.instance
+        if pair:self.wait_for_window(pair[0].plan.instance)
+
+    def wait_for_window(self, instance, bus=False):
+        self.accepted_instance = instance
+        self.accepted_bus = bus
         self.accepted_at=time.monotonic();self.observer.start()
         self.send('Opening the selected files…','accepted');self.publish('Opening…')
 
     def committed(self,action,message):
         if not action.owner.content:return
+        if action.plan.transport == 'dbus':
+            if action.action_id != self.pending:
+                return
+            self.pending = ''
+            if message.get('status') == 'accepted':
+                self.wait_for_window(action.plan.instance, bus=True)
+            else:
+                self.failed('Could not open this application. '+(message.get('reason') or 'The application did not accept the files.'))
+            return
         if message.get('status')!='accepted':
             self.accepted_instance='';self.observer.stop();self.failed(message.get('reason','Could not open the application.'))
 
@@ -340,8 +354,12 @@ class ContentOpen(QObject):
         if self.accepted_instance:
             state=(self.desktop.last_snapshot or{}).get('state',{})
             row=next((row for row in self.desktop._directory.launches if row['instance']==self.accepted_instance),None)
-            windows=state.get('applications',[])
-            if any(row.get('instance')==self.accepted_instance and row.get('mapped_window_ids')for row in windows):self.send('');self.cancel()
+            mapped = {window for app in state.get('applications', []) if app.get('instance') == self.accepted_instance
+                      for window in app.get('mapped_window_ids', [])}
+            if self.accepted_bus:
+                # App labels can appear before Core binds the bus owner's window.
+                mapped.intersection_update(w['id'] for w in state.get('windows', []) if w.get('launch_instance_generation'))
+            if mapped:self.send('');self.cancel()
             elif row and(row['execution_state']=='exec_failed'or row.get('exit_code')not in(None,0)):
                 self.accepted_instance='';self.observer.stop();self.failed(row['detail'])
             elif row and(row.get('exit_code')==0 or(row['execution_state']=='executed'and time.monotonic()-self.accepted_at>=5)):
@@ -353,6 +371,7 @@ class ContentOpen(QObject):
         self.defaults.reset()
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
+        self.accepted_bus = False
         self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
         self.folder_stage = ''
         self.folder_lookup = None

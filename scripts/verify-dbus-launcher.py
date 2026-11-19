@@ -10,35 +10,40 @@ import select
 import subprocess
 import time
 
+from application_model import install_fixture_entry
 from control_client import ControlClient
+from desktop_catalog import read_entry
 from portal_runtime import verify as verify_runtime
 from validation import path_identity, wait
+from validation_dock import activate_window
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 COLD = 'org.luma.Cold-Application'
 WARM = 'org.luma.WarmApplication'
 DELAYED = 'org.luma.DelayedApplication'
+READER = 'org.luma.DocumentReader'
 spec = importlib.util.spec_from_file_location('session_validation', ROOT/'scripts/verify-session-profile.py')
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
+def install_service(run, base, name, mode):
+    python = ROOT/'.local/venv/bin/python'
+    probe = ROOT/'tests/clients/dbus_launcher_probe.py'
+    program = f'"{python}" "{probe}" {name} "{base/(name+".json")}" {mode}'
+    services = run/'data/dbus-1/services'
+    (services/(name+'.service')).write_text(f'[D-BUS Service]\nName={name}\nExec={program}\n')
+
+
 def exercise(desk, base, record, owners):
     run = desk.run
     applications = run/'data/applications'
-    services = run/'data/dbus-1/services'
     sentinel = base/'exec-used'
     for name in (COLD, WARM, DELAYED):
         fallback = f'Exec=/usr/bin/touch {sentinel}\n' if name == COLD else ''
         (applications/(name+'.desktop')).write_text('[Desktop Entry]\nType=Application\n'
                                                      f'Name={name}\nDBusActivatable=true\n'+fallback)
-
-    def install(name, mode):
-        python = ROOT/'.local/venv/bin/python'
-        probe = ROOT/'tests/clients/dbus_launcher_probe.py'
-        program = f'"{python}" "{probe}" {name} "{base/(name+".json")}" {mode}'
-        (services/(name+'.service')).write_text(f'[D-BUS Service]\nName={name}\nExec={program}\n')
 
     def shell():
         return helpers.read(run/'shell-state.json')
@@ -89,7 +94,7 @@ def exercise(desk, base, record, owners):
     assert shell()['switcher_ui']['catalog_popup_native_focused']
     record('missing D-Bus service returns an actionable failure without running Exec or losing the search')
 
-    install(COLD, 'cold')
+    install_service(run, base, COLD, 'cold')
     desk.send('key', 'Return')
     first = accepted(COLD, 1)
     desk.send('type', '--clearmodifiers', '--', 'real-dbus-terminal-input')
@@ -102,7 +107,7 @@ def exercise(desk, base, record, owners):
     assert (same['id'], same['pid']) == (first['id'], first['pid']) and not sentinel.exists()
     record('choosing a running bus application calls Activate on its original owner and keeps the same window')
 
-    install(WARM, 'warm')
+    install_service(run, base, WARM, 'warm')
     address = desk.session['dbus_address']
     subprocess.run(['busctl', '--address='+address, '--timeout=3', 'call', 'org.freedesktop.DBus',
                     '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'StartServiceByName', 'su', WARM, '0'],
@@ -119,7 +124,7 @@ def exercise(desk, base, record, owners):
     assert unrelated and unrelated['id'] == sibling['id'] and unrelated['application'] != window['application']
     record('an already-connected service without an Exec field binds only its original matching Wayland window')
 
-    install(DELAYED, 'slow')
+    install_service(run, base, DELAYED, 'slow')
     query(DELAYED)
     desk.send('key', 'Return')
     delayed = wait(lambda: observation(DELAYED, 1), 'the accepted call entered the delayed application method')
@@ -139,11 +144,176 @@ def exercise(desk, base, record, owners):
     record('Escape revokes foreground while the accepted D-Bus method and its background window complete')
 
 
+def exercise_open(desk, base, record, owners):
+    run = desk.run
+    data = run/'data'
+    fixture = base/'home/Documents'
+    fixture.mkdir()
+    first = fixture/'01 中文.txt'
+    first.write_text('original content\n')
+    desktop_id = READER+'.desktop'
+    entry = data/'applications'/desktop_id
+    entry.write_text('[Desktop Entry]\nType=Application\nName=Document Reader\n'
+                     'NoDisplay=true\nDBusActivatable=true\nMimeType=text/plain;\n')
+    (run/'config/mimeapps.list').write_text(f'[Default Applications]\ntext/plain={desktop_id};\n')
+    install_service(run, base, READER, 'cold')
+    files_id = 'org.luma.Files.desktop'
+    argv = read_entry(files_id, data/'applications'/files_id, os.environ).argv(os.environ)
+    install_fixture_entry(data, files_id, 'Files', [*argv, '--directory', fixture],
+                          visible=True, app_ids=['org.luma.Files'])
+    files_window = desk.open_app('Files', 'org.luma.Files')
+
+    def files():
+        return helpers.read(run/'files-state.json')
+
+    def chooser():
+        return helpers.read(run/'shell-state.json').get('content_open', {})
+
+    def dialog():
+        return next((w for w in desk.state()['windows']
+                     if w.get('shell_panel') == 'content_dialog' and w['visible'] and w['buffer']), None)
+
+    def launch():
+        state = helpers.read(run/'application-service-state.json')
+        return next((row for row in reversed(state.get('launches', []))
+                     if row['desktop_id'] == desktop_id and row.get('pid')), None)
+
+    def probe():
+        return helpers.read(base/(READER+'.json'))
+
+    def prepare_requests():
+        return [event['request'] for line in (run/'application-authority.jsonl').read_text().splitlines()
+                if (event := json.loads(line))['command'] == 'worker_prepare_plan'
+                and event['request']['desktop_id'] == desktop_id and event['reply']['status'] == 'accepted']
+
+    def bus_owner():
+        result = subprocess.run(['busctl', '--address='+desk.session['dbus_address'], '--timeout=3',
+                                 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                 'org.freedesktop.DBus', 'NameHasOwner', 's', READER],
+                                check=True, capture_output=True, text=True, timeout=5)
+        return result.stdout.strip()
+
+    def select_file(count, index=0):
+        current = desk.window('org.luma.Files')
+        if not current['active']:
+            activate_window(desk.control, run, current['id'], desk.send)
+        value = wait(lambda: view if len((view := files()).get('rows', [])) == count
+                     and not view['busy'] and view.get('ui', {}).get('listing') else None, 'Files listing')
+        box = value['ui']['listing']
+        height = value['ui']['rowHeight']
+        desk.click(current, dict(x=box['x'], y=box['y'] + index*height, width=200, height=height))
+        wait(lambda: files().get('selected_rows') == [index], 'the real Files row is selected')
+
+    def choose():
+        desk.send('key', 'ctrl+o')
+        result = wait(lambda: value if (value := chooser()).get('request')
+                      and value.get('ui', {}).get('request') == value['request']
+                      and value.get('ui', {}).get('open', {}).get('enabled')
+                      and not value['busy'] and dialog() else None, 'the actual Open With confirmation')
+        assert result['handlers'][result['selected']]['desktop_id'] == desktop_id
+        assert result['handlers'][result['selected']]['default']
+        return result
+
+    def click_dialog(button):
+        desk.click(dialog(), chooser()['ui'][button])
+
+    def delivered(count):
+        observed = wait(lambda: state if len((state := probe()).get('opens', [])) == count
+                        else None, 'application received the exact D-Bus Open call')
+        assert observed['calls'] == 0
+        wait(lambda: not chooser().get('request') and not dialog() and not files()['open_message'],
+             'Files receives successful completion and closes the original request')
+        return observed
+
+    select_file(1)
+    choose()
+    first.write_text('changed while awaiting confirmation\n')
+    click_dialog('open')
+    wait(lambda: 'changed before execution' in chooser().get('message', ''), 'visible stale-file refusal')
+    assert not probe() and bus_owner() == 'b false'
+    record('stale cold confirmation reports the changed file and leaves the service stopped')
+    click_dialog('cancel')
+    wait(lambda: not chooser().get('request') and not dialog(), 'original dialog closes')
+
+    select_file(1)
+    choose()
+    click_dialog('open')
+    observed = delivered(1)
+    owners[observed['pid']] = os.pidfd_open(observed['pid'])
+    window = wait(lambda: w if (w := desk.window(READER)) and w['active'] else None, 'active document window')
+    original = wait(launch, 'registered bus application')
+    assert observed['opens'] == [[first.as_uri()]] and window['pid'] == original['pid'] == observed['pid']
+    assert any(row['instance'] == original['instance'] and row['desktop_id'] == desktop_id
+               and row['identity_source'] == 'session_launch' and window['id'] in row['mapped_window_ids']
+               for row in desk.state()['applications'])
+    record('a hidden handler without Exec cold-starts through Open and owns the focused Wayland window')
+
+    second = fixture/'02 spaced name.txt'
+    second.write_text('second plain text\n')
+    raw = fixture/os.fsdecode(b'03 raw-\xff.txt')
+    raw.write_text('raw filename bytes\n')
+    select_file(3)
+    desk.send('key', 'ctrl+a')
+    wait(lambda: files().get('selected_rows') == [0, 1, 2], 'all three real Files rows selected')
+    prepared_before = len(prepare_requests())
+    desk.send('key', 'Return')
+    observed = delivered(2)
+    assert observed['opens'][1] == [first.as_uri(), second.as_uri(), raw.as_uri()]
+    receipt, = prepare_requests()[prepared_before:]
+    source = receipt['content_source']
+    assert source['window'] == str(files_window['id']) and source['pid'] == files_window['pid']
+    assert source['instance_generation'] == files_window['launch_instance_generation']
+    assert source['press'] != source['release'] and receipt['mode'] == 'existing'
+    assert receipt['instance'] == original['instance']
+    assert receipt['trusted_existing_instance_generation'] == window['launch_instance_generation']
+    current = wait(lambda: w if (w := desk.window(READER)) and w['active'] else None, 'original reader refocused')
+    assert (current['id'], current['pid']) == (window['id'], window['pid'])
+    assert launch()['instance'] == original['instance'] and observed['pid'] == original['pid']
+    record('warm direct default uses the real Files receipt and sends ordered encoded URIs to the same window and PID')
+
+    refused = fixture/'refuse.txt'
+    refused.write_text('application rejects this chosen document\n')
+    select_file(4, 3)
+    choose()
+    click_dialog('open')
+    wait(lambda: 'The probe refused this file' in chooser().get('message', ''), 'application error in original dialog')
+    assert probe()['opens'] == observed['opens'] and launch()['state'] == 'running'
+    assert chooser()['request'] and dialog() and not desk.window(READER)['active']
+    assert desk.window('org.luma.Files')['active']
+    record('Open method failure keeps the chooser and original running instance available')
+    click_dialog('cancel')
+    wait(lambda: not chooser().get('request') and not dialog(), 'failed dialog closes')
+
+    select_file(4, 3)
+    desk.send('key', 'Return')
+    wait(lambda: 'The probe refused this file' in files().get('open_message', ''), 'Files reports the direct Open failure')
+    assert not chooser().get('request') and not dialog() and probe()['opens'] == observed['opens']
+    assert desk.window('org.luma.Files')['active'] and launch()['instance'] == original['instance']
+    record('a rejected direct default reports the method error in Files without changing the focused application')
+
+    select_file(4, 1)
+    choose()
+    click_dialog('open')
+    recovered = delivered(3)
+    assert recovered['opens'][2] == [second.as_uri()] and recovered['pid'] == original['pid']
+    record('selecting another document after failure delivers it to the same bus owner')
+
+    entry.write_text(entry.read_text().replace('NoDisplay=true', 'NoDisplay=false'))
+    desk.open_app('Document Reader', READER)
+    after = wait(lambda: state if (state := probe()).get('calls') == 1 else None,
+                 'ordinary Launcher Activate uses the existing Open instance')
+    assert after['pid'] == original['pid'] and after['opens'] == recovered['opens']
+    assert launch()['instance'] == original['instance']
+    record('ordinary Activate after a cold Open reuses the same registered instance')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--open', action='store_true', help='exercise Files document delivery')
     args = parser.parse_args()
-    base = ROOT/'.local/verification'/f'dbus-launcher-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    scenario = 'open' if args.open else 'launcher'
+    base = ROOT/'.local/verification'/f'dbus-{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -158,8 +328,13 @@ def main():
                ROOT/'crates/luma-compositor/src/shell_actions.rs', ROOT/'crates/luma-compositor/src/shell_input/popup.rs',
                ROOT/'crates/luma-compositor/src/dock_keyboard.rs',
                ROOT/'crates/luma-compositor/src/workspaces.rs']
+    if args.open:
+        sources.extend([ROOT/'scripts'/name for name in ('content_handlers.py', 'content_open_worker.py',
+                        'validation_dock.py')] + [ROOT/name for name in ('files/Files.qml', 'files/open_content.py',
+                        'shell/ContentOpenWindow.qml', 'shell/content_open.py',
+                        'crates/luma-compositor/src/control.rs')])
     hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
-    result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input)
+    result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input, scenario=scenario)
 
     def record(name):
         result['checks'].append(dict(name=name, passed=True))
@@ -172,7 +347,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(helpers.Desktop(run, session, control, remote), base, record, owners)
+                    check = exercise_open if args.open else exercise
+                    check(helpers.Desktop(run, session, control, remote), base, record, owners)
                 except Exception:
                     state = control.state()['state']
                     result['failure'] = {key: state[key] for key in ('launch_intents', 'windows', 'applications')}
@@ -180,7 +356,8 @@ def main():
                 finally:
                     if remote:
                         remote.close(control)
-        assert len(owners) == 3 and all(select.select([fd], [], [], 3)[0] for fd in owners.values())
+        assert len(owners) == (1 if args.open else 3)
+        assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(p) for p in paths] == references
         record('all real activated owners stop with the isolated session and the reference display stays intact')
         assert all(hashlib.sha256((ROOT/path).read_bytes()).hexdigest() == sha for path, sha in hashes.items())

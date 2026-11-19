@@ -285,7 +285,7 @@ class DesktopEntry:
         if self.unsupported:
             raise EntryError(self.unsupported)
         if self.dbus_name:
-            raise EntryError('Opening files in this D-Bus application is not available yet')
+            raise EntryError('This application is opened through the session D-Bus')
         argv = expand_exec(self.command, self.name, self.icon, self.path, uris)
         executable = find_executable(argv[0], environment)
         if executable is None:
