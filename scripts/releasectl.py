@@ -15,6 +15,8 @@ import sys
 import tarfile
 import tempfile
 
+from release_archive import pack, unpack
+
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_SCHEMA = 'luma.desktop-bundle.v1'
 SELECTION_SCHEMA = 'luma.desktop-selection.v1'
@@ -221,17 +223,20 @@ class Releases:
                 file.flush()
                 os.fchmod(file.fileno(), 0o444)
                 os.fsync(file.fileno())
-            candidate.chmod(0o555)
-            sync_directory(candidate)
-            with self.locked():
-                if os.path.lexists(target):
-                    raise FileExistsError(f'Bundle already exists: {name}')
-                candidate.rename(target)
-                sync_directory(self.versions)
+            self.publish(candidate, name)
         return manifest
 
-    def validate(self, name):
-        directory = self.versions/version_name(name)
+    def publish(self, candidate, name):
+        target = self.versions/name
+        candidate.chmod(0o555)
+        sync_directory(candidate)
+        with self.locked():
+            if os.path.lexists(target):
+                raise FileExistsError(f'Bundle already exists: {name}')
+            candidate.rename(target)
+            sync_directory(self.versions)
+
+    def validate_directory(self, directory, name=None, *, seal=False):
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError(f'Bundle directory is missing or invalid: {name}')
         path = directory/MANIFEST
@@ -239,15 +244,44 @@ class Releases:
             raise ValueError(f'Invalid bundle manifest: {name}')
         manifest = json.loads(path.read_text())
         if (not isinstance(manifest, dict) or manifest.get('schema') != BUNDLE_SCHEMA
-                or manifest.get('name') != name or manifest.get('profile') not in ('debug', 'release')
+                or (name is not None and manifest.get('name') != name)
+                or manifest.get('profile') not in ('debug', 'release')
                 or not isinstance(manifest.get('commit'), str)
                 or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', manifest['commit'])
-                or manifest.get('payload') != fingerprint(directory)):
+                or manifest.get('payload') != fingerprint(directory, seal=seal)):
             raise ValueError(f'Bundle files or manifest changed: {name}')
+        version_name(manifest.get('name'))
         executable = directory/'target'/manifest['profile']/'luma-compositor'
         if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
             raise ValueError(f'Bundle is missing its selected compositor: {name}')
-        return directory, manifest
+        return manifest
+
+    def validate(self, name):
+        directory = self.versions/version_name(name)
+        return directory, self.validate_directory(directory, name)
+
+    def export(self, name, output):
+        directory, manifest = self.validate(name)
+        output = output.expanduser().absolute()
+        if os.path.lexists(output):
+            raise FileExistsError(f'Archive already exists: {output}')
+        with tempfile.NamedTemporaryFile(prefix='.bundle-', dir=output.parent) as temporary:
+            pack(directory, temporary)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            temporary.seek(0)
+            checksum = hashlib.file_digest(temporary, 'sha256').hexdigest()
+            os.link(temporary.name, output)
+            sync_directory(output.parent)
+        return dict(name=manifest['name'], archive=str(output), sha256=checksum)
+
+    def install(self, archive, checksum):
+        with tempfile.TemporaryDirectory(prefix='.install-', dir=self.versions) as temporary:
+            candidate = Path(temporary)
+            unpack(archive.expanduser(), checksum, candidate)
+            manifest = self.validate_directory(candidate, seal=True)
+            self.publish(candidate, manifest['name'])
+        return manifest
 
     def select(self, name):
         with self.locked():
@@ -301,6 +335,12 @@ def main():
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
+    export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
+    export.add_argument('name', type=version_name)
+    export.add_argument('archive', type=Path)
+    install = commands.add_parser('install', help='verify and install an archive without activating it')
+    install.add_argument('archive', type=Path)
+    install.add_argument('--sha256', required=True, help='archive digest obtained from the producer')
     activate = commands.add_parser('activate', help='select the bundle for the next desktop launch')
     activate.add_argument('name', type=version_name)
     commands.add_parser('rollback', help='select the previous complete bundle')
@@ -313,6 +353,10 @@ def main():
         releases = Releases(args.store)
         if args.command == 'stage':
             result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote)
+        elif args.command == 'export':
+            result = releases.export(args.name, args.archive)
+        elif args.command == 'install':
+            result = releases.install(args.archive, args.sha256)
         elif args.command == 'status':
             result = releases.state()
         elif args.command == 'launch':
@@ -321,7 +365,7 @@ def main():
         else:
             result = releases.select(args.name if args.command == 'activate' else None)
         print(json.dumps(result, sort_keys=True))
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 
 
