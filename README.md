@@ -427,6 +427,14 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 
 完成远程依赖准备后，可用 `stage <名称> --with-remote` 把 exporter、LibVNC、网关与 noVNC 一起封存，再通过 `launch -- --with-remote` 启动浏览器会话。已建立的连接和后续网关重启继续使用原会话选定的版本。[远程版本包验证](docs/verification/2026-11-20-m3-remote-release-bundles.md)
 
+本机版本包可用 `export` 导出为归档。接收方使用生产方提供的 SHA-256 执行 `install`，然后用已有的 `launch --bundle` 预览或用 `activate` 切换默认版本。[版本包导出与安装验证](docs/verification/2026-11-20-m3-release-archives.md)
+
+```bash
+/usr/bin/python3 scripts/releasectl.py export desktop-1 desktop-1.tar.gz
+read -r bundle_sha256
+/usr/bin/python3 scripts/releasectl.py --store "$PWD/.local/received-releases" install desktop-1.tar.gz --sha256 "$bundle_sha256"
+```
+
 使用持久配置时，从启动器手动重开受支持的 Luma 应用，可恢复主窗口已保存的浮动位置、大小和所属桌面。恢复时会按当前输出约束尺寸和位置。[窗口位置恢复](docs/verification/2026-11-19-m3-window-placement.md)
 
 如需自动重开已保存的 Notes、Files 或 System Settings，在同一配置路径上添加 `--restore-apps`。
