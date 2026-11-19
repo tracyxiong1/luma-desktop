@@ -229,6 +229,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 原生子进程准入可用 `python3 scripts/verify-workspaces.py --wayland-child-admission` 验证；附加 `--native-owner-admission` 暂扣原owner登记，附加 `--remote-input` 检查真实RFB。两级暂停、实际父子进程和独立原生应用范围见[原生连接准入](docs/verification/2026-11-16-m1-workspace-native-child.md)。
 当前策略为单输出上的全局工作区。使用 `--session-profile` 时可跨启动恢复已保存的桌面列表、当前桌面和编号。真实 Qt/GTK/Chromium/XWayland 指定操作已验证，同一应用的多窗口归属、多屏、总览和完整故障与输入矩阵仍待实现或验收。[工作区持久化验证](docs/verification/2026-11-19-m1-workspace-profile.md)
 
+按 **Super+D** 或从 **Desktops → Show Desktop** 暂时隐藏当前工作区的应用窗口。再次按 **Super+D** 或选择 **Restore Windows** 返回。通过 Dock、切换器或 Launcher 激活应用也会退出显示桌面。[显示桌面验证](docs/verification/2026-11-19-m2-show-desktop.md)
+
 运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
 运行脚本新建的私有 Xvfb 会话已验证窗口外松键后首次恢复。[原生输入验证](docs/verification/2026-11-06-m1-native-host-keys.md)
