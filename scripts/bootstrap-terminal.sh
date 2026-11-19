@@ -8,7 +8,8 @@ mkdir -p "$terminal_cache"
 exec 9>"$terminal_cache/install.lock"
 flock 9
 if [[ -e "$terminal_root" ]]; then
-    exec "$terminal_root/bin/foot" --version
+    "$terminal_root/bin/foot" --version
+    exec "$LUMA_ROOT/scripts/bootstrap-terminal-ime.sh"
 fi
 
 cd "$terminal_cache"
@@ -34,3 +35,4 @@ WRAPPER
 chmod +x "$terminal_stage/bin/foot"
 "$terminal_stage/bin/foot" --version
 mv -T -- "$terminal_stage" "$terminal_root"
+exec "$LUMA_ROOT/scripts/bootstrap-terminal-ime.sh"

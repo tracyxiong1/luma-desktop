@@ -28,6 +28,7 @@ from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
 from session_profile import SessionProfile
+from terminal_session import install_terminal
 from application_recovery import ApplicationRecovery
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
@@ -615,6 +616,7 @@ def main():
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
             files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'],
             keywords=['file manager', '文件', 'wenjian'])
+        install_terminal(run, env)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)
         demo = None

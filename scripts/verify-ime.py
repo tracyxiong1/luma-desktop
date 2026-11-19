@@ -97,10 +97,10 @@ try:
         for kind in ('qt', 'gtk', 'chrome'):
             wait(lambda: window(kind), kind + ' startup')
         ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
-        wait(lambda: control.state()['state']['input_method_keyboard_grabbed'], 'Fcitx keyboard protocol')
         # Cold-start Qt is intentionally first: do not pre-warm Pinyin or inject CJK text.
         for kind in ('qt', 'gtk', 'chrome'):
             activate(kind)
+            wait(lambda: control.state()['state']['input_method_keyboard_grabbed'], kind + ' Fcitx keyboard grab')
             ev('key', 'ctrl+a', 'BackSpace', 'ctrl+space')
             ev('type', '--clearmodifiers', '--delay', 100, 'nihao')
             wait(lambda: preedit(kind).replace(' ', '') == 'nihao', kind + ' Pinyin preedit')
@@ -166,8 +166,13 @@ try:
         wait(lambda: preedit('qt').replace(' ', '') == 'nihao', 'composition before move')
         before = window('qt')
         sx, sy = before['x'] + 150, before['y'] + 24
-        ev('mousemove', sx, sy, 'mousedown', 1, 'sleep', .1,
-           'mousemove', 1150, 644, 'sleep', .2, 'mouseup', 1)
+        ev('mousemove', sx, sy, 'mousedown', 1)
+        try:
+            for step in range(1, 5):
+                ev('sleep', .06, 'mousemove', sx + round((1150 - sx) * step / 4),
+                   sy + round((644 - sy) * step / 4))
+        finally:
+            ev('mouseup', 1)
         wait(lambda: (window('qt')['x'], window('qt')['y']) == (1000, 620), 'move parent near output edge')
         edge = check_popup('qt', 'qt-edge-preedit')
         assert edge['y'] + edge['height'] <= edge['cursor']['y'], edge

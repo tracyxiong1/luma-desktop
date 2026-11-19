@@ -1,0 +1,32 @@
+--- a/src/wayland/text_input/text_input_handle.rs
++++ b/src/wayland/text_input/text_input_handle.rs
+@@ -267,6 +267,14 @@
+                     debug!("discarding text_input request since we already have an active one");
+                     return;
+                 }
++
++                // Cursor geometry is sent to the popup surface, outside the
++                // input-method transaction. Advancing the input-method serial
++                // for it can invalidate a composition in transit.
++                let notify_input_method = new_state.enable == Some(true)
++                    || new_state.surrounding_text.is_some()
++                    || new_state.text_change_cause.is_some()
++                    || new_state.content_type.is_some();
+ 
+                 match new_state.enable {
+                     Some(true) => {
+@@ -316,9 +324,11 @@
+                         .set_text_input_rectangle::<D>(state, rect);
+                 }
+ 
+-                data.input_method_handle.with_instance(|input_method| {
+-                    input_method.done();
+-                });
++                if notify_input_method {
++                    data.input_method_handle.with_instance(|input_method| {
++                        input_method.done();
++                    });
++                }
+             }
+             zwp_text_input_v3::Request::Destroy => {
+                 // Nothing to do

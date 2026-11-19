@@ -1,0 +1,61 @@
+--- a/ime.c
++++ b/ime.c
+@@ -146,20 +146,16 @@
+     struct seat *seat = data;
+     struct terminal *term = seat->ime_focus;
+ 
+-    if (seat->ime.serial != serial) {
+-        LOG_DBG("IME serial mismatch: expected=0x%08x, got 0x%08x",
+-                seat->ime.serial, serial);
+-        return;
+-    }
+-
+-    if (term == NULL) {
+-        static bool have_warned = false;
+-        if (!have_warned) {
+-            LOG_WARN(
+-                "%s: text-input::done() received on seat that isn't "
+-                "focusing a terminal window", seat->name);
+-            have_warned = true;
+-        }
++    /*
++     * Cursor-only commits can be in flight when a valid batch arrives.
++     * Apply editor changes within this enable/disable interval, while still
++     * clearing an invalidated batch (including Smithay's done(0)).
++     */
++    if (term == NULL || !seat->ime.active || serial == 0 ||
++        seat->ime.serial - serial > seat->ime.serial - seat->ime.enabled_serial)
++    {
++        ime_reset_pending(seat);
++        return;
+     }
+ 
+     /* 1. Delete existing pre-edit text */
+@@ -435,6 +431,8 @@
+ 
+     zwp_text_input_v3_commit(seat->wl_text_input);
+     seat->ime.serial++;
++    seat->ime.enabled_serial = seat->ime.serial;
++    seat->ime.active = true;
+ }
+ 
+ void
+@@ -446,6 +444,7 @@
+     if (seat->ime_focus == NULL)
+         return;
+ 
++    seat->ime.active = false;
+     ime_reset_pending(seat);
+     ime_reset_preedit(seat);
+ 
+--- a/wayland.h
++++ b/wayland.h
+@@ -204,6 +204,8 @@
+         } surrounding;
+ 
+         uint32_t serial;
++        uint32_t enabled_serial;
++        bool active;
+     } ime;
+ #endif
+ 

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Exercise the built-in Luma Terminal using the real Launcher, PTY and Fcitx."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import time
+
+from application_model import process_start
+from capture import capture
+from control_client import ControlClient
+from terminal_session import APP_ID
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+helpers = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+DESKTOP_ID = APP_ID + '.desktop'
+FOOT = ROOT/'.local/terminal-ime/foot'
+BASH_RC = """PS1='luma$ '
+{ printf '%s\\n' "$$" "$PPID" "$PWD" "$TERM"; tty; } > "$HOME/terminal-init.tmp"
+mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
+"""
+
+
+def exercise(desk, home, record):
+    run, send = desk.run, desk.send
+    init = home/'terminal-init'
+
+    def launch_state():
+        launches = helpers['read'](run/'application-service-state.json').get('launches', [])
+        return next((row for row in reversed(launches) if row['desktop_id'] == DESKTOP_ID), None)
+
+    def active():
+        window = desk.window(APP_ID)
+        return window if window and window['active'] else None
+
+    def enter(line):
+        send('type', '--clearmodifiers', '--', line)
+        send('key', 'Return')
+
+    def dimensions(filename):
+        enter(f'stty size > {filename}')
+        path = home/filename
+        return wait(lambda: path.read_text().strip() if path.exists() else None, 'live PTY dimensions')
+
+    def open_terminal():
+        desk.open_app('Luma Terminal', APP_ID)
+
+        def owned():
+            state = desk.state()
+            owners = {app['id'] for app in state['applications'] if app['identity_source'] == 'session_launch'
+                      and app['desktop_id'] == DESKTOP_ID}
+            return next((w for w in state['windows'] if w['app_id'] == APP_ID and w['application'] in owners
+                         and w['active'] and w['mapped'] and w['buffer']), None)
+
+        window = wait(owned, 'native terminal is owned and focused')
+        slot = wait(lambda: (row := launch_state()) and row['state'] == 'running'
+                    and row['pid'] == window['pid'] and window['id'] in row['window_ids'] and row,
+                    'terminal is owned by its original desktop ID')
+        pid, parent, cwd, term, tty = wait(lambda: init.read_text().splitlines() if init.exists() else None,
+                                           'the interactive shell reports its PTY and starting directory')
+        assert int(pid) != int(parent) and int(parent) == slot['pid']
+        assert cwd == str(home) and term == 'foot' and tty.startswith('/dev/pts/')
+        return window, slot, int(pid)
+
+    window, slot, shell_pid = open_terminal()
+    initial_size = dimensions('initial-size.txt')
+    assert initial_size == '26 88', initial_size
+    assert window['title'] == 'Luma Terminal'
+    mappings = Path(f'/proc/{slot["pid"]}/maps').read_text()
+    assert any(line.endswith(' '+str(FOOT.resolve())) and 'r-xp' in line for line in mappings.splitlines())
+    log = run/'applications'/slot['instance']/'output.log'
+    pinned = Path(desk.session['font_profile']).resolve()
+    bundled_font = pinned/'fonts-noto-cjk/NotoSansCJK-Regular.ttc'
+    assert str(bundled_font) in mappings or str(bundled_font) in log.read_text(), log.read_text()
+    assert str(ROOT/'ui/foot/foot.ini') in log.read_text()
+    record('the normal Launcher opens the pinned foot client and CJK font with the user shell on a PTY in HOME',
+           initial_size=initial_size, foot_sha256=hashlib.sha256(FOOT.read_bytes()).hexdigest(),
+           font_sha256=hashlib.sha256(bundled_font.read_bytes()).hexdigest())
+
+    enter('printf "%s\\n" input-ok > typed.txt')
+    wait(lambda: (home/'typed.txt').exists() and (home/'typed.txt').read_text() == 'input-ok\n',
+         'actual input executes in the interactive shell')
+    record('the original interactive shell executes commands typed through real input')
+
+    enter('cat > ime.txt')
+    wait((home/'ime.txt').exists, 'the original PTY is reading in cat')
+    send('key', 'ctrl+space')
+    send('type', '--clearmodifiers', '--', 'nihao')
+    wait(lambda: (current := active()) and current['input_popups'], 'Fcitx publishes a candidate popup for foot')
+    send('key', 'space', 'Return', 'ctrl+d')
+    wait(lambda: (home/'ime.txt').read_text() == '你好\n', 'the real Fcitx commit reaches the PTY')
+    send('key', 'ctrl+space')
+    capture(desk.session['display'], desk.session['xauthority'], run/'terminal.png', desk.session['host_window'])
+    record('Fcitx composes and commits UTF-8 text into the real terminal PTY')
+
+    activate_window_menu(desk.control, run, window['id'], send, operation='maximize')
+    wait(lambda: any(w['id'] == window['id'] and w['maximized'] for w in desk.state()['windows']),
+         'Fill configures the original foot window')
+    if not active():
+        activate_window_menu(desk.control, run, window['id'], send)
+    resized = dimensions('resized.txt')
+    assert resized != initial_size and int(resized.split()[1]) > int(initial_size.split()[1]), (initial_size, resized)
+    record('a real window Fill changes the kernel PTY size without replacing its process', resized=resized)
+
+    again, current, same_pid = open_terminal()
+    assert (again['id'], current['instance'], same_pid) == (window['id'], slot['instance'], shell_pid)
+    record('launching Terminal again focuses the same window and shell')
+
+    shell_ticks = process_start(shell_pid)
+    enter('exit 23')
+    wait(lambda: (row := launch_state()) and row['instance'] == slot['instance'] and row['exit_code'] == 23
+         and row['state'] == 'failed' and not desk.window(APP_ID), 'the original shell failure closes foot')
+    assert shell_ticks and process_start(shell_pid) != shell_ticks
+    record('shell exit status reaches the Launcher and the original shell is reaped')
+
+    config = run/'config/foot/foot.ini'
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('[main]\ninitial-window-size-chars=64x20\n')
+    init.unlink()
+    second_window, second, fresh_shell = open_terminal()
+    size = dimensions('custom-size.txt')
+    assert second_window['id'] != window['id'] and second['instance'] != slot['instance']
+    assert size == '20 64' and str(config) in (run/'applications'/second['instance']/'output.log').read_text(), size
+    enter('printf "%s\\n" retry-ok > retry.txt')
+    wait(lambda: (home/'retry.txt').exists() and (home/'retry.txt').read_text() == 'retry-ok\n', 'fresh shell input')
+    record('retry starts a fresh shell and picks up a per-session foot configuration written after launch')
+    return {pid: process_start(pid) for pid in (second['pid'], fresh_shell)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = ROOT/'.local/verification'/f'terminal-application-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    home, run = base/'home', base/'session'
+    home.mkdir(parents=True, mode=0o700)
+    (home/'.bashrc').write_text(BASH_RC)
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in references]
+    paths = [Path(__file__), ROOT/'ui/foot/foot.ini', ROOT/'dependencies/fonts/source.json',
+             ROOT/'dependencies/terminal-packages.sha256', ROOT/'dependencies/smithay/source.json',
+             *sorted((ROOT/'dependencies/terminal').iterdir()),
+             ROOT/'dependencies/smithay/0022-text-input-keep-ime-serial-on-cursor-only.patch',
+             *[ROOT/'scripts'/name for name in ('terminal_session.py', 'bootstrap-terminal.sh',
+                'bootstrap-terminal-ime.sh', 'run-session.py',
+                'desktop_catalog.py', 'application_service.py', 'application_model.py', 'application_process.py',
+                'verify-session-profile.py', 'validation_remote.py', 'validation_dock.py', 'launch-ime.py')],
+             *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
+        print(name, flush=True)
+
+    try:
+        assert FOOT.is_file(), 'Prepare the patched foot runtime before testing'
+        with helpers['launch'](run, home, None, demo=False, remote=args.remote_input, extra_args=('--with-ime',),
+                               extra_env={'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}) as (proc, session):
+            result['running_core_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    running = exercise(helpers['Desktop'](run, session, control, remote), home, record)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert proc.returncode == 0
+        assert all(ticks and process_start(pid) != ticks for pid, ticks in running.items()), running
+        assert [path_identity(path) for path in references] == before
+        record('stopping the isolated session reaps its foot and shell without changing the reference display')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

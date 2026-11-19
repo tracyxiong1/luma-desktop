@@ -87,6 +87,10 @@
     {
       "path": "dependencies/smithay/0021-x11-startup-notification-receive.patch",
       "sha256": "f0cca1dd0162b752b2a44ffe2555dc95cde07c7f3a06ca38cfd416ed660ce854"
+    },
+    {
+      "path": "dependencies/smithay/0022-text-input-keep-ime-serial-on-cursor-only.patch",
+      "sha256": "74297fc94d5079676b43c77b0313084bbeec28b6b3c3d4e0e1bb6e5e735a7ad1"
     }
   ]
 }

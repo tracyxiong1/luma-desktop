@@ -301,7 +301,9 @@ Orca 已在原生会话中播报四角平铺、还原及两个窗口菜单的窄
 `python3 scripts/verify-popup-focus.py`。
 Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用和打开方式确认。完整 A05 继续开放。[默认打开验证](docs/verification/2026-11-17-m2-direct-default-open.md) · [打开方式验证](docs/verification/2026-11-16-m2-open-with.md)
 
-`Terminal=true` 条目使用 foot 原生终端，可从启动器搜索或在 Files 的“打开方式”中启动。系统已有 foot 时可直接使用。Debian 12 兼容 x86-64 开发机可运行 `scripts/bootstrap-terminal.sh` 准备项目私有依赖。[终端应用验证](docs/verification/2026-11-19-m1-terminal-launcher.md)
+在启动器中搜索 **Luma Terminal** 或“终端”，即可从用户主目录打开交互式 shell。Debian 12 兼容 x86-64 开发机可运行 `scripts/bootstrap-terminal.sh` 安装项目私有的 foot 版本。会话没有使用项目版本时会在会话 `PATH` 中查找 foot。以 `--with-ime` 启动桌面后，用 `Ctrl+Space` 切换中文输入。[Luma Terminal 验证](docs/verification/2026-11-20-m3-terminal.md)
+
+`Terminal=true` 条目使用 foot 原生终端，可从启动器搜索或在 Files 的“打开方式”中启动。[终端应用验证](docs/verification/2026-11-19-m1-terminal-launcher.md)
 
 启动器和 Files 通过私有总线启动 `DBusActivatable=true` 的应用，运行需要 `busctl`。启动器普通启动使用 `Activate`。Files 的默认打开和 Open With 使用 `Open` 交付所选文件，已验证冷启动、复用同一阅读器及失败反馈。固定项和完整目录兼容仍待验收。[D-Bus 应用激活验证](docs/verification/2026-11-19-m1-dbus-launcher.md) · [D-Bus 文档打开验证](docs/verification/2026-11-19-m2-dbus-open.md)
 

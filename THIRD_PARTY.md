@@ -115,6 +115,14 @@ binary, dictionary or personal user data is redistributed here. Each test uses
 its own XDG directories and D-Bus session. The compositor's protocol delegation
 uses Smithay v0.7.0 with Luma's permission, popup placement and lifecycle policy.
 
+Luma Terminal uses Foot 1.13.1 with Debian's `1.13.1-2+deb12u1` patch series
+and a Luma patch for text-input-v3 delivery within the active IME interval.
+`dependencies/terminal/` pins the Debian source archives and build packages by
+SHA-256. The build copies Foot's MIT license to `.local/terminal-ime/LICENSE`.
+The original Debian runtime packages remain in the user-local terminal profile.
+[Debian source](https://sources.debian.org/src/foot/1.13.1-2%2Bdeb12u1/) ·
+[Foot upstream](https://codeberg.org/dnkl/foot)
+
 The M0 browser reference extracts unmodified Debian x11vnc 0.9.16-9,
 LibVNCServer/Client 0.9.14+dfsg-1+deb12u2, noVNC 1:1.3.0-1 and websockify
 0.10.0+dfsg1-4+b1 packages under `.local/remote`. Exact versions and SHA-256
