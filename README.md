@@ -77,6 +77,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 
 原生隔离会话可用 `--with-virtual-dual-output` 在一个宿主窗口中运行左右两个 Wayland 输出。两个输出共享工作区，窗口可横跨输出拖动，并在所在输出填满、全屏或平铺。**System Settings → Displays** 显示两个输出的尺寸。改变宿主窗口大小会重新划分输出。[双输出验证](docs/verification/2026-11-19-m1-virtual-dual-output.md)
 
+原生虚拟双屏还可用 `--virtual-secondary-scale 1.25`、`1.5` 或 `2` 设置右屏缩放。左屏保持 1×。跨屏拖动会更新窗口的首选缩放，壁纸和指针按各自输出的坐标呈现和命中。[混合 DPI 验证](docs/verification/2026-11-19-m1-virtual-mixed-dpi.md)
+
 GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生
 Wayland；X11 样例连接项目内构建的 XWayland 24.1.14，使用单独的 `:200`—`:299`
 显示与认证 cookie。Chromium 使用新的测试配置目录，保留沙箱。
