@@ -6,10 +6,12 @@ Popup {
     id: controls
     required property var bridge
     required property var audio
+    required property var network
     required property var power
     required property point parentPosition
     readonly property bool explicitPosition: true
     readonly property var sound: audio.view
+    readonly property var connection: network.view
     readonly property var supply: power.view
     property bool devicesExpanded: false
     popupType: Popup.Window
@@ -31,11 +33,13 @@ Popup {
     onOpened: {
         contentItem.forceActiveFocus()
         audio.watch(true)
+        network.watch(true)
         power.watch(true)
     }
     onClosed: {
         devicesExpanded = false
         audio.watch(false)
+        network.watch(false)
         power.watch(false)
     }
 
@@ -339,6 +343,58 @@ Popup {
                 }
                 color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: theme.tokens.colors.border
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: qsTr("Network")
+                color: theme.tokens.colors.text
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignRight
+                wrapMode: Text.WordWrap
+                text: {
+                    const summaries = {
+                        loading: qsTr("Checking network status…"),
+                        unavailable: qsTr("Network service unavailable"),
+                        off: qsTr("Networking off"),
+                        suspended: qsTr("Networking suspended"),
+                        offline: qsTr("Disconnected"),
+                        disconnecting: qsTr("Disconnecting…"),
+                        connecting: qsTr("Connecting…"),
+                        local: qsTr("Local connection"),
+                        limited: qsTr("Limited connection"),
+                        portal: qsTr("Network sign-in required"),
+                        connected: qsTr("Connected"),
+                        internet: qsTr("Internet available"),
+                    }
+                    return summaries[controls.connection.status] ?? qsTr("Network status unknown")
+                }
+                color: theme.tokens.colors.muted
+            }
+        }
+        Label {
+            visible: text.length > 0
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: {
+                const connection = controls.connection
+                if (!connection.name) return ""
+                const kinds = {ethernet: qsTr("Ethernet"), wifi: qsTr("Wi-Fi"),
+                    bluetooth: qsTr("Bluetooth"), mobile: qsTr("Mobile broadband"), vpn: qsTr("VPN")}
+                const kind = kinds[connection.kind]
+                return kind ? qsTr("%1 · %2").arg(kind).arg(connection.name) : connection.name
+            }
+            color: theme.tokens.colors.text
         }
     }
 }

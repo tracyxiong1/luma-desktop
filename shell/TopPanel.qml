@@ -246,6 +246,7 @@ Window {
                 parent: controlButton
                 bridge: panel.bridge
                 audio: audioOutput
+                network: networkStatus
                 power: powerStatus
                 parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
                     + controlButton.width - width), panel.height)

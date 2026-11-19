@@ -223,7 +223,8 @@ def main():
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('power_status.py', 'audio_output.py', 'ControlCenter.qml',
-             'TopPanel.qml', 'main.py', 'PopupTrigger.qml', 'popup_authority.py')],
+             'TopPanel.qml', 'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py',
+             'system_service_status.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]

@@ -304,6 +304,14 @@ def exercise(desk, a11y, audio, record, configured):
     assert panel()['control_button']['x'] + panel()['control_button']['width'] < panel()['clock_geometry']['x']
     click('Show output devices')
     default_device('luma_a', 'Luma_Speakers')
+    output = state()['outputs'][0]
+    frame = capture(desk.session['display'], desk.session['xauthority'], run/'controls-resized.png',
+                    desk.session['host_window'])
+    assert frame.size == (output['width'] * output['scale'], output['height'] * output['scale'])
+    for section in ('Power', 'Network'):
+        x, y, width, height = a11y.node(section, 'heading')['rect']
+        assert 0 <= x < x+width <= output['width'], (section, (x, y, width, height), output)
+        assert 0 <= y < y+height <= output['height'], (section, (x, y, width, height), output)
     record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
 
 
@@ -316,7 +324,8 @@ def main():
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
-                 'main.py', 'PopupTrigger.qml', 'popup_authority.py')],
+                 'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
+                 'system_service_status.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
