@@ -1,4 +1,5 @@
 """Ephemeral filename and document indexes for the session launcher's XDG roots."""
+import argparse
 import collections
 import ctypes
 import json
@@ -103,11 +104,14 @@ class Contents:
 
 
 class Index:
-    def __init__(self, home, roots, contents=False):
+    def __init__(self, home, roots, contents=False, exclude=()):
         self.home = home
+        self.exclusions = {path.relative_to(home) for path in exclude
+                           if path != home and path.is_relative_to(home)}
         candidates = {path.relative_to(home) for path in roots if path != home and path.is_relative_to(home)
-                      and all(not part.startswith('.') for part in path.relative_to(home).parts)}
-        self.roots = tuple(sorted(path for path in candidates if candidates.isdisjoint(path.parents)))
+                      and all(not part.startswith('.') for part in path.relative_to(home).parts)
+                      and path.relative_to(home) not in self.exclusions}
+        self.roots = tuple(sorted(candidates))
         self.libc = ctypes.CDLL(None)
         self.libc.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
         self.fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
@@ -194,6 +198,9 @@ class Index:
                     try:
                         info = entry.stat(follow_symlinks=False)
                         folder = stat.S_ISDIR(info.st_mode)
+                        current = path/entry.name
+                        if current in self.exclusions:
+                            continue
                         if not folder and not stat.S_ISREG(info.st_mode):
                             continue
                         mode = os.R_OK | (os.X_OK if folder else 0)
@@ -201,7 +208,6 @@ class Index:
                             continue
                     except OSError:
                         continue
-                    current = path/entry.name
                     files[entry.name] = (search_text(display(entry.name)), current_identity(info), folder)
                     if folder:
                         children.add(current)
@@ -305,11 +311,17 @@ class Index:
 
 
 def main():
-    parent, home, mode, *roots = sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('parent', type=int)
+    parser.add_argument('home', type=Path)
+    parser.add_argument('mode', choices=('names', 'contents'))
+    parser.add_argument('roots', type=Path, nargs='*')
+    parser.add_argument('--exclude', type=Path, nargs='*', default=[])
+    args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_AS, (192 * 1024 * 1024,) * 2)
-    if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != int(parent):
+    if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != args.parent:
         return 1
-    index = Index(Path(home), [Path(path) for path in roots], contents=mode == 'contents')
+    index = Index(args.home, args.roots, contents=args.mode == 'contents', exclude=args.exclude)
     os.set_blocking(0, False)
     reads = [0] if index.fd < 0 else [0, index.fd]
     incoming = b''

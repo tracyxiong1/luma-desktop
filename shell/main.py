@@ -553,6 +553,7 @@ class Desktop(QObject):
         self._directory = ApplicationDirectory(self.token, self)
         self._content_open = ContentOpen(self)
         self._file_search.changed.connect(self._directory.search_changed)
+        self._file_search.scopeReduced.connect(self.file_search_scope_reduced)
         QGuiApplication.instance().aboutToQuit.connect(self._file_search.close)
         self._directory.changed.connect(self.directory_changed)
         self._directory.requestFinished.connect(self.launch_service_reply)
@@ -1033,6 +1034,7 @@ class Desktop(QObject):
                 system_actions=dict(self._system_actions.snapshot(), feedback=self._system_actions.feedback),
                 file_search=dict(busy=self._file_search.busy, limited=self._file_search.limited,
                                  contents=self._file_search.contents, request=self._file_search.request,
+                                 locations=self._file_search.locations.enabledLocations,
                                  message=self._file_search.message,
                                  worker_pid=self._file_search.process.processId() if self._file_search.process else 0),
                 window_actions=self._window_actions.snapshot(),
@@ -1528,6 +1530,10 @@ class Desktop(QObject):
         if source and self._content_open.open_local_item(source, origin='launcher'):
             return self._content_open.identity
         return ''
+
+    def file_search_scope_reduced(self):
+        if self._content_open.item_origin == 'launcher' and not self._content_open.accepted_instance:
+            self._content_open.cancel()
 
     @Slot(QObject)
     def cancelLaunchMenu(self, popup):

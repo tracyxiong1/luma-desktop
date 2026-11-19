@@ -23,6 +23,7 @@ ApplicationWindow {
         case "applications": return defaultApplicationsPage
         case "recovery": return recoveryPage
         case "wallpaper": return wallpaperPage
+        case "search": return searchPage
         default: return page
         }
     }
@@ -74,6 +75,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
+                : section === "search" ? searchPage.focusControls
                 : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
@@ -107,6 +109,7 @@ ApplicationWindow {
             native_focused: displays.windowFocused(window),
             recovery_navigation: box(recoveryNavigation), recovery: recoveryPage.diagnostics(),
             wallpaper_navigation: box(wallpaperNavigation), wallpaper: wallpaperPage.diagnostics(),
+            search_navigation: box(searchNavigation), search: searchPage.diagnostics(),
             display_output_lines: outputLines,
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
@@ -121,7 +124,7 @@ ApplicationWindow {
             color: theme.tokens.colors.sidebar
             ColumnLayout {
                 anchors { fill: parent; margins: theme.tokens.space.section }
-                spacing: theme.tokens.space.section
+                spacing: height < 300 ? theme.tokens.space.xs : theme.tokens.space.xl
                 Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
                 ToolButton {
                     id: displayNavigation
@@ -163,6 +166,14 @@ ApplicationWindow {
                     onClicked: window.section = "wallpaper"
                     background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "wallpaper" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: wallpaperNavigation.visualFocus ? 2 : 0 }
                 }
+                ToolButton {
+                    id: searchNavigation
+                    Layout.fillWidth: true
+                    text: "Search"
+                    Accessible.name: "Search"
+                    onClicked: window.section = "search"
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "search" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: searchNavigation.visualFocus ? 2 : 0 }
+                }
                 Item { Layout.fillHeight: true }
             }
         }
@@ -183,6 +194,13 @@ ApplicationWindow {
             id: wallpaperPage
             settingsWindow: window
             visible: window.section === "wallpaper"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        Search {
+            id: searchPage
+            settingsWindow: window
+            visible: window.section === "search"
             Layout.fillWidth: true
             Layout.fillHeight: true
         }

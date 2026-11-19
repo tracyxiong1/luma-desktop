@@ -16,6 +16,7 @@ from default_applications import DefaultApplications
 from session_recovery import SessionRecovery
 from wallpaper import Wallpapers
 from desktop_preferences import DesktopVisibilityPreference
+from search_locations import SearchLocations
 
 from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
@@ -388,6 +389,7 @@ def main():
     recovery = SessionRecovery(displays)
     desktop_items = DesktopVisibilityPreference(displays, 'items', editable=True)
     desktop_calendar = DesktopVisibilityPreference(displays, 'calendar', editable=True)
+    search_locations = SearchLocations(displays, editable=True)
     displays.preferences = preferences
     preferences.changed.connect(displays.record)
     appearance = Appearance(app)
@@ -399,6 +401,7 @@ def main():
     engine.rootContext().setContextProperty('wallpapers', displays.wallpapers)
     engine.rootContext().setContextProperty('desktopItemsPreference', desktop_items)
     engine.rootContext().setContextProperty('desktopCalendarPreference', desktop_calendar)
+    engine.rootContext().setContextProperty('searchLocations', search_locations)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1

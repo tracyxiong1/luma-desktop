@@ -8,18 +8,21 @@ import sys
 from PySide6.QtCore import QObject, QProcess, QStandardPaths, QTimer, Signal
 
 from application_icons import icon_url
+from search_locations import LOCATIONS, SearchLocations
 
 
 WORKER = Path(__file__).resolve().parents[1]/'scripts/file_search_worker.py'
 ICONS = {folder: icon_url(str(WORKER.parents[1]/'ui/icons'/name))
          for folder, name in ((False, 'document.png'), (True, 'folder.png'))}
 SOURCE_FIELDS = ('uri', 'identity', 'target_identity')
-ROOTS = (QStandardPaths.DesktopLocation, QStandardPaths.DocumentsLocation, QStandardPaths.DownloadLocation)
+ROOTS = dict(zip(LOCATIONS, (QStandardPaths.DesktopLocation, QStandardPaths.DocumentsLocation,
+                            QStandardPaths.DownloadLocation), strict=True))
 MAX_MESSAGE = 4 * 1024 * 1024
 
 
 class FileSearch(QObject):
     changed = Signal()
+    scopeReduced = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -33,12 +36,19 @@ class FileSearch(QObject):
         self.rows, self.sources = {}, {}
         self.press = None
         self.busy = self.limited = self.error = False
+        self.locations = SearchLocations(self)
+        self.active_locations = self.locations.enabled
+        self.locations.changed.connect(self.locations_changed)
 
     @property
     def message(self):
+        if self.locations.message:
+            return 'Search locations could not be read. Review System Settings → Search.'
+        if not self.locations.enabled:
+            return 'Choose folders in System Settings → Search to search files.'
         if not self.query:
             if self.contents:
-                return 'Search small UTF-8 documents in Desktop, Documents and Downloads.'
+                return 'Search small UTF-8 documents in your selected folders.'
             return 'Search filenames or type ?? to search document text.'
         if self.error:
             return 'File search is unavailable. Close and reopen the Launcher to retry.'
@@ -55,17 +65,28 @@ class FileSearch(QObject):
             return
         changed_mode = contents != self.contents
         self.query, self.contents = query, contents
+        self.configure(restart=query is None or changed_mode)
+
+    def locations_changed(self):
+        removed = not set(self.active_locations).issubset(self.locations.enabled)
+        self.active_locations = self.locations.enabled
+        self.configure(restart=True)
+        self.changed.emit()
+        if removed:
+            self.scopeReduced.emit()
+
+    def configure(self, *, restart):
         self.request += 1
         self.clear()
         self.error = False
         self.deadline.stop()
-        if query is None or changed_mode:
+        if restart:
             self.stop()
-        if query is None:
+        if self.query is None or not self.locations.enabled:
             return
-        if query and self.process is None:
+        if self.query and self.process is None:
             self.start()
-        elif query and self.stopping:
+        elif self.query and self.stopping:
             self.deadline.start()
         elif not self.stopping:
             self.send()
@@ -73,7 +94,7 @@ class FileSearch(QObject):
     def clear(self):
         self.rows, self.sources = {}, {}
         self.press = None
-        self.busy = bool(self.query)
+        self.busy = bool(self.query and self.locations.enabled)
         self.limited = False
 
     def start(self):
@@ -86,9 +107,12 @@ class FileSearch(QObject):
             lambda error: self.finished(process) if error == QProcess.FailedToStart else None)
         self.process = process
         self.deadline.start()
-        roots = [QStandardPaths.writableLocation(location) for location in ROOTS]
+        roots = [QStandardPaths.writableLocation(ROOTS[key]) for key in self.locations.enabled]
+        excluded = [QStandardPaths.writableLocation(location) for key, location in ROOTS.items()
+                    if key not in self.locations.enabled]
         mode = 'contents' if self.contents else 'names'
-        process.start(sys.executable, [str(WORKER), str(os.getpid()), str(Path.home()), mode, *roots])
+        process.start(sys.executable, [str(WORKER), str(os.getpid()), str(Path.home()), mode, *roots,
+                                       '--exclude', *excluded])
 
     def send(self):
         process = self.process
@@ -151,7 +175,7 @@ class FileSearch(QObject):
         process.deleteLater()
         if self.query is not None and not stopped:
             self.failed()
-        elif self.query and not self.error:
+        elif self.query and self.locations.enabled and not self.error:
             self.start()
         else:
             self.changed.emit()
