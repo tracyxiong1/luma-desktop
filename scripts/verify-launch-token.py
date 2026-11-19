@@ -172,7 +172,7 @@ def exercise(desk, binary, owners, record):
     record('the public worker diagnostic omits token values')
 
 
-def exercise_client_input(desk, binary, owners, record):
+def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False):
     run = desk.run
     for app in (SOURCE, DESTINATION):
         install_fixture_entry(run/'data', app+'.desktop', app, [binary, app, 'client-input'], visible=True)
@@ -214,16 +214,138 @@ def exercise_client_input(desk, binary, owners, record):
     def active():
         return next((row['id'] for row in desk.state()['windows'] if row['active']), None)
 
+    def window(identity):
+        return next((row for row in desk.state()['windows'] if row['id'] == identity), None)
+
+    def workspace():
+        return desk.state()['workspaces']['active']
+
+    def workspace_action(label, expected):
+        def panel():
+            return helpers.read(run/'shell-state.json').get('top_panel', {})
+
+        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        button = wait(lambda: panel().get('desktop_button'), 'actual menu bar Desktops button')
+        desk.click(bar, button)
+        wait(lambda: panel().get('menu', {}).get('native_focused'), 'real workspace menu focus')
+        action = wait(lambda: next((row['geometry'] for row in panel()['menu']['actions']
+                                   if row['name'] == label and row['visible'] and row['enabled']), None), label)
+        desk.click(bar, action)
+        wait(lambda: not panel()['menu']['visible'] and workspace() == expected, label+' takes effect')
+
+    def serial(directory, file):
+        path = directory/file
+        return wait(lambda: int(path.read_text() or '0') if path.is_file() else None,
+                    'the original client received '+file)
+
     def key():
         (source/'key-down').unlink(missing_ok=True)
         (source/'key-up').unlink(missing_ok=True)
         desk.send('key', 'a')
-        return tuple(wait(lambda: int((source/file).read_text() or '0') if (source/file).is_file() else None,
-                          'the original source received '+file) for file in ('key-down', 'key-up'))
+        return tuple(serial(source, file) for file in ('key-down', 'key-up'))
 
+    if cross_workspace:
+        workspace_action('New Desktop', '2')
     destination, target_id = open_probe(DESTINATION)
+    if cross_workspace:
+        assert window(target_id)['workspace'] == '2'
+        workspace_action('Switch to Desktop 1', '1')
     source, source_id = open_probe(SOURCE)
     wait(lambda: active() == source_id, 'the real launch selected the issuing application')
+
+    if cross_workspace:
+        def select_source():
+            workspace_action('Switch to Desktop 1', '1')
+            wait(lambda: active() == source_id, 'original Desktop 1 client resumes focus')
+
+        def landed(identity):
+            return workspace() == '2' and active() == identity and window(identity)['visible']
+
+        def other_target():
+            return next((w for w in desk.state()['windows']
+                         if w['app_id'] == DESTINATION and w['id'] != target_id and w['mapped']), None)
+
+        assert window(source_id)['workspace'] == '1' and not window(target_id)['visible']
+        (source/'key-down').unlink(missing_ok=True)
+        desk.send('keydown', 'a')
+        pressed = issue(source, serial(source, 'key-down'))
+        (destination/'held-on-enter').unlink(missing_ok=True)
+        send(destination, f'apply 0 {pressed}')
+        wait(lambda: landed(target_id), 'the existing recipient becomes active on Desktop 2')
+        wait(lambda: (destination/'held-on-enter').is_file()
+             and (destination/'held-on-enter').read_text() == '0', 'the new keyboard focus starts with no held source keys')
+        desk.send('keyup', 'a')
+        (destination/'key-down').unlink(missing_ok=True)
+        desk.send('key', 'b')
+        serial(destination, 'key-down')
+        assert window(source_id)['workspace'] == '1' and window(target_id)['workspace'] == '2'
+        record('the same target gains keyboard focus across workspaces and held keys do not enter its seat')
+
+        select_source()
+        send(destination, f'apply 0 {pressed}')
+        assert workspace() == '1' and active() == source_id
+        record('replaying a consumed token cannot switch workspaces')
+
+        waiting = issue(source, key()[0])
+        send(destination, f'apply 1 {waiting}')
+        assert workspace() == '1' and active() == source_id and other_target() is None
+        send(destination, 'show 1')
+        later = wait(lambda: w if (w := other_target()) and landed(w['id']) else None,
+                     'the exact delayed recipient appears active on Desktop 2')
+        assert not window(target_id)['active']
+        record('the token waits for the exact recipient to map before changing workspaces')
+
+        send(destination, 'minimize 0')
+        wait(lambda: window(target_id)['minimized'] and active() == later['id'], 'the original recipient is minimized in Desktop 2')
+        select_source()
+        request = issue(source, key()[0])
+        send(destination, f'apply 0 {request}')
+        wait(lambda: landed(target_id) and not window(target_id)['minimized'], 'the old recipient restores and becomes active')
+        record('a fresh token restores a minimized recipient in its original workspace')
+
+        send(destination, 'replace 1')
+        select_source()
+        superseded = issue(source, key()[0])
+        send(destination, f'apply 1 {superseded}')
+        workspace_action('Switch to Desktop 2', '2')
+        select_source()
+        send(destination, 'show 1')
+        stale = wait(other_target, 'the revoked recipient still maps on Desktop 2')
+        assert stale['id'] != later['id'] and stale['workspace'] == '2' and not stale['active']
+        assert workspace() == '1' and active() == source_id
+        record('an intervening explicit workspace choice revokes a pending request even after returning to the source')
+
+        send(destination, 'replace 1')
+        destroyed = issue(source, key()[0])
+        send(destination, f'apply 1 {destroyed}')
+        send(destination, 'replace 1')
+        send(destination, 'show 1')
+        newer = wait(other_target, 'the replacement role can map on Desktop 2')
+        assert newer['id'] != stale['id'] and newer['workspace'] == '2'
+        assert workspace() == '1' and active() == source_id and not newer['active']
+        record('destroying the requested surface leaves its replacement without the previous workspace switch')
+
+        expiring = issue(source, key()[0])
+        time.sleep(5.2)
+        send(destination, f'apply 0 {expiring}')
+        assert workspace() == '1' and active() == source_id
+        record('the five-second client input deadline also applies to workspace switches')
+
+        if desk.remote:
+            retiring = issue(source, key()[0])
+            lease = desk.remote.lease
+            retired = desk.remote.close(desk.control)
+            desk.remote = RemoteInput(desk.session, run, desk.control)
+            assert desk.remote.lease != lease and desk.remote.active['terminal_count'] == retired['terminal_count']
+            wait(lambda: active() == source_id, 'source restores on the new remote lease')
+            send(destination, f'apply 0 {retiring}')
+            assert workspace() == '1' and active() == source_id
+            fresh = issue(source, key()[0])
+            send(destination, f'apply 0 {fresh}')
+            wait(lambda: landed(target_id), 'the new remote lease performs the requested cross-workspace activation')
+            record('only a token from the current RFB lease can switch to the exact recipient workspace')
+        return
+
     down, up = key()
 
     forged = issue(destination, down)
@@ -296,9 +418,12 @@ def exercise_client_input(desk, binary, owners, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--client-input', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--client-input', action='store_true')
+    modes.add_argument('--client-workspaces', action='store_true')
     args = parser.parse_args()
-    suite = 'client-activation' if args.client_input else 'launch-token'
+    client = args.client_input or args.client_workspaces
+    suite = 'client-workspace-activation' if args.client_workspaces else 'client-activation' if client else 'launch-token'
     base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -307,7 +432,10 @@ def main():
                  'validation_remote.py', 'application_service.py', 'application_dbus.py', 'run-session.py')],
                *[ROOT/'crates/luma-compositor/src'/name for name in
                  ('xdg_activation.rs', 'launch_intents.rs', 'state.rs', 'focus.rs', 'main.rs',
-                  'shell_input.rs', 'shell_gestures.rs', 'pointer_focus.rs', 'ime_gate.rs', 'remote_seat.rs')]]
+                  'shell_input.rs', 'shell_gestures.rs', 'pointer_focus.rs', 'ime_gate.rs', 'remote_seat.rs',
+                  'control.rs', 'workspaces.rs')]]
+    if args.client_workspaces:
+        sources.extend(ROOT/'shell'/name for name in ('main.py', 'TopPanel.qml', 'WorkspaceMenu.qml'))
     hashes = {str(path.relative_to(ROOT)): sha(path) for path in sources}
     result = dict(passed=False, checks=[], source_sha256=hashes, suite=suite, remote=args.remote_input)
     owners = {}
@@ -330,16 +458,18 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    test = exercise_client_input if args.client_input else exercise
-                    test(desk, binary, owners, record)
+                    if client:
+                        exercise_client_input(desk, binary, owners, record, cross_workspace=args.client_workspaces)
+                    else:
+                        exercise(desk, binary, owners, record)
                 except Exception:
                     state = control.state()['state']
-                    result['failure'] = {key: state[key] for key in ('launch_intents', 'windows', 'applications')}
+                    result['failure'] = {key: state[key] for key in ('launch_intents', 'windows', 'applications', 'workspaces')}
                     raise
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
-        assert len(owners) == (2 if args.client_input else 3)
+        assert len(owners) == (2 if client else 3)
         assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(path) for path in paths] == reference
         assert all(sha(ROOT/path) == expected for path, expected in hashes.items())

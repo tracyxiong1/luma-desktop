@@ -462,6 +462,21 @@ impl Luma {
         self.refresh_modal_pointer();
         self.layout_shell();
     }
+    // The activation caller gives focus to the target after the scene change.
+    // A regular workspace switch instead restores that workspace's last focus.
+    pub(crate) fn enter_window_workspace(&mut self, window: &Window) -> bool {
+        if self.on_current_workspace(window) {
+            return true;
+        }
+        if !self
+            .window_workspace(window)
+            .is_some_and(|id| self.workspaces.select(id))
+        {
+            return false;
+        }
+        self.workspace_scene_boundary();
+        true
+    }
     pub(crate) fn select_workspace(&mut self, id: u64) -> bool {
         if id == self.workspaces.active {
             return self.workspaces.contains(id);

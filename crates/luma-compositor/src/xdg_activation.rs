@@ -132,16 +132,21 @@ impl Luma {
             self.clear_client_activation_grant();
             return;
         }
-        if !self.mapped_windows.contains(window) || !self.window_workspace_admitted(window) {
+        // Finish only after the exact Wayland role can take focus. Entering
+        // the workspace clears the source seat and invalidates its grants.
+        if !self.mapped_windows.contains(window)
+            || !self.window_workspace_admitted(window)
+            || !self.window_has_buffer(window)
+            || self.retained_geometry(window).is_none()
+            || self.group_is_restoring(window)
+        {
             return;
         }
         let window = window.clone();
         self.clear_client_activation_grant();
-        if self.on_current_workspace(&window)
-            && !self.workspaces.desktop_shown
-            && !self.group_is_restoring(&window)
-        {
+        if self.enter_window_workspace(&window) {
             self.note_control_focus_choice();
+            self.claim_window_workspace(&window);
             self.activate(&window);
         }
     }

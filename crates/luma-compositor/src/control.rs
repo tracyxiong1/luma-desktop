@@ -771,16 +771,10 @@ impl Luma {
         if authority.is_some() {
             self.claim_window_workspace(window);
         }
-        if !self.on_current_workspace(window) {
-            if authority.is_none() {
-                return ActionState::Failed;
-            }
-            if let Some(desktop) = self.window_workspace(window) {
-                if !self.workspaces.select(desktop) {
-                    return ActionState::Failed;
-                }
-                self.workspace_scene_boundary();
-            }
+        if !self.on_current_workspace(window)
+            && (authority.is_none() || !self.enter_window_workspace(window))
+        {
+            return ActionState::Failed;
         }
         if reveal_desktop_windows {
             if !self.workspaces.set_desktop_shown(false) {

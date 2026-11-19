@@ -161,8 +161,9 @@ static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t f
 
 static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
                            struct wl_surface *surface, struct wl_array *keys) {
-    (void)data; (void)keyboard; (void)surface; (void)keys;
+    (void)data; (void)keyboard; (void)surface;
     record_serial("key-enter", serial);
+    record_serial("held-on-enter", keys->size / sizeof(uint32_t));
 }
 
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -256,6 +257,14 @@ static int client_input(const char *application) {
             xdg_activation_v1_activate(activation, value, windows[index].surface);
         } else if (!strcmp(command, "show")) {
             show(&windows[index], 0xff456a54);
+        } else if (!strcmp(command, "minimize")) {
+            xdg_toplevel_set_minimized(windows[index].top);
+        } else if (!strcmp(command, "replace")) {
+            xdg_toplevel_destroy(windows[index].top);
+            xdg_surface_destroy(windows[index].role);
+            wl_surface_destroy(windows[index].surface);
+            windows[index] = (struct window){0};
+            create_window(&windows[index], application, index ? "Launch token target" : "Launch token sibling");
         } else {
             return 5;
         }
