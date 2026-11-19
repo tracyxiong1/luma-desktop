@@ -137,19 +137,18 @@ def main():
                 record('ordinary windows retain input over wallpaper and fullscreen suppresses its presentation')
 
                 settings_page(desk)
-                source.unlink()
-                malformed = home/'00-broken.png'
-                malformed.write_bytes(b'not an image')
+                # Keep one stable picker row while replacing its contents.
+                # The Qt picker may still display a recently removed filename
+                # while its directory model refreshes.
+                source.write_bytes(b'not an image')
                 original_copy = stored.read_bytes()
                 choose_first_image(desk)
                 wait(lambda: 'Choose a supported' in ui(desk).get('wallpaper', {}).get('message', ''),
                      'a malformed file reports failure on the actual Wallpaper page')
                 assert stored.read_bytes() == original_copy and background(desk)['id'] == ready['id']
-                malformed.unlink()
                 record('invalid image leaves the previous private copy and active background intact')
 
-                jpeg = home/'00-new.jpg'
-                Image.new('RGB', (300, 240), SECOND).save(jpeg)
+                Image.new('RGB', (300, 240), SECOND).save(source, format='JPEG')
                 choose_first_image(desk)
                 wait(lambda: stored.read_bytes() != original_copy, 'replacement wallpaper copy published')
                 workspace.choose(desk, 'New Desktop')
@@ -157,7 +156,7 @@ def main():
                 changed = pixels(desk, 'jpeg-other-workspace', SECOND, tolerance=3)
                 assert background(desk)['id'] == ready['id']
                 assert not list(stored.parent.glob('.wallpaper-*'))
-                jpeg.unlink()
+                source.unlink()
                 record('live JPEG replacement keeps the same surface across a workspace switch', pixel=changed)
 
                 fd = os.pidfd_open(session['compositor_pid'])
