@@ -233,6 +233,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 在 **System Settings → Wallpaper** 选择本地 PNG、JPEG 或 WebP，可在当前会话即时更换桌面背景。设置会保存独立的图片副本，使用同一会话配置重启后仍可显示。选 **Use Default** 恢复默认背景。[壁纸验证](docs/verification/2026-11-19-m2-wallpaper.md)
 
+在同一页面打开 **Show Desktop Items**，桌面会显示当前配置的 Desktop 目录中的文件和文件夹。双击项目并确认 **Open** 可用应用打开文件，或在 Files 打开文件夹。该开关随会话配置保存。[桌面项目验证](docs/verification/2026-11-19-m2-desktop-items.md)
+
 运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
 运行脚本新建的私有 Xvfb 会话已验证窗口外松键后首次恢复。[原生输入验证](docs/verification/2026-11-06-m1-native-host-keys.md)
