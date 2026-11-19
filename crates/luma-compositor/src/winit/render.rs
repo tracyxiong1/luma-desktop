@@ -6,7 +6,7 @@ use smithay::{
             element::{
                 render_elements,
                 solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
+                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 texture::{TextureBuffer, TextureRenderElement},
                 utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
                 AsRenderElements, Id, Kind,
@@ -17,7 +17,8 @@ use smithay::{
     },
     desktop::Window,
     output::Output,
-    utils::{Physical, Rectangle, Size, Transform},
+    utils::{Physical, Point, Rectangle, Size, Transform},
+    wayland::seat::WaylandFocus,
 };
 
 use crate::Luma;
@@ -145,6 +146,7 @@ fn output_elements(
     let logical = state.space.output_geometry(output).unwrap();
     let scale = output.current_scale().fractional_scale();
     let fullscreen = state.foreground_fullscreen_on(output);
+    let thumbnail = state.dock_thumbnail_region();
     if let Some(preview) = state.tile_preview.as_ref().filter(|p| &p.output == output) {
         let mut rect = preview.rect;
         rect.loc -= logical.loc;
@@ -172,6 +174,14 @@ fn output_elements(
         .rev()
         .filter(|w| state.window_is_presented_on(w, output, fullscreen.as_ref()))
     {
+        if let Some((_, target, mut viewport)) = thumbnail.filter(|(dock, _, _)| *dock == window) {
+            viewport.loc -= logical.loc;
+            let mut pixels = viewport.to_physical_precise_round(scale);
+            pixels.loc += clip.loc;
+            if let Some(destination) = pixels.intersection(clip) {
+                render_thumbnail(renderer, target, pixels, destination, elements);
+            }
+        }
         let location =
             state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
         elements.extend(
@@ -204,4 +214,36 @@ fn output_elements(
             clip,
         ));
     }
+}
+
+fn render_thumbnail(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    viewport: Rectangle<i32, Physical>,
+    clip: Rectangle<i32, Physical>,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
+    let Some(surface) = window.wl_surface() else {
+        return;
+    };
+    let geometry = window.geometry();
+    let ratio = (f64::from(viewport.size.w) / f64::from(geometry.size.w))
+        .min(f64::from(viewport.size.h) / f64::from(geometry.size.h));
+    if ratio <= 0.0 {
+        return;
+    }
+    let fit = geometry.size.to_physical_precise_round(ratio);
+    let margin = Point::from(((viewport.size.w - fit.w) / 2, (viewport.size.h - fit.h) / 2));
+    let fitted = Rectangle::new(viewport.loc + margin, fit);
+    let Some(clip) = clip.intersection(fitted) else {
+        return;
+    };
+    let offset = fitted.loc - geometry.loc.to_physical_precise_round(ratio);
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(renderer, &surface, (0, 0), 1.0, 1.0, Kind::Unspecified);
+    elements.extend(surfaces.into_iter().filter_map(|element| {
+        let scaled = RescaleRenderElement::from_element(element, (0, 0).into(), ratio);
+        let placed = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
+        CropRenderElement::from_element(DesktopElement::Surface(placed), 1.0, clip)
+    }));
 }

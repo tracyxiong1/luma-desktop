@@ -314,6 +314,12 @@ impl Control {
                         "shell_action" => {
                             state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
+                        "dock_thumbnail" => {
+                            match state.dock_thumbnail_command(peer.id, peer.pid, &request) {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "worker_bind_native_window_owner" | "worker_retire_native_window_owner" => {
                             match state.native_window_owner_command(peer.id, peer.pid, &request) {
                                 Ok(extra) => {
@@ -1041,6 +1047,7 @@ impl Luma {
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "tile_preview":self.tile_preview_model(),
+            "dock_thumbnail":self.dock_thumbnail_model(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});

@@ -1,0 +1,68 @@
+"""Two ordinary Wayland windows with distinct, mutable content buffers."""
+import json
+import os
+from pathlib import Path
+import sys
+
+from qt_bootstrap import prepare_python_qt
+
+prepare_python_qt()
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import QApplication, QWidget
+
+
+PALETTES = (('#d52c4a', '#e87d38'), ('#2e73c5', '#209f7f'), ('#7f3ac2', '#d6b43e'))
+
+
+class Tile(QWidget):
+    def __init__(self, index):
+        super().__init__(None, Qt.Window | Qt.FramelessWindowHint)
+        self.setWindowTitle(f'Thumbnail probe {index}')
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.resize(420-62*index, 246-36*index)
+        self.palette_index = index
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            center = self.width()//2
+            left, right = PALETTES[self.palette_index]
+            painter.fillRect(0, 0, center, self.height(), QColor(left))
+            painter.fillRect(center, 0, self.width()-center, self.height(), QColor(right))
+
+
+app = QApplication(sys.argv)
+app.setDesktopFileName('org.luma.DockThumbnailProbe')
+app.setQuitOnLastWindowClosed(False)
+directory = Path(os.environ['LUMA_APPLICATION_STATE_DIR'])
+windows = [Tile(0), Tile(1)]
+for window in windows:
+    window.show()
+seen = 0
+
+
+def update():
+    global seen
+    try:
+        command = json.loads((directory/'command.json').read_text())
+    except (OSError, ValueError):
+        return
+    if command['sequence'] <= seen:
+        return
+    seen = command['sequence']
+    window = windows[command['window']]
+    if command['operation'] == 'paint':
+        window.palette_index = command['palette']
+        window.update()
+    elif command['operation'] == 'close':
+        window.close()
+    elif command['operation'] == 'quit':
+        app.quit()
+    (directory/'processed').write_text(str(seen))
+
+
+timer = QTimer()
+timer.timeout.connect(update)
+timer.start(30)
+raise SystemExit(app.exec())

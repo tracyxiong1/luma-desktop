@@ -823,4 +823,36 @@ impl Luma {
             Err("popup_surface_mismatch")
         }
     }
+
+    pub(crate) fn focused_dock_preview_popup(
+        &self,
+        id: u64,
+        origin: InputOrigin,
+    ) -> Option<(ToplevelSurface, PopupSurface)> {
+        let context = self
+            .shell_input
+            .popup_authority
+            .contexts
+            .iter()
+            .find(|context| {
+                context.id == id
+                    && context.binding.origin == origin
+                    && context.focus_order == self.focus_choice_order()
+                    && context.binding.role_alive()
+                    && context.binding.parent_popup.is_none()
+            })?;
+        let popup = &context.binding.popup;
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        if focus.surface() != popup.wl_surface()
+            || !matches!(self.popups.find_popup(popup.wl_surface()),
+                Some(PopupKind::Xdg(ref current)) if current.xdg_popup() == popup.xdg_popup())
+            || !self
+                .popup_grab
+                .as_ref()
+                .is_some_and(|grab| !grab.has_ended())
+        {
+            return None;
+        }
+        Some((context.binding.root.clone(), popup.clone()))
+    }
 }

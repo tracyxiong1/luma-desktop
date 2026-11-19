@@ -808,6 +808,7 @@ ApplicationWindow {
                                     visible: windowsMenu.visible, opening: windowsMenu.openingKey,
                                     native_focused: desktop.windowMenuFocused(windowsMenu),
                                     current_index: windowList.currentIndex, items: items,
+                                    thumbnail_enabled: windowThumbnail.visible,
                                     error: windowsMenu.actionError, state_controls: stateControls}
                             }
                             DockButton {
@@ -1013,8 +1014,23 @@ ApplicationWindow {
                                 function refreshTileWindow() {
                                     if (visible) tileWindowInfo = desktop.menuWindowInfo(selectedWindowTarget)
                                 }
-                                onSelectedWindowTargetChanged: refreshTileWindow()
-                                Connections { target: desktop; function onChanged() { windowsMenu.refreshTileWindow() } }
+                                function refreshThumbnail() {
+                                    if (visible && windowThumbnail.visible && selectedWindowTarget.length)
+                                        desktop.showDockThumbnail(windowsMenu, windowThumbnail,
+                                            applicationTarget, selectedWindowTarget)
+                                    else desktop.clearDockThumbnail(windowsMenu)
+                                }
+                                onSelectedWindowTargetChanged: {
+                                    refreshTileWindow()
+                                    Qt.callLater(refreshThumbnail)
+                                }
+                                Connections {
+                                    target: desktop
+                                    function onChanged() {
+                                        windowsMenu.refreshTileWindow()
+                                        if (windowsMenu.visible) Qt.callLater(windowsMenu.refreshThumbnail)
+                                    }
+                                }
                                 function refreshSelectedWindow() {
                                     const item = windowItems.itemAt(windowList.currentIndex)
                                     selectedWindowTarget = item ? item.windowTarget : ""
@@ -1130,6 +1146,7 @@ ApplicationWindow {
                                     })
                                 }
                                 onAboutToHide: {
+                                    desktop.clearDockThumbnail(windowsMenu)
                                     cancelPresses()
                                     desktop.cancelWindowMenu(windowsMenu)
                                     openingKey = ""
@@ -1138,7 +1155,10 @@ ApplicationWindow {
                                 onClosed: shellWindow.recordSwitcherUi()
                                 Connections {
                                     target: windowsMenu.contentItem ? windowsMenu.contentItem.Window.window : null
-                                    function onActiveChanged() { Qt.callLater(shellWindow.recordSwitcherUi) }
+                                    function onActiveChanged() {
+                                        Qt.callLater(windowsMenu.refreshThumbnail)
+                                        Qt.callLater(shellWindow.recordSwitcherUi)
+                                    }
                                 }
                                 Connections {
                                     target: desktop
@@ -1161,10 +1181,28 @@ ApplicationWindow {
                                     Accessible.name: "Windows for " + applicationInfo.name
                                     Keys.priority: Keys.BeforeItem
                                     Keys.onPressed: event => { event.accepted = windowsMenu.handleKey(event) }
+                                    Rectangle {
+                                        id: windowThumbnail
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: Math.min(116, Math.max(0, desktop.outputHeight - 400))
+                                        visible: Layout.preferredHeight >= 50 && windowsMenu.selectedWindowTarget.length > 0
+                                        color: theme.tokens.colors.surface
+                                        onXChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                        onYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                        onWidthChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                        onHeightChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: desktop.dockThumbnailWindow !== windowsMenu.selectedWindowTarget
+                                            text: "Preview unavailable"
+                                            color: theme.tokens.colors.muted
+                                        }
+                                    }
                                     Flickable {
                                         id: windowFlick
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: Math.min(windowList.implicitHeight, Math.max(40, desktop.outputHeight - 300), 320)
+                                        Layout.preferredHeight: Math.min(windowList.implicitHeight,
+                                            Math.max(40, desktop.outputHeight - 300 - (windowThumbnail.visible ? windowThumbnail.height : 0)), 320)
                                         contentWidth: width
                                         contentHeight: windowList.implicitHeight
                                         clip: true

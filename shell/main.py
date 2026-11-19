@@ -15,7 +15,7 @@ preload_python_gui()
 
 from appearance import Appearance
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtNetwork import QLocalSocket
@@ -412,6 +412,7 @@ class Desktop(QObject):
         self.pending = {}
         self.buffer = bytearray()
         self._switcher_ui = {}
+        self._thumbnail_request = None
         self._menu_window = None
         self._top_panel_ui = {}
         self._desktop_items_ui = {}
@@ -930,6 +931,7 @@ class Desktop(QObject):
         self.pending.clear()
         self.buffer.clear()
         self._switcher_ui.clear()
+        self._thumbnail_request = None
         self.changed.emit()
         if not self._retiring:
             QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))
@@ -1073,6 +1075,33 @@ class Desktop(QObject):
     @Slot(QObject, result=bool)
     def windowMenuFocused(self, popup):
         return self.ready and self._popups.menu_focused(popup)
+
+    @Property(str, notify=changed)
+    def dockThumbnailWindow(self):
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        return str((state.get('dock_thumbnail') or {}).get('window', ''))
+
+    @Slot(QObject, QObject, str, str)
+    def showDockThumbnail(self, popup, item, application, window):
+        context = self._popups.menu_item_context(popup, item) if self.ready else ''
+        if not context or not canonical_u64(application) or not canonical_u64(window):
+            self.clearDockThumbnail(popup)
+            return
+        position = item.mapToScene(QPointF())
+        viewport = [round(value) for value in (position.x(), position.y(), item.width(), item.height())]
+        request = (popup, context, application, window, viewport)
+        if self._thumbnail_request != request:
+            self._thumbnail_request = request
+            self.command('dock_thumbnail', popup_context=context, application=application,
+                         window=window, viewport=viewport)
+
+    @Slot(QObject)
+    def clearDockThumbnail(self, popup):
+        request = self._thumbnail_request
+        if request is not None and request[0] == popup:
+            self._thumbnail_request = None
+            if self.ready:
+                self.command('dock_thumbnail', popup_context=request[1], window=None)
 
     @Slot(QObject)
     def cancelWindowMenu(self, popup):

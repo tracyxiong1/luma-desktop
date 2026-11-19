@@ -546,6 +546,7 @@ pub fn init_winit(
     event_loop.handle().insert_source(
         Timer::from_duration(Duration::from_millis(16)),
         move |_, _, data| {
+            data.refresh_dock_thumbnail();
             if let Some(request) = data.pending_output {
                 let backend = frame_backend.borrow();
                 if backend.window_size() == request.size {
@@ -582,6 +583,7 @@ pub fn init_winit(
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
+                    state.needs_redraw |= state.dock_thumbnail.take().is_some();
                     state.cancel_client_drag(state.start_time.elapsed().as_millis() as u32);
                     state.release_host_keys();
                 }

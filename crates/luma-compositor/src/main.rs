@@ -4,6 +4,7 @@
 mod applications;
 mod control;
 mod dock_keyboard;
+mod dock_thumbnail;
 mod focus;
 mod frame_trace;
 mod handlers;
