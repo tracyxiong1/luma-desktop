@@ -102,14 +102,28 @@ class ExporterBuild:
         if self.binary.stat().st_size != manifest['binary']['size'] or digest(self.binary) != self.binary_sha256:
             raise RuntimeError('Remote exporter ELF differs from its build manifest')
         self.libdir = self._inside('sysroot/usr/lib/x86_64-linux-gnu')
+        # ldd recorded absolute paths at build time. Interpret local paths
+        # relative to that recorded build root, and resolve aliases in the
+        # selected copy only. The original tree need not exist at runtime.
+        build_root = Path(manifest['output'])
+        if not build_root.is_absolute() or '..' in build_root.parts:
+            raise RuntimeError('Remote exporter build record has an invalid output path')
+        recorded_local = {}
+        for name, value in manifest['linked_libraries'].items():
+            location = Path(name)
+            if location.is_relative_to(build_root):
+                relative = location.relative_to(build_root)
+                if '..' in relative.parts:
+                    raise RuntimeError('Remote exporter build record contains an invalid library path')
+                recorded_local[relative] = value
         self.libraries = {}
         for package in lock['runtime_packages'][1:]:
             path = self._inside('sysroot/' + package['member'].removeprefix('./'))
             if digest(path) != package['member_sha256']:
                 raise RuntimeError('Remote exporter VNC library differs from its Debian source lock')
             self.libraries[str(path)] = package['member_sha256']
-            if not any(Path(name).resolve() == path and value == package['member_sha256']
-                       for name, value in manifest['linked_libraries'].items()):
+            if not any(value == package['member_sha256'] and self._inside(name) == path
+                       for name, value in recorded_local.items()):
                 raise RuntimeError('Remote exporter build did not link the locked VNC library')
         if len(self.libraries) != 2:
             raise RuntimeError('Remote exporter requires both locked VNC libraries')
@@ -241,7 +255,15 @@ class RemoteSupervisor:
 
 if __name__ == '__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='Select a checked local exporter build for future sessions')
-    parser.add_argument('--activate-build', type=Path, required=True)
+    parser = argparse.ArgumentParser(description='Check or select a local exporter build')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--activate-build', type=Path)
+    mode.add_argument('--check-build', type=Path)
     arguments = parser.parse_args()
-    print(json.dumps(activate_build(arguments.activate_build), indent=2))
+    if arguments.activate_build is None:
+        build = ExporterBuild(arguments.check_build)
+        result = dict(directory=str(build.directory), binary_sha256=build.binary_sha256,
+                      build_manifest_sha256=build.manifest_sha256, libraries=build.libraries)
+    else:
+        result = activate_build(arguments.activate_build)
+    print(json.dumps(result, indent=2))
