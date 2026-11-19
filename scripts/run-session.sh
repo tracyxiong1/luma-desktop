@@ -7,4 +7,4 @@ for luma_session_argument in "$@"; do
         exec /usr/bin/python3 scripts/portal_documents.py --launch-session "$@"
     fi
 done
-exec dbus-run-session -- /usr/bin/python3 scripts/run-session.py "$@"
+exec /usr/bin/python3 scripts/run-session.py "$@"

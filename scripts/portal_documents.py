@@ -26,12 +26,12 @@ def mount_at(path):
     return None
 
 
-async def query(runtime,pid):
+async def query(runtime,pid,bus_address):
     from portal_runtime import verify
     sys.path.insert(0,str(verify()))
     from dbus_next import Message,MessageType
     from dbus_next.aio import MessageBus
-    bus=await MessageBus().connect()
+    bus=await MessageBus(bus_address=bus_address).connect()
     try:
         async def call(destination,path,interface,member,signature='',body=[]):
             return await asyncio.wait_for(bus.call(Message(destination=destination,path=path,interface=interface,member=member,signature=signature,body=body)),2)
@@ -51,7 +51,7 @@ async def query(runtime,pid):
     finally:bus.disconnect()
 
 
-def ready(runtime,process):return asyncio.run(query(runtime,process.pid))
+def ready(runtime,process,bus_address):return asyncio.run(query(runtime,process.pid,bus_address))
 
 
 def unmount(runtime,prefix,original):
@@ -72,7 +72,7 @@ if __name__=='__main__':
     if sys.argv[1:2]!=['--launch-session']:raise SystemExit('Use scripts/run-session.sh --with-document-portal')
     from display_lease import user_key
     os.environ.setdefault('LUMA_DISPLAY_LEASE_UID',user_key())
-    command=['dbus-run-session','--','/usr/bin/python3',str(Path(__file__).with_name('run-session.py')),*sys.argv[2:]]
+    command=['/usr/bin/python3',str(Path(__file__).with_name('run-session.py')),*sys.argv[2:]]
     try:namespace()
     except RuntimeError:command=['/usr/bin/unshare','--user','--map-root-user','--mount','--propagation','private',*command]
     os.execvp(command[0],command)

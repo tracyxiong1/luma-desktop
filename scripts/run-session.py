@@ -278,7 +278,10 @@ def main():
     if source_epoch is not None:
         env['LUMA_REMOTE_INPUT_SOURCE'] = source_epoch
         env['LUMA_REMOTE_INPUT_SUPERVISED'] = '1'
-    # Never inherit the user's desktop bus. A separate bus is added by the wrapper.
+    # Start our session bus after the profile and application display are known.
+    for name in ('DBUS_SESSION_BUS_ADDRESS', 'DBUS_SESSION_BUS_PID', 'DBUS_SESSION_BUS_WINDOWID',
+                 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE', 'AT_SPI_BUS_ADDRESS'):
+        env.pop(name, None)
     children = []
     supervisor = None
     supervisor_metadata = None
@@ -295,6 +298,7 @@ def main():
     application_model_worker = None
     application_service = None
     compositor = None
+    session_bus = None
     core_health = None
     core_unresponsive = False
     xvfb = None
@@ -489,9 +493,24 @@ def main():
                     break
             if xwayland_pidfd is None:
                 raise RuntimeError('Cannot supervise the private XWayland process')
-        subprocess.run(["dbus-update-activation-environment", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY",
-                        "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-                        "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"], env=env, check=True, capture_output=True)
+        # The daemon uses its initial XDG roots for service discovery and its
+        # environment for cold-started apps. The Xvfb display belongs to Core.
+        (Path(env['XDG_DATA_HOME'])/'dbus-1/services').mkdir(parents=True, exist_ok=True)
+        bus_socket = runtime/'bus'
+        bus_address = f'unix:path={bus_socket}'
+        env['DBUS_SESSION_BUS_ADDRESS'] = bus_address
+        bus_env = env.copy()
+        for name in ('DISPLAY', 'XAUTHORITY', 'WINIT_UNIX_BACKEND', 'LUMA_CONTROL_TOKEN'):
+            bus_env.pop(name, None)
+        if xdisplay is not None:
+            bus_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
+        session_bus = launch(['setpriv', '--pdeathsig', 'TERM', 'dbus-daemon', '--session', '--nofork',
+                              f'--address={bus_address}'],
+                             'session-bus', bus_env, hold_application=True)
+        wait_until(bus_socket.is_socket, children)
+        subprocess.run(['dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
+                        '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.GetId'],
+                       env=bus_env, check=True, capture_output=True, timeout=3)
         ime = None
         if args.with_ime:
             config = Path(env['XDG_CONFIG_HOME']) / 'fcitx5'
@@ -649,7 +668,7 @@ def main():
                 portal_documents=launch([str(portal_prefix/'usr/libexec/xdg-document-portal'),'--verbose'], 'portal-documents', portal_env)
                 def document_ready():
                     nonlocal document_state
-                    document_state=documents_ready(runtime,portal_documents)
+                    document_state=documents_ready(runtime,portal_documents,bus_address)
                     return document_state
                 wait_until(document_ready,children)
                 (run/'document-state.json').write_text(json.dumps(document_state,indent=2)+'\n')
@@ -783,6 +802,7 @@ def main():
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
+                    "dbus_pid": session_bus.pid,
                     "compositor_build": compositor_build,
                     "host_keyboard": host_keyboard,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
@@ -842,11 +862,13 @@ def main():
                     manifest['portal_status']='failed'
                     manifest['portal_exits']={name:p.poll()for name,p in [('backend',portal_backend),('frontend',portal_frontend),('permission_store',portal_permission),('documents',portal_documents)]if p is not None}
                     save_manifest()
-            for component, process in (('display_backend', xvfb), ('compositor', compositor)):
+            for component, process in (('display_backend', xvfb), ('compositor', compositor), ('session_bus', session_bus)):
                 exit_code = process.poll()
                 if exit_code is not None:
                     manifest['session_failure'] = dict(component=component, pid=process.pid, exit_code=exit_code,
                                                        detected_ns=time.monotonic_ns())
+                    if process is session_bus:
+                        raise RuntimeError(f"Session bus exited: {exit_code}")
                     raise RuntimeError(f"Core process {process.args[0]} exited: {exit_code}")
             now_ns = time.monotonic_ns()
             if core_probe_sent_ns is not None:
@@ -1091,7 +1113,11 @@ def main():
         if application_model_worker is not None:
             application_model_worker.join(timeout=7)
         for process in reversed(children):
-            if process is not xvfb and process.poll() is None:
+            if process is session_bus:
+                # The daemon's activated processes can remain in this group
+                # after the daemon dies. Keep its leader reserved until cleanup.
+                session_bus.stop()
+            elif process is not xvfb and process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
         # No registered numeric PID may be released after an unacknowledged
         # retirement while its compositor can still classify new connections.
@@ -1122,11 +1148,15 @@ def main():
         if xvfb is not None and xvfb.poll() is None:
             os.killpg(xvfb.pid, signal.SIGTERM)
         for process in reversed(children):
+            if process is session_bus:
+                continue
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+        if session_bus is not None:
+            session_bus.finish()
         if backend_paths is not None:
             cleanup = cleanup_xserver_paths(xvfb, backend_paths)
             (run / 'backend-display-cleanup.json').write_text(json.dumps(cleanup, indent=2) + '\n')
