@@ -341,6 +341,7 @@ ApplicationWindow {
                     property string actionError: ""
                     property string keyboardHandle: ""
                     property int keyboardKey: 0
+                    readonly property string searchMode: desktop.directory.fileMode ? "file" : desktop.directory.systemMode ? "system" : "app"
                     readonly property bool showingActions: desktop.directory.actionDesktop.length > 0
                     readonly property bool canShowActions: !showingActions && applicationList.currentItem !== null
                         && applicationList.currentItem.hasActions
@@ -413,11 +414,19 @@ ApplicationWindow {
                         keyboardHandle = ""
                         keyboardKey = 0
                         if (!original.length) return
-                        pendingAction = desktop.completeCatalogActivation(original, desktop.captureInput(), desktop.directory.systemMode)
+                        completeActivation(desktop.completeCatalogActivation(original, desktop.captureInput(), searchMode))
+                    }
+                    function completeActivation(result) {
+                        if (searchMode === "file" && result.length) {
+                            close()
+                            return
+                        }
+                        pendingAction = result
                         actionError = pendingAction.length ? "" : failureMessage()
                     }
                     function failureMessage() {
-                        return desktop.directory.systemMode ? "Desktop action could not be applied." : "Could not open this application."
+                        return desktop.directory.fileMode ? "Could not select this file. Try again."
+                            : desktop.directory.systemMode ? "Desktop action could not be applied." : "Could not open this application."
                     }
                     Component.onCompleted: desktop.registerPopup(applicationDirectory)
                     function openPair(press, release, query) {
@@ -482,6 +491,7 @@ ApplicationWindow {
                             Label {
                                 text: applicationDirectory.showingActions
                                     ? desktop.directory.actionAppName || "Application actions"
+                                    : desktop.directory.fileMode ? "Search Files"
                                     : desktop.directory.systemMode ? "Desktop Actions" : applicationDirectory.title
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
@@ -509,9 +519,9 @@ ApplicationWindow {
                             id: applicationSearch
                             Layout.fillWidth: true
                             visible: !applicationDirectory.showingActions
-                            placeholderText: "Search apps or type > for desktop actions"
+                            placeholderText: "Search apps, > actions, or ? files"
                             Accessible.name: "Search applications"
-                            Accessible.description: "Type greater-than to search desktop actions."
+                            Accessible.description: "Type greater-than for desktop actions or question mark for file search."
                             readonly property var unavailableItem: {
                                 const item = applicationList.currentItem
                                 return unavailableTarget && item && item.launchTarget === unavailableTarget && item.launchError
@@ -519,6 +529,7 @@ ApplicationWindow {
                             }
                             onUnavailableItemChanged: if (!unavailableItem) unavailableTarget = ""
                             readonly property bool emptyResults: applicationDirectory.opened
+                                && !desktop.directory.fileMode
                                 && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
                                 && desktop.directory.count === 0
                             property bool settledEmpty: false
@@ -590,7 +601,8 @@ ApplicationWindow {
                             }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
-                            Accessible.name: applicationDirectory.showingActions ? "Application actions" : "Application results"
+                            Accessible.name: desktop.directory.fileMode ? "File results"
+                                : applicationDirectory.showingActions ? "Application actions" : "Application results"
                             Accessible.description: catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
                             function focusResult(index) {
@@ -647,6 +659,7 @@ ApplicationWindow {
                                 required property int index
                                 readonly property string launchError: catalogInfo.launch_blocked ? catalogInfo.detail : ""
                                 readonly property string actionText: launchError.length ? "Unavailable"
+                                    : fileResult.length ? "Open…"
                                     : systemAction.length ? "Run"
                                     : catalogInfo.state === "failed" ? "Retry"
                                     : catalogInfo.state === "running" ? "Show"
@@ -668,6 +681,7 @@ ApplicationWindow {
                                 Accessible.selectable: true
                                 Accessible.selected: ListView.isCurrentItem
                                 readonly property string launchTarget: catalogInfo.desktop_id
+                                readonly property string fileResult: catalogInfo.file_result || ""
                                 readonly property string systemAction: catalogInfo.system_action || ""
                                 readonly property string launchDesktopAction: catalogInfo.desktop_action || ""
                                 readonly property bool hasActions: Boolean(catalogInfo.actions && catalogInfo.actions.length)
@@ -701,8 +715,8 @@ ApplicationWindow {
                                     activationHandle = ""
                                     activationKey = 0
                                     if (!original.length) return
-                                    applicationDirectory.pendingAction = desktop.completeCatalogActivation(original, desktop.captureInput(), systemAction.length > 0)
-                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : applicationDirectory.failureMessage()
+                                    applicationDirectory.completeActivation(desktop.completeCatalogActivation(original,
+                                        desktop.captureInput(), applicationDirectory.searchMode))
                                 }
                                 Accessible.onPressAction: {
                                     cancelActivation()
@@ -710,9 +724,8 @@ ApplicationWindow {
                                     applicationList.currentIndex = index
                                     forceActiveFocus(Qt.OtherFocusReason)
                                     if (!applicationDirectory.allowLaunch(applicationResult)) return
-                                    applicationDirectory.pendingAction = desktop.catalogAccessible(applicationDirectory,
-                                        applicationResult, launchTarget)
-                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : applicationDirectory.failureMessage()
+                                    applicationDirectory.completeActivation(desktop.catalogAccessible(applicationDirectory,
+                                        applicationResult, launchTarget))
                                 }
                                 onPressed: {
                                     applicationList.currentIndex = index
@@ -796,7 +809,7 @@ ApplicationWindow {
                             }
                             Label {
                                 anchors.centerIn: parent
-                                visible: desktop.directory.count === 0
+                                visible: !desktop.directory.fileMode && desktop.directory.count === 0
                                 text: applicationDirectory.showingActions ? "No actions available"
                                     : desktop.directory.systemMode ? "No desktop actions found" : applicationDirectory.emptyMessage
                                 color: theme.tokens.colors.muted
@@ -812,7 +825,8 @@ ApplicationWindow {
                                     id: catalogStatus
                                     width: parent.width
                                     visible: !catalogFeedback.visible
-                                    text: desktop.directory.systemMode ? desktop.directory.systemFeedback
+                                    text: desktop.directory.fileMode ? desktop.directory.fileFeedback
+                                        : desktop.directory.systemMode ? desktop.directory.systemFeedback
                                         : desktop.directory.message || (applicationDirectory.showingActions
                                         ? (desktop.directory.count ? "" : "No actions available") : desktop.directory.count === 0
                                         ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))

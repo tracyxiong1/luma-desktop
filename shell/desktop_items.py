@@ -52,7 +52,7 @@ class DesktopItems(QObject):
             self.stop_scan()
             self.complete = True
             self.publish({}, '')
-            if self.desktop.contentOpen.desktop_item:
+            if self.desktop.contentOpen.item_origin == 'desktop':
                 self.desktop.contentOpen.cancel()
 
     def stop_scan(self):
@@ -134,7 +134,7 @@ class DesktopItems(QObject):
         if not self.preference.shown or not item:
             return
         source = {key: item[key] for key in ('uri', 'identity', 'target_identity')}
-        self.desktop.contentOpen.open_desktop_item(source)
+        self.desktop.contentOpen.open_local_item(source, origin='desktop')
 
     @Slot(QObject, int, int, int, int)
     def setInputRegion(self, window, x, y, width, height):

@@ -29,7 +29,7 @@ class ContentOpen(QObject):
         self.accepted_bus = False
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
-        self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
+        self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
         self.folder_stage = ''
         self.folder_lookup = None
         self.defaults=DefaultApplications(self)
@@ -54,7 +54,7 @@ class ContentOpen(QObject):
     @Property(bool,notify=changed)
     def opened(self):return bool(self.identity)and not self.direct and not self.folder_stage
     @Property(bool,notify=changed)
-    def desktopItem(self):return self.desktop_item
+    def desktopItem(self):return self.item_origin=='desktop'
     @Property(str,notify=changed)
     def dockAppName(self):return self.dock_drop['name'] if self.dock_drop is not None else ''
     @Property(bool,notify=changed)
@@ -136,11 +136,11 @@ class ContentOpen(QObject):
         except(ValueError,UnicodeError)as error:self.cancel(str(error));return
         self.start_lookup(request)
 
-    def open_desktop_item(self,source):
+    def open_local_item(self, source, *, origin):
         if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
             return False
         self.identity=secrets.token_hex(16)
-        self.desktop_item=True
+        self.item_origin = origin
         self.timer.start()
         self.start_lookup(dict(sources=[source],desktop_item=True))
         return True
@@ -346,7 +346,7 @@ class ContentOpen(QObject):
                     return
                 if state.get('status') in ('unavailable', 'rejected'):
                     self.refuse_folder_drop('Files could not open this folder in the original window.')
-        if not self.desktop_item and self.dock_drop is None and not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
+        if not self.item_origin and self.dock_drop is None and not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
         if self.dock_drop is not None and self.rows and not self.accepted_instance and not self.dock_target_is_current():
             self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_changed')
             self.pending=''
@@ -372,7 +372,7 @@ class ContentOpen(QObject):
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
         self.accepted_bus = False
-        self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
+        self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
         self.folder_stage = ''
         self.folder_lookup = None
         if self.process:self.process.kill();self.process=None

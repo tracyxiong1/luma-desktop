@@ -34,6 +34,7 @@ from system_actions import SystemActions, UNDO
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from content_open import ContentOpen
+from file_search import FileSearch
 
 
 class ShellHealth(QObject):
@@ -230,6 +231,14 @@ class ApplicationDirectory(QObject):
     def systemFeedback(self):
         return self.parent()._system_actions.feedback
 
+    @Property(bool, notify=changed)
+    def fileMode(self):
+        return self.query.lstrip().startswith('?')
+
+    @Property(str, notify=changed)
+    def fileFeedback(self):
+        return self.parent()._file_search.message
+
     @Property(str, notify=changed)
     def actionDesktop(self):
         return self.action_desktop_id
@@ -283,16 +292,27 @@ class ApplicationDirectory(QObject):
     @Slot(str)
     def search(self, query):
         self.query = query
-        self.filter()
-        self.changed.emit()
+        self.sync_search()
 
     @Slot(bool)
     def popup(self, visible):
         self.popup_visible = visible
+        self.sync_search()
+
+    def sync_search(self):
+        query = self.query.lstrip()[1:] if self.fileMode and self.popup_visible else None
+        self.parent()._file_search.search(query)
+        self.search_changed()
+
+    def search_changed(self):
+        self.filter()
         self.changed.emit()
 
     def filter(self):
         rows = []
+        if self.fileMode:
+            self._model.update(list(self.parent()._file_search.rows.values()))
+            return
         if self.systemMode:
             desktop = self.parent()
             state = desktop.workspaces
@@ -523,8 +543,11 @@ class Desktop(QObject):
         QGuiApplication.instance().focusWindowChanged.connect(self.focus_window_changed)
         QGuiApplication.instance().aboutToQuit.connect(self.stop_dock_entry_observation)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
+        self._file_search = FileSearch(self)
         self._directory = ApplicationDirectory(self.token, self)
         self._content_open = ContentOpen(self)
+        self._file_search.changed.connect(self._directory.search_changed)
+        QGuiApplication.instance().aboutToQuit.connect(self._file_search.close)
         self._directory.changed.connect(self.directory_changed)
         self._directory.requestFinished.connect(self.launch_service_reply)
         self._directory.connectionLost.connect(self.launch_service_lost)
@@ -1001,6 +1024,9 @@ class Desktop(QObject):
                 preview_actions=self._preview_actions.snapshot(),
                 workspace_actions=self._workspace_actions.snapshot(),
                 system_actions=dict(self._system_actions.snapshot(), feedback=self._system_actions.feedback),
+                file_search=dict(busy=self._file_search.busy, limited=self._file_search.limited,
+                                 message=self._file_search.message,
+                                 worker_pid=self._file_search.process.processId() if self._file_search.process else 0),
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui,
@@ -1379,6 +1405,9 @@ class Desktop(QObject):
 
     @Slot(str)
     def cancelLaunchAction(self, action_id):
+        captured = self._file_search.press
+        if captured and captured[0] == action_id:
+            self._file_search.press = None
         self._system_actions.cancel(action_id)
         self._launch_actions.cancel(action_id)
         for action, launch_id in list(self._launch_actions.committing.values()):
@@ -1415,6 +1444,14 @@ class Desktop(QObject):
 
     @Slot(QObject, QObject, str, str, result=str)
     def beginCatalogActivation(self, popup, item, target, receipt):
+        if target.startswith('file:'):
+            owner = self._launch_owners.capture(popup, item, target)
+            context = self._launch_owners.context(owner)
+            if not (context and canonical_u64(receipt) and receipt == self.captureInput()):
+                return ''
+            handle = secrets.token_hex(16)
+            self._file_search.press = handle, owner, context, receipt
+            return handle
         if not target.startswith('system:'):
             return self.beginLaunchActivation(popup, item, target, receipt)
         try:
@@ -1433,9 +1470,19 @@ class Desktop(QObject):
         self._system_actions.plans[action_id] = plan
         return action_id
 
-    @Slot(str, str, bool, result=str)
-    def completeCatalogActivation(self, handle, receipt, system):
-        if not system:
+    @Slot(str, str, str, result=str)
+    def completeCatalogActivation(self, handle, receipt, mode):
+        if mode == 'file':
+            captured = self._file_search.press
+            if not captured or captured[0] != handle:
+                return ''
+            self._file_search.press = None
+            _, owner, context, press = captured
+            if not (canonical_u64(receipt) and receipt == self.captureInput() and receipt != press
+                    and self._launch_owners.context(owner) == context):
+                return ''
+            return self.open_search_result(owner)
+        if mode != 'system':
             return self.completeLaunchActivation(handle, receipt)
         try:
             actions = self._system_actions
@@ -1452,6 +1499,11 @@ class Desktop(QObject):
 
     @Slot(QObject, QObject, str, result=str)
     def catalogAccessible(self, popup, item, target):
+        if target.startswith('file:'):
+            owner = self._launch_owners.capture(popup, item, target)
+            if self._dock_actions.native_accessibility and self._launch_owners.context(owner):
+                return self.open_search_result(owner)
+            return ''
         if not target.startswith('system:'):
             return self.launchAccessible(popup, item, target)
         try:
@@ -1460,6 +1512,14 @@ class Desktop(QObject):
             return self.submit_system_action(action, context, choice)
         except ActionError as error:
             return self.reject_system_action(error)
+
+    def open_search_result(self, owner):
+        if not self.ready or not self._directory.ready:
+            return ''
+        source = self._file_search.sources.get(owner.desktop_id)
+        if source and self._content_open.open_local_item(source, origin='launcher'):
+            return self._content_open.identity
+        return ''
 
     @Slot(QObject)
     def cancelLaunchMenu(self, popup):
