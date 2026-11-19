@@ -235,6 +235,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 在同一页面打开 **Show Desktop Items**，桌面会显示当前配置的 Desktop 目录中的文件和文件夹。双击项目并确认 **Open** 可用应用打开文件，或在 Files 打开文件夹。该开关随会话配置保存。[桌面项目验证](docs/verification/2026-11-19-m2-desktop-items.md)
 
+启用桌面项目后，按 **Super+F3** 可显示并聚焦图标。方向键或 Tab 切换项目，Enter 或 Space 打开确认窗。按 Escape 从确认窗回到原图标，再按一次回到原窗口。进入前已显示桌面时，退出图标导航后保持显示桌面。[键盘与读屏验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md)
+
 运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
 运行脚本新建的私有 Xvfb 会话已验证窗口外松键后首次恢复。[原生输入验证](docs/verification/2026-11-06-m1-native-host-keys.md)
