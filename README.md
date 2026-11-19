@@ -30,6 +30,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 输入 `?? 会议纪要` 可搜索 UTF-8 纯文本正文及 PDF 中可选中的文字。纯文本单份上限为 64 KiB。PDF 单份上限为 2 MiB、24 页和 64 KiB 提取文本。默认只在搜索期间使用内存索引。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md) · [PDF 搜索验证](docs/verification/2026-11-20-m3-pdf-search.md)
 
+同一入口也支持 DOCX 正文、XLSX 单元格内容和 PPTX 幻灯片文字。办公文档和 PDF 共用结构化文件的扫描预算。[办公文档搜索验证](docs/verification/2026-11-20-m3-office-search.md)
+
 在 **System Settings → Search** 可以分别开关桌面、文档和下载目录。默认开启三处，设置即时保存并应用到文件名和正文搜索。[搜索范围验证](docs/verification/2026-11-20-m3-search-locations.md)
 
 可在同一页面开启 **Keep a document index between searches**，将可检索的正文缓存到私有会话配置。重用同一会话配置时，后续查询可复用未变化的条目。关闭开关会移除已保存的缓存。[正文索引验证](docs/verification/2026-11-20-m3-search-index.md)
