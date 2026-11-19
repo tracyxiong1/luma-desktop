@@ -88,6 +88,7 @@ impl Luma {
                 };
                 self.cursor.inside = true;
                 self.needs_redraw |= self.cursor.surface().is_some();
+                let cursor_before_motion = self.host_cursor_icon();
 
                 let serial = SERIAL_COUNTER.next_serial();
 
@@ -106,6 +107,7 @@ impl Luma {
                     },
                 );
                 pointer.frame(self);
+                self.needs_redraw |= self.host_cursor_icon() != cursor_before_motion;
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().unwrap();

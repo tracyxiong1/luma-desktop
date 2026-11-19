@@ -110,6 +110,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 
 **Secondary display rotation** 可选顺时针 0°、90°、180° 和 270°。旋转和缩放可以一次应用，副屏重连后保留上次应用的角度。[副屏旋转验证](docs/verification/2026-11-19-m1-virtual-output-rotation.md)
 
+旋转后，命名缩放指针按实际屏幕方向显示。按住窗口边缘跨屏拖动时，指针会随鼠标当前所在的屏幕更新。[旋转指针验证](docs/verification/2026-11-20-m2-rotated-cursor.md)
+
 在原生虚拟双屏的 **Displays** 页面，可以断开或重新连接副屏。断开后主屏占用整个宿主窗口，原副屏窗口移到主屏，副屏全屏窗口回到全屏前的布局。重新连接后恢复副屏的缩放与壁纸，现有窗口留在主屏。[虚拟热插拔验证](docs/verification/2026-11-19-m1-virtual-output-hotplug.md)
 
 GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生

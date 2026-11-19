@@ -669,7 +669,7 @@ pub fn init_winit(
                         state.refresh_modal_pointer();
                     }
                     let mut backend = backend.borrow_mut();
-                    let icon = state.cursor.host_icon();
+                    let icon = state.host_cursor_icon();
                     if applied_cursor != icon {
                         if let Some(icon) = icon {
                             backend.window().set_cursor(icon);
