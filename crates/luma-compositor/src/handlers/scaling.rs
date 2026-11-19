@@ -163,6 +163,7 @@ impl Luma {
         }
         self.layout_shell();
         self.space.refresh();
+        self.refresh_overview();
         self.needs_redraw = true;
     }
 }

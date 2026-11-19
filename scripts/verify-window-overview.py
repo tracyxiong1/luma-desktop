@@ -27,17 +27,44 @@ PALETTES = (((213, 44, 74), (232, 125, 56)),
             ((127, 58, 194), (214, 180, 62)))
 
 
-def exercise(desk, backend, record):
-    run = desk.run
-    profile = run.parent/'profile'
+def launch_probe(desk, backend):
     fixture = ROOT/'tests/clients/dock_thumbnail_probe.py'
     argv = [ROOT/'.local/venv/bin/python', fixture]
     app_id = APP
     if backend == 'x11':
         argv += ['-platform', 'xcb']
         app_id = fixture.name
-    install_fixture_entry(profile/'data', APP+'.desktop', 'Thumbnail Probe',
+    install_fixture_entry(desk.run.parent/'profile/data', APP+'.desktop', 'Thumbnail Probe',
                           argv, visible=True, app_ids=[app_id])
+    desk.open_app('Thumbnail Probe', app_id, desktop_id=APP+'.desktop')
+
+    def grouped_windows():
+        rows = [w for w in desk.state()['windows']
+                if w['app_id'] == app_id and w['mapped'] and w['backend'] == backend
+                and (w.get('buffer') or {}).get('width') and w['application']]
+        return rows if len(rows) == 2 and rows[0]['application'] == rows[1]['application'] else None
+
+    return sorted(wait(grouped_windows, 'both painted windows belong to the identified application'),
+                  key=lambda w: w['title'])
+
+
+def create_workspace(desk):
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+    desk.click(bar, wait(lambda: panel().get('desktop_button'), 'native Desktops button'))
+    wait(lambda: panel().get('menu', {}).get('native_focused'), 'actual workspace menu focus')
+    action = wait(lambda: next((row['geometry'] for row in panel()['menu']['actions']
+                               if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None),
+                  'new desktop menu item')
+    desk.click(bar, action)
+    wait(lambda: not panel()['menu']['visible'] and desk.state()['workspaces']['active'] == '2',
+         'new Desktop 2 becomes active')
+
+
+def exercise(desk, backend, record):
+    run = desk.run
     if desk.remote:
         desk.remote.configure_output(960, 600, 1.25)
         wait(lambda: desk.state()['outputs'][0]['scale'] == 1.25, 'fractional output applied')
@@ -97,15 +124,8 @@ def exercise(desk, backend, record):
     if backend == 'x11':
         desktop_windows.add(wait(lambda: next((w['id'] for w in desk.state()['windows']
                             if w['title'] == 'Luma X11 Probe' and w['visible']), None), 'GTK X11 probe is visible'))
-    desk.open_app('Thumbnail Probe', app_id, desktop_id=APP+'.desktop')
-    def grouped_windows():
-        rows = [w for w in desk.state()['windows']
-                if w['app_id'] == app_id and w['mapped'] and w['backend'] == backend
-                and (w.get('buffer') or {}).get('width') and w['application']]
-        return rows if len(rows) == 2 and rows[0]['application'] == rows[1]['application'] else None
-
-    probes = wait(grouped_windows, 'both painted windows belong to the same identified application')
-    first, second = (w['id'] for w in sorted(probes, key=lambda w: w['title']))
+    probes = launch_probe(desk, backend)
+    first, second = (w['id'] for w in probes)
     launch = wait(lambda: next((row for row in helpers.read(run/'application-service-state.json').get('launches', [])
                               if row['desktop_id'] == APP+'.desktop' and row['pid'] == probes[0]['pid']), None),
                   'the real application process has a state directory')
@@ -203,19 +223,7 @@ def exercise(desk, backend, record):
         record('an authenticated RFB disconnect dismisses overview and clears a held card gesture',
                terminal_count=retired['terminal_count'])
 
-    def workspace_action(label, destination):
-        def panel():
-            return helpers.read(run/'shell-state.json').get('top_panel', {})
-        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
-        desk.click(bar, wait(lambda: panel().get('desktop_button'), 'native Desktops button'))
-        wait(lambda: panel().get('menu', {}).get('native_focused'), 'actual workspace menu focus')
-        action = wait(lambda: next((row['geometry'] for row in panel()['menu']['actions']
-                                   if row['name'] == label and row['visible'] and row['enabled']), None), label)
-        desk.click(bar, action)
-        wait(lambda: not panel()['menu']['visible'] and desk.state()['workspaces']['active'] == destination,
-             label+' takes effect')
-
-    workspace_action('New Desktop', '2')
+    create_workspace(desk)
     empty = open_overview('workspace')
     assert not empty['slots'] and empty['selected_slot'] is None
     assert [row['workspace'] for row in empty['workspace_targets']] == [1, 2]
@@ -381,10 +389,220 @@ def exercise(desk, backend, record):
     record('keyboard relocation preserves minimization, and the empty workspace strip remains usable')
 
 
+def exercise_dual(desk, backend, record):
+    run = desk.run
+    state = desk.state
+
+    def outputs():
+        return state()['outputs']
+
+    def overview():
+        return desk.control.request('metrics')['overview']
+
+    def active():
+        return next((w['id'] for w in state()['windows'] if w['active']), None)
+
+    def window(identity):
+        return next(w for w in state()['windows'] if w['id'] == identity)
+
+    def workspace():
+        return state()['workspaces']['active']
+
+    def slot(model, identity):
+        return next(row for row in model['slots'] if row['window'] == identity)
+
+    def target(model, output, destination=2):
+        return next(row for row in model['workspace_targets']
+                    if row['workspace'] == destination and row['output'] == output)
+
+    def open_scope(scope):
+        assert overview() is None
+        desk.send('key', 'Super_L+F9' if scope == 'workspace' else 'Super_L+F10')
+        view = wait(overview, f'{scope} overview opens')
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+             'the opening keys have released')
+        assert view['scope'] == scope
+        return view
+
+    def host_point(output_name, x, y):
+        offset = 0
+        for output in outputs():
+            width, height = output['physical_width'], output['physical_height']
+            if output['name'] != output_name:
+                offset += width
+                continue
+            sx = (x-output['x'])*output['scale']
+            sy = (y-output['y'])*output['scale']
+            px, py = {0: (sx, sy), 90: (width-sy, sx), 180: (width-sx, height-sy),
+                      270: (sy, height-sx)}[output['rotation']]
+            return offset+round(px), round(py)
+        raise AssertionError(f'Output {output_name} is absent')
+
+    def point(row, dx=0, dy=0):
+        return host_point(row['output'], row['x']+row['width']/2+dx, row['y']+row['height']/2+dy)
+
+    def screenshot(name):
+        return capture(desk.session['display'], desk.session['xauthority'], run/f'{name}.png',
+                       desk.session['host_window'])
+
+    def colors(image, row, palette, window_id):
+        original = window(window_id)
+        fit = min((row['width']-6)/original['width'], (row['height']-6)/original['height'])
+        dx = original['width']*fit/4
+        marker = -original['height']*fit*0.375
+        observed = [image.getpixel(point(row, -dx)), image.getpixel(point(row, dx)),
+                    image.getpixel(point(row, -dx, marker))]
+        return observed if observed == [*PALETTES[palette], (44, 43, 36)] else None
+
+    def samples(name, rows):
+        def matching():
+            image = screenshot(name)
+            values = [colors(image, row, palette, identity) for row, palette, identity in rows]
+            return values if all(values) else None
+        return wait(matching, f'presented window pixels for {name}')
+
+    def start_drag(model, identity, destination_output):
+        desk.send('mousemove', *point(slot(model, identity)), 'mousedown', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+             'compositor has the real drag press')
+        desk.send('mousemove', *point(target(model, destination_output)))
+        return wait(lambda: drag if (view := overview()) and (drag := view['drag'])
+                    and drag['window'] == identity and drag['output'] == destination_output
+                    and drag['target'] == 2 else None, 'cross-output drag acquires the exact destination')
+
+    def release():
+        desk.send('mouseup', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+             'the real release is processed')
+
+    def output_change(endpoint, **values):
+        desk.remote.sequence += 1
+        code, _, body = desk.remote.http(endpoint, dict(lease=desk.remote.lease,
+                                          sequence=desk.remote.sequence, **values))
+        assert code == 202, body
+
+    if desk.remote:
+        desk.remote.configure_output(1280, 720, 1.25)
+    else:
+        desk.send('windowsize', '--sync', desk.session['host_window'], 1600, 900)
+    expected_scale = 1.25 if desk.remote else 1
+    wait(lambda: len(rows := outputs()) == 2 and rows[0]['scale'] == expected_scale
+         and rows[0]['physical_width'] == 800 and rows[1]['scale'] == 1.5, 'mixed-DPI virtual output')
+    left, right = (row['name'] for row in outputs())
+    source, peer = launch_probe(desk, backend)
+    first, second = source['id'], peer['id']
+    activate_window_menu(desk.control, run, second, desk.send)
+    second_window = window(second)
+    sx, sy = host_point(left, second_window['x']+35, second_window['y']+15)
+    desk.send('mousemove', sx, sy, 'mousedown', 1, 'sleep', '.10',
+              'mousemove', sx+30, sy, 'sleep', '.12', 'mousemove', 955, 215, 'mouseup', 1)
+    def on_secondary():
+        output = outputs()[1]
+        current = window(second)
+        fitted = output['x'] <= current['x'] and current['x']+current['width'] <= output['x']+output['width']
+        buffer = (current.get('buffer') or {}).get('width', 0)
+        return current if fitted and current['visible'] and (backend == 'x11' or buffer > current['width']) else None
+    moved = wait(on_secondary, 'real window and its buffer settle on secondary')
+    activate_window_menu(desk.control, run, first, desk.send)
+    wait(lambda: active() == first, 'the left test window is focused')
+
+    view = open_scope('application')
+    assert view['outputs'] == [left, right] and {row['window'] for row in view['slots']} == {first, second}
+    one, two = slot(view, first), slot(view, second)
+    assert one['output'] == left and two['output'] == right
+    frames = samples('independent-output-cards', [(one, 0, first), (two, 1, second)])
+    record('both displays present the live window assigned to them in one overview', pixels=frames,
+           secondary_buffer=moved['buffer'])
+
+    launch = wait(lambda: next((item for item in helpers.read(run/'application-service-state.json').get('launches', [])
+                              if item['desktop_id'] == APP+'.desktop' and item['pid'] == source['pid']), None),
+                  'real fixture process directory')
+    directory = run/'applications'/launch['instance']
+    (directory/'command.json').write_text(json.dumps(dict(sequence=1, operation='paint', window=1, palette=2)))
+    frames = samples('secondary-repaint', [(one, 0, first), (two, 2, second)])
+    desk.send('key', 'Right')
+    wait(lambda: (model := overview()) and model['slots'][model['selected_slot']]['window'] == second,
+         'Right selects the other display')
+    desk.send('key', 'Return')
+    wait(lambda: overview() is None and active() == second, 'Return activates the selected secondary window')
+    view = open_scope('application')
+    desk.send('mousemove', *point(slot(view, first)), 'click', 1)
+    wait(lambda: overview() is None and active() == first, 'click activates the actual primary window')
+    record('secondary repaint is independent and keyboard and pointer each select the exact card on the other output',
+           pixels=frames)
+
+    create_workspace(desk)
+    desk.send('key', 'Super_L+Left')
+    wait(lambda: workspace() == '1', 'actual shortcut returns to Desktop 1')
+    view = open_scope('workspace')
+    assert len(view['workspace_targets']) == 4
+
+    if desk.remote:
+        start_drag(view, second, left)
+        output_change('/output/secondary/rotation', rotation=90)
+        def rotated():
+            model = overview()
+            return model if model and model['drag'] is None and outputs()[1]['rotation'] == 90 else None
+        view = wait(rotated, 'right rotates and invalidates the held drop on the unchanged left')
+        desk.send('mousemove', *point(target(view, left)))
+        release()
+        assert workspace() == '1' and window(second)['workspace'] == '1' and overview() is not None
+        upright = samples('right-rotated', [(slot(view, second), 2, second)])
+        record('secondary rotation cancels the old gesture and preserves the correctly oriented live preview',
+               pixels=upright)
+
+    view = overview()
+    surviving = slot(view, second)
+    ghost = start_drag(view, first, right)
+    assert window(first)['workspace'] == '1'
+    tile_left, tile_right = target(view, left), target(view, right)
+    def visible_on_destination():
+        image = screenshot('cross-output-drag')
+        live = colors(image, ghost, 0, first)
+        borders = [image.getpixel(point(tile, -tile['width']/2+1)) for tile in (tile_left, tile_right)]
+        return dict(pixels=live, borders=borders) if live and borders[0][1] < 120 and borders[1][1] > 220 else None
+    drawn = wait(visible_on_destination, 'ghost and highlight move to the display under the pointer')
+    release()
+    wait(lambda: window(first)['workspace'] == '2', 'physical cross-output release transfers the original window')
+    view = overview()
+    assert workspace() == '1' and slot(view, second) == surviving and not window(first)['visible']
+    assert all(row['window'] != first for row in view['slots'])
+    record('a live cross-display drag moves the original window to the target workspace', **drawn)
+
+    if desk.remote:
+        start_drag(view, second, left)
+        output_change('/output/secondary', connected=False)
+        def migrated():
+            model = overview()
+            return model if model and model['outputs'] == [left] and model['drag'] is None \
+                and slot(model, second)['output'] == left else None
+        view = wait(migrated, 'unplug cancels the drag and redisplays the original window on the remaining output')
+        desk.send('mousemove', *point(target(view, left)))
+        release()
+        assert window(second)['workspace'] == '1'
+        frames = samples('secondary-withdrawn', [(slot(view, second), 2, second)])
+        output_change('/output/secondary', connected=True)
+        view = wait(lambda: model if (model := overview()) and model['outputs'] == [left, right]
+                    and outputs()[1]['rotation'] == 90 else None, 'replug publishes a fresh rotated board')
+        assert view['drag'] is None and slot(view, second)['output'] == left
+        record('unplug and replug retain the original window, rebuild the output scene and revoke the old release',
+               pixels=frames)
+
+    desk.send('mousemove', *point(target(view, right)), 'click', 1)
+    wait(lambda: overview() is None and workspace() == '2' and active() == first,
+         'the secondary workspace strip switches and focuses the moved original window')
+    final = open_scope('workspace')
+    assert slot(final, first)['output'] == left, final
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None, 'the destination overview closes')
+    record('clicking the secondary strip switches workspaces while the moved window keeps its own display')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
+    parser.add_argument('--dual-output', action='store_true')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'window-overview-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -396,6 +614,7 @@ def main():
     result = dict(passed=False, checks=[], gpu_validation=False,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
                   window_backend='x11' if args.xwayland else 'wayland',
+                  dual_output=args.dual_output,
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in sources})
 
@@ -407,6 +626,10 @@ def main():
     original = [path_identity(path) for path in references]
     try:
         flags = ['--with-x11'] if args.xwayland else []
+        if args.dual_output:
+            flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
+            if not args.remote_input:
+                flags += ['--max-output-size', '3200x2400']
         with helpers.launch(run, home, base/'profile', remote=args.remote_input,
                             extra_args=flags) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
@@ -414,7 +637,10 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(desk, result['window_backend'], record)
+                    if args.dual_output:
+                        exercise_dual(desk, result['window_backend'], record)
+                    else:
+                        exercise(desk, result['window_backend'], record)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

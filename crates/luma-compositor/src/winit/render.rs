@@ -149,8 +149,8 @@ fn output_elements(
     let logical = state.space.output_geometry(output).unwrap();
     let scale = output.current_scale().fractional_scale();
     if let Some(scene) = state.overview.scene.as_ref() {
-        if &scene.output == output {
-            overview_elements(state, scene, logical, scale, clip, renderer, elements);
+        if let Some(board) = scene.boards.iter().find(|board| &board.output == output) {
+            overview_elements(state, scene, board, scale, clip, renderer, elements);
         }
         return;
     }
@@ -226,12 +226,13 @@ fn output_elements(
 fn overview_elements(
     state: &Luma,
     scene: &crate::overview::Scene,
-    logical: Rectangle<i32, Logical>,
+    board: &crate::overview::Board,
     scale: f64,
     clip: Rectangle<i32, Physical>,
     renderer: &mut GlesRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
+    let logical = board.area();
     let fill = |elements: &mut Vec<_>, id: &Id, rect, color| {
         elements.extend(CropRenderElement::from_element(
             DesktopElement::Tile(SolidColorRenderElement::new(
@@ -257,7 +258,7 @@ fn overview_elements(
             (rect.size.w - 2 * pixels, rect.size.h - 2 * pixels).into(),
         )
     };
-    let drag = scene.drag_preview(logical, state.workspaces.active);
+    let drag = scene.drag_preview(board, state.workspaces.active);
     if let Some((slot, rect, _)) = drag {
         if let Some(card) = scene.slots[slot].as_ref() {
             let rect = physical(rect);
@@ -265,15 +266,15 @@ fn overview_elements(
             append_thumbnail(state, renderer, &card.window, inner, clip, elements);
             fill(
                 elements,
-                &scene.ghost_backdrop,
+                &board.ghost_backdrop,
                 inner,
                 [0.10, 0.12, 0.16, 1.0],
             );
-            fill(elements, &scene.ghost_border, rect, [0.45, 0.73, 1.0, 1.0]);
+            fill(elements, &board.ghost_border, rect, [0.45, 0.73, 1.0, 1.0]);
         }
     }
-    for (index, target) in scene.targets.iter().enumerate() {
-        let logical_rect = scene.workspace_rect(index, logical);
+    for (index, target) in board.targets.iter().enumerate() {
+        let logical_rect = board.workspace_rect(index);
         let pixels = physical(logical_rect);
         let hovered = drag.and_then(|(_, _, destination)| destination) == Some(target.workspace);
         let current = target.workspace == state.workspaces.active;
@@ -300,17 +301,18 @@ fn overview_elements(
         );
         fill(elements, id, pixels, color);
     }
-    for (slot, card) in scene.slots.iter().enumerate() {
-        let Some(card) = card else {
+    let dragged_slot = scene.dragged_slot();
+    for (local, &slot) in board.slots.iter().enumerate() {
+        let Some(card) = &scene.slots[slot] else {
             continue;
         };
-        let rect = scene.rect(slot, logical);
+        let rect = board.rect(local);
         if rect.size.w < 8 || rect.size.h < 8 {
             continue;
         }
         let pixels = physical(rect);
         let inner = inset(pixels, (3.0 * scale).round() as i32);
-        if !drag.is_some_and(|(source, _, _)| source == slot) {
+        if dragged_slot != Some(slot) {
             append_thumbnail(state, renderer, &card.window, inner, clip, elements);
         }
         fill(elements, &card.backdrop, inner, [0.10, 0.12, 0.16, 1.0]);
@@ -323,7 +325,7 @@ fn overview_elements(
     }
     fill(
         elements,
-        &scene.background,
+        &board.background,
         clip,
         [0.035, 0.044, 0.066, 1.0],
     );

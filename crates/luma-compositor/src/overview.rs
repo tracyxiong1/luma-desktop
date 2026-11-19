@@ -7,7 +7,7 @@ use smithay::{
     backend::{input::ButtonState, renderer::element::Id},
     desktop::Window,
     output::Output,
-    utils::{Logical, Point, Rectangle, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::Luma;
@@ -48,13 +48,24 @@ enum PressTarget {
 #[derive(Clone, Copy, PartialEq)]
 struct Viewport {
     area: Rectangle<i32, Logical>,
+    physical_size: Size<i32, Physical>,
     scale: f64,
     transform: Transform,
 }
 
+impl Viewport {
+    fn new(output: &Output, area: Rectangle<i32, Logical>) -> Option<Self> {
+        Some(Self {
+            area,
+            physical_size: output.current_mode()?.size,
+            scale: output.current_scale().fractional_scale(),
+            transform: output.current_transform(),
+        })
+    }
+}
+
 struct Press {
     target: PressTarget,
-    viewport: Viewport,
     start: Point<f64, Logical>,
     moved: bool,
     hover: Option<Point<f64, Logical>>,
@@ -88,25 +99,35 @@ impl WorkspaceTarget {
     }
 }
 
-pub(crate) struct Scene {
+pub(crate) struct Board {
     pub output: Output,
+    viewport: Viewport,
     pub background: Id,
-    pub slots: Vec<Option<Card>>,
-    pub selected: usize,
+    pub slots: Vec<usize>,
     pub targets: Vec<WorkspaceTarget>,
     pub ghost_border: Id,
     pub ghost_backdrop: Id,
-    scope: Scope,
-    press: Option<Press>,
 }
 
-impl Scene {
-    fn viewport(&self, area: Rectangle<i32, Logical>) -> Viewport {
-        Viewport {
-            area,
-            scale: self.output.current_scale().fractional_scale(),
-            transform: self.output.current_transform(),
+impl Board {
+    fn new(output: Output, viewport: Viewport, workspaces: &[u64]) -> Self {
+        Self {
+            output,
+            viewport,
+            background: Id::new(),
+            slots: Vec::new(),
+            targets: workspaces
+                .iter()
+                .copied()
+                .map(WorkspaceTarget::new)
+                .collect(),
+            ghost_border: Id::new(),
+            ghost_backdrop: Id::new(),
         }
+    }
+
+    pub(crate) fn area(&self) -> Rectangle<i32, Logical> {
+        self.viewport.area
     }
 
     fn strip_height(&self, area: Rectangle<i32, Logical>) -> i32 {
@@ -124,11 +145,8 @@ impl Scene {
         area
     }
 
-    pub(crate) fn workspace_rect(
-        &self,
-        index: usize,
-        area: Rectangle<i32, Logical>,
-    ) -> Rectangle<i32, Logical> {
+    pub(crate) fn workspace_rect(&self, index: usize) -> Rectangle<i32, Logical> {
+        let area = self.area();
         let count = self.targets.len() as i32;
         let gap = if count > 8 { 5 } else { 10 };
         let width = ((area.size.w - 32 - gap * (count - 1)) / count).clamp(1, 120);
@@ -140,49 +158,13 @@ impl Scene {
         )
     }
 
-    fn workspace_at(
-        &self,
-        position: Point<f64, Logical>,
-        area: Rectangle<i32, Logical>,
-    ) -> Option<u64> {
+    fn workspace_at(&self, position: Point<f64, Logical>) -> Option<u64> {
         self.targets.iter().enumerate().find_map(|(index, target)| {
-            self.workspace_rect(index, area)
+            self.workspace_rect(index)
                 .to_f64()
                 .contains(position)
                 .then_some(target.workspace)
         })
-    }
-
-    pub(crate) fn drag_preview(
-        &self,
-        area: Rectangle<i32, Logical>,
-        active_workspace: u64,
-    ) -> Option<(usize, Rectangle<i32, Logical>, Option<u64>)> {
-        let press = self.press.as_ref()?;
-        let PressTarget::Card(slot) = press.target else {
-            return None;
-        };
-        if self.targets.is_empty() || !press.moved || press.viewport != self.viewport(area) {
-            return None;
-        }
-        let position = press.hover?;
-        let card = self.rect(slot, area);
-        let width = (card.size.w / 3).clamp(24, 168).min(area.size.w);
-        let height = (card.size.h / 3).clamp(16, 105).min(area.size.h);
-        // Offset the lifted card from the cursor and keep the drop strip readable.
-        let top = area.loc.y + self.strip_height(area);
-        let x =
-            (position.x.round() as i32 + 14).clamp(area.loc.x, area.loc.x + area.size.w - width);
-        let y = (position.y.round() as i32 + 16)
-            .clamp(top, (area.loc.y + area.size.h - height).max(top));
-        let target = self
-            .workspace_at(position, area)
-            .filter(|target| *target != active_workspace);
-        Some((
-            slot,
-            Rectangle::new((x, y).into(), (width, height).into()),
-            target,
-        ))
     }
 
     fn dimensions(&self, area: Rectangle<i32, Logical>) -> (usize, usize) {
@@ -192,12 +174,8 @@ impl Scene {
         (columns, self.slots.len().div_ceil(columns))
     }
 
-    pub(crate) fn rect(
-        &self,
-        slot: usize,
-        area: Rectangle<i32, Logical>,
-    ) -> Rectangle<i32, Logical> {
-        let area = self.grid_area(area);
+    pub(crate) fn rect(&self, slot: usize) -> Rectangle<i32, Logical> {
+        let area = self.grid_area(self.area());
         let (columns, rows) = self.dimensions(area);
         let (column, row) = ((slot % columns) as i32, (slot / columns) as i32);
         let (columns, rows) = (columns as i32, rows as i32);
@@ -220,59 +198,156 @@ impl Scene {
             (w - 2 * inset, h - 2 * inset).into(),
         )
     }
+}
 
-    fn step(&mut self, code: u32, backwards: bool, area: Rectangle<i32, Logical>) {
-        let (columns, _) = self.dimensions(self.grid_area(area));
-        let candidates = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(_, card)| card.is_some())
-            .map(|(slot, _)| slot);
+pub(crate) struct Scene {
+    pub boards: Vec<Board>,
+    pub slots: Vec<Option<Card>>,
+    pub selected: usize,
+    workspace_ids: Vec<u64>,
+    scope: Scope,
+    press: Option<Press>,
+}
+
+impl Scene {
+    fn card_rect(&self, slot: usize) -> Option<Rectangle<i32, Logical>> {
+        self.boards.iter().find_map(|board| {
+            board
+                .slots
+                .iter()
+                .position(|index| *index == slot)
+                .map(|local| board.rect(local))
+        })
+    }
+
+    pub(crate) fn dragged_slot(&self) -> Option<usize> {
+        let press = self.press.as_ref()?;
+        match press.target {
+            PressTarget::Card(slot) if press.moved && !self.workspace_ids.is_empty() => Some(slot),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn drag_preview(
+        &self,
+        board: &Board,
+        active_workspace: u64,
+    ) -> Option<(usize, Rectangle<i32, Logical>, Option<u64>)> {
+        let slot = self.dragged_slot()?;
+        let position = self.press.as_ref()?.hover?;
+        let area = board.area();
+        if !area.to_f64().contains(position) {
+            return None;
+        }
+        let card = self.card_rect(slot)?;
+        let width = (card.size.w / 3).clamp(24, 168).min(area.size.w);
+        let top = area.loc.y + board.strip_height(area);
+        let height = (card.size.h / 3)
+            .clamp(16, 105)
+            .min((area.size.h - board.strip_height(area)).max(1));
+        // Offset the lifted card from the cursor and keep the drop strip readable.
+        let x =
+            (position.x.round() as i32 + 14).clamp(area.loc.x, area.loc.x + area.size.w - width);
+        let y = (position.y.round() as i32 + 16)
+            .clamp(top, (area.loc.y + area.size.h - height).max(top));
+        let target = board
+            .workspace_at(position)
+            .filter(|target| *target != active_workspace);
+        Some((
+            slot,
+            Rectangle::new((x, y).into(), (width, height).into()),
+            target,
+        ))
+    }
+
+    fn step(&mut self, code: u32, backwards: bool) {
         let current = self.selected;
         let len = self.slots.len();
-        let row = current / columns;
-        let column = current % columns;
-        // Choose the nearest occupied cell in the requested direction.
-        let next = match code {
-            111 | 116 => candidates
-                .filter(|slot| {
-                    if code == 111 {
-                        slot / columns < row
+        let direction = match code {
+            111 => Some((false, -1)),
+            116 => Some((false, 1)),
+            113 => Some((true, -1)),
+            114 => Some((true, 1)),
+            _ => None,
+        };
+        let next = if let Some((horizontal, sign)) = direction {
+            let Some(origin) = self.card_rect(current) else {
+                return;
+            };
+            // Search both outputs in logical scene space. Prefer cards that
+            // overlap the origin on the perpendicular axis.
+            self.boards
+                .iter()
+                .flat_map(|board| {
+                    board
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .map(move |(local, &slot)| (board, local, slot))
+                })
+                .filter_map(|(board, local, slot)| {
+                    self.slots[slot].as_ref()?;
+                    let rect = board.rect(local);
+                    let dx = rect.loc.x + rect.size.w / 2 - (origin.loc.x + origin.size.w / 2);
+                    let dy = rect.loc.y + rect.size.h / 2 - (origin.loc.y + origin.size.h / 2);
+                    let (forward, sideways, overlap) = if horizontal {
+                        (
+                            dx * sign,
+                            dy,
+                            perpendicular_overlap(
+                                origin.loc.y,
+                                origin.size.h,
+                                rect.loc.y,
+                                rect.size.h,
+                            ),
+                        )
                     } else {
-                        slot / columns > row
+                        (
+                            dy * sign,
+                            dx,
+                            perpendicular_overlap(
+                                origin.loc.x,
+                                origin.size.w,
+                                rect.loc.x,
+                                rect.size.w,
+                            ),
+                        )
+                    };
+                    (forward > 0).then_some((
+                        !overlap,
+                        i64::from(forward).pow(2) + i64::from(sideways).pow(2),
+                        slot,
+                    ))
+                })
+                .min()
+                .map(|(_, _, slot)| slot)
+        } else {
+            self.slots
+                .iter()
+                .enumerate()
+                .filter(|(_, card)| card.is_some())
+                .map(|(slot, _)| slot)
+                .min_by_key(|slot| {
+                    let distance = if backwards {
+                        (current + len - slot) % len
+                    } else {
+                        (slot + len - current) % len
+                    };
+                    if distance == 0 {
+                        len
+                    } else {
+                        distance
                     }
                 })
-                .min_by_key(|slot| {
-                    (slot / columns).abs_diff(row) * columns + (slot % columns).abs_diff(column)
-                }),
-            113 | 114 => candidates
-                .filter(|slot| {
-                    slot / columns == row
-                        && if code == 113 {
-                            *slot < current
-                        } else {
-                            *slot > current
-                        }
-                })
-                .min_by_key(|slot| slot.abs_diff(current)),
-            _ => candidates.min_by_key(|slot| {
-                let distance = if backwards {
-                    (current + len - slot) % len
-                } else {
-                    (slot + len - current) % len
-                };
-                if distance == 0 {
-                    len
-                } else {
-                    distance
-                }
-            }),
         };
         if let Some(slot) = next {
             self.selected = slot;
         }
     }
+}
+
+fn perpendicular_overlap(start: i32, extent: i32, other: i32, other_extent: i32) -> bool {
+    start < other + other_extent && other < start + extent
 }
 
 #[derive(Default)]
@@ -284,6 +359,21 @@ pub(crate) struct Overview {
 }
 
 impl Luma {
+    fn overview_viewports(&self) -> impl Iterator<Item = (&Output, Viewport)> {
+        self.space.outputs().filter_map(|output| {
+            Some((
+                output,
+                Viewport::new(output, self.space.output_geometry(output)?)?,
+            ))
+        })
+    }
+
+    fn overview_output_index(&self, boards: &[Board], window: &Window) -> usize {
+        self.window_output(window)
+            .and_then(|output| boards.iter().position(|board| &board.output == output))
+            .unwrap_or(0)
+    }
+
     fn overview_window_available(&self, window: &Window) -> bool {
         self.window_ids.contains_key(window)
             && self.mapped_windows.contains(window)
@@ -313,14 +403,6 @@ impl Luma {
         if scope == Scope::Application && active_app.is_none() {
             return false;
         }
-        let Some(output) = active_root
-            .as_ref()
-            .and_then(|window| self.window_output(window))
-            .or_else(|| self.space.outputs().next())
-            .cloned()
-        else {
-            return false;
-        };
         let recent = self.applications.recent_windows();
         let mut roots: Vec<_> = self
             .applications
@@ -349,28 +431,33 @@ impl Luma {
         if roots.is_empty() && !has_workspace_targets {
             return false;
         }
+        let selected = roots
+            .iter()
+            .position(|(_, window)| Some(window) == active_root.as_ref())
+            .unwrap_or(0);
+        let workspace_ids = if has_workspace_targets {
+            self.workspaces.ids().to_vec()
+        } else {
+            Vec::new()
+        };
+        let mut boards: Vec<_> = self
+            .overview_viewports()
+            .map(|(output, viewport)| Board::new(output.clone(), viewport, &workspace_ids))
+            .collect();
+        if boards.is_empty() {
+            return false;
+        }
+        for (slot, (_, window)) in roots.iter().enumerate() {
+            let index = self.overview_output_index(&boards, window);
+            boards[index].slots.push(slot);
+        }
         if let Some(grab) = self.popup_grab.as_mut() {
             grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
         }
         self.release_popup_grab();
         self.discard_pending_ime_keys();
-        let selected = roots
-            .iter()
-            .position(|(_, window)| Some(window) == active_root.as_ref())
-            .unwrap_or(0);
-        let targets = if has_workspace_targets {
-            self.workspaces
-                .ids()
-                .iter()
-                .copied()
-                .map(WorkspaceTarget::new)
-                .collect()
-        } else {
-            Vec::new()
-        };
         self.overview.scene = Some(Scene {
-            output,
-            background: Id::new(),
+            boards,
             slots: roots
                 .into_iter()
                 .map(|(_, window)| {
@@ -383,9 +470,7 @@ impl Luma {
                 })
                 .collect(),
             selected,
-            targets,
-            ghost_border: Id::new(),
-            ghost_backdrop: Id::new(),
+            workspace_ids,
             scope,
             press: None,
         });
@@ -418,16 +503,8 @@ impl Luma {
         let Some(mut scene) = self.overview.scene.take() else {
             return;
         };
-        let Some(area) = self.space.output_geometry(&scene.output) else {
+        if !self.sync_overview_outputs(&mut scene) {
             return;
-        };
-        let viewport = scene.viewport(area);
-        if scene
-            .press
-            .as_ref()
-            .is_some_and(|press| press.viewport != viewport)
-        {
-            scene.press = None;
         }
         for card in &mut scene.slots {
             if card
@@ -452,11 +529,47 @@ impl Luma {
                 .map(|(slot, _)| slot);
             if let Some(slot) = slot {
                 scene.selected = slot;
-            } else if scene.targets.is_empty() {
+            } else if scene.workspace_ids.is_empty() {
                 return;
             }
         }
         self.overview.scene = Some(scene);
+    }
+
+    fn sync_overview_outputs(&self, scene: &mut Scene) -> bool {
+        if self.overview_viewports().eq(scene
+            .boards
+            .iter()
+            .map(|board| (&board.output, board.viewport)))
+        {
+            return !scene.boards.is_empty();
+        }
+        // Cancel both click and drag on any geometry change, including a
+        // change to a different output than the one that received the press.
+        scene.press = None;
+        let mut retired = std::mem::take(&mut scene.boards);
+        scene.boards = self
+            .overview_viewports()
+            .map(|(output, viewport)| {
+                if let Some(index) = retired.iter().position(|board| &board.output == output) {
+                    let mut board = retired.swap_remove(index);
+                    board.viewport = viewport;
+                    board
+                } else {
+                    Board::new(output.clone(), viewport, &scene.workspace_ids)
+                }
+            })
+            .collect();
+        if scene.boards.is_empty() {
+            return false;
+        }
+        for slot in retired.into_iter().flat_map(|board| board.slots) {
+            if let Some(card) = scene.slots[slot].as_ref() {
+                let board = self.overview_output_index(&scene.boards, &card.window);
+                scene.boards[board].slots.push(slot);
+            }
+        }
+        true
     }
 
     fn overview_window(&self, slot: usize) -> Option<Window> {
@@ -508,7 +621,7 @@ impl Luma {
         };
         let delta = position - press.start;
         press.moved |= delta.x.hypot(delta.y) >= DRAG_DISTANCE;
-        press.hover = position_in(press.viewport.area, position);
+        press.hover = Some(position);
     }
 
     pub(crate) fn overview_key(&mut self, code: u32, logo: bool, shift: bool) {
@@ -520,15 +633,13 @@ impl Luma {
         }
         let selected = scene.selected;
         match code {
-            113 | 114 if logo && shift && !scene.targets.is_empty() => {
+            113 | 114 if logo && shift && !scene.workspace_ids.is_empty() => {
                 self.move_overview_window(selected, self.workspaces.neighbor(code == 113));
             }
             9 => self.cancel_overview(),
             36 | 104 => self.accept_overview(selected),
             23 | 111 | 113 | 114 | 116 if !scene.slots.is_empty() => {
-                if let Some(area) = self.space.output_geometry(&scene.output) {
-                    scene.step(code, shift, area);
-                }
+                scene.step(code, shift);
             }
             _ if logo && Scope::shortcut(code).is_some() => self.cancel_overview(),
             _ => return,
@@ -558,13 +669,16 @@ impl Luma {
         let Some(scene) = self.overview.scene.as_mut() else {
             return true;
         };
-        let Some(area) = self.space.output_geometry(&scene.output) else {
-            return true;
-        };
-        let target = scene.workspace_at(position, area);
-        let hit = scene.slots.iter().enumerate().find_map(|(slot, card)| {
-            let rect = scene.rect(slot, area);
-            (card.is_some() && rect.to_f64().contains(position)).then_some(slot)
+        let board = scene
+            .boards
+            .iter()
+            .find(|board| board.area().to_f64().contains(position));
+        let target = board.and_then(|board| board.workspace_at(position));
+        let hit = board.and_then(|board| {
+            board.slots.iter().enumerate().find_map(|(local, &slot)| {
+                (scene.slots[slot].is_some() && board.rect(local).to_f64().contains(position))
+                    .then_some(slot)
+            })
         });
         if state == ButtonState::Pressed {
             if scene.press.is_some() {
@@ -575,9 +689,8 @@ impl Luma {
                     .map(PressTarget::Workspace)
                     .or(hit.map(PressTarget::Card))
                     .unwrap_or(PressTarget::Background),
-                viewport: scene.viewport(area),
                 start: position,
-                hover: position_in(area, position),
+                hover: Some(position),
                 moved: false,
             });
         } else if let Some(press) = scene.press.take() {
@@ -612,42 +725,37 @@ impl Luma {
         let Some(scene) = self.overview.scene.as_ref() else {
             return Value::Null;
         };
-        let Some(area) = self.space.output_geometry(&scene.output) else {
-            return Value::Null;
-        };
-        let slots: Vec<_> = scene
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(slot, card)| {
-                let rect = scene.rect(slot, area);
-                json!({"window":card.as_ref().and_then(|card| self.window_ids.get(&card.window)),
-                "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h})
-            })
-            .collect();
-        let targets: Vec<_> = scene.targets.iter().enumerate().map(|(index, target)| {
-            let rect = scene.workspace_rect(index, area);
-            json!({"workspace": target.workspace, "active": target.workspace == self.workspaces.active,
-                "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h})
-        }).collect();
-        let drag = scene.drag_preview(area, self.workspaces.active).map(|(slot, rect, target)| {
-            json!({"window":scene.slots[slot].as_ref().and_then(|card|self.window_ids.get(&card.window)),
-                "target":target,"x":rect.loc.x,"y":rect.loc.y,"width":rect.size.w,"height":rect.size.h})
-        });
+        let mut slots = vec![json!({"window": null, "output": null}); scene.slots.len()];
+        let mut targets = Vec::new();
+        let mut drag = None;
+        let mut outputs = Vec::new();
+        for board in &scene.boards {
+            let output = board.output.name();
+            outputs.push(output.clone());
+            for (local, &slot) in board.slots.iter().enumerate() {
+                let rect = board.rect(local);
+                slots[slot] = json!({"window": scene.slots[slot].as_ref().and_then(|card| self.window_ids.get(&card.window)),
+                    "output": output, "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h});
+            }
+            for (index, target) in board.targets.iter().enumerate() {
+                let rect = board.workspace_rect(index);
+                targets.push(json!({"workspace": target.workspace, "active": target.workspace == self.workspaces.active,
+                    "output": output, "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h}));
+            }
+            if let Some((slot, rect, target)) = scene.drag_preview(board, self.workspaces.active) {
+                drag = Some(
+                    json!({"window":scene.slots[slot].as_ref().and_then(|card|self.window_ids.get(&card.window)),
+                    "target":target,"output":output,"x":rect.loc.x,"y":rect.loc.y,"width":rect.size.w,"height":rect.size.h}),
+                );
+            }
+        }
         let selected = scene
             .slots
             .get(scene.selected)
             .is_some_and(Option::is_some)
             .then_some(scene.selected);
         json!({"scope": if scene.scope == Scope::Workspace { "workspace" } else { "application" },
-            "output": scene.output.name(), "selected_slot":selected, "slots":slots,
+            "outputs":outputs, "selected_slot":selected, "slots":slots,
             "workspace_targets":targets,"drag":drag})
     }
-}
-
-fn position_in(
-    area: Rectangle<i32, Logical>,
-    position: Point<f64, Logical>,
-) -> Option<Point<f64, Logical>> {
-    area.to_f64().contains(position).then_some(position)
 }

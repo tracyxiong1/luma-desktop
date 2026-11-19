@@ -709,11 +709,15 @@ pub fn init_winit(
                     };
                     state.presented_windows = if let Some(scene) = state.overview.scene.as_ref() {
                         scene
-                            .slots
+                            .boards
                             .iter()
-                            .flatten()
-                            .filter_map(|card| {
-                                send_frame(&card.window, &scene.output);
+                            .flat_map(|board| {
+                                board.slots.iter().filter_map(|&slot| {
+                                    Some((scene.slots[slot].as_ref()?, &board.output))
+                                })
+                            })
+                            .filter_map(|(card, output)| {
+                                send_frame(&card.window, output);
                                 state.window_ids.get(&card.window).copied()
                             })
                             .collect()
