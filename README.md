@@ -40,7 +40,7 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元格及 ODP 幻灯片文字。[OpenDocument 搜索验证](docs/verification/2026-11-20-m3-opendocument-search.md)
 
-文件搜索结果可用方向键选择。Orca 可读出搜索模式、结果数和所选文件所在目录。打开文件的确认窗口后，按 Enter 把焦点移到 **Open**，再按一次确认。[文件搜索读屏验证](docs/verification/2026-11-20-m3-file-search-accessibility.md)
+文件搜索结果可用方向键选择。Orca 可读出搜索模式、结果数和所选文件所在目录。进入确认窗口后，松开第一次 Enter 会把焦点移到 **Open**，Orca 随即读出按钮名称和角色。再按一次 Enter 才会打开文件。[确认按钮读屏验证](docs/verification/2026-11-20-m3-open-confirmation-orca.md)
 
 在 **System Settings → Search** 可以分别开关桌面、文档和下载目录。默认开启三处，设置即时保存并应用到文件名和正文搜索。[搜索范围验证](docs/verification/2026-11-20-m3-search-locations.md)
 
