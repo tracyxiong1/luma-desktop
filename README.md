@@ -26,9 +26,11 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 在启动器输入 `>` 可搜索桌面动作，支持显示桌面、恢复窗口和切换到现有工作区。支持撤销的结果可通过 `> undo` 或 `> 撤销` 找到。工作区状态变化后，原撤销会失效。[桌面动作验证](docs/verification/2026-11-20-m3-system-actions.md)
 
-在启动器输入 `? 报告` 可在用户的桌面、文档和下载目录中查找同名或部分匹配的文件和文件夹。结果显示所在目录。选中结果后，在 **Open With** 确认打开。[文件名搜索验证](docs/verification/2026-11-20-m3-file-search.md)
+在启动器输入 `? 报告` 可查找同名或部分匹配的文件和文件夹。结果显示所在目录。选中结果后，在 **Open With** 确认打开。[文件名搜索验证](docs/verification/2026-11-20-m3-file-search.md)
 
 输入 `?? 会议纪要` 可在同一范围内搜索 UTF-8 纯文本正文，例如 TXT、Markdown 和 CSV。正文搜索支持 64 KiB 以内的单份文件。关闭启动器或切回其他搜索模式后，正文索引会清空。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md)
+
+在 **System Settings → Search** 可以分别开关桌面、文档和下载目录。默认开启三处，设置即时保存并应用到文件名和正文搜索。[搜索范围验证](docs/verification/2026-11-20-m3-search-locations.md)
 
 按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。点击实时缩略图，或用 Tab、方向键和 Enter 选窗。按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
