@@ -552,7 +552,7 @@ def main():
         ], str(ROOT / '.local/venv/bin/python'), str(ROOT / 'shell/main.py'), '--demo']
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",
             notes_command,
-            visible=True, app_ids=["org.luma.Probe"])
+            visible=True, app_ids=["org.luma.Probe"], keywords=['text editor', '笔记', 'biji'])
         settings_command = ['/usr/bin/env', *[
             key + '=' + qt_base_environment[key]
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
@@ -561,7 +561,7 @@ def main():
         ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
-            settings_command, visible=True, app_ids=["org.luma.Settings"])
+            settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'])
         files_command = ['/usr/bin/env', *[
             key + '=' + qt_base_environment[key]
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
@@ -569,7 +569,8 @@ def main():
             if key in qt_base_environment
         ], 'LUMA_SHELL_INPUT_RECEIPTS=1', str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
-            files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'])
+            files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'],
+            keywords=['file manager', '文件', 'wenjian'])
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)
         demo = None

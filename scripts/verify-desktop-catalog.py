@@ -52,6 +52,23 @@ def main():
             assert not errors and entries['luma.desktop'].name == '中文应用'
             assert not {'hidden.desktop', 'other.desktop', 'excluded.desktop', 'missing.desktop'}.intersection(entries)
             record('NoDisplay, desktop visibility and TryExec filters are applied; locale-specific names use the requested language and territory')
+            entry(first, 'localized-search.desktop', r'''GenericName[zh]=文件管理器
+Keywords=default;
+Keywords[zh_CN]=wenjian;literal\;semicolon;trailing\\;wenjian;
+''')
+            entry(first, 'broken-search.desktop', r'''GenericName=bad\q
+Keywords=bad\q;
+''')
+            install_fixture_entry(user, 'generated-search.desktop', 'Generated', ['/bin/true'], visible=True,
+                                  keywords=['term;end', 'back\\slash', '两行\n关键词'])
+            entries, errors = scan_catalog(environment)
+            assert not errors
+            assert entries['localized-search.desktop'].generic_name == '文件管理器'
+            assert entries['localized-search.desktop'].keywords == ('wenjian', 'literal;semicolon', 'trailing\\')
+            assert entries['generated-search.desktop'].keywords == ('term;end', 'back\\slash', '两行\n关键词')
+            assert not entries['broken-search.desktop'].generic_name and not entries['broken-search.desktop'].keywords
+            assert entries['broken-search.desktop'].argv(environment) == ['/bin/true']
+            record('localized search metadata decodes string lists and malformed optional fields leave valid apps launchable')
             entry(first, 'ordered.desktop', 'OnlyShowIn=Luma;\nNotShowIn=Other;\n')
             entries, _ = scan_catalog(environment | {'XDG_CURRENT_DESKTOP': 'Luma:Other'})
             assert 'ordered.desktop' in entries

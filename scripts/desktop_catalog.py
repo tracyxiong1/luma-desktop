@@ -21,9 +21,11 @@ class EntryError(ValueError):
     pass
 
 
-def unescape(value):
+def unescape(value, *, list_item=False):
     result, index = [], 0
     escapes = {'s': ' ', 'n': '\n', 't': '\t', 'r': '\r', '\\': '\\'}
+    if list_item:
+        escapes[';'] = ';'
     while index < len(value):
         character = value[index]
         if character == '\\':
@@ -91,11 +93,19 @@ def locale_keys(environment):
     return list(dict.fromkeys(key for key in candidates if key not in ('C', 'POSIX', '')))
 
 
-def localized(values, key, environment):
+def localized(values, key, environment, *, decode=unescape):
     for locale in locale_keys(environment):
         if key+'['+locale+']' in values:
-            return unescape(values[key+'['+locale+']'])
-    return unescape(values.get(key, ''))
+            return decode(values[key+'['+locale+']'])
+    return decode(values.get(key, ''))
+
+
+def search_keywords(value):
+    # An escaped semicolon belongs to its item. Leave escape validation to
+    # the same decoder used for single string values.
+    items = re.finditer(r'(?:\\[\s\S]|[^;\\])+|\\\Z', value)
+    keywords = (unescape(item[0], list_item=True).strip() for item in items)
+    return tuple(dict.fromkeys(word for word in keywords if word and len(word.encode()) <= 64))[:12]
 
 
 def tokenize_exec(value):
@@ -246,6 +256,8 @@ class DesktopEntry:
     app_ids: tuple[str, ...]
     unsupported: str
     mime_types: tuple[str, ...] = ()
+    generic_name: str = ''
+    keywords: tuple[str, ...] = ()
 
     def argv(self, environment, uris=()):
         if self.unsupported:
@@ -261,7 +273,7 @@ class DesktopEntry:
 
     def public(self):
         return {'desktop_id': self.desktop_id, 'name': self.name, 'comment': self.comment,
-                'unsupported': self.unsupported}
+                'generic_name': self.generic_name, 'keywords': self.keywords, 'unsupported': self.unsupported}
 
 
 def read_entry(identity, path, environment, *, for_handlers=False):
@@ -314,10 +326,20 @@ def read_entry(identity, path, environment, *, for_handlers=False):
     hints.extend(unescape(values.get('X-Luma-AppIds', '')).split(';'))
     hints = list(dict.fromkeys(hint for hint in hints if hint and len(hint.encode()) <= 512
                                and not any(unicodedata.category(character)=='Cc' for character in hint)))
+    # Broken optional search metadata must not hide an otherwise valid app.
+    try:
+        generic_name = localized(values, 'GenericName', environment)[:128]
+    except EntryError:
+        generic_name = ''
+    try:
+        keywords = localized(values, 'Keywords', environment, decode=search_keywords)
+    except EntryError:
+        keywords = ()
     return DesktopEntry(identity, path, name, localized(values, 'Comment', environment)[:512],
                         unescape(values.get('Icon', '')), values.get('Exec', ''),
                         unescape(values.get('Path', '')), tuple(hints), unsupported,
-                        tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)))
+                        tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)),
+                        generic_name=generic_name, keywords=keywords)
 
 
 def scan_catalog(environment, *, for_handlers=False):

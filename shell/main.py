@@ -22,6 +22,7 @@ from PySide6.QtNetwork import QLocalSocket
 import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
+from catalog_search import ranked_entries
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations
 from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions,
@@ -77,6 +78,7 @@ class WindowModel(QAbstractListModel):
     WindowRole = int(Qt.UserRole) + 1
     TargetRole = int(Qt.UserRole) + 2
     target_key = 'id'
+    sort_by_identity = True
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,7 +99,8 @@ class WindowModel(QAbstractListModel):
         return None
 
     def update(self, windows):
-        windows = sorted(windows, key=lambda w: w['id'])
+        if self.sort_by_identity:
+            windows = sorted(windows, key=lambda w: w['id'])
         ids = {w['id'] for w in windows}
         for row in range(len(self.rows)-1, -1, -1):
             if self.rows[row]['id'] not in ids:
@@ -106,10 +109,20 @@ class WindowModel(QAbstractListModel):
                 self.endRemoveRows()
         for row, window in enumerate(windows):
             if row == len(self.rows) or self.rows[row]['id'] != window['id']:
-                self.beginInsertRows(QModelIndex(), row, row)
-                self.rows.insert(row, window)
-                self.endInsertRows()
-            elif self.rows[row] != window:
+                existing = None
+                if not self.sort_by_identity:
+                    existing = next((index for index in range(row+1, len(self.rows))
+                                     if self.rows[index]['id'] == window['id']), None)
+                if existing is None:
+                    self.beginInsertRows(QModelIndex(), row, row)
+                    self.rows.insert(row, window)
+                    self.endInsertRows()
+                else:
+                    root = QModelIndex()
+                    self.beginMoveRows(root, existing, existing, root, row)
+                    self.rows.insert(row, self.rows.pop(existing))
+                    self.endMoveRows()
+            if self.rows[row] != window:
                 self.rows[row] = window
                 self.dataChanged.emit(self.index(row), self.index(row), [self.WindowRole, self.TargetRole])
 
@@ -127,6 +140,8 @@ class ApplicationModel(WindowModel):
 
 
 class CatalogModel(WindowModel):
+    sort_by_identity = False
+
     def roleNames(self):
         return {self.WindowRole: b"catalogInfo"}
 
@@ -224,11 +239,8 @@ class ApplicationDirectory(QObject):
         self.changed.emit()
 
     def filter(self):
-        query = self.query.casefold().strip()
         rows = []
-        for entry in self.entries:
-            if query and not any(query in entry.get(field, '').casefold() for field in ('name', 'desktop_id', 'comment')):
-                continue
+        for entry in ranked_entries(self.entries, self.query):
             identity = entry['desktop_id']
             if identity not in self.identities:
                 self.identities[identity] = len(self.identities)+1
