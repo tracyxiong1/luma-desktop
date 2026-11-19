@@ -39,7 +39,7 @@ python3 scripts/verify-open-with.py --direct-default --replay-default --cancel-p
 
 ## 读取与更新
 
-`main.py` 管理模型、标签和界面状态；`scan.py` 在独立进程中执行目录枚举、stat/权限查询、挂载信息读取和 Linux inotify 监听。扫描在 worker 中排序，再按 256 项一批发送 JSON；当前模型完整提交，不静默截断目录。Qt ListView 按视口虚拟化行委托。
+`main.py` 管理模型、标签和界面状态；`scan.py` 在独立进程中执行目录枚举、stat/权限查询、挂载信息读取和 Linux inotify 监听。扫描在 worker 中排序，再按 256 项一批发送 JSON；当前模型完整提交，不静默截断目录。Qt ListView 按视口虚拟化行委托。 若 inotify 暂时无法建立，独立扫描进程会定时复查目录并尝试恢复监听。
 
 新位置、排序或过滤请求会取消旧 worker。回调同时匹配原 QProcess 和当前代次，旧退出或旧输出不替换新位置。导航先发布 loading 状态，避免新路径短暂被声明为空目录。目录变化会合并后重新读取；不能监听时界面保留 Refresh 提示。
 
