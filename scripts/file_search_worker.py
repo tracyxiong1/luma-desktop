@@ -2,6 +2,7 @@
 import argparse
 import collections
 import ctypes
+import heapq
 import json
 import os
 from pathlib import Path
@@ -28,9 +29,12 @@ from scan import display
 
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 LIMIT_DIRS = 256
-LIMIT_ROWS = 20000
-LIMIT_DIRECTORY_ENTRIES = 8192
+LIMIT_ROWS = 50000
+LIMIT_DIRECTORY_ENTRIES = 65536
+LIMIT_NAME_BYTES = 48 * 1024 * 1024
 LIMIT_RESULTS = 64
+SCAN_BATCH = 512
+ROOT_RECONCILE_SECONDS = 60
 TEXT_EXTENSIONS = ('.txt', '.md', '.markdown', '.rst', '.org', '.csv', '.tsv', '.log')
 TEXT_MAX_BYTES = 64 * 1024
 TEXT_TOTAL_BYTES = 8 * 1024 * 1024
@@ -130,7 +134,7 @@ class Contents:
         document_count = document_bytes = 0
         self.limited = False
         for directory in sorted(directories):
-            _, files, _ = directories[directory]
+            _, files, _, _, _ = directories[directory]
             for name in sorted(files):
                 _, identity, folder = files[name]
                 if folder or not identity[3]:
@@ -216,12 +220,14 @@ class Index:
         self.libc = ctypes.CDLL(None)
         self.libc.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
         self.fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
-        self.directories = {}  # relative path -> (watch, files, children)
+        self.directories = {}  # relative path -> (watch, files, children, metadata, name bytes)
         self.watches = {}     # watch -> relative path currently carrying that inode
         self.pending = collections.deque(self.roots)
         self.queued = set(self.roots)
-        self.limit = False
+        self.scan = None
+        self.capped = set()
         self.rows = 0
+        self.name_bytes = 0
         ocr, ocr_signature = None, ''
         if contents:
             try:
@@ -236,11 +242,12 @@ class Index:
 
     @property
     def busy(self):
-        return bool(self.pending or (self.contents and (self.contents.refresh or self.contents.pending)))
+        return bool(self.scan is not None or self.pending
+                    or (self.contents and (self.contents.refresh or self.contents.pending)))
 
     @property
     def limited(self):
-        return self.limit or bool(self.contents and (self.contents.limited or self.contents.document_limits))
+        return bool(self.capped or (self.contents and (self.contents.limited or self.contents.document_limits)))
 
     def queue(self, path):
         if path not in self.queued:
@@ -260,28 +267,47 @@ class Index:
             raise
 
     def forget(self, path):
+        remaining = len(self.directories)
         for previous in list(self.directories):
             if previous == path or previous.is_relative_to(path):
-                watch, files, _ = self.directories.pop(previous)
+                watch, files, _, _, name_bytes = self.directories.pop(previous)
                 self.rows -= len(files)
+                self.name_bytes -= name_bytes
                 self.unwatch(watch, previous)
                 if self.contents:
                     self.contents.refresh = True
+        self.capped.difference_update({capped for capped in self.capped if capped.is_relative_to(path)})
+        if len(self.directories) != remaining:
+            self.retry_capped()
+
+    def retry_capped(self, exclude=None):
+        for path in sorted(self.capped):
+            if path != exclude:
+                self.queue(path)
 
     def unwatch(self, watch, path):
         if watch >= 0 and self.watches.get(watch) == path:
             del self.watches[watch]
             self.libc.inotify_rm_watch(self.fd, watch)
 
-    def step(self):
-        path = self.pending.popleft()
-        self.queued.remove(path)
+    def directory_stamp(self, path):
+        try:
+            fd = self.directory_fd(path)
+            try:
+                return current_identity(os.fstat(fd))
+            finally:
+                os.close(fd)
+        except OSError:
+            return None
+
+    def scan_directory(self, path):
         if path not in self.roots:
             parent = self.directories.get(path.parent)
             if parent is None or path not in parent[2]:
+                self.capped.discard(path)
                 return
         if path not in self.directories and len(self.directories) >= LIMIT_DIRS:
-            self.limit = True
+            self.capped.add(path)
             return
         try:
             fd = self.directory_fd(path)
@@ -289,21 +315,29 @@ class Index:
             self.forget(path)
             return
 
-        old_watch, old_files, old_children = self.directories.get(path, (-1, {}, set()))
-        watch = -1 if self.fd < 0 else self.libc.inotify_add_watch(
-            self.fd, os.fsencode(f'/proc/self/fd/{fd}'), ENTRY_EVENTS | SELF_EVENTS | IN_ONLYDIR)
-        if watch >= 0:
-            self.watches[watch] = path
-        if old_watch != watch:
-            self.unwatch(old_watch, path)
-        files, children = {}, set()
-        allowance = LIMIT_ROWS - (self.rows - len(old_files))
+        old_watch, old_files, old_children, _, old_name_bytes = self.directories.get(path, (-1, {}, set(), None, 0))
+        watch = -1
         try:
+            stamp = current_identity(os.fstat(fd))
+            if self.fd >= 0:
+                watch = self.libc.inotify_add_watch(
+                    self.fd, os.fsencode(f'/proc/self/fd/{fd}'), ENTRY_EVENTS | SELF_EVENTS | IN_ONLYDIR)
+            if watch >= 0:
+                self.watches[watch] = path
+            if old_watch != watch:
+                self.unwatch(old_watch, path)
+            files, children = {}, set()
+            allowance = LIMIT_ROWS - (self.rows - len(old_files))
+            name_allowance = LIMIT_NAME_BYTES - (self.name_bytes - old_name_bytes)
+            name_bytes = 0
+            capped = False
             with os.scandir(fd) as entries:
                 for index, entry in enumerate(entries):
-                    if index >= LIMIT_DIRECTORY_ENTRIES or len(files) >= allowance:
-                        self.limit = True
+                    if index >= LIMIT_DIRECTORY_ENTRIES:
+                        capped = True
                         break
+                    if index and index % SCAN_BATCH == 0:
+                        yield
                     if entry.name.startswith('.'):
                         continue
                     try:
@@ -319,7 +353,14 @@ class Index:
                             continue
                     except OSError:
                         continue
-                    files[entry.name] = (search_text(display(entry.name)), current_identity(info), folder)
+                    name = entry.name
+                    normalized = search_text(display(name))
+                    cost = sys.getsizeof(name) + sys.getsizeof(normalized)
+                    if len(files) >= allowance or name_bytes + cost > name_allowance:
+                        capped = True
+                        break
+                    name_bytes += cost
+                    files[name] = (normalized, current_identity(info), folder)
                     if folder:
                         children.add(current)
         except OSError:
@@ -328,8 +369,22 @@ class Index:
             return
         finally:
             os.close(fd)
-        self.directories[path] = (watch, files, children)
+        current = self.directory_stamp(path)
+        if current is None or current[:2] != stamp[:2]:
+            self.unwatch(watch, path)
+            self.forget(path)
+            if current is not None:
+                self.queue(path)
+            return
+        if capped:
+            self.capped.add(path)
+        else:
+            self.capped.discard(path)
+        self.directories[path] = (watch, files, children, current, name_bytes)
         self.rows += len(files) - len(old_files)
+        self.name_bytes += name_bytes - old_name_bytes
+        if len(files) < len(old_files) or name_bytes < old_name_bytes:
+            self.retry_capped(exclude=path)
         if self.contents and files != old_files:
             self.contents.refresh = True
         replaced = {child for child in old_children & children
@@ -339,6 +394,8 @@ class Index:
                 self.forget(removed)
         for added in sorted(children - self.directories.keys()):
             self.queue(added)
+        if current != stamp:
+            self.queue(path)
 
     def events(self):
         try:
@@ -360,18 +417,30 @@ class Index:
         for path in dict.fromkeys((*self.roots, *self.directories)):
             self.queue(path)
 
-    def retry(self):
+    def retry(self, *, refresh_roots=False):
         # A configured root may appear or change through an unwatched ancestor.
         # On filesystems without watches, periodically refresh affected branches.
         for path in self.roots:
-            self.queue(path)
-        for path, (watch, _, _) in self.directories.items():
+            previous = self.directories.get(path)
+            if refresh_roots or previous is None or self.directory_stamp(path) != previous[3]:
+                self.queue(path)
+        for path, (watch, *_) in self.directories.items():
             if watch < 0:
                 self.queue(path)
 
     def advance(self):
-        for _ in range(min(8, len(self.pending))):
-            self.step()
+        for _ in range(8):
+            if self.scan is None:
+                if not self.pending:
+                    break
+                path = self.pending.popleft()
+                self.queued.remove(path)
+                self.scan = self.scan_directory(path)
+            try:
+                next(self.scan)
+                return
+            except StopIteration:
+                self.scan = None
         if self.pending or self.contents is None:
             return
         if self.contents.refresh:
@@ -383,11 +452,12 @@ class Index:
     def find(self, query):
         terms = search_text(query).split()
         if not terms:
-            return []
+            return [], False
         exact = ' '.join(terms)
         candidates = []
-        for directory, (_, files, _) in self.directories.items():
-            parent = search_text(display(str(directory))) if self.contents is None else ''
+        for directory, (_, files, *_) in self.directories.items():
+            relative = str(directory)
+            parent = search_text(display(relative)) if self.contents is None else ''
             for name, (normalized, identity, folder) in files.items():
                 if self.contents:
                     rank = self.contents.rank((directory, name), identity, terms, exact)
@@ -398,10 +468,12 @@ class Index:
                             not normalized.startswith(terms[0]))
                 else:
                     continue
-                rank += normalized, str(directory), name
+                rank += normalized, relative, name
                 candidates.append((rank, directory, name, identity, folder))
         results = []
-        for _, directory, name, identity, folder in sorted(candidates):
+        heapq.heapify(candidates)
+        while candidates:
+            _, directory, name, identity, folder = heapq.heappop(candidates)
             try:
                 fd = self.directory_fd(directory)
                 try:
@@ -414,12 +486,12 @@ class Index:
                     os.close(fd)
             except OSError:
                 continue
+            if len(results) == LIMIT_RESULTS:
+                return results, True
             source = dict(zip(FIELDS, identity))
             results.append(dict(name=display(name), detail=display(str(directory)), folder=folder,
                                 uri=(self.home/directory/name).as_uri(), identity=source, target_identity=source))
-            if len(results) == LIMIT_RESULTS:
-                break
-        return results
+        return results, False
 
 
 def main():
@@ -441,6 +513,7 @@ def main():
     incoming = b''
     request, query, sent = 0, '', None
     next_scan = time.monotonic() + 5
+    next_root_reconcile = time.monotonic() + ROOT_RECONCILE_SECONDS
     while True:
         now = time.monotonic()
         ready, _, _ = select.select(reads, [], [], 0 if index.busy else max(0, next_scan-now))
@@ -459,11 +532,15 @@ def main():
         if index.fd in ready:
             index.events()
         if now >= next_scan:
-            index.retry()
+            refresh_roots = now >= next_root_reconcile
+            index.retry(refresh_roots=refresh_roots)
             next_scan = now + 5
+            if refresh_roots:
+                next_root_reconcile = now + ROOT_RECONCILE_SECONDS
         index.advance()
         if request and (not index.busy or sent is None or request != sent['id'] or not sent['busy']):
-            result = dict(id=request, rows=index.find(query), busy=index.busy, limited=index.limited,
+            rows, truncated = index.find(query)
+            result = dict(id=request, rows=rows, busy=index.busy, limited=index.limited or truncated,
                           directories=len(index.directories))
             if index.contents and index.contents.cache:
                 result.update(cache_hits=index.contents.cache_hits, cache_saved=index.contents.cache.saved)
