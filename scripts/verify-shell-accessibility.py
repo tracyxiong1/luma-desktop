@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Real Launcher keyboard/AT-SPI actions on a private display and D-Bus session.
 
-Each Launcher opening uses its actual mouse button: opening a native popup
-through AT-SPI without a Wayland input serial remains a separate core contract.
-Subsequent search/navigation/retry/close actions use keyboard or AT-SPI only.
+The full suite opens the Launcher with its mouse button. The entry suite uses
+AT-SPI Press from application focus, without a physical popup gesture.
 This checks the accessibility protocol, not Orca speech or full I06 acceptance.
 """
 import argparse
@@ -11,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import subprocess
@@ -22,6 +22,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,6 +75,7 @@ def source_hashes():
     paths = ['shell/main.py', 'shell/catalog_search.py', 'shell/input_receipts.py', 'shell/Shell.qml', 'shell/Probe.qml',
              'scripts/run-session.sh', 'scripts/run-session.py', 'scripts/env.sh',
              'scripts/qt_runtime.py', 'scripts/control_client.py', 'scripts/validation.py', 'scripts/validation_dock.py',
+             'scripts/validation_remote.py', 'scripts/verify-remote-input-integration.py',
              'scripts/capture.py', 'scripts/display_lease.py', 'scripts/application_model.py',
              'scripts/application_service.py', 'scripts/application_process.py',
              'scripts/desktop_catalog.py', 'scripts/verify-shell-accessibility.py',
@@ -90,12 +92,18 @@ def source_hashes():
     return {name: digest(ROOT/name) for name in paths}
 
 
-def qt_mapping(pid, expected):
-    paths = {line.split(maxsplit=5)[-1] for line in Path(f'/proc/{pid}/maps').read_text().splitlines()
-             if '/libQt6WaylandClient.so.' in line}
-    assert paths and not any(path.endswith(' (deleted)') for path in paths), paths
-    values = {path: digest(Path(path)) for path in paths}
-    assert all(value == expected for value in values.values()), values
+def qt_mapping(pid, build):
+    maps = Path(f'/proc/{pid}/maps').read_text().splitlines()
+    expected = {'/libQt6WaylandClient.so.': build['library_sha256'],
+                '/libQt6Gui.so.': build['gui_library_sha256'],
+                '/wayland-shell-integration/libxdg-shell.so': build['xdg_shell_plugin_sha256']}
+    values = {}
+    for name, checksum in expected.items():
+        paths = {line.split(maxsplit=5)[-1] for line in maps if name in line}
+        assert paths and not any(path.endswith(' (deleted)') for path in paths), (name, paths)
+        hashes = {path: digest(Path(path)) for path in paths}
+        assert all(value == checksum for value in hashes.values()), hashes
+        values.update(hashes)
     return dict(pid=pid, library_sha256=values)
 
 
@@ -161,8 +169,11 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
     parser.add_argument('--with-ime', action='store_true', help='also verify fresh Fcitx preedit/commit after popup close')
-    parser.add_argument('--rapid-reopen-only', type=int, metavar='COUNT',
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--rapid-reopen-only', type=int, metavar='COUNT',
                         help='only exercise 1–100 immediate Escape/reopen cycles and final editor input')
+    modes.add_argument('--accessible-entry-only', action='store_true')
+    modes.add_argument('--remote-entry-gate-only', action='store_true')
     args = parser.parse_args()
     if args.rapid_reopen_only is not None and not 1 <= args.rapid_reopen_only <= 100:
         parser.error('--rapid-reopen-only must be between 1 and 100')
@@ -171,14 +182,15 @@ def main():
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     session_dir = run/'session'
     result = dict(scope=__doc__, source_sha256=source_hashes(), checks=[], passed=False, with_ime=args.with_ime,
-                  mode='rapid-reopen-only' if args.rapid_reopen_only else 'full',
+                  mode='remote-entry-gate-only' if args.remote_entry_gate_only else
+                  'accessible-entry-only' if args.accessible_entry_only else
+                  'rapid-reopen-only' if args.rapid_reopen_only else 'full',
                   gpu_validation=False, limitations=[
-                      'Launcher entered through its real mouse button; first AT-SPI/global keyboard entry remains separate',
                       'Real AT-SPI queries/events/actions; no Orca speech or full Qt/GTK SDK acceptance'])
     references = {str(pid): process_start(pid) for pid in (4011, 4870)}
     reference_display = {str(p): (p.stat().st_dev, p.stat().st_ino) for p in
                          (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')) if p.exists()}
-    supervisor = session = control = accessibility = None
+    supervisor = session = control = accessibility = remote = None
     owned, display_paths = {}, {}
     stage, expected_text = 'private startup', 'accessibility-keeps-original'
     fixture_id = 'org.luma.LauncherProbe.desktop'
@@ -207,8 +219,11 @@ def main():
     def ev(*arguments):
         with (run/'input.jsonl').open('a') as output:
             output.write(json.dumps(dict(time_ns=time.monotonic_ns(), arguments=arguments))+'\n')
-        subprocess.run(['xdotool', *map(str, arguments)], check=True, capture_output=True, timeout=5,
-                       env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
+        if remote:
+            remote.input(*arguments)
+        else:
+            subprocess.run(['xdotool', *map(str, arguments)], check=True, capture_output=True, timeout=5,
+                           env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
 
     def diagnostic():
         return read(session_dir/'shell-state.json')
@@ -331,10 +346,8 @@ def main():
                                   f'A11y Result {index:02}', ['/bin/true'], visible=True)
         install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry', [str(run/'missing-executable')],
                               visible=True, app_ids=['org.luma.LauncherProbe'])
-        # This test supplies native XTest input. Reserve room for 2x output
-        # without creating a remote source that has no authenticated RFB lease.
-        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--max-output-size', '3200x2400',
-                   '--output-dir', str(session_dir)]
+        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--output-dir', str(session_dir)]
+        command += ['--with-remote'] if args.remote_entry_gate_only else ['--max-output-size', '3200x2400']
         if args.with_ime:
             command.append('--with-ime')
         result['session_command'] = command
@@ -355,13 +368,16 @@ def main():
         assert result['running_compositor_sha256'] == session['compositor_build']['sha256']
         if args.expected_compositor_sha256:
             assert result['running_compositor_sha256'] == args.expected_compositor_sha256
-        result['running_qt_mappings'] = [qt_mapping(session[key], session['qt_build']['library_sha256'])
+        result['running_qt_mappings'] = [qt_mapping(session[key], session['qt_build'])
                                         for key in ('shell_pid', 'demo_pid')]
         number = session['display'].split(':')[1]
         display_paths = {path: path_identity(path) for path in
                          (Path('/tmp/.X11-unix', 'X'+number), Path('/tmp', '.X'+number+'-lock'))}
         control = ControlClient(session['runtime'])
-        ev('windowfocus', '--sync', session['host_window'])
+        if args.remote_entry_gate_only:
+            remote = RemoteInput(session, session_dir, control)
+        else:
+            ev('windowfocus', '--sync', session['host_window'])
         wait(lambda: diagnostic().get('application_service_ready'), 'application catalog')
         editor = note()
         ev('mousemove', editor['x']+160, editor['y']+200, 'click', 1)
@@ -372,7 +388,89 @@ def main():
         result['atspi_registration'] = wait(lambda: accessibility.request('locate'), 'actual Shell registration')
         descendants(supervisor.pid)
 
-        if args.rapid_reopen_only:
+        if args.remote_entry_gate_only:
+            stage = 'unauthorized Native AT opening while an authenticated RFB lease owns input'
+            origin = note()
+            assert diagnostic()['dock_actions']['native_accessibility'] is False and origin['active']
+            before = control.request('metrics')['shell_input']['popup_authority']['accepted']
+            accessibility.press('Applications', 'push button')
+            accessibility.node('Applications', 'push button')
+            assert not diagnostic()['catalog_popup_visible'] and note_text() == expected_text
+            assert control.request('metrics')['shell_input']['popup_authority']['accepted'] == before
+            ev('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+            wait(lambda: diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'authenticated Dock keyboard entry')
+            ev('key', 'space')
+            wait(lambda: diagnostic().get('switcher_ui', {}).get('catalog_popup_native_focused'),
+                 'authenticated RFB opens using its real keyboard gesture')
+            assert control.request('metrics')['shell_input']['popup_authority']['accepted'] == before+1
+            assert 'bind_accessible_popup(' not in (session_dir/'shell.log').read_text()
+            record('RFB retains its real keyboard opening while the Native AT branch has no authority')
+            ev('key', 'Escape')
+            wait(lambda: not diagnostic().get('catalog_popup_visible')
+                 and diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'Escape returns to the borrowed Dock')
+            ev('key', 'Escape')
+            returned('-remote-escape')
+            assert note()['id'] == origin['id']
+            record('authenticated keyboard closure returns input to the original Notes window')
+        elif args.accessible_entry_only:
+            stage = 'explicit AT-SPI Press opens the Launcher from Notes focus'
+            origin = note()
+            assert origin['active'] and not diagnostic().get('catalog_popup_visible')
+            wire = session_dir/'shell.log'
+            assert not re.search(r'luma_shell_(?:keyboard|pointer)_v1@\d+\.input\(', wire.read_text())
+
+            def open_accessible_popup():
+                before = control.request('metrics')['shell_input']['popup_authority']
+                offset = wire.stat().st_size
+                button = accessibility.press('Applications', 'push button')
+                wait(lambda: diagnostic().get('switcher_ui', {}).get('catalog_popup_native_focused'),
+                     'AT-SPI opens the actual focused Launcher popup')
+                accessibility.node('Applications', 'dialog')
+                accessibility.node('Search applications', 'text', focused=True)
+                with wire.open('rb') as trace:
+                    trace.seek(offset)
+                    protocol = trace.read().decode(errors='replace')
+                binding, = re.findall(r'bind_accessible_popup\(xdg_popup@(\d+), wl_seat@(\d+), (\d+), (\d+), (\d+), (\d+)\)',
+                                      protocol)
+                role, seat, generation_hi, generation_lo, high, low = map(int, binding)
+                assert f'xdg_popup@{role}.grab(wl_seat@{seat}, 0)' in protocol
+                after = control.request('metrics')['shell_input']['popup_authority']
+                assert after['accepted'] == before['accepted']+1 and after['rejected'] == before['rejected']
+                return dict(button=button['path'], invocation=(high << 32) | low,
+                            generation=(generation_hi << 32) | generation_lo,
+                            context=int(after['context_counter']), role=role)
+
+            first = open_accessible_popup()
+            assert note_text() == expected_text
+            record('AT-SPI Press without a physical gesture opens the exact native Launcher popup',
+                   opening=first, origin=origin['id'])
+            stage = 'AT-SPI search and close restores the original client'
+            search('A11y Result 04', atspi=True)
+            accessibility.node('A11y Result 04', 'list item')
+            accessibility.press('Close applications', 'push button')
+            returned('-accessible-close')
+            assert note()['id'] == origin['id']
+            record('AT-SPI search and close give real keyboard input back to the original Notes window')
+            stage = 'a second native AT-SPI opening has its own focus and accepts Escape'
+            second = open_accessible_popup()
+            assert second['generation'] == first['generation'] and second['invocation'] > first['invocation']
+            assert second['context'] > first['context']
+            ev('key', 'Escape')
+            returned('-accessible-escape')
+            assert note()['id'] == origin['id']
+            record('fresh AT-SPI Press opens again and Escape restores the same application', opening=second)
+            stage = 'a fresh native AT-SPI opening launches the selected application'
+            third = open_accessible_popup()
+            assert third['invocation'] > second['invocation'] and third['context'] > second['context']
+            search('System Settings', atspi=True)
+            accessibility.press('System Settings', 'list item')
+            settings = wait(lambda: next((w for w in state()['windows'] if w['app_id'] == 'org.luma.Settings'
+                                          and w['active'] and w['mapped'] and w['buffer']), None),
+                            'the original selected Settings application maps and receives focus')
+            assert not diagnostic()['catalog_popup_visible'] and note_text() == expected_text
+            record('AT-SPI opens, searches and launches Settings through the original popup context',
+                   opening=third, settings=settings['id'])
+        elif args.rapid_reopen_only:
             rapid_reopen(args.rapid_reopen_only)
         else:
             stage = 'named popup and actual keyboard selection'
@@ -592,7 +690,7 @@ def main():
 
             replacement = wait(recovered_shell, 'replacement Shell mapped, presented and synchronized', 20)
             session = replacement['manifest']
-            result['running_qt_mappings'].append(qt_mapping(session['shell_pid'], session['qt_build']['library_sha256']))
+            result['running_qt_mappings'].append(qt_mapping(session['shell_pid'], session['qt_build']))
             descendants(supervisor.pid)
             assert control.epoch == old_epoch
             assert not any(w['id'] in old_shell_ids for w in replacement['state']['windows'])
@@ -682,6 +780,11 @@ def main():
             except (OSError, subprocess.TimeoutExpired) as error:
                 result['cleanup_atspi_error'] = str(error)
         if control:
+            if remote:
+                try:
+                    remote.close(control)
+                except (AssertionError, OSError, RuntimeError) as error:
+                    result.update(passed=False, cleanup_rfb_error=str(error))
             control.close()
         if supervisor:
             descendants(supervisor.pid)

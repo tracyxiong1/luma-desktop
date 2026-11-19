@@ -1,0 +1,54 @@
+--- a/src/plugins/platforms/wayland/qwaylandlumapopup.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumapopup.cpp
+@@ -246,6 +246,19 @@
+             {"canceled", int(canceled)}, {"expired", int(expired)}, {"trace", trace}};
+ }
+ 
++bool hasAccessiblePopupOpening(QWaylandWindow *native)
++{
++    if (!ready() || !native || !native->window())
++        return false;
++    prune();
++    for (const auto &item : openings) {
++        const auto &opening = *item.second;
++        if (opening.invocation && opening.popup && opening.window == native->window())
++            return true;
++    }
++    return false;
++}
++
+ bool preparePopupGrab(QWaylandWindow *native, ::xdg_popup *role,
+                       QWaylandInputDevice **seatOut, uint32_t *serialOut) {
+     if (!ready() || !native || !role || !seatOut || !serialOut) return false;
+--- a/src/plugins/platforms/wayland/qwaylandlumainput_p.h
++++ b/src/plugins/platforms/wayland/qwaylandlumainput_p.h
+@@ -39,6 +39,7 @@
+ void clearPopupContexts();
+ void removePopupBridge();
+ QJsonObject popupDiagnostics();
++Q_WAYLANDCLIENT_EXPORT bool hasAccessiblePopupOpening(QWaylandWindow *);
+ Q_WAYLANDCLIENT_EXPORT bool preparePopupGrab(QWaylandWindow *, ::xdg_popup *,
+                                              QWaylandInputDevice **, uint32_t *);
+ void bindManager(QWaylandDisplay *, wl_registry *, uint32_t id, uint32_t version);
+--- a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshellintegration.cpp
++++ b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshellintegration.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <QtWaylandClient/private/qwaylandwindow_p.h>
+ #include <QtWaylandClient/private/qwaylanddisplay_p.h>
++#include <QtWaylandClient/private/qwaylandlumainput_p.h>
+ 
+ #include <qpa/qwindowsysteminterface.h>
+ 
+@@ -56,7 +57,10 @@
+         return new QWaylandShellSurface(window);
+     }
+ 
+-    if (type == Qt::Popup && (!transientParent || !display->lastInputDevice())) {
++    // An exact Luma accessibility opening supplies its own popup binding
++    // and never uses a cached input device or serial.
++    if (type == Qt::Popup && (!transientParent
++        || (!display->lastInputDevice() && !LumaInput::hasAccessiblePopupOpening(window)))) {
+         qCWarning(lcQpaWayland) << "Failed to create grabbing popup. Ensure popup " << window->window() << "has a transientParent set and that parent window has received input.";
+         QWindowSystemInterface::handleCloseEvent<QWindowSystemInterface::AsynchronousDelivery>(window->window());
+         return new QWaylandShellSurface(window);

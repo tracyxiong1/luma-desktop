@@ -67,3 +67,7 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 补丁 0014 记录被 Qt 接受的 Wayland 进入事件所对应的窗口和坐标。重新进入后，若原始移动恰好回到离开前最后一次移动的坐标，Qt 会结合进入坐标判断这次移动是否真实改变了位置。窗口退出、销毁或处理移动时释放该记录。按下、释放和双击沿用既有位置缓存及分发流程。
 
 运行 `python3 scripts/verify-pointer-enter.py` 检查实际 Wayland 消息、QWindow 移动事件与标准按钮的渲染颜色。加 `--remote-input` 可检查 RFB 输入。[旧、新构建对照](../../docs/verification/2026-11-19-m1-qt-pointer-enter.md)
+
+## 首次通过辅助技术打开弹窗
+
+补丁 0015 让 xdg-shell 插件在 Shell 尚未收到键盘或鼠标输入时，识别当前 QWindow 上待消费的显式辅助技术 opening。Qt 仍要求有效的 transient parent。私有桥随后消费准确 opening 并发送 `bind_accessible_popup` 和零序号 `xdg_popup.grab`，由合成器校验注册代次、调用编号、seat 和原角色。普通 Qt 客户端沿用上游的输入设备要求。

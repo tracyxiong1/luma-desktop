@@ -25,9 +25,10 @@ POINTER_MENU_PATCH = 'dependencies/qt-wayland/0011-pointer-menu-release.patch'
 NOTIFY_PATCH = 'dependencies/qt-wayland/0012-release-gil-during-native-notify.patch'
 DESTROYED_RECEIPT_PATCH = 'dependencies/qt-wayland/0013-reject-destroyed-receipt-surface.patch'
 POINTER_ENTER_PATCH = 'dependencies/qt-wayland/0014-preserve-first-wayland-pointer-move.patch'
+ACCESSIBLE_POPUP_PATCH = 'dependencies/qt-wayland/0015-accessible-popup-without-cached-input.patch'
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
-BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH, DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, SOURCE_LOCK, PROTOCOL,
+BUILD_INPUTS = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH, DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH, SOURCE_LOCK, PROTOCOL,
                 'dependencies/qt-wayland/CMakeLists.txt', 'dependencies/qt-wayland/.cmake.conf',
                 'dependencies/qt-wayland-sources.sha256', 'dependencies/qt-build-packages.txt',
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
@@ -55,7 +56,7 @@ def source_lock():
     lock = json.loads((ROOT / SOURCE_LOCK).read_text())
     if lock['schema'] != 'luma.qt-wayland-source.v1' or lock['version'] != VERSION:
         raise ValueError('unsupported Qt source lock')
-    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH, DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH]:
+    if [item['path'] for item in lock['patches']] != [PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH, DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH, DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH]:
         raise ValueError('Qt patch order changed')
     for item in [*lock['patches'], lock['protocol']]:
         if file_info(ROOT / item['path']) != {key: item[key] for key in ('sha256', 'bytes')}:
@@ -352,6 +353,7 @@ def prepare(environment, mode):
         metadata['focus_patch_sha256'] = digest(ROOT / FOCUS_PATCH)
         metadata['pointer_focus_patch_sha256'] = digest(ROOT / POINTER_FOCUS_PATCH)
         metadata['pointer_enter_patch_sha256'] = digest(ROOT / POINTER_ENTER_PATCH)
+        metadata['accessible_popup_patch_sha256'] = digest(ROOT / ACCESSIBLE_POPUP_PATCH)
         metadata['receipt_patch_sha256'] = digest(ROOT / RECEIPT_PATCH)
         metadata['atspi_patch_sha256'] = digest(ROOT / ATSPI_PATCH)
         metadata['popup_patch_sha256'] = digest(ROOT / POPUP_PATCH)
