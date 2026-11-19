@@ -501,6 +501,51 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
+                    Drag.source: listing
+                    Drag.dragType: Drag.Automatic
+                    Drag.supportedActions: Qt.CopyAction
+                    Drag.onDragFinished: {
+                        Drag.active = false
+                        fileTasks.endFileDrag()
+                    }
+                    function startFileDrag() {
+                        const payload = fileTasks.beginFileDrag()
+                        if (!payload.length) return
+                        Drag.mimeData = {"text/uri-list": payload}
+                        Drag.active = true
+                    }
+                    DropArea {
+                        id: fileDrop
+                        parent: listing
+                        anchors.fill: parent
+                        function offersCopy(drag) {
+                            return !root.chromeBlocked && !previewDialog.visible
+                                && drag.formats.indexOf("text/uri-list") >= 0
+                                && (drag.supportedActions & Qt.CopyAction) && fileTasks.canDropFiles()
+                        }
+                        onEntered: drag => {
+                            if (offersCopy(drag)) drag.accept(Qt.CopyAction)
+                            else drag.accepted = false
+                        }
+                        onPositionChanged: drag => {
+                            if (offersCopy(drag)) drag.accept(Qt.CopyAction)
+                            else drag.accepted = false
+                        }
+                        onDropped: drop => {
+                            if (offersCopy(drop) && fileTasks.dropFiles(drop.getDataAsArrayBuffer("text/uri-list")))
+                                drop.accept(Qt.CopyAction)
+                            else drop.accepted = false
+                        }
+                    }
+                    Rectangle {
+                        parent: listing
+                        z: 3
+                        anchors.fill: parent
+                        visible: fileDrop.containsDrag
+                        color: "transparent"
+                        border.width: 2
+                        border.color: theme.tokens.colors.focus
+                    }
                     ScrollBar.vertical: ScrollBar {}
                     Keys.onDownPressed: event => { browser.stepModified(1, event.modifiers); event.accepted = true; }
                     Keys.onUpPressed: event => { browser.stepModified(-1, event.modifiers); event.accepted = true; }
@@ -551,15 +596,38 @@ ApplicationWindow {
                             acceptedButtons: Qt.LeftButton
                             property string activationHandle: ""
                             property bool doubleActivation: false
+                            property bool preserveSelection: false
+                            property bool dragAttempted: false
+                            property point pressPoint
+                            property int pressGeneration
                             onPressed: mouse => {
-                                browser.pick(index,mouse.modifiers); listing.forceActiveFocus()
+                                pressPoint = Qt.point(mouse.x, mouse.y)
+                                pressGeneration = browser.generation
+                                dragAttempted = false
+                                preserveSelection = mouse.modifiers === Qt.NoModifier && row.entryInfo.selected
+                                if (!preserveSelection) browser.pick(index,mouse.modifiers)
+                                listing.forceActiveFocus()
                                 activationHandle = fileOpener.beginDefault(index,fileOpener.inputReceipt())
+                            }
+                            onPositionChanged: mouse => {
+                                if (!pressed || dragAttempted || pressGeneration !== browser.generation
+                                        || mouse.modifiers !== Qt.NoModifier) return
+                                if (Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y)
+                                        < fileTasks.dragDistance) return
+                                dragAttempted = true
+                                activationHandle = ""
+                                doubleActivation = false
+                                fileOpener.cancelDefault()
+                                listing.startFileDrag()
                             }
                             onClicked: mouse => { listing.forceActiveFocus(); }
                             onDoubleClicked: mouse => { doubleActivation = true; mouse.accepted = false; }
                             onReleased: mouse => {
                                 const original = activationHandle; activationHandle = ""
-                                if (doubleActivation && containsMouse) {
+                                if (!dragAttempted && preserveSelection && containsMouse
+                                        && pressGeneration === browser.generation)
+                                    browser.pick(index, Qt.NoModifier)
+                                if (!dragAttempted && doubleActivation && containsMouse) {
                                     if (original.length) fileOpener.finishDefault(original,fileOpener.inputReceipt())
                                     else fileOpener.activateFolder(index)
                                 } else fileOpener.cancelDefault()
@@ -660,7 +728,7 @@ ApplicationWindow {
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
-            tabs: box(tabs), listingFocused: listing.activeFocus, contentY: listing.contentY,
+            tabs: box(tabs), listingFocused: listing.activeFocus, fileDropActive: fileDrop.containsDrag, contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,

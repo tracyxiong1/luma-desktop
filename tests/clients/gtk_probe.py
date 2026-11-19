@@ -49,6 +49,8 @@ class Probe(Gtk.Application):
             self.image_pastes = 0
             box.pack_start(self.image, False, False, 0)
             self.window.connect('key-press-event', self.image_clipboard_key)
+        if os.environ.get('LUMA_GTK_FILE_DRAG'):
+            self.setup_file_drag(box)
         self.window.show_all()
         GLib.timeout_add(100, self.record_geometry)
 
@@ -80,6 +82,49 @@ class Probe(Gtk.Application):
         self.image_pastes += 1
         self.record()
 
+    def setup_file_drag(self, box):
+        self.file_drops = 0
+        self.file_drags_finished = 0
+        self.file_drop_active = False
+        self.file_drop_data = ''
+        targets = [Gtk.TargetEntry.new('text/uri-list', 0, 0)]
+        for attribute, label in (('file_drag_source', 'Drag local files'), ('file_drop_target', 'Drop local files')):
+            area = Gtk.EventBox()
+            area.set_size_request(-1, 42)
+            area.add(Gtk.Label(label=label))
+            box.pack_start(area, False, False, 0)
+            setattr(self, attribute, area)
+        self.file_drag_source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.COPY)
+        self.file_drag_source.connect('drag-data-get', self.send_files)
+        self.file_drag_source.connect('drag-end', self.finish_file_drag)
+        self.file_drop_target.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
+        self.file_drop_target.connect('drag-motion', self.file_drag_motion)
+        self.file_drop_target.connect('drag-leave', self.file_drag_leave)
+        self.file_drop_target.connect('drag-data-received', self.receive_files)
+
+    def send_files(self, _widget, _context, selection, _info, _time):
+        selection.set(selection.get_target(), 8, os.environ['LUMA_GTK_FILE_DRAG'].encode('ascii'))
+
+    def finish_file_drag(self, *_):
+        self.file_drags_finished += 1
+        self.record()
+
+    def file_drag_motion(self, _widget, _context, _x, _y, _time):
+        self.file_drop_active = True
+        self.record()
+        return False
+
+    def file_drag_leave(self, *_):
+        self.file_drop_active = False
+        self.record()
+
+    def receive_files(self, _widget, _context, _x, _y, selection, _info, _time):
+        payload = selection.get_data()
+        if payload:
+            self.file_drops += 1
+            self.file_drop_data = bytes(payload).decode('ascii')
+        self.record()
+
     def open_dialog(self, _button):
         self.dialog = Gtk.Dialog(title=self.title + " Dialog", transient_for=self.window, modal=True)
         self.dialog.add_button("Close", Gtk.ResponseType.CLOSE)
@@ -104,6 +149,10 @@ class Probe(Gtk.Application):
             data['second_text'] = self.second_entry.get_text()
         if hasattr(self, 'image'):
             data['image_pastes'] = self.image_pastes
+        if hasattr(self, 'file_drop_target'):
+            data.update(file_drops=self.file_drops, file_drags_finished=self.file_drags_finished,
+                        file_drop_active=self.file_drop_active,
+                        file_drop_data=self.file_drop_data)
         destination = Path(os.environ["LUMA_GTK_STATE_LOG"])
         temporary = destination.with_suffix(".tmp")
         temporary.write_text(json.dumps(data))
@@ -118,6 +167,8 @@ class Probe(Gtk.Application):
         widgets = [("entry", self.entry), ("dialog_button", self.dialog_button), ("combo", self.combo)]
         if hasattr(self, 'second_entry'):
             widgets.append(('second_entry', self.second_entry))
+        if hasattr(self, 'file_drop_target'):
+            widgets.extend([('file_drag_source', self.file_drag_source), ('file_drop_target', self.file_drop_target)])
         for name, widget in widgets:
             point = widget.translate_coordinates(self.window, 0, 0)
             allocation = widget.get_allocation()

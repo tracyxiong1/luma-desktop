@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 import uuid
 
-from PySide6.QtCore import QObject, Property, QProcess, QTimer, Signal, Slot
+from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
 from scan import display
 
@@ -140,22 +141,64 @@ class FileTasks(QObject):
     def pasteFiles(self):
         if self.closing or not self.clipboard:
             return
+        self.copy_into_folder(self.clipboard.items)
+
+    @Property(int, constant=True)
+    def dragDistance(self):
+        return QGuiApplication.styleHints().startDragDistance()
+
+    @Slot(result=str)
+    def beginFileDrag(self):
+        if self.closing or self.browser.busy or not self.clipboard:
+            return ''
+        items = self.selected_items()
+        if not items:
+            return ''
+        try:
+            return self.clipboard.begin_drag(self, items)
+        except ValueError as error:
+            self._message = str(error)
+            self.changed.emit()
+            return ''
+
+    @Slot()
+    def endFileDrag(self):
+        if self.clipboard:
+            self.clipboard.end_drag(self)
+
+    @Slot(result=bool)
+    def canDropFiles(self):
+        if self.closing or not self.clipboard:
+            return False
+        source = self.clipboard.drag_offer
+        tab = self.browser.current
+        return bool((source is None or source[0] is not self)
+                    and not tab.loading and tab.directory_identity and not tab.read_only)
+
+    @Slot(QByteArray, result=bool)
+    def dropFiles(self, payload):
+        if not self.canDropFiles():
+            return False
+        return self.copy_into_folder(lambda: self.clipboard.drop_items(bytes(payload)))
+
+    def copy_into_folder(self, receive):
         tab = self.browser.current
         if tab.loading or not tab.directory_identity or tab.read_only:
             self._message = 'Open a writable folder before pasting.'
             self.changed.emit()
-            return
+            return False
         folder = dict(path=tab.path, identity=tab.directory_identity)
         try:
-            items = self.clipboard.items()
+            items = receive()
             if (self.closing or tab is not self.browser.current or tab.path != folder['path']
                     or tab.directory_identity != folder['identity']):
                 raise ValueError('The paste destination changed.')
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()
-            return
+            return False
         self.enqueue('copy', items, clipboard_destination=folder)
+        return True
 
     @Slot(str)
     def submit(self,destination):
@@ -299,6 +342,7 @@ class FileTasks(QObject):
 
     def shutdown(self):
         self.closing=True;self.cancel()
+        self.endFileDrag()
         for batch_id in list(self._pending):
             if batch_id!=self._running_batch:self.cancelBatch(batch_id)
 
