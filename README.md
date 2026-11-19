@@ -153,6 +153,8 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 
 启动时合用 `--with-remote --with-virtual-dual-output` 可在同一个浏览器画布中使用并排的两个 Wayland 输出。浏览器 DPR 默认应用到两屏，`--virtual-secondary-scale 2` 可把副屏固定在 2×。双屏的最小画布为 1280×480 逻辑像素。窄窗口可勾选“适应窗口”查看整个画布。[远程虚拟双屏验证](docs/verification/2026-11-19-m1-remote-virtual-dual-output.md)
 
+认证后，浏览器工具栏可以点击“断开副屏”或“连接副屏”。断开后主屏铺满画布，副屏窗口移到主屏。浏览器重连保留当前副屏状态，可再用工具栏接回。[远程热插拔验证](docs/verification/2026-11-19-m1-remote-virtual-output-hotplug.md)
+
 启用 `--with-ime` 后，在远端文本框内点击“中 / 英”，键入拼音并用空格提交。
 快速重新聚焦后立即切换已通过 40 轮及 9 项故障检查；实现与范围见
 [输入法焦点修复](docs/verification/2026-11-06-m0-ime-focus.md)。
