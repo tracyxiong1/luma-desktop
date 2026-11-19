@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Exercise real Files input and document reopening after a compositor failure."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+from application_model import install_fixture_entry
+from control_client import ControlClient
+from desktop_catalog import read_entry
+from document_recovery import DocumentLaunch
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('app_recovery', ROOT/'scripts/verify-application-recovery.py')
+recovery = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(recovery)
+helpers = recovery.helpers
+APP = 'org.example.DocumentReader'
+DESKTOP = APP+'.desktop'
+
+
+def install_reader(base, profile):
+    reader = base/'reader.py'
+    reader.write_text('''import sys
+from pathlib import Path
+sys.path.insert(0, SCRIPTS)
+from qt_runtime import preload_python_gui
+preload_python_gui()
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QShortcut, QKeySequence
+from PySide6.QtWidgets import QApplication, QLabel
+
+app = QApplication([sys.argv[0]])
+app.setDesktopFileName(APP_ID)
+contents = [Path(path).read_text(encoding='utf-8').strip() for path in sys.argv[1:]]
+window = QLabel('\\n'.join(contents))
+window.setTextFormat(Qt.TextFormat.PlainText)
+window.resize(420, 230)
+window.setWindowTitle(' / '.join(contents))
+window.show()
+quit_shortcut = QShortcut(QKeySequence('Ctrl+Q'), window)
+quit_shortcut.activated.connect(app.quit)
+raise SystemExit(app.exec())
+'''.replace('SCRIPTS', repr(str(ROOT/'scripts'))).replace('APP_ID', repr(APP)))
+    data = profile/'data'
+    files_id = recovery.FILES_ID
+    files = read_entry(files_id, data/'applications'/files_id, os.environ).argv(os.environ)
+    entry = install_fixture_entry(data, DESKTOP, 'Document Reader', files[:-1] + [str(reader)], app_ids=[APP])
+    entry.write_text('\n'.join(line + ' %F' if line.startswith('Exec=') else line
+                               for line in entry.read_text().splitlines()) + '\nMimeType=text/plain;\n')
+    (profile/'config/mimeapps.list').write_text(f'[Default Applications]\ntext/plain={DESKTOP};\n')
+    return entry
+
+
+def checkpoint(path):
+    return [DocumentLaunch.parse(item) for item in helpers.read(path).get('documents', [])]
+
+
+def open_document(desk, files, path):
+    activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+    def row():
+        state = recovery.files_state(desk.run)
+        if not state.get('busy', True):
+            return next((item for item in state.get('ui', {}).get('visibleRows', [])
+                         if item['name'] == path.name), None)
+    item = wait(row, 'real Files row '+path.name)
+    desk.click(desk.window(recovery.FILES), item['geometry'])
+    wait(lambda: recovery.files_state(desk.run).get('ui', {}).get('selectedRows') == [item['index']],
+         'real Files selection')
+    desk.send('key', 'Return')
+    title = path.read_text().strip()
+    return wait(lambda: next((window for window in recovery.windows(desk.control, APP)
+                              if window['title'] == title), None), 'mapped reader for '+path.name)
+
+
+def main():
+    base = ROOT/'.local/verification'/f'document-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    base.mkdir(parents=True, mode=0o700)
+    home, profile = base/'home', base/'profile'
+    home.mkdir(mode=0o700)
+    expected = {'Alpha 中文.txt': 'Alpha 中文', 'Beta.txt': 'Beta file',
+                'Gone.txt': 'Gone file', 'Replaced.txt': 'Original file'}
+    for name, text in expected.items():
+        (home/name).write_text(text+'\n', encoding='utf-8')
+    path = profile/'state/document-recovery.json'
+    result = dict(passed=False, checks=[], core_builds=[])
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
+        print(name, flush=True)
+
+    def restored(run):
+        return recovery.service(run).get('document_restore', {})
+
+    try:
+        invalid = subprocess.run([helpers.SESSION, '--restore-documents'], capture_output=True, text=True, timeout=5)
+        assert invalid.returncode == 2 and '--restore-documents requires --session-profile' in invalid.stderr
+        record('document recovery requires a private profile')
+
+        run = base/'original'
+        with helpers.launch(run, home, profile, restore_documents=True, demo=False) as (process, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            entry = install_reader(base, profile)
+            with ControlClient(session['runtime']) as control:
+                epoch = control.epoch
+                desk = helpers.Desktop(run, session, control)
+                files = desk.open_app('Files', recovery.FILES)
+                original = {name: open_document(desk, files, home/name) for name in expected}
+                prior = wait(lambda: rows if len(rows := checkpoint(path)) == len(expected) else None,
+                             'all mapped launches checkpointed')
+                keys = {doc.content.uris[0]: doc.key for doc in prior}
+                key = lambda name: keys[(home/name).as_uri()]
+                assert set(keys) == {(home/name).as_uri() for name in expected}
+                assert path.stat().st_mode & 0o777 == 0o600
+                assert all(doc.desktop_id == DESKTOP for doc in prior)
+                assert 'input' not in path.read_text() and 'argv' not in path.read_text()
+                assert len({window['pid'] for window in original.values()}) == len(expected)
+                record('real Files Return launches four managed reader windows and records private local-file checkpoints')
+                recovery.stop_core(process, session)
+                before = path.read_bytes()
+        (home/'Gone.txt').unlink()
+        replacement = base/'replacement'
+        replacement.write_text('Different file\n')
+        replacement.replace(home/'Replaced.txt')
+
+        run = base/'without-documents'
+        with helpers.launch(run, home, profile, restore_apps=True, demo=False) as (_, session):
+            with ControlClient(session['runtime']) as control:
+                assert not recovery.windows(control, APP) and not restored(run)
+        assert path.read_bytes() == before
+        record('built-in opt-in alone neither reopens documents nor changes their checkpoint')
+
+        run = base/'restored'
+        with helpers.launch(run, home, profile, remote=True, restore_documents=True, demo=False) as (process, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            with ControlClient(session['runtime']) as control:
+                assert control.epoch != epoch
+                outcome = lambda name: restored(run).get('outcomes', {}).get(key(name), {})
+                names = ('Alpha 中文.txt', 'Beta.txt')
+                stable = wait(lambda: ws if len(ws := recovery.windows(control, APP)) == 2
+                              and all(outcome(name).get('state') == 'running' for name in names) else None,
+                              'unchanged documents are reopened in registered reader windows')
+                assert {w['title'] for w in stable} == {expected[name] for name in names}
+                assert all(w['pid'] not in {old['pid'] for old in original.values()} for w in stable)
+                assert control.state()['state']['launch_intents']['total_accepted'] == '0'
+                assert not recovery.windows(control, recovery.FILES)
+                record('new RFB session displays the original bytes of both documents before any input')
+                for name in ('Gone.txt', 'Replaced.txt'):
+                    wait(lambda: outcome(name).get('state') == 'failed', 'sealed gate refuses '+name)
+                assert 'changed before execution' in outcome('Replaced.txt')['reason']
+                assert 'No such file' in outcome('Gone.txt')['reason']
+                assert path.read_bytes() == before
+                record('deleted and replaced files never reach the reader and keep their failed records')
+
+                client = RemoteInput(session, run, control)
+                try:
+                    desk = helpers.Desktop(run, session, control, client)
+                    alpha = next(window for window in stable if window['title'] == expected[names[0]])
+                    activate_window_menu(control, run, alpha['id'], desk.send)
+                    desk.send('key', 'ctrl+q')
+                    wait(lambda: outcome(names[0]).get('state') == 'closed'
+                         and {d.key for d in checkpoint(path)} == {key(n) for n in expected if n != names[0]},
+                         'closing the first reader clears only its record')
+                    assert [w['title'] for w in recovery.windows(control, APP)] == [expected[names[1]]]
+                finally:
+                    client.close(control)
+                recovery.stop_core(process, session)
+                record('real authenticated RFB close clears only that document from subsequent recovery')
+
+        entry.write_text(entry.read_text().replace(' %F', ' %F "changed"'))
+        run = base/'changed-handler'
+        with helpers.launch(run, home, profile, restore_documents=True, demo=False) as (_, session):
+            with ControlClient(session['runtime']) as control:
+                states = wait(lambda: v if len(v := restored(run).get('outcomes', {})) == 3 else None,
+                              'all remaining records revalidated against the current handler')
+                assert all(v == {'state': 'failed', 'reason': 'The saved document application has changed'}
+                           for v in states.values())
+                assert not recovery.windows(control, APP)
+                assert not any(slot['desktop_id'] == DESKTOP for slot in recovery.service(run)['launches'])
+        record('a changed desktop command is refused before any reader launch')
+
+        invalid_record = b'{"version":99,"documents":[]}\n'
+        path.write_bytes(invalid_record)
+        run = base/'invalid-record'
+        with helpers.launch(run, home, profile, restore_documents=True, demo=False) as (_, session):
+            with ControlClient(session['runtime']) as control:
+                wait(lambda: restored(run).get('status') == 'unavailable', 'unknown checkpoint version diagnosed')
+                assert not recovery.windows(control, APP)
+        assert path.read_bytes() == invalid_record
+        record('an unknown checkpoint version is preserved and does not block session startup')
+        assert len(set(result['core_builds'])) == 1
+        result['passed'] = True
+    finally:
+        sources = recovery.sources()
+        for name in ('verify-document-recovery.py', 'document_recovery.py', 'application_content.py', 'desktop_catalog.py'):
+            source = ROOT/'scripts'/name
+            sources[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
+        result['source_sha256'] = sources
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

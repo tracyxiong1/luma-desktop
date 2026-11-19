@@ -26,6 +26,7 @@ from application_journal import ApplicationJournal, JournalConflict, JournalErro
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
 from application_content import ContentIntent,ContentInput,create_sealed_content,entry_plan
+from document_recovery import DocumentLaunch
 
 MAX_MESSAGE = 16384
 MAX_OUTPUT = 1048576
@@ -120,6 +121,7 @@ class LaunchSlot:
     window_ids: list = field(default_factory=list)
     bound_windows: set = field(default_factory=set)
     content: ContentIntent | None = None
+    document: DocumentLaunch | None = None
 
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
@@ -168,7 +170,7 @@ class Peer:
 
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
-                 owned_processes=(), recovery=None):
+                 owned_processes=(), recovery=None, document_recovery=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
@@ -211,6 +213,7 @@ class ApplicationService(NativeWindowOwners):
         self.control_status = 'connecting'
         self.previous = None
         self.recovery = recovery
+        self.document_recovery = document_recovery
 
     def refresh(self):
         self.catalog, self.catalog_errors = scan_catalog(self.environment)
@@ -644,6 +647,9 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('The reserved application command no longer matches its plan')
             if plan is not None and slot.content != plan.content:
                 raise EntryError('The reserved application content no longer matches its plan')
+            if (plan is not None and self.document_recovery and slot.content
+                    and all(source.own is not None for source in slot.content.sources)):
+                slot.document = DocumentLaunch(slot.desktop_id, slot.fingerprint, slot.content)
             directory = self.run/'applications'/slot.instance
             directory.mkdir(parents=True, mode=0o700)
             environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=slot.instance,
@@ -680,7 +686,7 @@ class ApplicationService(NativeWindowOwners):
             if slot.restored:
                 self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
                 reply = self.worker_request('worker_adopt_instance', instance=slot.instance,
-                                            desktop_id=slot.desktop_id, restore_layout=True,
+                                            desktop_id=slot.desktop_id, restore_layout=slot.document is None,
                                             **process_fields, **placement_fields)
                 if not decimal(reply.get('instance_generation')):
                     raise EntryError('Invalid restored application generation')
@@ -757,27 +763,60 @@ class ApplicationService(NativeWindowOwners):
             except (OSError, ValueError, RuntimeError) as error:
                 recovery.outcomes[desktop] = {'state': 'failed', 'reason': str(error)[:256]}
 
+    def restore_documents(self):
+        recovery = self.document_recovery
+        if recovery is None:
+            return
+        recovery.load()
+        for key, document in recovery.saved.items():
+            try:
+                if self.worker_control is None or self.worker_failed:
+                    raise EntryError('The application execution worker is unavailable')
+                entry = self.plan_entry(document.desktop_id, document.content)
+                if entry is None:
+                    raise EntryError('The saved document application is unavailable')
+                fingerprint, argv, cwd = self.entry_plan(entry, document.content)
+                if fingerprint != document.fingerprint:
+                    raise EntryError('The saved document application has changed')
+                slot = LaunchSlot(document.desktop_id, 'restore-'+secrets.token_hex(16), entry.name,
+                                  fingerprint, argv, cwd, entry.app_ids, spawned=True, restored=True,
+                                  content=document.content, document=document)
+                self.spawn(slot, None, None)
+                if slot.process is not None:
+                    self.slots[slot.instance] = slot
+                if slot.execution_state == 'exec_failed':
+                    raise EntryError(slot.detail)
+                recovery.outcomes[key] = {'state': 'starting'}
+            except (OSError, ValueError, RuntimeError) as error:
+                recovery.outcomes[key] = {'state': 'failed', 'reason': str(error)[:256]}
+
     def record_recovery(self):
-        recovery = self.recovery
-        if not recovery or not recovery.available or self.worker_control is None:
+        builtins, documents = self.recovery, self.document_recovery
+        if self.worker_control is None or not any(record and record.available for record in (builtins, documents)):
             return
         # Only a fresh Core snapshot can establish that a particular managed
         # application was visible or closed. A dead Core cannot clear the file.
         slots = {slot.instance: slot for slot in self.slots.values()
-                 if slot.spawned and not slot.adopted and slot.content is None and slot.identity is not None
-                 and not slot.retired and slot.desktop_id in recovery.entries
-                 and slot.argv == recovery.entries[slot.desktop_id][0]}
+                 if slot.spawned and not slot.adopted and slot.identity is not None and not slot.retired}
         apps = {app['id']: slot for app in self.core_state['applications']
                 if app['identity_source'] == 'session_launch'
                 and (slot := slots.get(app['instance'])) and slot.desktop_id == app['desktop_id']}
         mapped = set()
+        mapped_documents = set()
         for window in self.core_state['windows']:
             slot = apps.get(window['application'])
             if (slot and window['role'] == 'application' and window['mapped'] and window['buffer']
-                    and window['pid'] == slot.identity.pid and not window.get('parent')
-                    and window['app_id'] == recovery.entries[slot.desktop_id][1]):
-                mapped.add(slot.desktop_id)
-        recovery.observe(mapped)
+                    and window['pid'] == slot.identity.pid and not window.get('parent')):
+                if slot.document and window['app_id'] in slot.app_ids:
+                    mapped_documents.add(slot.instance)
+                if (builtins and builtins.available and slot.content is None and slot.desktop_id in builtins.entries
+                        and (slot.argv, window['app_id']) == builtins.entries[slot.desktop_id]):
+                    mapped.add(slot.desktop_id)
+        if builtins and builtins.available:
+            builtins.observe(mapped)
+        if documents and documents.available:
+            documents.observe({slot.document.key: slot.document for instance, slot in slots.items()
+                               if instance in mapped_documents})
 
     def report_status(self, slot, status):
         if slot.instance_generation is None or slot.last_status == status or self.worker_control is None:
@@ -1367,11 +1406,13 @@ class ApplicationService(NativeWindowOwners):
                 self.report_status(slot, 'running')
             elif time.monotonic()-slot.started >= 2:
                 slot.state, slot.detail = 'running_no_window', 'Running with no associated windows'
-            if slot.restored and self.recovery.outcomes.get(slot.desktop_id, {}).get('state') in ('starting', 'no_window'):
+            recovery = self.document_recovery if slot.document is not None else self.recovery
+            key = slot.document.key if slot.restored and slot.document is not None else slot.desktop_id
+            if slot.restored and recovery.outcomes.get(key, {}).get('state') in ('starting', 'no_window'):
                 if slot.execution_state in ('exited', 'exec_failed'):
-                    self.recovery.outcomes[slot.desktop_id] = {'state': 'failed', 'reason': slot.detail}
+                    recovery.outcomes[key] = {'state': 'failed', 'reason': slot.detail}
                 elif slot.state == 'running_no_window':
-                    self.recovery.outcomes[slot.desktop_id] = {'state': 'no_window'}
+                    recovery.outcomes[key] = {'state': 'no_window'}
             self.retire_children(slot)
         # This order matters: maintain may reap, so retirement ACK is above it.
         for child in self.children:
@@ -1408,6 +1449,8 @@ class ApplicationService(NativeWindowOwners):
                      control_status=self.control_status, worker_status=self.worker_status)
         if self.recovery:
             state['application_restore'] = self.recovery.snapshot()
+        if self.document_recovery:
+            state['document_restore'] = self.document_recovery.snapshot()
         state['launch_ledger'] = dict(status='unavailable' if self.worker_failed or self.journal is None else 'ready',
             plans=len(self.plans), preparations=len(self.preparations), commits=len(self.commits),
             slots=len(self.slots), children=len(self.children), recent_launches=len(self.recent_launches),
@@ -1449,6 +1492,7 @@ class ApplicationService(NativeWindowOwners):
             if self.worker_control is not None:
                 self.adopt_owned()
             self.restore_applications()
+            self.restore_documents()
             self.server = socket.socket(socket.AF_UNIX)
             self.server.bind(str(self.runtime/'applications.sock'))
             os.chmod(self.runtime/'applications.sock', 0o600)
