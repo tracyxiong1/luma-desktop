@@ -79,6 +79,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 
 原生虚拟双屏还可用 `--virtual-secondary-scale 1.25`、`1.5` 或 `2` 设置右屏缩放。左屏保持 1×。跨屏拖动会更新窗口的首选缩放，壁纸和指针按各自输出的坐标呈现和命中。[混合 DPI 验证](docs/verification/2026-11-19-m1-virtual-mixed-dpi.md)
 
+会话运行时可在 **System Settings → Displays → Secondary display scale** 选取 100%、125%、150% 或 200%，再点击 **Apply**。两侧像素尺寸由宿主窗口决定。[实时缩放验证](docs/verification/2026-11-19-m1-live-virtual-output-scale.md)
+
 GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生
 Wayland；X11 样例连接项目内构建的 XWayland 24.1.14，使用单独的 `:200`—`:299`
 显示与认证 cookie。Chromium 使用新的测试配置目录，保留沙箱。
