@@ -141,7 +141,7 @@ def exercise(desk, a11y, power, record):
     wait(lambda: helpers.read(run/'qt-ime.json').get('focused'), 'original Notes editing focus')
     open_controls()
     a11y.node('Power', 'heading')
-    a11y.node('Power service unavailable', 'label')
+    a11y.node('Battery status unavailable', 'label')
     assert not a11y.find('No battery or UPS detected')
     record('an absent system-bus service exposes a readable unavailable state')
 
@@ -173,7 +173,7 @@ def exercise(desk, a11y, power, record):
 
     power.daemon.send_signal(signal.SIGSTOP)
     try:
-        a11y.node('Power service unavailable', 'label')
+        a11y.node('Battery status unavailable', 'label')
         assert not a11y.find('Battery 18% · Low · Discharging')
         close_controls()
         open_controls()
@@ -183,7 +183,7 @@ def exercise(desk, a11y, power, record):
     record('a stalled service clears stale values and resumes without blocking desktop focus or input')
 
     stop(power.daemon)
-    a11y.node('Power service unavailable', 'label')
+    a11y.node('Battery status unavailable', 'label')
     power.change(battery, energy_now=17220000, capacity=41)
     power.start_daemon()
     a11y.node('Battery 41% · Discharging', 'label')
@@ -224,7 +224,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('power_status.py', 'audio_output.py', 'ControlCenter.qml',
              'TopPanel.qml', 'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py',
-             'system_service_status.py', 'bluetooth_status.py')],
+             'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]

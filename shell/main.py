@@ -1833,6 +1833,7 @@ def main():
         from audio_output import AudioOutput
         from bluetooth_status import BluetoothStatus
         from network_status import NetworkStatus
+        from power_profiles import PowerProfiles
         from power_status import PowerStatus
         from wallpaper import Wallpapers
         from desktop_items import DesktopItems
@@ -1852,6 +1853,7 @@ def main():
         engine.rootContext().setContextProperty("bluetoothStatus", BluetoothStatus(desktop))
         engine.rootContext().setContextProperty("networkStatus", NetworkStatus(desktop))
         engine.rootContext().setContextProperty("powerStatus", PowerStatus(desktop))
+        engine.rootContext().setContextProperty("powerProfiles", PowerProfiles(desktop))
         engine.rootContext().setContextProperty("notifications", notifications)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):

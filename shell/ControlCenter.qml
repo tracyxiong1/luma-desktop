@@ -9,12 +9,14 @@ Popup {
     required property var bluetooth
     required property var network
     required property var power
+    required property var profiles
     required property point parentPosition
     readonly property bool explicitPosition: true
     readonly property var sound: audio.view
     readonly property var radio: bluetooth.view
     readonly property var connection: network.view
     readonly property var supply: power.view
+    readonly property var mode: profiles.view
     property bool devicesExpanded: false
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -38,6 +40,7 @@ Popup {
         bluetooth.watch(true)
         network.watch(true)
         power.watch(true)
+        profiles.watch(true)
     }
     onClosed: {
         devicesExpanded = false
@@ -45,31 +48,32 @@ Popup {
         bluetooth.watch(false)
         network.watch(false)
         power.watch(false)
+        profiles.watch(false)
     }
 
-    component SoundButton: Button {
+    function profileName(profile) {
+        const names = {"power-saver": qsTr("Power Saver"), balanced: qsTr("Balanced"),
+            performance: qsTr("Performance")}
+        return names[profile] ?? ""
+    }
+
+    component ReceiptButton: Button {
         id: button
-        required property string operation
-        property string deviceIndex: ""
+        property string targetRevision: ""
         property string revision: ""
         property string opening: ""
-        readonly property string targetRevision: operation === "select" ? controls.sound.selectionRevision : controls.sound.revision
+        signal submit(bool accessible)
         Accessible.pressed: opening.length > 0
         onPressed: {
             opening = controls.bridge.captureInput() ? controls.bridge.windowMenuOpening(controls) : ""
             revision = targetRevision
         }
         onCanceled: opening = ""
-        function submit(accessible) {
-            if (operation === "devices") controls.devicesExpanded = !controls.devicesExpanded
-            else if (operation === "select") controls.audio.selectOutput(controls, deviceIndex, accessible)
-            else controls.audio.request(controls, operation, accessible)
-        }
         onClicked: {
             const original = opening
             opening = ""
             if (original.length && original === controls.bridge.windowMenuOpening(controls)
-                    && (operation === "devices" || revision === targetRevision))
+                    && revision === targetRevision)
                 submit(false)
         }
         Accessible.onPressAction: {
@@ -88,6 +92,18 @@ Popup {
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             color: button.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+        }
+    }
+
+    component SoundButton: ReceiptButton {
+        required property string operation
+        property string deviceIndex: ""
+        targetRevision: operation === "devices" ? ""
+            : operation === "select" ? controls.sound.selectionRevision : controls.sound.revision
+        onSubmit: accessible => {
+            if (operation === "devices") controls.devicesExpanded = !controls.devicesExpanded
+            else if (operation === "select") controls.audio.selectOutput(controls, deviceIndex, accessible)
+            else controls.audio.request(controls, operation, accessible)
         }
     }
 
@@ -330,7 +346,7 @@ Popup {
                 text: {
                     const supply = controls.supply
                     if (supply.status === "loading") return qsTr("Checking power status…")
-                    if (supply.status === "unavailable") return qsTr("Power service unavailable")
+                    if (supply.status === "unavailable") return qsTr("Battery status unavailable")
                     if (supply.status === "absent") return qsTr("No battery or UPS detected")
                     const device = supply.ups ? qsTr("UPS") : qsTr("Battery")
                     const states = [qsTr("Status unknown"), qsTr("Charging"), qsTr("Discharging"),
@@ -347,6 +363,49 @@ Popup {
                 }
                 color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: controls.mode.active.length > 0 && controls.mode.writable
+            Repeater {
+                model: ["power-saver", "balanced", "performance"]
+                ReceiptButton {
+                    required property string modelData
+                    visible: controls.mode.offered.indexOf(modelData) >= 0
+                    Layout.fillWidth: true
+                    text: controls.profileName(modelData)
+                    checkable: false
+                    checked: controls.mode.active === modelData
+                    enabled: modelData !== "performance" || !controls.mode.inhibited
+                    targetRevision: controls.mode.revision
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checkable: true
+                    onSubmit: accessible => controls.profiles.select(controls, modelData, targetRevision, accessible)
+                }
+            }
+        }
+        Label {
+            visible: controls.mode.active.length > 0 && !controls.mode.writable
+            Layout.fillWidth: true
+            text: qsTr("Power mode · %1").arg(controls.profileName(controls.mode.active))
+            color: theme.tokens.colors.muted
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: {
+                const mode = controls.mode
+                if (mode.changing) return qsTr("Changing power mode…")
+                if (mode.error === "changed") return qsTr("Power mode changed. Check its state and try again.")
+                if (mode.error === "denied") return qsTr("Permission denied for power mode changes.")
+                if (mode.error === "failed") return qsTr("Could not confirm the power mode change.")
+                if (mode.configured && !mode.active) return qsTr("Power modes unavailable")
+                if (mode.active === "performance" && mode.degraded) return qsTr("Performance is limited")
+                return ""
+            }
+            color: controls.mode.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+            wrapMode: Text.WordWrap
+            onTextChanged: if (controls.opened && controls.mode.error) Accessible.announce(text, Accessible.Polite)
         }
         Rectangle {
             Layout.fillWidth: true

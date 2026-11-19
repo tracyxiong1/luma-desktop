@@ -221,7 +221,8 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), CLIENT, ROOT/'dependencies/portal/source.json',
              *[ROOT/'shell'/name for name in ('bluetooth_status.py', 'network_status.py', 'system_service_status.py',
-                 'power_status.py', 'audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'main.py',
+                 'power_status.py', 'audio_output.py', 'system_bus.py', 'power_profiles.py',
+                 'ControlCenter.qml', 'TopPanel.qml', 'main.py',
                  'PopupTrigger.qml', 'popup_authority.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py',

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import quote
 from control_client import ControlClient
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
@@ -167,6 +168,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--audio-socket", type=Path, help="use this PulseAudio-compatible Unix socket for this session")
+    parser.add_argument("--power-profiles-socket", type=Path,
+                        help="send this session's power profile controls to a specified D-Bus Unix socket")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
     parser.add_argument("--restore-apps", action="store_true", help="reopen supported applications saved in the session profile")
@@ -276,6 +279,7 @@ def main():
     env.pop("SESSION_MANAGER", None)
     env.pop("LUMA_NOTIFICATION_FD", None)
     env.pop("LUMA_AUDIO_SERVER", None)
+    env.pop("LUMA_POWER_PROFILES_ADDRESS", None)
     audio_server = f'unix:{args.audio_socket.absolute()}' if args.audio_socket else None
     if audio_server:
         env['PULSE_SERVER'] = audio_server
@@ -552,6 +556,8 @@ def main():
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
         if audio_server:
             shell_env['LUMA_AUDIO_SERVER'] = audio_server
+        if args.power_profiles_socket:
+            shell_env['LUMA_POWER_PROFILES_ADDRESS'] = 'unix:path=' + quote(str(args.power_profiles_socket.absolute()))
         for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                     'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             shell_env[key] = shell_qt_environment[key]

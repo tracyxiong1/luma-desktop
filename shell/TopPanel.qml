@@ -249,6 +249,7 @@ Window {
                 bluetooth: bluetoothStatus
                 network: networkStatus
                 power: powerStatus
+                profiles: powerProfiles
                 parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
                     + controlButton.width - width), panel.height)
                 onOpened: Qt.callLater(panel.record)

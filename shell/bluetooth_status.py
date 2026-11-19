@@ -1,19 +1,13 @@
 """Read connected Bluetooth devices from BlueZ's ObjectManager."""
 import asyncio
-import sys
 import threading
 
 from PySide6.QtCore import Signal, Slot
 
-from portal_runtime import verify
+from system_bus import BUS_ERRORS, call, system_bus
 from system_service_status import SystemServiceStatus
 
-# The locked D-Bus runtime is also used by the notification and portal services.
-# PySide's QDBusArgument cannot read nested map entries in this Qt build.
-sys.path.insert(0, str(verify()))
-from dbus_next import BusType, Message, MessageFlag, MessageType
-from dbus_next.aio import MessageBus
-from dbus_next.errors import AuthError, InvalidAddressError, InvalidMessageError
+from dbus_next import MessageType
 
 SERVICE = 'org.bluez'
 ADAPTER = f'{SERVICE}.Adapter1'
@@ -48,18 +42,12 @@ def read_view(objects):
 
 
 async def managed_objects(owner):
-    bus = MessageBus(bus_type=BusType.SYSTEM)
-    try:
-        async with asyncio.timeout(1):
-            await bus.connect()
-            reply = await bus.call(Message(destination=owner, path='/', interface=MANAGER,
-                                           member='GetManagedObjects', flags=MessageFlag.NO_AUTOSTART))
-            if (reply.message_type == MessageType.METHOD_RETURN and reply.sender == owner
-                    and reply.signature == OBJECTS_SIGNATURE):
-                return read_view(reply.body[0])
-            return dict(status='unavailable')
-    finally:
-        bus.disconnect()
+    async with system_bus() as bus:
+        reply = await call(bus, owner, '/', MANAGER, 'GetManagedObjects')
+        if (reply.message_type == MessageType.METHOD_RETURN and reply.sender == owner
+                and reply.signature == OBJECTS_SIGNATURE):
+            return read_view(reply.body[0])
+        return dict(status='unavailable')
 
 
 class BluetoothStatus(SystemServiceStatus):
@@ -87,7 +75,7 @@ class BluetoothStatus(SystemServiceStatus):
     def _snapshot(self, owner, generation):
         try:
             view = asyncio.run(managed_objects(owner))
-        except (OSError, EOFError, AuthError, InvalidAddressError, InvalidMessageError):
+        except BUS_ERRORS:
             view = dict(status='unavailable')
         self.completed.emit(generation, view)
 
