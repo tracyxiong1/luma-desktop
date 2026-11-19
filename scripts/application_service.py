@@ -25,7 +25,7 @@ from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
-from application_content import ContentIntent,ContentInput,create_sealed_content,entry_plan
+from application_content import FOLDER_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
 from document_recovery import DocumentLaunch, FAILURE_MESSAGES
 
 MAX_MESSAGE = 16384
@@ -331,6 +331,8 @@ class ApplicationService(NativeWindowOwners):
 
     def plan_entry(self, desktop_id, content):
         if content is None:return self.catalog.get(desktop_id)
+        if content.folder != (desktop_id == FOLDER_HANDLER):
+            return None
         path=resolve_entry_path(desktop_id,self.environment)
         if path is None:return None
         try:return read_entry(desktop_id,path,self.environment,for_handlers=True)
@@ -655,7 +657,7 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('The reserved application command no longer matches its plan')
             if plan is not None and slot.content != plan.content:
                 raise EntryError('The reserved application content no longer matches its plan')
-            if (plan is not None and self.document_recovery and slot.content
+            if (plan is not None and self.document_recovery and slot.content and not slot.content.folder
                     and all(source.own is not None for source in slot.content.sources)):
                 slot.document = DocumentLaunch(slot.desktop_id, slot.fingerprint, slot.content)
             directory = self.run/'applications'/slot.instance

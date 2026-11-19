@@ -6,14 +6,15 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [chooseButton, clearButton]
+    readonly property var focusControls: [chooseButton, clearButton, showItems]
     clip: true
     contentWidth: availableWidth
 
     function diagnostics() {
         return {choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
                 busy: wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
-                chooser_visible: chooser.visible}
+                chooser_visible: chooser.visible, desktop_items: settingsWindow.box(showItems),
+                items_shown: desktopItemsPreference.shown}
     }
 
     Dialogs.FileDialog {
@@ -81,6 +82,28 @@ ScrollView {
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: wallpaper.busy ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
+            Accessible.role: Accessible.AlertMessage
+        }
+        CheckBox {
+            id: showItems
+            Layout.leftMargin: theme.tokens.space.page
+            text: "Show Desktop Items"
+            checkable: true
+            checked: desktopItemsPreference.shown
+            nextCheckState: function() {
+                desktopItemsPreference.setShown(!desktopItemsPreference.shown)
+                return desktopItemsPreference.shown ? Qt.Checked : Qt.Unchecked
+            }
+        }
+        Label {
+            visible: text.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            text: desktopItemsPreference.message
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            color: theme.tokens.colors.errorStrong
             Accessible.role: Accessible.AlertMessage
         }
         Item { Layout.preferredHeight: theme.tokens.space.section }

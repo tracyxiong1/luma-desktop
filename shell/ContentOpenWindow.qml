@@ -6,7 +6,7 @@ import QtQuick.Layouts
 Window {
     id: root
     required property var controller
-    title: "Luma Open With"
+    title: controller.desktopItem ? "Luma Desktop Open With" : "Luma Open With"
     visible: controller.opened
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint
@@ -36,8 +36,8 @@ Window {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 10
-        Label { text: "Open With"; font.pixelSize: 22; color: theme.tokens.colors.text }
-        Label { text: "Choose an application for these files."; color: theme.tokens.colors.text }
+        Label { text: root.controller.folder ? "Open Folder" : "Open With"; font.pixelSize: 22; color: theme.tokens.colors.text }
+        Label { text: root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."; color: theme.tokens.colors.text }
         ScrollView {
             Layout.fillWidth: true
             Layout.preferredHeight: 84
@@ -59,7 +59,7 @@ Window {
                 required property int index
                 objectName: "content-handler-" + index
                 width: ListView.view.width
-                text: modelData.name + (modelData.default ? " (Default)" : "")
+                text: modelData.name + (modelData.default && !root.controller.folder ? " (Default)" : "")
                 highlighted: root.controller.selected === index
                 enabled: !root.controller.busy
                 onClicked: root.controller.choose(index)

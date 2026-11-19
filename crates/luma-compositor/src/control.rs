@@ -632,15 +632,27 @@ impl Luma {
         self.shell_title_matches(window, "Luma Desktop Background")
     }
 
+    pub(crate) fn is_desktop_items(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Desktop Items")
+    }
+
+    pub(crate) fn is_desktop_background(&self, window: &Window) -> bool {
+        self.is_wallpaper(window) || self.is_desktop_items(window)
+    }
+
     pub(crate) fn is_dock(&self, window: &Window) -> bool {
         self.is_shell(window)
             && !self.is_menu_bar(window)
             && !self.is_content_dialog(window)
-            && !self.is_wallpaper(window)
+            && !self.is_desktop_background(window)
     }
 
     pub(crate) fn is_content_dialog(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Open With")
+        self.shell_title_matches(window, "Luma Open With") || self.is_desktop_content_dialog(window)
+    }
+
+    pub(crate) fn is_desktop_content_dialog(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Desktop Open With")
     }
 
     pub fn activate(&mut self, window: &Window) {
@@ -663,7 +675,7 @@ impl Luma {
         if !self.remote_input.allows_input()
             || !self.window_workspace_admitted(window)
             || !self.mapped_windows.contains(window)
-            || self.is_wallpaper(window)
+            || self.is_desktop_background(window)
             || window
                 .x11_surface()
                 .is_some_and(|x| x.is_override_redirect())
@@ -672,7 +684,9 @@ impl Luma {
         }
         let reveal_desktop_windows = self.workspaces.desktop_shown && !self.is_shell(window);
         if (reveal_desktop_windows && authority.is_none())
-            || (self.workspaces.desktop_shown && self.is_content_dialog(window))
+            || (self.workspaces.desktop_shown
+                && self.is_content_dialog(window)
+                && !self.is_desktop_content_dialog(window))
         {
             return ActionState::Failed;
         }
@@ -749,8 +763,8 @@ impl Luma {
         for window in shells {
             let bar = self.is_menu_bar(&window);
             let content = self.is_content_dialog(&window);
-            let wallpaper = self.is_wallpaper(&window);
-            let size = if wallpaper {
+            let background = self.is_desktop_background(&window);
+            let size = if background {
                 (geometry.size.w.max(1), geometry.size.h.max(1))
             } else if bar {
                 (
@@ -774,7 +788,7 @@ impl Luma {
             }
             self.space.map_element(
                 window.clone(),
-                if bar || wallpaper {
+                if bar || background {
                     (geometry.loc.x, geometry.loc.y)
                 } else if content {
                     (
@@ -789,7 +803,7 @@ impl Luma {
                 },
                 false,
             );
-            if !wallpaper {
+            if !background {
                 self.space.raise_element(&window, false);
             }
             self.needs_redraw = true;
@@ -849,8 +863,8 @@ impl Luma {
                     json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
-                "role": if self.is_wallpaper(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
-                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_dock(window) {Some("dock")} else {None},
+                "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
+                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),

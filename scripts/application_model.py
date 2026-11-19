@@ -30,7 +30,7 @@ def process_start(pid):
         return None
 
 
-def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=()):
+def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=(), file_argument=False):
     """Install an explicit entry in this session's data tree; fixtures default hidden."""
     if Path(desktop_id).name != desktop_id or not desktop_id.endswith('.desktop'):
         raise ValueError('Invalid desktop file ID')
@@ -41,6 +41,8 @@ def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, a
         return '"' + value + '"'
     # Desktop string escaping is applied after Exec argument quoting.
     command = ' '.join(argument(value) for value in argv).replace('\\', '\\\\')
+    if file_argument:
+        command += ' %f'
     destination = Path(data_home)/'applications'/desktop_id
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text('[Desktop Entry]\nType=Application\nNoDisplay=' + ('false' if visible else 'true')

@@ -28,7 +28,7 @@ class ContentOpen(QObject):
         self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
-        self.direct=False;self.input_source=None
+        self.direct=False;self.input_source=None;self.desktop_item=False
         self.defaults=DefaultApplications(self)
         self.server=QLocalServer(self);self.server.setSocketOptions(QLocalServer.UserAccessOption)
         self.server.setMaxPendingConnections(8)
@@ -50,6 +50,10 @@ class ContentOpen(QObject):
 
     @Property(bool,notify=changed)
     def opened(self):return bool(self.identity)and not self.direct
+    @Property(bool,notify=changed)
+    def desktopItem(self):return self.desktop_item
+    @Property(bool,notify=changed)
+    def folder(self):return bool(self.content and self.content.folder)
     @Property(str,notify=changed)
     def message(self):return self._message
     @Property('QVariantList',notify=changed)
@@ -100,7 +104,7 @@ class ContentOpen(QObject):
             try:pid,uid,_=struct.unpack('3i',raw.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
             finally:raw.detach()
             allowed=uid==os.getuid()and any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==pid and row.get('exit_code')is None for row in self.desktop._directory.launches)
-            if self.peer or self.defaults.busy or len(self.workers)>=4 or not allowed:
+            if self.peer or self.identity or self.defaults.busy or len(self.workers)>=4 or not allowed:
                 peer.disconnected.connect(peer.deleteLater)
                 peer.write(b'{"status":"error","message":"The application chooser is busy or the caller is unavailable."}\n');peer.disconnectFromServer();continue
             self.peer=peer;self.peer_pid=pid;self.incoming=bytearray()
@@ -116,6 +120,7 @@ class ContentOpen(QObject):
         if self.identity:self.cancel();return
         try:
             request=json.loads(self.incoming.partition(b'\n')[0]);self.identity=secrets.token_hex(16)
+            if not isinstance(request,dict) or 'desktop_item' in request:raise ValueError('Invalid Files selection request.')
             if 'activation'in request:
                 activation=request.pop('activation')
                 windows=[row for row in (self.desktop.last_snapshot or{}).get('state',{}).get('windows',[])
@@ -123,8 +128,20 @@ class ContentOpen(QObject):
                 if len(windows)!=1 or not isinstance(activation,dict)or set(activation)!={'press','release'}:raise ValueError('The original file window is unavailable.')
                 source=windows[0]
                 self.input_source=ContentInput.parse(dict(window=str(source['id']),instance_generation=source['launch_instance_generation'],pid=self.peer_pid,**activation));self.direct=True
-            encoded=(json.dumps(request,ensure_ascii=True)+'\n').encode()
         except(ValueError,UnicodeError)as error:self.cancel(str(error));return
+        self.start_lookup(request)
+
+    def open_desktop_item(self,source):
+        if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
+            return False
+        self.identity=secrets.token_hex(16)
+        self.desktop_item=True
+        self.timer.start()
+        self.start_lookup(dict(sources=[source],desktop_item=True))
+        return True
+
+    def start_lookup(self,request):
+        encoded=(json.dumps(request,ensure_ascii=True)+'\n').encode()
         process=QProcess(self);self.process=process;self.workers.add(process);self.output=bytearray()
         process.setProgram(sys.executable);process.setArguments([str(ROOT/'scripts/content_open_worker.py')])
         process.setProcessChannelMode(QProcess.SeparateChannels)
@@ -223,7 +240,7 @@ class ContentOpen(QObject):
 
     def observe(self):
         if not self.identity:return
-        if not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
+        if not self.desktop_item and not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
         if self.accepted_instance:
             state=(self.desktop.last_snapshot or{}).get('state',{})
             row=next((row for row in self.desktop._directory.launches if row['instance']==self.accepted_instance),None)
@@ -240,7 +257,7 @@ class ContentOpen(QObject):
         self.defaults.reset()
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
-        self.direct=False;self.input_source=None
+        self.direct=False;self.input_source=None;self.desktop_item=False
         if self.process:self.process.kill();self.process=None
         peer,self.peer=self.peer,None
         if peer:

@@ -706,7 +706,11 @@ class FilesWindows(QObject):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--directory')
+    parser.add_argument('folder', nargs='?')
     args = parser.parse_args()
+    if args.directory is not None and args.folder is not None:
+        parser.error('Choose one folder')
+    directory = args.directory if args.directory is not None else args.folder
     app = _receipt_module.ReceiptApplication(sys.argv) if os.environ.get('LUMA_SHELL_INPUT_RECEIPTS')=='1' else QGuiApplication(sys.argv)
     if hasattr(app,'install_input_receipts'):app.install_input_receipts()
     app.setApplicationName('Luma Files')
@@ -717,9 +721,9 @@ def main():
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')
     state_home = os.environ.get('XDG_STATE_HOME')
-    if args.directory is None and mode in ('save', 'restore') and state_home:
+    if directory is None and mode in ('save', 'restore') and state_home:
         tab_session = TabSession(Path(state_home)/'files-tabs.json', restore=mode == 'restore')
-    initial = args.directory if args.directory is not None else str(Path.home())
+    initial = directory if directory is not None else str(Path.home())
     windows = FilesWindows(appearance, outputs, tab_session)
     slots = tuple(tab_session.windows) if tab_session and tab_session.windows else (1,)
     try:

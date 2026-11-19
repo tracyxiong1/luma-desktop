@@ -6,6 +6,7 @@ import "../ui/Luma" as Luma
 ApplicationWindow {
     id: shellWindow
     WallpaperWindow { bridge: desktop }
+    DesktopItemsWindow { bridge: desktop }
     TopPanel { bridge: desktop }
     ContentOpenWindow { controller: desktop.contentOpen }
     visible: desktop.ready

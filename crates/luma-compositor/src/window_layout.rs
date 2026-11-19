@@ -535,24 +535,35 @@ impl Luma {
                     || self.is_content_dialog(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
                         && self.is_shell(window)
-                        && !self.is_wallpaper(window))
+                        && !self.is_desktop_background(window))
             })
     }
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
-        self.space
+        let windows = self
+            .space
             .elements()
             .rev()
-            .filter(|w| self.window_is_presented(w) && !self.is_wallpaper(w))
-            .find_map(|w| {
-                let location = self.space.element_location(w)? - w.geometry().loc;
-                if self.space.element_bbox(w)?.to_f64().contains(pos)
-                    && w.is_in_input_region(&(pos - location.to_f64()))
-                {
-                    Some((w, location))
+            .filter(|w| self.window_is_presented(w) && !self.is_wallpaper(w));
+        let mut desktop_items = None;
+        for window in windows {
+            let (Some(origin), Some(bounds)) = (
+                self.space.element_location(window),
+                self.space.element_bbox(window),
+            ) else {
+                continue;
+            };
+            let location = origin - window.geometry().loc;
+            if bounds.to_f64().contains(pos)
+                && window.is_in_input_region(&(pos - location.to_f64()))
+            {
+                if self.is_desktop_items(window) {
+                    desktop_items = Some((window, location));
                 } else {
-                    None
+                    return Some((window, location));
                 }
-            })
+            }
+        }
+        desktop_items
     }
 }

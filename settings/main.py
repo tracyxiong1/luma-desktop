@@ -15,6 +15,7 @@ from appearance import Appearance
 from default_applications import DefaultApplications
 from session_recovery import SessionRecovery
 from wallpaper import Wallpaper
+from desktop_items_preference import DesktopItemsPreference
 
 from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
@@ -301,6 +302,7 @@ def main():
     preferences = DefaultApplications(displays)
     recovery = SessionRecovery(displays)
     wallpaper = Wallpaper(displays, editable=True)
+    desktop_items = DesktopItemsPreference(displays, editable=True)
     displays.preferences = preferences
     preferences.changed.connect(displays.record)
     appearance = Appearance(app)
@@ -310,6 +312,7 @@ def main():
     engine.rootContext().setContextProperty('preferences', preferences)
     engine.rootContext().setContextProperty('sessionRecovery', recovery)
     engine.rootContext().setContextProperty('wallpaper', wallpaper)
+    engine.rootContext().setContextProperty('desktopItemsPreference', desktop_items)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1

@@ -12,6 +12,7 @@ import stat
 from desktop_catalog import EntryError,normalize_uri
 
 FIELDS=('dev','ino','mode','size','mtime','ctime')
+FOLDER_HANDLER = 'org.luma.Files.desktop'
 
 
 class ContentValidationError(EntryError):
@@ -42,23 +43,27 @@ class ContentIntent:
 
     @classmethod
     def parse(cls,value):
-        if not isinstance(value,dict)or set(value)!={'version','sources'}or type(value['version'])is not int or value['version']!=1:
+        if not isinstance(value,dict)or set(value)!={'version','sources'}or type(value['version'])is not int or value['version'] not in (1,2):
             raise EntryError('Unsupported application content intent')
+        folder = value['version'] == 2
         sources=value['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose between one and 64 content items')
+        if folder and len(sources)!=1:raise EntryError('Choose one folder to open in Files')
         frozen=[]
         for item in sources:
             if not isinstance(item,dict):raise EntryError('Invalid application content item')
             uri,path=normalize_uri(item.get('uri'))
             if path is None:
+                if folder:raise EntryError('Files requires a local folder')
                 if set(item)!={'uri'}:raise EntryError('External URI items cannot claim local file identities')
                 frozen.append(ContentSource(uri,None,None))
             else:
                 if set(item)!={'uri','identity','target_identity'}:raise EntryError('Local content items require both source identities')
                 own,target=file_identity(item['identity']),file_identity(item['target_identity'])
-                if not(stat.S_ISREG(own[2])or stat.S_ISLNK(own[2]))or not stat.S_ISREG(target[2]):
-                    raise EntryError('Application content must refer to regular files')
-                if not stat.S_ISLNK(own[2])and own!=target:raise EntryError('Regular file source identities do not match')
+                supported = stat.S_ISDIR if folder else stat.S_ISREG
+                if not(supported(own[2])or stat.S_ISLNK(own[2]))or not supported(target[2]):
+                    raise EntryError('Files requires a folder' if folder else 'Application content must refer to regular files')
+                if not stat.S_ISLNK(own[2])and own!=target:raise EntryError('Content source identities do not match')
                 frozen.append(ContentSource(uri,own,target))
         intent=cls(tuple(frozen))
         if len(intent.encoded())>65536:raise EntryError('Application content intent exceeds 64 KiB')
@@ -67,8 +72,12 @@ class ContentIntent:
     @property
     def uris(self):return tuple(source.uri for source in self.sources)
 
+    @property
+    def folder(self):
+        return len(self.sources) == 1 and self.sources[0].target is not None and stat.S_ISDIR(self.sources[0].target[2])
+
     def public(self):
-        return dict(version=1,sources=[dict(uri=s.uri,**({}if s.own is None else dict(identity=dict(zip(FIELDS,s.own)),target_identity=dict(zip(FIELDS,s.target)))))for s in self.sources])
+        return dict(version=2 if self.folder else 1,sources=[dict(uri=s.uri,**({}if s.own is None else dict(identity=dict(zip(FIELDS,s.own)),target_identity=dict(zip(FIELDS,s.target)))))for s in self.sources])
 
     def encoded(self):return json.dumps(self.public(),sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()
 
@@ -82,7 +91,7 @@ class ContentIntent:
             if path is None:continue
             if current_identity(os.lstat(path))!=source.own or current_identity(os.stat(path))!=source.target:
                 raise ContentValidationError('document_changed', 'The selected application content changed before execution')
-            if not os.access(path,os.R_OK,effective_ids=True):
+            if not os.access(path,os.R_OK | (os.X_OK if self.folder else 0),effective_ids=True):
                 raise ContentValidationError('document_unreadable', 'The selected application content is no longer readable')
 
 

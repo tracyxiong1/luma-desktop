@@ -3,10 +3,11 @@ import json
 import os
 import ctypes
 import resource
+import stat
 import sys
 from desktop_catalog import EntryError, read_entry, resolve_entry_path
 from content_handlers import resolve
-from application_content import ContentIntent
+from application_content import ContentIntent, FOLDER_HANDLER
 from mime_preferences import snapshot
 
 parent=os.getppid()
@@ -20,14 +21,29 @@ def main():
         line=sys.stdin.buffer.readline(16385)
         if len(line)>16384:raise EntryError('The selection request is too large')
         request=json.loads(line)
-        if not isinstance(request,dict)or set(request)!={'sources'}:raise EntryError('Invalid selection request')
+        if not isinstance(request,dict)or set(request) not in ({'sources'},{'sources','desktop_item'}):raise EntryError('Invalid selection request')
         sources=request['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose one to 64 files')
+        desktop_item = request.get('desktop_item') is True
+        if 'desktop_item' in request and (not desktop_item or len(sources) != 1):
+            raise EntryError('Choose one desktop item')
         results=[];frozen=[]
         for source in sources:
-            if not isinstance(source,dict)or set(source)!={'uri','identity'}:raise EntryError('Invalid selected source')
+            keys = {'uri','identity','target_identity'} if desktop_item else {'uri','identity'}
+            if not isinstance(source,dict)or set(source)!=keys:raise EntryError('Invalid selected source')
             result=resolve(source,os.environ);results.append(result)
+            if desktop_item and result['target_identity'] != source['target_identity']:
+                raise EntryError('The desktop item changed. Select it again.')
             frozen.append(dict(uri=result['uri'],identity=result['source_identity'],target_identity=result['target_identity']))
+        if desktop_item and stat.S_ISDIR(frozen[0]['target_identity']['mode']):
+            content=ContentIntent.parse(dict(version=2,sources=frozen))
+            path=resolve_entry_path(FOLDER_HANDLER,os.environ)
+            if path is None:raise EntryError('Files is unavailable')
+            entry=read_entry(FOLDER_HANDLER,path,os.environ,for_handlers=True)
+            entry.argv(os.environ,content.uris)
+            print(json.dumps(dict(status='ready',content=content.public(),handlers=[
+                dict(desktop_id=FOLDER_HANDLER,name=entry.name,default=True)]),ensure_ascii=True),flush=True)
+            return
         content=ContentIntent.parse(dict(version=1,sources=frozen))
         common=set(row['desktop_id']for row in results[0]['handlers'])
         for result in results[1:]:common.intersection_update(row['desktop_id']for row in result['handlers'])

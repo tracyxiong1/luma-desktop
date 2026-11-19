@@ -1,0 +1,129 @@
+"""Present an immutable listing and send a picked item to the content chooser."""
+import json
+import os
+from pathlib import Path
+import sys
+
+from PySide6.QtCore import QCoreApplication, QObject, Property, QProcess, QRect, QStandardPaths, QTimer, Signal, Slot
+from PySide6.QtGui import QRegion, QWindow
+
+from desktop_items_preference import DesktopItemsPreference
+
+
+class DesktopItems(QObject):
+    changed = Signal()
+
+    def __init__(self, desktop):
+        super().__init__(desktop)
+        self.desktop = desktop
+        self.preference = DesktopItemsPreference(self)
+        self.preference.changed.connect(self.preference_changed)
+        self.path = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
+        self.items = {}
+        self.error = ''
+        self.process = None
+        self.complete = False
+        self.rescan = QTimer(self, singleShot=True)
+        self.rescan.timeout.connect(self.refresh)
+        self.deadline = QTimer(self, interval=5000, singleShot=True)
+        self.deadline.timeout.connect(self.stop_scan)
+        QCoreApplication.instance().aboutToQuit.connect(self.close)
+        self.preference_changed()
+
+    @Property('QVariantList', notify=changed)
+    def rows(self):
+        return [dict(uri=uri, name=item['name'], folder=item['folder'])
+                for uri, item in self.items.items()]
+
+    @Property(str, notify=changed)
+    def message(self):
+        return self.error
+
+    def preference_changed(self):
+        if self.preference.shown and Path(self.path).is_absolute() and Path(self.path) != Path.home():
+            self.refresh()
+        else:
+            self.rescan.stop()
+            self.stop_scan()
+            self.complete = True
+            self.publish({}, '')
+            if self.desktop.contentOpen.desktop_item:
+                self.desktop.contentOpen.cancel()
+
+    def stop_scan(self):
+        if self.process:
+            self.process.kill()
+
+    def close(self):
+        self.rescan.stop()
+        self.deadline.stop()
+        process, self.process = self.process, None
+        if process:
+            process.kill()
+            process.waitForFinished(1000)
+
+    def refresh(self):
+        if self.process:
+            return
+        process = QProcess(self)
+        process.readyReadStandardOutput.connect(lambda: self.receive(process))
+        process.finished.connect(lambda code, status: self.finish(process, code == 0 and status == QProcess.NormalExit))
+        process.errorOccurred.connect(lambda error: self.finish(process, False) if error == QProcess.FailedToStart else None)
+        self.process = process
+        self.complete = False
+        self.deadline.start()
+        worker = Path(__file__).resolve().parents[1]/'scripts/desktop_items_scan.py'
+        process.start(sys.executable, [str(worker), str(os.getpid()), self.path])
+
+    def receive(self, process):
+        if process is not self.process or self.complete or not self.preference.shown:
+            return
+        if process.bytesAvailable() > 1024 * 1024:
+            process.kill()
+            return
+        if not process.canReadLine():
+            return
+        data = bytes(process.readLine())
+        self.deadline.stop()
+        self.complete = True
+        try:
+            result = json.loads(data)
+            items = {row['uri']: row for row in result['rows']}
+            message = result['message']
+        except (KeyError, TypeError, ValueError):
+            items = {}
+            message = 'Could not read the desktop folder.'
+        self.publish(items, message)
+
+    def finish(self, process, changed):
+        if process is not self.process:
+            return
+        self.receive(process)
+        self.deadline.stop()
+        self.process = None
+        process.deleteLater()
+        if self.preference.shown:
+            if not self.complete:
+                self.publish({}, 'Could not read the desktop folder.')
+            self.rescan.start(200 if changed else 2500)
+
+    def publish(self, items, message):
+        if (items, message) != (self.items, self.error):
+            self.items, self.error = items, message
+            self.changed.emit()
+
+    @Slot(str, str)
+    def open(self, uri, receipt):
+        item = self.items.get(uri)
+        if not self.preference.shown or not item or not receipt:
+            return
+        source = {key: item[key] for key in ('uri', 'identity', 'target_identity')}
+        self.desktop.contentOpen.open_desktop_item(source)
+
+    @Slot(QObject, int, int, int, int)
+    def setInputRegion(self, window, x, y, width, height):
+        if isinstance(window, QWindow):
+            # A nonempty rectangle outside the surface yields an empty Wayland
+            # input area. An empty Qt mask would yield the entire surface.
+            area = QRect(x, y, width, height) if width > 0 and height > 0 else QRect(-1, -1, 1, 1)
+            window.setMask(QRegion(area))

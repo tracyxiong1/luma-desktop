@@ -241,8 +241,12 @@ pub fn init_winit(
                         .filter(|w| state.window_is_presented(w))
                         .cloned()
                         .collect();
-                    if let Some(background) = presented.iter().position(|w| state.is_wallpaper(w)) {
-                        presented[..=background].rotate_right(1);
+                    // Put the items behind regular windows and the wallpaper
+                    // behind the items, regardless of when either mapped.
+                    for is_layer in [Luma::is_desktop_items, Luma::is_wallpaper] {
+                        if let Some(layer) = presented.iter().position(|w| is_layer(state, w)) {
+                            presented[..=layer].rotate_right(1);
+                        }
                     }
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();

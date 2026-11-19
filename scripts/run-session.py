@@ -555,7 +555,7 @@ def main():
             if key in qt_base_environment
         ], 'LUMA_SHELL_INPUT_RECEIPTS=1', str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
-            files_command, visible=True, app_ids=['org.luma.Files'])
+            files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)
         demo = None

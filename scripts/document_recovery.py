@@ -57,7 +57,7 @@ class DocumentLaunch:
                 or not re.fullmatch(r'[a-f0-9]{64}', value['fingerprint'])):
             raise ValueError('Invalid saved document launch')
         content = ContentIntent.parse(value['content'])
-        if any(source.own is None for source in content.sources):
+        if content.folder or any(source.own is None for source in content.sources):
             raise ValueError('Document recovery requires local files')
         return cls(value['desktop_id'], value['fingerprint'], content)
 
