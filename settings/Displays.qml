@@ -72,7 +72,7 @@ ApplicationWindow {
         if (section === "recovery") return
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
-               accentChoice, contrastCheck, reduceMotionCheck, translucentMenuBarCheck]
+               accentChoice, contrastCheck, reduceMotionCheck, translucentMenuBarCheck, translucentDockCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -102,6 +102,7 @@ ApplicationWindow {
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
             high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
             translucent_menu_bar: theme.translucentMenuBar, material_control: box(translucentMenuBarCheck),
+            translucent_dock: theme.translucentDock, dock_material_control: box(translucentDockCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
             save_schedule: box(saveSchedule), reset_schedule: box(resetSchedule),
             schedule_draft: {light: lightStart.text, dark: darkStart.text, dirty: scheduleEditor.dirty},
@@ -422,6 +423,15 @@ ApplicationWindow {
                     checked: theme.translucentMenuBar
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseTranslucentMenuBar(!theme.translucentMenuBar)
+                }
+                CheckBox {
+                    id: translucentDockCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: "Translucent Dock"
+                    Accessible.description: "Show a blurred background through the Dock. Increase contrast uses a solid background."
+                    checked: theme.translucentDock
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseTranslucentDock(!theme.translucentDock)
                 }
             }
         }

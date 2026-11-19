@@ -268,7 +268,9 @@ ApplicationWindow {
     Rectangle {
         anchors.fill: parent
         radius: theme.tokens.radius.dock
-        color: theme.tokens.colors.dock
+        readonly property color dockColor: theme.tokens.colors.dock
+        color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
+                       theme.translucentDock && !theme.highContrast ? theme.tokens.material.dockTintAlpha : 1)
         border.color: theme.tokens.colors.border
         RowLayout {
             anchors.fill: parent

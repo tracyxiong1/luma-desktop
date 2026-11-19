@@ -500,7 +500,8 @@ class Desktop(QObject):
         super().__init__()
         self._appearance = appearance
         self._menu_bar_material = None
-        appearance.changed.connect(self.sync_menu_bar_material)
+        self._dock_material = None
+        appearance.changed.connect(self.sync_materials)
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
         self._applications = ApplicationModel(self)
@@ -876,13 +877,18 @@ class Desktop(QObject):
         self.pending[self.sequence] = name
         self.socket.write((json.dumps(request) + "\n").encode())
 
-    def sync_menu_bar_material(self):
+    def sync_materials(self):
         if not self.ready:
             return
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
             self.command("set_menu_bar_material", enabled=enabled)
+        radius = self._appearance.tokens['radius']['dock'] if (
+            self._appearance.translucentDock and not self._appearance.highContrast) else None
+        if radius != self._dock_material:
+            self._dock_material = radius
+            self.command("set_dock_material", radius=radius)
 
     def hello(self):
         self.command("hello", version=1, token=self.token)
@@ -927,7 +933,8 @@ class Desktop(QObject):
                         return
                     self._registered = True
                     self._menu_bar_material = None
-                    self.sync_menu_bar_material()
+                    self._dock_material = None
+                    self.sync_materials()
                     self._last_dock_entry_generation = 0
                     pending, self._pending_dock_entry_notices = self._pending_dock_entry_notices, []
                     for notice in pending:

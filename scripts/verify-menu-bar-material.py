@@ -34,11 +34,11 @@ def wallpaper(destination, left, right):
     os.replace(temporary, destination)
 
 
-def remote_strip(remote, x, width, height):
+def remote_strip(remote, x, width, height, *, y=0):
     pixel_format = struct.pack('!BBBBHHHBBBxxx', 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
     remote.send(b'\x00'*4 + pixel_format, 'request little-endian true color')
     remote.send(struct.pack('!BBHi', 2, 0, 1, 0), 'request raw RFB encoding')
-    remote.send(struct.pack('!BBHHHH', 3, 0, x, 0, width, height), 'request the menu bar pixels')
+    remote.send(struct.pack('!BBHHHH', 3, 0, x, y, width, height), 'request the backdrop pixels')
     kind, _, count = struct.unpack('!BBH', remote.socket.receive(4))
     assert kind == 0 and count > 0
     image = Image.new('RGB', (width, height))
@@ -47,12 +47,13 @@ def remote_strip(remote, x, width, height):
         left, top, w, h, encoding = struct.unpack('!HHHHi', remote.socket.receive(12))
         assert encoding == 0 and 0 < left+w <= 3200 and 0 < top+h <= 2400, (left, top, w, h, encoding)
         pixels = remote.socket.receive(w*h*4)
-        destination = max(left, x), top, min(left+w, x+width), min(top+h, height)
+        destination = max(left, x), max(top, y), min(left+w, x+width), min(top+h, y+height)
         if destination[0] < destination[2] and destination[1] < destination[3]:
             tile = Image.frombytes('RGB', (w, h), pixels, 'raw', 'BGRX')
-            bounds = (destination[0]-left, 0, destination[2]-left, destination[3]-top)
-            image.paste(tile.crop(bounds), (destination[0]-x, top))
-            coverage.paste(1, (destination[0]-x, top, destination[2]-x, destination[3]))
+            bounds = (destination[0]-left, destination[1]-top, destination[2]-left, destination[3]-top)
+            local = (destination[0]-x, destination[1]-y, destination[2]-x, destination[3]-y)
+            image.paste(tile.crop(bounds), local[:2])
+            coverage.paste(1, local)
     assert coverage.getextrema() == (1, 1), 'RFB update did not cover the requested strip'
     return image
 
@@ -70,8 +71,8 @@ def main():
     target = profile/'config/wallpaper.png'
     preference = profile/'config/luma/appearance.json'
     inputs = ['crates/luma-compositor/src/winit/render.rs',
-              'crates/luma-compositor/src/winit/render/menu_material.rs',
-              'crates/luma-compositor/src/winit/render/menu_blur.frag',
+              'crates/luma-compositor/src/winit/render/backdrop.rs',
+              'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
               'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/control.rs',
               'scripts/appearance.py', 'scripts/appearance_preferences.py',
               'shell/main.py', 'shell/TopPanel.qml', 'settings/Displays.qml', 'ui/tokens.json',

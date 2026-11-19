@@ -325,6 +325,23 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_material");
                             }
                         }
+                        "set_dock_material" => {
+                            let radius = request["radius"]
+                                .as_u64()
+                                .filter(|radius| (1..=44).contains(radius))
+                                .map(|radius| radius as u32);
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if radius.is_some()
+                                || request.get("radius") == Some(&Value::Null)
+                            {
+                                state.needs_redraw |= radius != state.dock_material_radius;
+                                state.dock_material_radius = radius;
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_dock_material");
+                            }
+                        }
                         "dock_thumbnail" => {
                             match state.dock_thumbnail_command(peer.id, peer.pid, &request) {
                                 Ok(()) => reply["status"] = json!("accepted"),
@@ -596,6 +613,7 @@ impl Control {
                 state.cancel_pending_activation();
                 state.shell_pid = None;
                 state.menu_bar_material = false;
+                state.dock_material_radius = None;
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
                 state.cancel_overview();

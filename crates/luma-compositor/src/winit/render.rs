@@ -28,8 +28,8 @@ use std::ops::Range;
 
 use super::RetainedDockThumbnail;
 
-mod menu_material;
-use menu_material::MenuMaterial;
+mod backdrop;
+use backdrop::{Backdrop, BackdropKind, BackdropShape};
 
 type CanvasSurface =
     RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
@@ -54,7 +54,7 @@ struct OffscreenTarget {
 pub(super) struct Canvas {
     host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
     rotated: Option<OffscreenTarget>,
-    menu_material: MenuMaterial,
+    backdrop: Backdrop,
 }
 
 impl Canvas {
@@ -108,25 +108,32 @@ impl Canvas {
             }
         }
         let mut used_rotated_target = false;
-        let mut used_menu_material = false;
+        let mut used_materials = [false; 2];
         for (output, region) in state.host_output_regions() {
             let transform = output.current_transform();
             if transform == Transform::Normal {
                 let start = elements.len();
-                let menu =
+                let materials =
                     output_elements(state, output, region, presented, renderer, &mut elements);
-                if let Some(menu) = menu {
-                    let scale = output.current_scale().fractional_scale();
-                    if let Some(layer) = self.menu_material.layer(
-                        renderer,
-                        &elements[start..menu.start],
-                        &elements[menu.end..],
-                        region,
-                        scale,
-                    ) {
-                        used_menu_material = true;
-                        elements.insert(menu.end, layer);
-                    }
+                let scale = output.current_scale().fractional_scale();
+                // Sample both regions from the same unfiltered scene.
+                let layers = materials
+                    .into_iter()
+                    .filter_map(|(range, shape)| {
+                        let layer = self.backdrop.layer(
+                            renderer,
+                            &elements[start..range.start],
+                            &elements[range.end..],
+                            region,
+                            shape,
+                            scale,
+                        )?;
+                        used_materials[shape.kind as usize] = true;
+                        Some((range.end, layer))
+                    })
+                    .collect::<Vec<_>>();
+                for (index, layer) in layers.into_iter().rev() {
+                    elements.insert(index, layer);
                 }
                 continue;
             }
@@ -182,9 +189,7 @@ impl Canvas {
         if !used_rotated_target {
             self.rotated = None;
         }
-        if !used_menu_material {
-            self.menu_material.clear();
-        }
+        self.backdrop.retain(used_materials);
         if self
             .host
             .as_ref()
@@ -211,7 +216,7 @@ fn output_elements(
     presented: &[Window],
     renderer: &mut GlesRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
-) -> Option<Range<usize>> {
+) -> Vec<(Range<usize>, BackdropShape)> {
     let logical = state.space.output_geometry(output).unwrap();
     let scale = output.current_scale().fractional_scale();
     if let Some(scene) = state.overview.scene.as_ref() {
@@ -225,7 +230,7 @@ fn output_elements(
             }
             overview_elements(state, scene, board, scale, clip, renderer, elements);
         }
-        return None;
+        return Vec::new();
     }
     let fullscreen = state.foreground_fullscreen_on(output);
     let thumbnail = state.dock_thumbnail_region();
@@ -251,22 +256,41 @@ fn output_elements(
             clip,
         ));
     }
-    let mut menu = None;
+    let mut materials = Vec::new();
     for window in presented
         .iter()
         .rev()
         .filter(|w| state.window_is_presented_on(w, output, fullscreen.as_ref()))
     {
+        let start = elements.len();
         if let Some((_, target, mut viewport)) = thumbnail.filter(|(dock, _, _)| *dock == window) {
             viewport.loc -= logical.loc;
             let mut pixels = viewport.to_physical_precise_round(scale);
             pixels.loc += clip.loc;
             append_thumbnail(state, renderer, target, pixels, clip, elements);
         }
-        let start = elements.len();
         append_window(state, window, logical, scale, clip, renderer, elements);
-        if state.menu_bar_material && state.is_menu_bar(window) {
-            menu = Some(start..elements.len());
+        let material = if state.menu_bar_material && state.is_menu_bar(window) {
+            Some((BackdropKind::MenuBar, 0))
+        } else {
+            state
+                .dock_material_radius
+                .filter(|_| state.is_dock(window))
+                .map(|radius| (BackdropKind::Dock, radius))
+        };
+        if let Some((kind, corner_radius)) = material.filter(|_| start < elements.len()) {
+            let geometry = state.space.element_geometry(window).unwrap();
+            let relative = Rectangle::new(geometry.loc - logical.loc, geometry.size);
+            let mut bounds = relative.to_physical_precise_round(scale);
+            bounds.loc += clip.loc;
+            materials.push((
+                start..elements.len(),
+                BackdropShape {
+                    kind,
+                    bounds,
+                    corner_radius,
+                },
+            ));
         }
     }
     if fullscreen.is_some() {
@@ -282,7 +306,7 @@ fn output_elements(
             clip,
         ));
     }
-    menu
+    materials
 }
 
 fn append_window(

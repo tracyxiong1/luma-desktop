@@ -19,6 +19,9 @@ uniform sampler2D tex;
 
 uniform float alpha;
 uniform vec2 sample_step;
+uniform vec2 texture_size;
+uniform vec4 shape;
+uniform float corner_radius;
 varying vec2 v_coords;
 
 #if defined(DEBUG_FLAGS)
@@ -39,7 +42,13 @@ void main() {
             color += texture2D(tex, v_coords + offset).rgb * weight(x) * weight(y);
         }
     }
-    gl_FragColor = vec4(color / 256.0, 1.0) * alpha;
+    float coverage = 1.0;
+    if (corner_radius > 0.0) {
+        vec2 q = abs(v_coords * texture_size - shape.xy) - shape.zw + corner_radius;
+        float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner_radius;
+        coverage = 1.0 - smoothstep(-0.5, 0.5, distance);
+    }
+    gl_FragColor = vec4(color / 256.0, 1.0) * alpha * coverage;
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)
         gl_FragColor = vec4(0.0, 0.2, 0.0, 0.2) + gl_FragColor * 0.8;

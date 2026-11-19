@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check actual Dock thumbnail pixels, window identity, and popup retirement."""
 import argparse
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
@@ -11,6 +12,7 @@ import time
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -308,6 +310,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--with-material', action='store_true')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'dock-thumbnails-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -318,7 +321,8 @@ def main():
     result = dict(passed=False, checks=[], source_sha256={str(path.relative_to(ROOT)):
         hashlib.sha256(path.read_bytes()).hexdigest() for path in source_paths},
         input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
-        window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output)
+        window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output,
+        with_material=args.with_material)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -332,6 +336,11 @@ def main():
             flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
             if not args.remote_input:
                 flags += ['--max-output-size', '3200x2400']
+        if args.with_material:
+            with closing(SessionProfile(base/'profile')) as profile:
+                config = profile.path/'config/luma'
+                config.mkdir(mode=0o700)
+                (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_dock":true}\n')
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
@@ -339,6 +348,21 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
+                    if args.with_material:
+                        def visible_material():
+                            state = desk.state()
+                            dock = next((w for w in state['windows']
+                                         if w['shell_panel'] == 'dock' and has_buffer(w)), None)
+                            if not dock:
+                                return None
+                            scale = state['outputs'][0]['scale']
+                            point = round((dock['x']+dock['width']/2)*scale), round((dock['y']+8)*scale)
+                            image = capture(session['display'], session['xauthority'],
+                                            run/'translucent-dock.png', session['host_window'])
+                            pixel = image.getpixel(point)
+                            return pixel if 140 <= pixel[0] < 207 else None
+                        record('saved Dock material is visibly active before opening the menu',
+                               pixel=wait(visible_material, 'painted translucent Dock at startup'))
                     exercise(base, run, desk, record, result['window_backend'], args.dual_output)
                 finally:
                     if desk.remote:
