@@ -60,7 +60,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 可在菜单栏 **Desktops** 中选择 **Window Overview** 或 **Application Overview**。认证 RFB 可以直接点击菜单入口。[菜单入口验证](docs/verification/2026-11-19-m2-overview-menu.md)
 
-安装 GTK 兼容运行时后，导出原生菜单的 GTK 3 Wayland 应用可从顶部栏的 **App Menu** 使用菜单动作。点击按钮打开，也可按 **Super+F2** 进入顶部栏，用方向键选择 **App Menu**，再按 **↓** 打开。选择子菜单后按 **→** 或 **Enter** 进入，按 **←** 返回上一级。[GTK 子菜单验证](docs/verification/2026-11-20-m3-gtk-submenus.md)
+安装 GTK 兼容运行时后，导出原生菜单的 GTK 3 和 GTK 4 Wayland 应用可从顶部栏的 **App Menu** 使用菜单动作。点击按钮打开，也可按 **Super+F2** 进入顶部栏，用方向键选择 **App Menu**，再按 **↓** 打开。选择子菜单后按 **→** 或 **Enter** 进入，按 **←** 返回上一级。菜单显示应用当前的勾选和单选状态。用 `scripts/run-session.sh --with-gtk4` 启动 GTK 4 菜单样例。[GTK 菜单状态验证](docs/verification/2026-11-20-m3-gtk-menu-state.md)
 
 ## 项目资料
 
