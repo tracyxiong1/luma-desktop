@@ -81,6 +81,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 
 会话运行时可在 **System Settings → Displays → Secondary display scale** 选取 100%、125%、150% 或 200%，再点击 **Apply**。两侧像素尺寸由宿主窗口决定。[实时缩放验证](docs/verification/2026-11-19-m1-live-virtual-output-scale.md)
 
+在原生虚拟双屏的 **Displays** 页面，可以断开或重新连接副屏。断开后主屏占用整个宿主窗口，原副屏窗口移到主屏，副屏全屏窗口回到全屏前的布局。重新连接后恢复副屏的缩放与壁纸，现有窗口留在主屏。[虚拟热插拔验证](docs/verification/2026-11-19-m1-virtual-output-hotplug.md)
+
 GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生
 Wayland；X11 样例连接项目内构建的 XWayland 24.1.14，使用单独的 `:200`—`:299`
 显示与认证 cookie。Chromium 使用新的测试配置目录，保留沙箱。
