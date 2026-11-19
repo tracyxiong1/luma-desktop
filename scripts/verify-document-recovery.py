@@ -292,8 +292,22 @@ def main():
                     assert all(rows[name]['status'] == 'Skipped' for name in ('Gone.txt', 'Replaced.txt'))
                     assert str(home) not in json.dumps(rendered_report(run))
                     record('authenticated real Settings renders named missing, changed and restored documents as plain text')
+                    def settings_focus():
+                        return helpers.read(run/'display-settings.json').get('ui', {})
+
+                    original_focus = wait(lambda: ui if (ui := settings_focus()).get('native_focused')
+                                          and ui.get('recovery_navigation', {}).get('focused') else None,
+                                          'the clicked Recovery navigation button has native focus')
                     desk.send('key', 'Tab')
+                    next_focus = wait(lambda: ui if (ui := settings_focus()).get('native_focused')
+                                      and ui.get('focus_item') != original_focus['focus_item'] else None,
+                                      'Tab advances past the Recovery navigation button')
+                    through_wallpaper = next_focus.get('wallpaper_navigation', {}).get('focused', False)
+                    if through_wallpaper:
+                        desk.send('key', 'Tab')
                     wait(lambda: rendered_report(run).get('focused'), 'the report can be reached by keyboard focus')
+                    record('real Tab navigation reaches the Recovery results from the sidebar',
+                           through_wallpaper=through_wallpaper)
                     activate_window_menu(control, run, alpha['id'], desk.send)
                     desk.send('key', 'ctrl+q')
                     wait(lambda: outcome(names[0]).get('state') == 'closed'
