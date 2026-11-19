@@ -4,7 +4,7 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 ## 当前阶段
 
-项目仍处于 **M0 技术验证**，已并行实现部分 M1/M2 组件，各阶段出口尚未通过。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用；具体交付与未决范围以持续进度和验证记录为准。
+项目仍处于 **M0 技术验证**，已并行实现部分 M1–M3 功能，各阶段出口尚未通过。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用。具体交付与未决范围见[持续进度](docs/progress/status.md)。
 
 Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](dependencies/fonts/README.md)。字体与文本的实际混排、彩色 emoji、组合字符选区及缩放验证见[字体记录](docs/verification/2026-11-16-m1-typography.md)。[加载成本与编辑记录](docs/verification/2026-11-16-m1-text-editing.md)补充可变字重、RTL/双向选区、换行滚动及局部资源对照。
 
@@ -230,6 +230,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 当前策略为单输出上的全局工作区。使用 `--session-profile` 时可跨启动恢复已保存的桌面列表、当前桌面和编号。真实 Qt/GTK/Chromium/XWayland 指定操作已验证，同一应用的多窗口归属、多屏、总览和完整故障与输入矩阵仍待实现或验收。[工作区持久化验证](docs/verification/2026-11-19-m1-workspace-profile.md)
 
 按 **Super+D** 或从 **Desktops → Show Desktop** 暂时隐藏当前工作区的应用窗口。再次按 **Super+D** 或选择 **Restore Windows** 返回。通过 Dock、切换器或 Launcher 激活应用也会退出显示桌面。[显示桌面验证](docs/verification/2026-11-19-m2-show-desktop.md)
+
+在 **System Settings → Wallpaper** 选择本地 PNG、JPEG 或 WebP，可在当前会话即时更换桌面背景。设置会保存独立的图片副本，使用同一会话配置重启后仍可显示。选 **Use Default** 恢复默认背景。[壁纸验证](docs/verification/2026-11-19-m2-wallpaper.md)
 
 运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
