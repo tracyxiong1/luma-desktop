@@ -78,10 +78,12 @@ def exercise(desk, record, xwayland, local_only):
         if not window(w['id']).get('active'):
             activate_window(desk.control, desk.run, w['id'], desk.send)
 
-    def open_menu():
+    def open_menu(*, await_preparation=True):
         bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
         desk.click(bar, menu()['button'])
         wait(lambda: menu().get('opened') and menu().get('focused'), 'the App Menu receives focus')
+        if await_preparation:
+            wait(lambda: not menu().get('preparing'), 'the root menu is ready')
 
     def page(title):
         wait(lambda: menu().get('opened') and menu().get('title') == title, title+' submenu is ready')
@@ -156,6 +158,43 @@ def exercise(desk, record, xwayland, local_only):
         wait(lambda: window(identity).get('title') == 'Qt finished 2' and not menu().get('opened'),
              'only a fresh confirmation reaches the replacement action')
         record('a live Qt layout change cancels a held click and allows a fresh activation')
+
+        def select_tools_item(index):
+            open_menu()
+            desk.send('key', 'Right')
+            page('Tools')
+            desk.send('key', *(['Down'] * index), 'Right')
+
+        assert rows()[2]['label'] == 'Recent' and not rows()[2]['children']
+        select_tools_item(2)
+        wait(lambda: menu().get('opened') and menu().get('title') == 'Recent'
+             and rows()[2]['children'] and menu().get('selection') == 0, 'the original lazy submenu opens with its new action')
+        desk.send('key', 'Return')
+        wait(lambda: window(identity).get('title') == 'Qt finished 3' and not menu().get('opened'),
+             'the freshly populated action is usable from this opening')
+        record('AboutToShow populates the real Qt submenu before the first activation')
+
+        assert rows()[3]['label'] == 'Delayed' and not rows()[3]['children']
+        select_tools_item(3)
+        wait(lambda: (directory/'preparing').is_file(), 'the real Qt delayed callback is running')
+        assert menu().get('preparing') and menu().get('title') == 'Tools'
+        try:
+            desk.send('key', 'Escape')
+            wait(lambda: not menu().get('opened'), 'Escape closes the pending popup')
+            open_menu(await_preparation=False)
+        finally:
+            (directory/'finish-preparation').touch()
+        wait(lambda: rows()[3]['children'] and not menu().get('preparing'), 'the original delayed reply has arrived')
+        assert menu()['opened'] and menu()['depth'] == 0 and window(identity)['title'] == 'Qt finished 3'
+        desk.send('key', 'Escape')
+        wait(lambda: not menu().get('opened'), 'the reopened root can be dismissed')
+        record('a delayed submenu reply cannot navigate or close the subsequent popup')
+
+        select_tools_item(4)
+        wait(lambda: not menu().get('opened') and rows()[0]['label'] == 'New sibling',
+             'a sibling change during preparation invalidates the current navigation')
+        assert window(identity)['title'] == 'Qt finished 3'
+        record('a preparation that also changes the parent layout withdraws the stale popup')
 
         with qt_probe(desk, xwayland, local=True) as (local, local_directory):
             focus(local)

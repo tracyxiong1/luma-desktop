@@ -51,9 +51,10 @@ def read_rows(children, commands, submenus, seen, depth=0):
     return rows
 
 
-def layout_shape(rows):
+def layout_shape(rows, prepared=None):
     return [(row['kind'], row['label'], row.get('action', row.get('menu_id')),
-             layout_shape(row.get('children', []))) for row in rows]
+             None if prepared is not None and row.get('menu_id') == prepared
+             else layout_shape(row.get('children', []), prepared)) for row in rows]
 
 
 class Export:
@@ -85,14 +86,18 @@ class Export:
         if not self.update:
             self.update = GLib.idle_add(self.refresh)
 
-    def publish(self, layout, commands, submenus):
+    def publish(self, layout, commands, submenus, preparation=None):
         if self.layout is None or layout_shape(layout[1]) != layout_shape(self.layout[1]):
             self.structure += 1
-        if layout != self.layout:
+        changed = layout != self.layout
+        if changed:
             self.revision += 1
             self.layout, self.commands, self.submenus = layout, commands, submenus
-            print(json.dumps(dict(revision=str(self.revision), structure=str(self.structure), rows=layout[1])),
-                  flush=True)
+        if changed or preparation:
+            message = dict(revision=str(self.revision), structure=str(self.structure), rows=layout[1])
+            if preparation:
+                message['preparation'] = preparation
+            print(json.dumps(message), flush=True)
 
     def refresh(self):
         self.update = 0
@@ -102,26 +107,44 @@ class Export:
             self.loop.quit()
         return GLib.SOURCE_REMOVE
 
+    def prepare(self, token, identity, current):
+        if self.layout is None:
+            return
+        snapshot = self.layout, self.commands, self.submenus
+        accepted = False
+        if current and identity in self.submenus:
+            try:
+                self.call('AboutToShow', '(i)', (identity,), '(b)')
+            except GLib.Error as error:
+                if not error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_METHOD):
+                    raise
+            snapshot = self.read_layout()
+            # A preparation may update its descendants. Other structural
+            # changes follow the usual popup withdrawal path.
+            accepted = identity == 0 or (
+                identity in snapshot[2]
+                and layout_shape(self.layout[1], identity) == layout_shape(snapshot[0][1], identity)
+            )
+        self.publish(*snapshot, preparation=dict(token=token, menu_id=identity, accepted=accepted))
+
     def input(self, stream, condition):
         line = stream.readline(4097) if not condition & (GLib.IO_HUP | GLib.IO_ERR) else ''
         if not line or len(line) > 4096:
             self.loop.quit()
             return GLib.SOURCE_REMOVE
         request = json.loads(line)
-        if not self.update and request.get('revision') == str(self.revision):
-            identity = request.get('index')
-            try:
-                if request.get('prepare'):
-                    if identity in self.submenus:
-                        self.call('AboutToShow', '(i)', (identity,), '(b)')
-                        self.schedule()
-                elif identity in self.commands:
-                    snapshot = self.read_layout()
-                    if self.layout == snapshot[0] and identity in snapshot[1]:
-                        self.call('Event', '(isvu)', (identity, 'clicked', GLib.Variant('i', 0), 0), '()')
-                    self.publish(*snapshot)
-            except (GLib.Error, ValueError, TypeError):
-                self.loop.quit()
+        identity = request.get('index')
+        current = not self.update and request.get('revision') == str(self.revision)
+        try:
+            if token := request.get('prepare'):
+                self.prepare(token, identity, current)
+            elif current and identity in self.commands:
+                snapshot = self.read_layout()
+                if self.layout == snapshot[0] and identity in snapshot[1]:
+                    self.call('Event', '(isvu)', (identity, 'clicked', GLib.Variant('i', 0), 0), '()')
+                self.publish(*snapshot)
+        except (GLib.Error, ValueError, TypeError):
+            self.loop.quit()
         return GLib.SOURCE_CONTINUE
 
     def run(self):

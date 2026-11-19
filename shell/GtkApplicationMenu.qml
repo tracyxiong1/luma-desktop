@@ -11,11 +11,14 @@ Popup {
     property string originalWindow: ""
     property string originalTopology: ""
     property var path: []
+    property var pending: null
+    readonly property bool preparing: pending !== null
     readonly property var page: {
         let rows = source.entries
         let title = ""
-        for (const index of path) {
-            const row = rows[index]
+        for (const step of path) {
+            const row = step.menuId === undefined ? rows[step.index]
+                : rows.find(item => item.menu_id === step.menuId)
             if (!row || row.kind !== "submenu") return {rows: [], title: ""}
             rows = row.children
             title = row.label
@@ -29,7 +32,7 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     width: Math.min(350, bridge.outputWidth - 24)
-    height: Math.min(page.rows.length * 32 + (depth ? 38 : 0) + padding * 2, 330)
+    height: Math.min(rowCount * 32 + (depth ? 38 : 0) + (preparing ? 24 : 0) + padding * 2, 330)
     padding: theme.tokens.space.sm
     Component.onCompleted: bridge.registerPopup(menu)
 
@@ -49,33 +52,68 @@ Popup {
         list.currentIndex = index
         list.forceActiveFocus()
     }
-    function openSubmenu(index) {
-        const identity = page.rows[index]?.menu_id
-        if (identity !== undefined) source.prepare(originalWindow, identity)
-        path = [...path, index]
+    function beginPreparation(index, menuId) {
+        const opening = bridge.windowMenuOpening(menu)
+        if (!opening.length) return
+        const token = source.prepare(originalWindow, menuId)
+        if (token.length) pending = {token: token, opening: opening, index: index, menuId: menuId}
+    }
+    function visit(index, menuId) {
+        path = [...path, {index: index, menuId: menuId}]
         Qt.callLater(focusRow, 0)
     }
+    function openSubmenu(index) {
+        const menuId = page.rows[index]?.menu_id
+        if (menuId === undefined) visit(index, menuId)
+        else beginPreparation(index, menuId)
+    }
     function back() {
+        if (preparing) {
+            pending = null
+            return
+        }
         if (!depth) return
         const child = path[path.length - 1]
         path = path.slice(0, -1)
-        Qt.callLater(focusRow, child)
+        Qt.callLater(focusRow, child.index)
     }
     onAboutToShow: {
         originalWindow = source.window
         originalTopology = source.topology
         path = []
+        pending = null
     }
     onOpened: {
-        source.prepare(originalWindow, 0)
+        beginPreparation(-1, 0)
         focusRow(0)
     }
+    onClosed: pending = null
     Connections {
         target: menu.source
         function onChanged() {
-            if (menu.visible && (menu.originalWindow !== menu.source.window
-                    || menu.originalTopology !== menu.source.topology || !menu.source.entries.length))
+            if (!menu.visible) return
+            if (menu.originalWindow !== menu.source.window || !menu.source.entries.length) {
                 menu.close()
+                return
+            }
+            const reply = menu.source.preparation
+            const requested = menu.pending
+            if (requested && reply.token === requested.token) {
+                menu.pending = null
+                if (reply.accepted && requested.menuId === reply.menu_id
+                        && requested.opening === menu.bridge.windowMenuOpening(menu)
+                        && menu.bridge.windowMenuFocused(menu)) {
+                    menu.originalTopology = menu.source.topology
+                    if (requested.index >= 0) menu.visit(requested.index, requested.menuId)
+                    else Qt.callLater(menu.focusRow, 0)
+                    return
+                }
+            }
+            // A reply to a dismissed submenu may refresh a branch that the
+            // current popup is not displaying. Its reply cannot navigate here.
+            if (reply.accepted && reply.menu_id > 0 && !menu.path.some(step => step.menuId === reply.menu_id))
+                menu.originalTopology = menu.source.topology
+            if (menu.originalTopology !== menu.source.topology) menu.close()
         }
     }
     background: Rectangle {
@@ -102,6 +140,11 @@ Popup {
                 Accessible.role: Accessible.Heading
             }
         }
+        Label {
+            visible: menu.preparing
+            Layout.preferredHeight: 20
+            text: qsTr("Loading menu…")
+        }
         ListView {
             id: list
             Layout.fillWidth: true
@@ -110,14 +153,14 @@ Popup {
             // Each page has distinct accessible rows. Action state updates
             // preserve the page's delegates and keyboard focus.
             model: {
-                const pagePath = menu.path.join("/")
+                const pagePath = menu.path.map(step => step.menuId ?? step.index).join("/")
                 return Array.from({length: menu.rowCount}, (_, index) => pagePath + ":" + index)
             }
             keyNavigationEnabled: true
             Accessible.name: menu.depth ? menu.page.title : qsTr("Application actions")
             Accessible.role: Accessible.List
             Keys.onLeftPressed: event => {
-                if (menu.depth && !event.isAutoRepeat) menu.back()
+                if ((menu.depth || menu.preparing) && !event.isAutoRepeat) menu.back()
             }
             delegate: ItemDelegate {
                 id: row
@@ -149,11 +192,11 @@ Popup {
                     activationKey = 0
                 }
                 function arm() {
-                    opening = menu.bridge.captureInput() ? menu.bridge.windowMenuOpening(menu) : ""
+                    opening = !menu.preparing && menu.bridge.captureInput() ? menu.bridge.windowMenuOpening(menu) : ""
                     revision = menu.source.generation
                 }
                 function submit() {
-                    if (!enabled || !menu.bridge.windowMenuFocused(menu)) return
+                    if (!enabled || menu.preparing || !menu.bridge.windowMenuFocused(menu)) return
                     if (submenu) menu.openSubmenu(index)
                     else if (menu.source.activate(menu.originalWindow, menu.source.generation, entry.action))
                         menu.close()

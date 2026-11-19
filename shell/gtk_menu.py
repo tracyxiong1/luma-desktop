@@ -23,6 +23,8 @@ class ApplicationMenu(QObject):
         self.rows = []
         self.revision = ''
         self.structure = ''
+        self.prepared = {}
+        self.next_preparation = 0
         self.actions = set()
         self.delay = QTimer(self, singleShot=True, interval=100)
         self.delay.timeout.connect(self.start)
@@ -39,6 +41,10 @@ class ApplicationMenu(QObject):
     @Property(str, notify=changed)
     def topology(self):
         return self.structure
+
+    @Property('QVariantMap', notify=changed)
+    def preparation(self):
+        return self.prepared
 
     @Property(str, notify=changed)
     def window(self):
@@ -92,10 +98,12 @@ class ApplicationMenu(QObject):
                 reply = json.loads(bytes(process.readLine()))
                 self.rows, self.revision = reply['rows'], reply['revision']
                 self.structure = reply['structure']
+                self.prepared = reply.get('preparation', {})
                 self.actions = set(self.enabled_actions(self.rows))
+                self.changed.emit()
         except (KeyError, TypeError, ValueError):
             self.close()
-        self.changed.emit()
+            self.changed.emit()
 
     @staticmethod
     def enabled_actions(rows):
@@ -112,12 +120,15 @@ class ApplicationMenu(QObject):
             return False
         return self.send(index)
 
-    @Slot(str, int)
+    @Slot(str, int, result=str)
     def prepare(self, window, index):
-        if self.target and self.target.get('dbus_menu') and window == self.window:
-            self.send(index, prepare=True)
+        if not self.target or not self.target.get('dbus_menu') or window != self.window:
+            return ''
+        self.next_preparation += 1
+        token = str(self.next_preparation)
+        return token if self.send(index, prepare=token) else ''
 
-    def send(self, index, *, prepare=False):
+    def send(self, index, *, prepare=''):
         if not self.process or self.process.state() != QProcess.Running:
             return False
         payload = (json.dumps(dict(revision=self.revision, index=index, prepare=prepare))+'\n').encode()
@@ -139,6 +150,7 @@ class ApplicationMenu(QObject):
 
     def reset_rows(self):
         self.rows, self.revision, self.structure = [], '', ''
+        self.prepared = {}
         self.actions.clear()
 
     def shutdown(self):

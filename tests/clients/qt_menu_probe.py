@@ -2,8 +2,10 @@
 import os
 from pathlib import Path
 import sys
+import time
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QLabel, QMainWindow
 
 
@@ -23,6 +25,9 @@ def main():
     details = tools.addMenu('Details')
     finish = details.addAction('Finish sample')
     finish.setEnabled(False)
+    recent = tools.addMenu('Recent')
+    delayed = tools.addMenu('Delayed')
+    rebuild = tools.addMenu('Rebuild')
     counter = 0
 
     def toggle(checked):
@@ -39,6 +44,28 @@ def main():
     window.show()
     path = Path(os.environ['LUMA_QT_MENU_TEST_DIR'])
     (path/'widget-state').write_text(f'{menubar.isNativeMenuBar()} {menubar.isVisible()}\n')
+
+    def populate_recent():
+        if recent.isEmpty():
+            recent.addAction('Open recent').triggered.connect(complete)
+
+    def populate_delayed():
+        if delayed.isEmpty():
+            (path/'preparing').touch()
+            deadline = time.monotonic() + .75
+            while time.monotonic() < deadline and not (path/'finish-preparation').exists():
+                time.sleep(.01)
+            delayed.addAction('Open delayed').triggered.connect(complete)
+
+    recent.aboutToShow.connect(populate_recent)
+    delayed.aboutToShow.connect(populate_delayed)
+
+    def rebuild_parent():
+        if rebuild.isEmpty():
+            tools.insertAction(grid, QAction('New sibling', tools))
+            rebuild.addAction('Rebuilt action').triggered.connect(complete)
+
+    rebuild.aboutToShow.connect(rebuild_parent)
 
     def change_layout():
         command = path/'change-layout'

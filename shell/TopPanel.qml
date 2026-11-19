@@ -64,7 +64,7 @@ Window {
             selected_menu: ["desktops", "window", "controls", "notifications", "application"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {visible: appMenuButton.visible, opened: appMenu.visible,
                 focused: bridge.windowMenuFocused(appMenu), window: bridge.gtkMenu.window,
-                entries: bridge.gtkMenu.entries, depth: appMenu.depth, title: appMenu.page.title,
+                entries: bridge.gtkMenu.entries, depth: appMenu.depth, title: appMenu.page.title, preparing: appMenu.preparing,
                 selection: appMenu.selection, button: {x: appMenuButton.x + appMenuButton.parent.x,
                     y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
@@ -349,6 +349,7 @@ Window {
                 onOpened: Qt.callLater(panel.record)
                 onClosed: Qt.callLater(panel.record)
                 onDepthChanged: Qt.callLater(panel.record)
+                onPreparingChanged: Qt.callLater(panel.record)
                 onSelectionChanged: Qt.callLater(panel.record)
             }
         }
