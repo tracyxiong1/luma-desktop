@@ -291,6 +291,8 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 原生 Wayland 前台应用也可以凭刚收到的键盘或鼠标事件申请一次性令牌，并将焦点交给当前工作区内的另一个应用窗口。接收窗口可以稍后映射。令牌从按下时起有效五秒，前台改选或远程输入租约结束会撤销授权。[客户端激活验证](docs/verification/2026-11-19-m1-client-activation.md)
 
+启用 XWayland 时，声明 `StartupNotify=true` 的普通应用会获得 X11 启动通知。`Exec` 子进程通过 `DESKTOP_STARTUP_ID` 接收 ID，D-Bus 应用通过 `desktop-startup-id` 接收。窗口通过归属确认后，Luma 优先激活带匹配 `_NET_STARTUP_ID` 的窗口。[XWayland 启动通知验证](docs/verification/2026-11-19-m1-x11-startup.md)
+
 在启动器选中应用后，点击 **Actions** 或按右方向键可查看应用声明的桌面动作。按左方向键或点 **Back** 返回原搜索。D-Bus 应用的动作使用 `ActivateAction`。其他应用执行动作自己的 `Exec` 命令。[桌面动作验证](docs/verification/2026-11-19-m1-desktop-actions.md)
 
 先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
