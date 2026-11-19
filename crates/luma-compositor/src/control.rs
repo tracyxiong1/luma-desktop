@@ -320,6 +320,13 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
+                        "dock_folder_reserve" | "dock_folder_deliver" => {
+                            reply["action_id"] = request["action_id"].clone();
+                            match state.dock_folder_command(peer.id, peer.pid, &request) {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "worker_bind_native_window_owner" | "worker_retire_native_window_owner" => {
                             match state.native_window_owner_command(peer.id, peer.pid, &request) {
                                 Ok(extra) => {
@@ -1048,6 +1055,7 @@ impl Luma {
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),
+            "dock_folder_drop":self.dock_folder_model(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});

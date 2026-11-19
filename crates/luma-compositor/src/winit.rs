@@ -639,6 +639,7 @@ pub fn init_winit(
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
+                    state.clear_dock_folder_release();
                     state.cancel_client_drag(state.start_time.elapsed().as_millis() as u32);
                     state.release_host_keys();
                 }

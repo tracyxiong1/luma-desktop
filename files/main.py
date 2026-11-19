@@ -26,6 +26,7 @@ from file_clipboard import FileClipboard
 from preview import Preview
 from open_content import OpenContent
 from window_placement_client import WindowPlacement
+from folder_drop import FolderDrop
 import importlib.util
 _receipt_spec=importlib.util.spec_from_file_location('luma_managed_receipts',ROOT/'shell/input_receipts.py')
 _receipt_module=importlib.util.module_from_spec(_receipt_spec);_receipt_spec.loader.exec_module(_receipt_module)
@@ -528,12 +529,14 @@ class Browser(QAbstractListModel):
 
     @Slot()
     def newTab(self):
-        if self._closing: return
+        self.open_tab(self.current.path)
+
+    def open_tab(self, path):
+        if self._closing: return False
         if len(self._tabs) >= MAX_TABS:
             self.current.error = f'You can have up to {MAX_TABS} tabs open.'
             self.publish()
-            return
-        path = self.current.path
+            return False
         self.cancel()
         self.beginResetModel()
         self._tabs.append(Tab(self._next_id, [path], loading=True))
@@ -542,6 +545,7 @@ class Browser(QAbstractListModel):
         self.endResetModel()
         self.publish(path=True, tabs=True)
         self.refresh()
+        return True
 
     @Slot(int)
     def switchTab(self, index):
@@ -632,6 +636,7 @@ class FilesWindows(QObject):
             except (OSError, TypeError, AttributeError) as error:
                 print(f'Could not initialize Files window placement: {error}', file=sys.stderr)
         self.opened = {}
+        self.folder_drop = FolderDrop(self)
         self.closing = set()
         self.quit_shortcut = QShortcut(QKeySequence('Ctrl+Q'), self)
         self.quit_shortcut.setContext(Qt.ApplicationShortcut)
@@ -662,6 +667,7 @@ class FilesWindows(QObject):
             identity = self.session.identity(slot, legacy_primary=starting and slot == 1)
             if not self.placement or not self.placement.tag(browser.window, slot, identity):
                 browser.placement_warning = 'Files window positions could not be restored.'
+        self.folder_drop.register(browser)
         browser.window.show()
         browser.save_tab_state()
         browser.changed.emit()
@@ -698,6 +704,7 @@ class FilesWindows(QObject):
 
     def release(self, slot):
         browser, engine = self.opened.pop(slot)
+        self.folder_drop.release(browser)
         browser.cancel()
         shiboken6.delete(engine)
         shiboken6.delete(browser)
@@ -706,6 +713,7 @@ class FilesWindows(QObject):
     def dispose(self):
         for slot in tuple(self.opened):
             self.release(slot)
+        self.folder_drop.close()
         if self.placement:
             self.placement.close()
 

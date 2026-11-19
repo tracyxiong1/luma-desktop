@@ -99,7 +99,24 @@ impl DataDeviceHandler for Luma {
     }
 }
 
-impl ClientDndGrabHandler for Luma {}
+impl ClientDndGrabHandler for Luma {
+    fn started(
+        &mut self,
+        _: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        _: Option<WlSurface>,
+        seat: Seat<Self>,
+    ) {
+        if seat == self.seat {
+            self.clear_dock_folder_release();
+        }
+    }
+
+    fn dropped(&mut self, target: Option<WlSurface>, validated: bool, seat: Seat<Self>) {
+        if seat == self.seat {
+            self.record_dock_folder_release(target.as_ref(), validated);
+        }
+    }
+}
 impl ServerDndGrabHandler for Luma {}
 
 delegate_data_device!(Luma);

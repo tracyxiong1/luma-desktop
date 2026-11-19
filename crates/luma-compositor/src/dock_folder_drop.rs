@@ -1,0 +1,288 @@
+//! Deliver a confirmed Dock drop to the exact managed Files surface.
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use serde_json::{json, Value};
+use smithay::{
+    desktop::Window,
+    reexports::wayland_server::{
+        protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch,
+        New, Resource,
+    },
+    wayland::{compositor::with_states, seat::WaylandFocus},
+};
+
+use crate::{launch_intents::decimal, shell_input::InputOrigin, Luma};
+
+mod protocol {
+    #![allow(clippy::all)]
+    use smithay::reexports::wayland_server::{self, protocol::*};
+    mod __interfaces {
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../protocols/luma-folder-open-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_server_code!("../../protocols/luma-folder-open-v1.xml");
+}
+use protocol::{
+    luma_folder_open_v1::{LumaFolderOpenV1, Request as OpenRequest},
+    luma_folder_target_v1::{LumaFolderTargetV1, Request as TargetRequest},
+};
+
+const FILES: &str = "org.luma.Files.desktop";
+const RELEASE_TTL: Duration = Duration::from_secs(2);
+const REQUEST_TTL: Duration = Duration::from_secs(12);
+
+#[derive(Default)]
+pub(crate) struct FolderDrop {
+    release: Option<(InputOrigin, Instant)>,
+    pending: Option<PendingDrop>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Delivery {
+    Reserved,
+    Sent,
+    Finished(bool),
+}
+
+struct PendingDrop {
+    action: String,
+    application: u64,
+    window: Window,
+    target: LumaFolderTargetV1,
+    previous_focus: Option<Window>,
+    origin: InputOrigin,
+    expires: Instant,
+    delivery: Delivery,
+}
+
+type FolderTarget = Mutex<Option<LumaFolderTargetV1>>;
+
+pub(crate) fn init(display: &DisplayHandle) {
+    display.create_global::<Luma, LumaFolderOpenV1, _>(1, ());
+}
+
+impl Luma {
+    pub(crate) fn clear_dock_folder_release(&mut self) {
+        self.dock_folder_drop.release = None;
+        if self
+            .dock_folder_drop
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.delivery == Delivery::Reserved)
+        {
+            self.dock_folder_drop.pending = None;
+        }
+    }
+
+    pub(crate) fn record_dock_folder_release(&mut self, target: Option<&WlSurface>, valid: bool) {
+        self.dock_folder_drop.release = None;
+        if valid
+            && target.is_some_and(|target| {
+                self.space.elements().any(|window| {
+                    self.is_dock(window) && window.wl_surface().as_deref() == Some(target)
+                })
+            })
+        {
+            self.dock_folder_drop.release = self
+                .capture_shell_input_origin()
+                .map(|origin| (origin, Instant::now()));
+        }
+    }
+
+    fn folder_target(&self, window: &Window, application: u64) -> Option<LumaFolderTargetV1> {
+        let id = self.window_ids.get(window)?;
+        let app = self
+            .applications
+            .model
+            .iter()
+            .find(|app| app.id == application)?;
+        if app.desktop_id.as_deref() != Some(FILES)
+            || self.applications.application_for(*id) != Some(application)
+            || !self.mapped_windows.contains(window)
+            || window.toplevel()?.parent().is_some()
+            || self.launch_window_instance(window).is_none()
+        {
+            return None;
+        }
+        with_states(window.wl_surface()?.as_ref(), |states| {
+            let target = states.data_map.get::<FolderTarget>()?.lock().ok()?;
+            target.as_ref().filter(|target| target.is_alive()).cloned()
+        })
+    }
+
+    pub(crate) fn dock_folder_command(
+        &mut self,
+        peer: u64,
+        pid: i32,
+        request: &Value,
+    ) -> Result<(), &'static str> {
+        let origin = self
+            .capture_shell_input_origin()
+            .ok_or("drop_input_unavailable")?;
+        if origin.shell.peer_id != peer || origin.shell.pid != pid {
+            return Err("shell_not_registered");
+        }
+        let action = request["action_id"]
+            .as_str()
+            .filter(|value| crate::placement_protocol::valid_identity(value))
+            .ok_or("invalid_folder_drop_action")?;
+        if request["command"] == "dock_folder_reserve" {
+            let (released_origin, age) = self
+                .dock_folder_drop
+                .release
+                .take()
+                .ok_or("drop_release_unavailable")?;
+            if released_origin != origin || age.elapsed() >= RELEASE_TTL {
+                return Err("drop_release_unavailable");
+            }
+            let application = decimal(&request["application"])?;
+            let window_id = self
+                .applications
+                .activation_target(application)
+                .ok_or("folder_drop_target_unavailable")?;
+            let window = self
+                .window_ids
+                .iter()
+                .find_map(|(w, &id)| (id == window_id).then_some(w))
+                .ok_or("folder_drop_target_unavailable")?;
+            let window = self.window_group_root(window);
+            let target = self
+                .folder_target(&window, application)
+                .ok_or("folder_drop_target_unsupported")?;
+            self.dock_folder_drop.pending = Some(PendingDrop {
+                action: action.to_owned(),
+                application,
+                window,
+                target,
+                previous_focus: self.active_window.clone(),
+                origin,
+                expires: Instant::now() + REQUEST_TTL,
+                delivery: Delivery::Reserved,
+            });
+            return Ok(());
+        }
+
+        let content = request["content"]
+            .as_str()
+            .filter(|value| !value.is_empty() && value.len() <= 6144)
+            .ok_or("invalid_folder_drop_content")?;
+        let pending = self
+            .dock_folder_drop
+            .pending
+            .as_ref()
+            .filter(|p| {
+                p.action == action
+                    && p.origin == origin
+                    && Instant::now() < p.expires
+                    && p.delivery == Delivery::Reserved
+            })
+            .ok_or("folder_drop_reservation_unavailable")?;
+        if self
+            .folder_target(&pending.window, pending.application)
+            .as_ref()
+            != Some(&pending.target)
+        {
+            return Err("folder_drop_target_unavailable");
+        }
+        let reveal = (self.active_window == pending.previous_focus).then(|| pending.window.clone());
+        pending
+            .target
+            .open_folder(action.to_owned(), content.to_owned());
+        self.dock_folder_drop.pending.as_mut().unwrap().delivery = Delivery::Sent;
+        if let Some(window) = reveal {
+            self.activate(&window);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn dock_folder_model(&self) -> Value {
+        let Some(pending) = self.dock_folder_drop.pending.as_ref() else {
+            return Value::Null;
+        };
+        let status = match pending.delivery {
+            Delivery::Finished(true) => "opened",
+            Delivery::Finished(false) => "rejected",
+            _ if self.capture_shell_input_origin() != Some(pending.origin)
+                || Instant::now() >= pending.expires
+                || self
+                    .folder_target(&pending.window, pending.application)
+                    .as_ref()
+                    != Some(&pending.target) =>
+            {
+                "unavailable"
+            }
+            Delivery::Reserved => "reserved",
+            Delivery::Sent => "sent",
+        };
+        json!({"action_id":pending.action,"status":status,"window":self.window_ids.get(&pending.window)})
+    }
+}
+
+impl GlobalDispatch<LumaFolderOpenV1, ()> for Luma {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<LumaFolderOpenV1>,
+        _: &(),
+        data: &mut DataInit<'_, Self>,
+    ) {
+        data.init(resource, ());
+    }
+}
+
+impl Dispatch<LumaFolderOpenV1, ()> for Luma {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &LumaFolderOpenV1,
+        request: OpenRequest,
+        _: &(),
+        _: &DisplayHandle,
+        data: &mut DataInit<'_, Self>,
+    ) {
+        if let OpenRequest::GetTarget { target, surface } = request {
+            let target = data.init(target, ());
+            with_states(&surface, |states| {
+                states
+                    .data_map
+                    .insert_if_missing_threadsafe(FolderTarget::default);
+                let mut current = states
+                    .data_map
+                    .get::<FolderTarget>()
+                    .unwrap()
+                    .lock()
+                    .unwrap();
+                if !current.as_ref().is_some_and(|target| target.is_alive()) {
+                    *current = Some(target);
+                }
+            });
+        }
+    }
+}
+
+impl Dispatch<LumaFolderTargetV1, ()> for Luma {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        target: &LumaFolderTargetV1,
+        request: TargetRequest,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if let TargetRequest::Finished { request, opened } = request {
+            if let Some(pending) = state.dock_folder_drop.pending.as_mut().filter(|pending| {
+                pending.action == request
+                    && pending.target == *target
+                    && pending.delivery == Delivery::Sent
+            }) {
+                pending.delivery = Delivery::Finished(opened == 1);
+            }
+        }
+    }
+}

@@ -878,7 +878,7 @@ ApplicationWindow {
                                         if (offersFiles(drop)
                                                 && owner === applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
                                                 && desktop.contentOpen.openDockDrop(applicationButton.launchTarget, applicationButton.launchFingerprint,
-                                                    applicationInfo.name, drop.getDataAsArrayBuffer("text/uri-list")))
+                                                    applicationInfo.name, applicationTarget, drop.getDataAsArrayBuffer("text/uri-list")))
                                             drop.accept(Qt.CopyAction)
                                         else drop.accepted = false
                                     }

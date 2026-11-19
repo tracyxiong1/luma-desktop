@@ -813,6 +813,8 @@ class Desktop(QObject):
                     self.record_state()
                 elif command == 'launch_action':
                     self.launch_core_reply(message)
+                elif command in ('dock_folder_reserve', 'dock_folder_deliver'):
+                    self._content_open.folder_core_reply(command, message)
                 elif command in ('preview_action','workspace_action'):
                     try:
                         if command == 'workspace_action':
@@ -932,6 +934,8 @@ class Desktop(QObject):
         self.buffer.clear()
         self._switcher_ui.clear()
         self._thumbnail_request = None
+        if self._content_open.folder_stage:
+            self._content_open.cancel()
         self.changed.emit()
         if not self._retiring:
             QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))

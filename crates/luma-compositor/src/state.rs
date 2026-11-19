@@ -50,6 +50,7 @@ pub struct Luma {
     pub xwayland_generation: u64,
     pub switcher: crate::switcher::Switcher,
     pub(crate) dock_thumbnail: Option<crate::dock_thumbnail::DockThumbnail>,
+    pub(crate) dock_folder_drop: crate::dock_folder_drop::FolderDrop,
     pub(crate) dock_thumbnail_cache: Option<crate::winit::DockThumbnailCache>,
     pub workspaces: crate::workspaces::Workspaces,
     pub(crate) window_placements: crate::window_placement::WindowPlacements,
@@ -123,6 +124,7 @@ impl Luma {
         let compositor_state = CompositorState::new::<Self>(&dh);
         crate::gtk_shell::init(&dh);
         crate::shell_input::init(&dh);
+        crate::dock_folder_drop::init(&dh);
         let input_method_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
         crate::handlers::text_input::init(&dh, input_method_pid.clone());
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -182,6 +184,7 @@ impl Luma {
             xwayland_generation: 1,
             switcher: Default::default(),
             dock_thumbnail: None,
+            dock_folder_drop: Default::default(),
             dock_thumbnail_cache: None,
             workspaces: Default::default(),
             window_placements: Default::default(),

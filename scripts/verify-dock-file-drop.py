@@ -6,6 +6,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import time
 
 from PIL import Image
@@ -190,17 +192,85 @@ def exercise(base, home, desk, record):
     record('actual Open sends both files to the bound managed reader which reads their contents')
 
     navigate(home/'Folders')
+    initial_windows = {window['id'] for window in application.windows(control, application.FILES)}
+    desk.send('key', 'ctrl+n')
+    sibling = wait(lambda: next((window for window in application.windows(control, application.FILES)
+                                 if window['id'] not in initial_windows), None), 'second window of the same Files instance')
+    assert sibling['pid'] == source['pid']
+    application.expect_tabs(run, [home/'Folders'], 0, slot=2)
+    activate_source()
+    reply = control.request('dock_folder_reserve', action_id='f'*32,
+                            application=str(activate_source()['application']))
+    assert reply['status'] == 'rejected' and reply['reason'] == 'shell_not_registered'
+    record('an ordinary control peer cannot reserve a direct Files drop')
+
+    drag('Open me', FOLDER_HANDLER)
+    desk.send('key', 'Escape')
+    wait(lambda: not dock_button(FOLDER_HANDLER, active=True), 'Escape clears the Files Dock offer')
+    desk.send('mouseup', 1)
+    assert not desk.state().get('dock_folder_drop') and not review().get('request')
+    application.expect_tabs(run, [home/'Folders'], 0)
+    record('Escape cancels a folder drop before changing either existing Files window')
+
+    if desk.remote:
+        drag('Open me', FOLDER_HANDLER)
+        desk.remote.close(control)
+        wait(lambda: not dock_button(FOLDER_HANDLER, active=True), 'retiring the RFB lease clears the Files Dock offer')
+        assert not desk.state().get('dock_folder_drop') and not review().get('request')
+        application.expect_tabs(run, [home/'Folders'], 0)
+        desk.remote = RemoteInput(desk.session, run, control)
+        record('retiring a live RFB drag cannot open a folder in the existing Files window')
+
     drag('Open me', FOLDER_HANDLER)
     desk.send('mouseup', 1)
-    window, value = visible_review(FOLDER_HANDLER, True)
+    def opened_folder():
+        state = desk.state()
+        assert not any(window['shell_panel'] == 'content_dialog' and window['visible']
+                       for window in state['windows'])
+        status = state.get('dock_folder_drop') or {}
+        if status.get('status') == 'opened':
+            return status
+    assert wait(opened_folder, 'original Files window acknowledges the physical Dock drop')['window'] == files_id
+    application.expect_tabs(run, [home/'Folders', home/'Folders/Open me'], 1)
+    application.expect_tabs(run, [home/'Folders'], 0, slot=2)
+    assert len(application.windows(control, application.FILES)) == 2 and launches() == original_count+1
+    wait(lambda: not review().get('request'), 'direct folder drop closes without a confirmation')
+    record('releasing over the Files Dock entry opens a tab in the exact existing window without launching')
+
+    application.navigate(desk, home/'Pictures')
+    application.expect_tabs(run, [home/'Folders', home/'Pictures'], 1)
+    previous = opened_folder()
+    drag('example.png', FOLDER_HANDLER)
+    desk.send('mouseup', 1)
+    window, value = visible_review(FOLDER_HANDLER, False)
+    assert 'does not open image/png' in value['message'] and not value['handlers']
+    assert desk.state()['dock_folder_drop']['action_id'] != previous['action_id']
+    close_review(window, value)
+    application.expect_tabs(run, [home/'Folders', home/'Pictures'], 1)
     assert launches() == original_count+1
-    assert value['files'] == str(home/'Folders/Open me')
-    desk.click(window, value['ui']['open'])
-    selected = wait(lambda: next((w for w in application.windows(control, application.FILES)
-                                  if w['id'] != files_id and w['title'] == 'Open me — Files'), None),
-                    'actual Files instance displays the dropped folder')
-    assert selected['pid'] != source['pid'] and launches() == original_count+2
-    record('a folder drop onto the Files Dock entry opens the actual folder in Files')
+    record('dropping an unsupported file into the existing Files target reports the type without opening a tab')
+
+
+def check_folder_identity(home, record):
+    from application_content import FIELDS, current_identity
+
+    folder = home/'Replaceable folder'
+    folder.mkdir()
+    identity = dict(zip(FIELDS, current_identity(folder.stat())))
+    intent = dict(version=2, sources=[dict(uri=folder.as_uri(), identity=identity, target_identity=identity)])
+    command = [sys.executable, str(ROOT/'scripts/content_open_worker.py'), '--validate-folder']
+
+    def validate():
+        result = subprocess.run(command, input=json.dumps(intent)+'\n', capture_output=True,
+                                text=True, check=True, timeout=5)
+        return json.loads(result.stdout)
+
+    assert validate()['path'] == str(folder)
+    folder.rename(home/'Previous folder')
+    folder.mkdir()
+    result = validate()
+    assert result['status'] == 'error' and 'changed' in result['message']
+    record('the receiving Files worker rejects a replacement directory with the same path')
 
 
 def main():
@@ -217,6 +287,7 @@ def main():
     (home/'Pictures').mkdir()
     Image.new('RGB',(16,16),'blue').save(home/'Pictures/example.png')
     paths = ('shell/Shell.qml','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
+             'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py',
              'scripts/verify-document-recovery.py',str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
@@ -230,6 +301,7 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
+        check_folder_identity(home, record)
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:

@@ -5,7 +5,7 @@ import ctypes
 import resource
 import stat
 import sys
-from desktop_catalog import EntryError, read_entry, resolve_entry_path
+from desktop_catalog import EntryError, normalize_uri, read_entry, resolve_entry_path
 from content_handlers import Gio, inspect_uri, resolve
 from application_content import ContentIntent, FOLDER_HANDLER, entry_plan
 from mime_preferences import snapshot
@@ -52,6 +52,13 @@ def main():
         line=sys.stdin.buffer.readline(16385)
         if len(line)>16384:raise EntryError('The selection request is too large')
         request=json.loads(line)
+        if sys.argv[1:] == ['--validate-folder']:
+            content = ContentIntent.parse(request)
+            if not content.folder:
+                raise EntryError('Files can open one local folder')
+            content.validate_files()
+            print(json.dumps(dict(path=normalize_uri(content.uris[0])[1]), ensure_ascii=True), flush=True)
+            return
         if isinstance(request,dict) and set(request)=={'dock_drop'}:
             print(json.dumps(resolve_dock_drop(request['dock_drop']), ensure_ascii=True), flush=True)
             return

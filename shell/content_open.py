@@ -12,7 +12,7 @@ from PySide6.QtCore import QByteArray,QObject,Property,Signal,Slot,QProcess,QTim
 from PySide6.QtGui import QWindow,QGuiApplication
 from PySide6.QtNetwork import QLocalServer
 import shiboken6
-from application_content import ContentIntent,ContentInput
+from application_content import ContentIntent,ContentInput,FOLDER_HANDLER
 from launch_actions import LaunchOwner
 from actions import ActionError
 from desktop_catalog import normalize_uri, parse_local_uri_list
@@ -29,6 +29,8 @@ class ContentOpen(QObject):
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
         self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
+        self.folder_stage = ''
+        self.folder_lookup = None
         self.defaults=DefaultApplications(self)
         self.server=QLocalServer(self);self.server.setSocketOptions(QLocalServer.UserAccessOption)
         self.server.setMaxPendingConnections(8)
@@ -49,7 +51,7 @@ class ContentOpen(QObject):
         QLocalServer.removeServer(path);self.server.listen(path)
 
     @Property(bool,notify=changed)
-    def opened(self):return bool(self.identity)and not self.direct
+    def opened(self):return bool(self.identity)and not self.direct and not self.folder_stage
     @Property(bool,notify=changed)
     def desktopItem(self):return self.desktop_item
     @Property(str,notify=changed)
@@ -72,7 +74,7 @@ class ContentOpen(QObject):
     @Property(str,notify=changed)
     def requestKey(self):return self.identity
     @Property(bool,notify=changed)
-    def busy(self):return bool(self.process or self.awaiting or self.pending or self.accepted_instance or self.defaults.busy)
+    def busy(self):return bool(self.process or self.awaiting or self.pending or self.accepted_instance or self.defaults.busy or self.folder_stage)
     @Property(bool,notify=changed)
     def ready(self):
         # The original button stays live while its prepared request is pending.
@@ -142,8 +144,8 @@ class ContentOpen(QObject):
         self.start_lookup(dict(sources=[source],desktop_item=True))
         return True
 
-    @Slot(str,str,str,QByteArray,result=bool)
-    def openDockDrop(self, desktop_id, fingerprint, name, payload):
+    @Slot(str,str,str,str,QByteArray,result=bool)
+    def openDockDrop(self, desktop_id, fingerprint, name, application, payload):
         if not self.desktop.ready or not self.desktop._directory.ready:
             return False
         if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
@@ -158,9 +160,45 @@ class ContentOpen(QObject):
             self.publish(str(error))
         else:
             self.timer.start()
-            self.start_lookup(dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint,
-                                                  uris=list(paths.values()))))
+            lookup = dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint,
+                                         uris=list(paths.values())))
+            if desktop_id == FOLDER_HANDLER and application:
+                self.folder_stage, self.folder_lookup = 'reserve', lookup
+                self.desktop.command('dock_folder_reserve', action_id=self.identity, application=application)
+                self.publish('Finding the Files window…')
+            else:
+                self.start_lookup(lookup)
         return True
+
+    def folder_core_reply(self, command, message):
+        if not self.folder_stage or message.get('action_id') != self.identity:
+            return
+        reason = message.get('reason')
+        accepted = message.get('status') == 'accepted'
+        if command == 'dock_folder_reserve' and self.folder_stage == 'reserve':
+            lookup, self.folder_lookup = self.folder_lookup, None
+            if accepted:
+                self.folder_stage = 'inspect'
+                self.start_lookup(lookup)
+            elif reason == 'folder_drop_target_unsupported':
+                self.folder_stage = ''
+                self.start_lookup(lookup)
+            else:
+                self.refuse_folder_drop('The original Files drop is no longer available.')
+        elif command == 'dock_folder_deliver' and self.folder_stage == 'deliver':
+            if accepted:
+                self.observe()
+            else:
+                self.refuse_folder_drop('The original Files window or drop is no longer available.')
+
+    def refuse_folder_drop(self, message):
+        self.folder_stage = ''
+        self.folder_lookup = None
+        self.awaiting = ''
+        self.rows = []
+        self.index = -1
+        self.timer.stop()
+        self.publish(message)
 
     def dock_target_is_current(self):
         target = self.dock_drop
@@ -211,6 +249,7 @@ class ContentOpen(QObject):
 
     def timeout(self):
         if self.process:self.process.kill();self.publish('Application lookup timed out.')
+        elif self.folder_stage:self.refuse_folder_drop('Files did not respond to this folder drop.')
         elif not self.identity:self.cancel()
 
     @Slot(int)
@@ -219,7 +258,9 @@ class ContentOpen(QObject):
         self.index=index;self.awaiting=secrets.token_hex(16)
         options = {} if self.dock_drop is None else dict(expected_catalog_fingerprint=self.dock_drop['entry_fingerprint'])
         try:self.desktop._directory.command('describe_content',action_id=self.awaiting,desktop_id=self.rows[index]['desktop_id'],content=self.content.public(),**options)
-        except ActionError as error:self.awaiting='';self.publish(str(error));return
+        except ActionError as error:self.awaiting='';self.failed(str(error));return
+        if self.folder_stage == 'inspect':
+            self.timer.start()
         self.publish('Checking application…')
 
     def described(self,action_id,message):
@@ -227,7 +268,17 @@ class ContentOpen(QObject):
         self.awaiting=''
         if message.get('status')=='accepted'and message.get('desktop_id')==self.target.get('desktop_id')and message.get('content_fingerprint')==self.content.digest:
             self.rows[self.index]=dict(self.target,entry_fingerprint=message['entry_fingerprint']);self.publish('')
-            if self.direct:
+            if self.folder_stage == 'inspect':
+                encoded = self.content.encoded()
+                if len(encoded) <= 6144:
+                    self.folder_stage = 'deliver'
+                    self.timer.start()
+                    self.desktop.command('dock_folder_deliver', action_id=self.identity, content=encoded.decode())
+                else:
+                    self.folder_stage = ''
+                    self.timer.stop()
+                    self.publish('')
+            elif self.direct:
                 try:self.pending=self.desktop.prepare_launch(self.desktop._launch_actions.content_input(self.source_owner()))
                 except ActionError as error:self.failed(str(error))
         else:self.rows[self.index]=dict(self.target,entry_fingerprint='');self.failed(message.get('reason','The application is unavailable.'))
@@ -239,7 +290,8 @@ class ContentOpen(QObject):
             json.dumps(self.input_source.public(),sort_keys=True,separators=(',',':')))
 
     def failed(self,message):
-        if self.direct:self.cancel(message)
+        if self.folder_stage:self.refuse_folder_drop(message)
+        elif self.direct:self.cancel(message)
         else:self.publish(message)
 
     def owner_content(self,item,desktop_id):
@@ -272,11 +324,19 @@ class ContentOpen(QObject):
 
     def observe(self):
         if not self.identity:return
+        if self.folder_stage == 'deliver':
+            state = (self.desktop.last_snapshot or {}).get('state', {}).get('dock_folder_drop') or {}
+            if state.get('action_id') == self.identity:
+                if state.get('status') == 'opened':
+                    self.cancel()
+                    return
+                if state.get('status') in ('unavailable', 'rejected'):
+                    self.refuse_folder_drop('Files could not open this folder in the original window.')
         if not self.desktop_item and self.dock_drop is None and not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
         if self.dock_drop is not None and self.rows and not self.accepted_instance and not self.dock_target_is_current():
             self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_changed')
-            self.rows=[];self.index=-1;self.awaiting='';self.pending=''
-            self.publish('This Dock application changed. Drop the files again.')
+            self.pending=''
+            self.refuse_folder_drop('This Dock application changed. Drop the files again.')
         if self.accepted_instance:
             state=(self.desktop.last_snapshot or{}).get('state',{})
             row=next((row for row in self.desktop._directory.launches if row['instance']==self.accepted_instance),None)
@@ -294,6 +354,8 @@ class ContentOpen(QObject):
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
         self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
+        self.folder_stage = ''
+        self.folder_lookup = None
         if self.process:self.process.kill();self.process=None
         peer,self.peer=self.peer,None
         if peer:
@@ -308,4 +370,4 @@ class ContentOpen(QObject):
     def recordUi(self,value):
         if self.ui!=value:self.ui=value;self.desktop.record_state()
 
-    def snapshot(self):return dict(request=self.identity,files=self.files,handlers=self.rows,selected=self.index,message=self._message,busy=self.busy,worker_pid=self.process.processId()if self.process else None,pending=self.pending,accepted_instance=self.accepted_instance,ui=self.ui,defaults=self.defaults.state(),dock_drop=self.dock_drop)
+    def snapshot(self):return dict(request=self.identity,files=self.files,handlers=self.rows,selected=self.index,message=self._message,busy=self.busy,worker_pid=self.process.processId()if self.process else None,pending=self.pending,accepted_instance=self.accepted_instance,ui=self.ui,defaults=self.defaults.state(),dock_drop=self.dock_drop,folder_stage=self.folder_stage)
