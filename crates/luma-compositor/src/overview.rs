@@ -16,7 +16,7 @@ const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
 pub(crate) const STATUS_HEIGHT: i32 = 62;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
     Workspace,
     Application,
@@ -401,20 +401,46 @@ impl Luma {
     }
 
     pub(crate) fn start_overview(&mut self, scope: Scope) -> bool {
+        if self.dock_keyboard_active() {
+            return false;
+        }
+        self.open_overview(scope, self.active_window.clone(), false)
+    }
+
+    pub(crate) fn overview_revision(&self) -> u64 {
+        self.overview.revision
+    }
+
+    pub(crate) fn start_overview_from_menu(
+        &mut self,
+        scope: Scope,
+        expected: Option<u64>,
+        revision: u64,
+    ) -> bool {
+        let anchor = self.remote_focus_target();
+        if revision != self.overview.revision
+            || (scope == Scope::Application
+                && anchor
+                    .as_ref()
+                    .and_then(|window| self.window_ids.get(window).copied())
+                    != expected)
+        {
+            return false;
+        }
+        self.open_overview(scope, anchor, true)
+    }
+
+    fn open_overview(&mut self, scope: Scope, anchor: Option<Window>, from_menu: bool) -> bool {
         if self.overview.scene.is_some()
             || self.overview.revision == u64::MAX
             || self.switcher.active
-            || self.dock_keyboard_active()
             || !self.switcher_pointer_ready()
             || self.capture_shell_input_origin().is_none()
         {
             return false;
         }
         self.control_model();
-        let active_root = self
-            .active_window
-            .as_ref()
-            .map(|window| self.window_group_root(window));
+        let active_root = anchor.as_ref().map(|window| self.window_group_root(window));
         let active_app = active_root
             .as_ref()
             .and_then(|window| self.window_ids.get(window))
@@ -447,7 +473,7 @@ impl Luma {
         });
         roots.dedup_by_key(|(id, _)| *id);
         let has_workspace_targets = scope == Scope::Workspace && self.workspaces.ids().len() > 1;
-        if roots.is_empty() && !has_workspace_targets {
+        if roots.is_empty() && scope == Scope::Application {
             return false;
         }
         let selected = roots
@@ -474,6 +500,14 @@ impl Luma {
             grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
         }
         self.release_popup_grab();
+        if from_menu {
+            self.cancel_dock_keyboard();
+            self.system_keys.claim_workspace_boundary();
+            self.drain_dock_keyboard_seat(self.start_time.elapsed().as_millis() as u32);
+            if let Some(anchor) = anchor {
+                self.restore_remote_focus(anchor);
+            }
+        }
         self.discard_pending_ime_keys();
         self.overview.revision += 1;
         self.overview.scene = Some(Scene {
@@ -550,7 +584,7 @@ impl Luma {
                 .map(|(slot, _)| slot);
             if let Some(slot) = slot {
                 scene.selected = slot;
-            } else if scene.workspace_ids.is_empty() {
+            } else if scene.scope == Scope::Application {
                 return;
             }
         }

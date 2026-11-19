@@ -1058,6 +1058,7 @@ impl Luma {
             None
         };
         let mut workspace_model = self.workspaces.model(outputs.len() > 1);
+        workspace_model["overview_revision"] = json!(self.overview_revision().to_string());
         if workspace_model["last_window"]
             .as_str()
             .and_then(|id| id.parse::<u64>().ok())

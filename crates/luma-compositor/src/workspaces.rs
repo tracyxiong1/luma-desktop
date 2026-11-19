@@ -32,8 +32,16 @@ pub(crate) enum WorkspaceOperation {
     Create,
     Switch(u64),
     Close(u64),
-    Move { window: u64, workspace: u64 },
+    Move {
+        window: u64,
+        workspace: u64,
+    },
     ShowDesktop(bool),
+    ShowOverview {
+        scope: crate::overview::Scope,
+        window: Option<u64>,
+        overview_revision: u64,
+    },
 }
 impl Default for Workspaces {
     fn default() -> Self {

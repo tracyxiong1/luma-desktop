@@ -10,6 +10,16 @@ def operation(state, command, destination, window):
     if not canonical_u64(revision):raise ActionError('workspace_unavailable')
     ids = {entry['id'] for entry in state.get('entries', [])}
     spec = dict(type='workspace', revision=revision, operation=command)
+    if command in ('show_window_overview', 'show_application_overview'):
+        overview_revision = state.get('overview_revision')
+        if overview_revision != '0' and not canonical_u64(overview_revision):
+            raise ActionError('overview_unavailable')
+        spec['overview_revision'] = overview_revision
+        if command == 'show_application_overview':
+            if not canonical_u64(window):
+                raise ActionError('target_unavailable')
+            spec['window'] = window
+        return tuple(spec.items())
     if command in ('switch','close','move'):
         if destination not in ids:raise ActionError('workspace_unavailable')
         spec['workspace'] = destination

@@ -139,6 +139,8 @@ Popup {
         return result
     }
     property string openingRevision: ""
+    property string openingOverviewRevision: ""
+    property string openingWindow: ""
     readonly property bool currentOpening: visible && openingRevision === bridge.workspaces.revision
     property string pendingAction: ""
     property string actionError: ""
@@ -158,11 +160,18 @@ Popup {
     function openAccessible() { if (bridge.beginPopupAccessible(menu)) open() }
     onOpened: {
         openingRevision = bridge.workspaces.revision || ""
+        openingOverviewRevision = bridge.workspaces.overview_revision || ""
+        openingWindow = bridge.menuInfo.window
         pendingAction = ""; actionError = ""
         if (pointerGestureActive) focusedItem = null
         else focusEntry()
     }
-    onClosed: { openingRevision = ""; pointerGestureActive = false }
+    onClosed: {
+        openingRevision = ""
+        openingOverviewRevision = ""
+        openingWindow = ""
+        pointerGestureActive = false
+    }
     function revealFocus() {
         if (!visible || !focusedItem) return
         const flick = menuScroll.contentItem
@@ -273,6 +282,20 @@ Popup {
                 DesktopAction {
                     text: menu.bridge.workspaces.desktop_shown ? "Restore Windows" : "Show Desktop"
                     operation: menu.bridge.workspaces.desktop_shown ? "hide_desktop" : "show_desktop"
+                }
+                DesktopAction {
+                    text: qsTr("Window Overview")
+                    operation: "show_window_overview"
+                    enabled: menu.currentOpening && !menu.pendingAction.length
+                        && menu.openingOverviewRevision === menu.bridge.workspaces.overview_revision
+                }
+                DesktopAction {
+                    text: qsTr("Application Overview")
+                    operation: "show_application_overview"
+                    windowTarget: menu.openingWindow
+                    enabled: menu.currentOpening && !menu.pendingAction.length && windowTarget.length > 0
+                        && menu.openingOverviewRevision === menu.bridge.workspaces.overview_revision
+                        && menu.bridge.menuInfo.window === windowTarget
                 }
                 Repeater {
                     id: desktopRows

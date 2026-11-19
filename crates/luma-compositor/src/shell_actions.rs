@@ -239,6 +239,41 @@ impl Request {
                         fields(action, &["type", "revision", "operation"])?;
                         WorkspaceOperation::ShowDesktop(action["operation"] == "show_desktop")
                     }
+                    Some("show_window_overview") | Some("show_application_overview") => {
+                        use crate::overview::Scope;
+                        let application = action["operation"] == "show_application_overview";
+                        fields(
+                            action,
+                            if application {
+                                &[
+                                    "type",
+                                    "revision",
+                                    "operation",
+                                    "overview_revision",
+                                    "window",
+                                ]
+                            } else {
+                                &["type", "revision", "operation", "overview_revision"]
+                            },
+                        )?;
+                        let overview_revision = if action["overview_revision"].as_str() == Some("0")
+                        {
+                            0
+                        } else {
+                            decimal(&action["overview_revision"])?
+                        };
+                        WorkspaceOperation::ShowOverview {
+                            scope: if application {
+                                Scope::Application
+                            } else {
+                                Scope::Workspace
+                            },
+                            window: application
+                                .then(|| decimal(&action["window"]))
+                                .transpose()?,
+                            overview_revision,
+                        }
+                    }
                     Some("switch") | Some("close") => {
                         fields(action, &["type", "revision", "operation", "workspace"])?;
                         let id = decimal(&action["workspace"])?;
@@ -729,6 +764,14 @@ impl Luma {
         } = &request.action
         {
             self.workspaces.check(*revision, operation)?;
+            if let crate::workspaces::WorkspaceOperation::ShowOverview {
+                overview_revision, ..
+            } = operation
+            {
+                if self.overview.scene.is_some() || self.overview_revision() != *overview_revision {
+                    return Err("overview_changed");
+                }
+            }
         }
         let target = match &request.action {
             Action::Preview(_) => None,
@@ -931,12 +974,25 @@ impl Luma {
         }
         if let Action::Workspace { operation, .. } = &request.action {
             use crate::workspaces::WorkspaceOperation;
-            self.note_control_focus_choice();
+            if !matches!(operation, WorkspaceOperation::ShowOverview { .. }) {
+                self.note_control_focus_choice();
+            }
             let applied = match *operation {
                 WorkspaceOperation::Create => self.create_workspace(),
                 WorkspaceOperation::Switch(id) => self.select_workspace(id),
                 WorkspaceOperation::Close(id) => self.close_workspace(id),
                 WorkspaceOperation::ShowDesktop(shown) => self.show_desktop(shown),
+                WorkspaceOperation::ShowOverview {
+                    scope,
+                    window,
+                    overview_revision,
+                } => {
+                    let opened = self.start_overview_from_menu(scope, window, overview_revision);
+                    if opened {
+                        self.note_control_focus_choice();
+                    }
+                    opened
+                }
                 WorkspaceOperation::Move { workspace, .. } => self.move_window_workspace(
                     target.as_ref().expect("validated workspace target"),
                     workspace,
