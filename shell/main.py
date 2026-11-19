@@ -1035,6 +1035,8 @@ class Desktop(QObject):
                 file_search=dict(busy=self._file_search.busy, limited=self._file_search.limited,
                                  contents=self._file_search.contents, request=self._file_search.request,
                                  locations=self._file_search.locations.enabledLocations,
+                                 keep_index=self._file_search.locations.keepIndex,
+                                 cache_hits=self._file_search.cache_hits, cache_saved=self._file_search.cache_saved,
                                  message=self._file_search.message,
                                  worker_pid=self._file_search.process.processId() if self._file_search.process else 0),
                 window_actions=self._window_actions.snapshot(),

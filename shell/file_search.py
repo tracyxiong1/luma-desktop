@@ -8,7 +8,8 @@ import sys
 from PySide6.QtCore import QObject, QProcess, QStandardPaths, QTimer, Signal
 
 from application_icons import icon_url
-from search_locations import LOCATIONS, SearchLocations
+from search_locations import SearchLocations
+from search_preferences import LOCATIONS
 
 
 WORKER = Path(__file__).resolve().parents[1]/'scripts/file_search_worker.py'
@@ -36,6 +37,8 @@ class FileSearch(QObject):
         self.rows, self.sources = {}, {}
         self.press = None
         self.busy = self.limited = self.error = False
+        self.cache_hits = 0
+        self.cache_saved = False
         self.locations = SearchLocations(self)
         self.active_locations = self.locations.enabled
         self.locations.changed.connect(self.locations_changed)
@@ -96,6 +99,8 @@ class FileSearch(QObject):
         self.press = None
         self.busy = bool(self.query and self.locations.enabled)
         self.limited = False
+        self.cache_hits = 0
+        self.cache_saved = False
 
     def start(self):
         process = QProcess(self)
@@ -111,8 +116,10 @@ class FileSearch(QObject):
         excluded = [QStandardPaths.writableLocation(location) for key, location in ROOTS.items()
                     if key not in self.locations.enabled]
         mode = 'contents' if self.contents else 'names'
-        process.start(sys.executable, [str(WORKER), str(os.getpid()), str(Path.home()), mode, *roots,
-                                       '--exclude', *excluded])
+        args = [str(WORKER), str(os.getpid()), str(Path.home()), mode, *roots, '--exclude', *excluded]
+        if self.contents and self.locations.keepIndex:
+            args += ['--cache-policy', json.dumps(self.locations.preference.document())]
+        process.start(sys.executable, args)
 
     def send(self):
         process = self.process
@@ -148,6 +155,8 @@ class FileSearch(QObject):
                     sources[target] = source
                 self.rows, self.sources = rows, sources
                 self.busy, self.limited = value['busy'], value['limited']
+                self.cache_hits = value.get('cache_hits', 0)
+                self.cache_saved = value.get('cache_saved', False)
                 if not self.busy:
                     self.deadline.stop()
                 self.changed.emit()

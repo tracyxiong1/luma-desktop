@@ -1,33 +1,15 @@
-"""Versioned search scope shared by System Settings and the Launcher."""
-import fcntl
+"""Expose the shared search preferences to Settings and the Launcher."""
 import json
-import os
-from pathlib import Path
+import secrets
 import stat
 
 from PySide6.QtCore import QFileSystemWatcher, QIODevice, QObject, Property, QSaveFile, Signal, Slot
 
+from search_preferences import (LOCATIONS, SearchPreferences, discard_cache, preference_lock,
+                                preferences_path, read_preferences)
 
-LOCATIONS = ('desktop', 'documents', 'downloads')
 READ_ERROR = 'Search locations could not be read. Choose which folders to include.'
-WRITE_ERROR = 'Search locations could not be saved. Please try again.'
-
-
-def read_locations(path):
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return LOCATIONS
-    with os.fdopen(fd, 'rb') as settings:
-        metadata = os.fstat(settings.fileno())
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024:
-            raise ValueError('Invalid search settings file')
-        value = json.loads(settings.read(1025))
-    if (not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != 1
-            or not isinstance(keys := value.get('locations'), list) or len(keys) > len(LOCATIONS)
-            or any(key not in LOCATIONS for key in keys) or len(set(keys)) != len(keys)):
-        raise ValueError('Invalid search settings')
-    return tuple(key for key in LOCATIONS if key in keys)
+WRITE_ERROR = 'Search settings could not be saved. Please try again.'
 
 
 class SearchLocations(QObject):
@@ -35,26 +17,34 @@ class SearchLocations(QObject):
 
     def __init__(self, parent, *, editable=False):
         super().__init__(parent)
-        self.path = Path(os.environ['XDG_CONFIG_HOME'])/'file-search.json'
+        self.path = preferences_path()
         self.editable = editable
-        self.enabled = ()
+        self.preference = SearchPreferences(())
         self.error = ''
         self.watcher = QFileSystemWatcher([str(self.path.parent)], self)
         self.watcher.directoryChanged.connect(self.reload)
         self.watcher.fileChanged.connect(self.reload)
         self.reload()
 
+    @property
+    def enabled(self):
+        return self.preference.enabled
+
     @Property('QStringList', notify=changed)
     def enabledLocations(self):
         return list(self.enabled)
+
+    @Property(bool, notify=changed)
+    def keepIndex(self):
+        return bool(self.preference.cache_token)
 
     @Property(str, notify=changed)
     def message(self):
         return self.error
 
-    def publish(self, enabled, error=''):
-        if (enabled, error) != (self.enabled, self.error):
-            self.enabled, self.error = enabled, error
+    def publish(self, preference, error=''):
+        if (preference, error) != (self.preference, self.error):
+            self.preference, self.error = preference, error
             self.changed.emit()
 
     def reload(self):
@@ -65,31 +55,42 @@ class SearchLocations(QObject):
         except OSError:
             pass
         try:
-            enabled = read_locations(self.path)
+            preference = read_preferences(self.path)
         except (OSError, ValueError):
-            self.publish((), READ_ERROR)
+            self.publish(SearchPreferences(()), READ_ERROR)
         else:
-            self.publish(enabled)
+            self.publish(preference)
 
     @Slot(str, bool)
     def setIncluded(self, location, included):
-        if not self.editable or location not in LOCATIONS:
+        if location in LOCATIONS:
+            self.save(location=location, included=included)
+
+    @Slot(bool)
+    def setKeepIndex(self, enabled):
+        self.save(persist=enabled)
+
+    def save(self, *, location='', included=False, persist=None):
+        if not self.editable:
             return
         try:
-            lock = os.open(self.path.with_suffix('.lock'),
-                           os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(lock, 'rb+') as stream:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with preference_lock(self.path):
                 try:
-                    selected = read_locations(self.path)
+                    previous = read_preferences(self.path)
+                    invalid = False
                 except ValueError:
-                    selected = ()
-                enabled = [key for key in LOCATIONS if (included if key == location else key in selected)]
-                data = (json.dumps(dict(version=1, locations=enabled))+'\n').encode()
-                output = QSaveFile(str(self.path))
-                if not (output.open(QIODevice.WriteOnly) and output.write(data) == len(data) and output.commit()):
-                    raise OSError('Could not save search locations')
-        except OSError:
-            self.publish(self.enabled, WRITE_ERROR)
+                    previous, invalid = SearchPreferences(()), True
+                enabled = tuple(key for key in LOCATIONS if (included if key == location else key in previous.enabled))
+                keep = bool(previous.cache_token) if persist is None else persist
+                if invalid or (enabled, keep) != (previous.enabled, bool(previous.cache_token)):
+                    if previous.cache_token or keep or invalid:
+                        discard_cache()
+                    preference = SearchPreferences(enabled, secrets.token_hex(16) if keep else '')
+                    data = (json.dumps(preference.document())+'\n').encode()
+                    output = QSaveFile(str(self.path))
+                    if not (output.open(QIODevice.WriteOnly) and output.write(data) == len(data) and output.commit()):
+                        raise OSError('Could not save search settings')
+        except (OSError, RuntimeError):
+            self.publish(self.preference, WRITE_ERROR)
         else:
             self.reload()

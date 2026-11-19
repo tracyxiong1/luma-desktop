@@ -14,6 +14,8 @@ import time
 
 from application_catalog_watch import ENTRY_EVENTS, EVENT, IN_IGNORED, IN_ONLYDIR, IN_Q_OVERFLOW, SELF_EVENTS
 from application_content import FIELDS, current_identity
+from search_index_cache import SearchIndexCache
+from search_preferences import SearchPreferences
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.extend((str(ROOT/'files'), str(ROOT/'shell')))
@@ -52,10 +54,14 @@ def read_text(fd, name, identity):
 
 
 class Contents:
-    def __init__(self):
+    def __init__(self, cache=None):
         self.refresh = True
         self.pending = collections.deque()
-        self.entries = {}
+        self.cache = cache
+        self.entries = cache.load() if cache is not None else {}
+        self.loaded = set(self.entries)
+        self.cache_hits = 0
+        self.dirty = cache is not None and cache.invalid
         self.limited = False
 
     def reconcile(self, directories):
@@ -73,7 +79,11 @@ class Contents:
                     continue
                 allowed[directory, name] = identity
                 total += size
-        self.entries = {key: entry for key, entry in self.entries.items() if allowed.get(key) == entry[0]}
+        retained = {key: entry for key, entry in self.entries.items() if allowed.get(key) == entry[0]}
+        self.dirty |= len(retained) != len(self.entries)
+        self.entries = retained
+        self.cache_hits += len(self.loaded & self.entries.keys())
+        self.loaded.clear()
         self.pending = collections.deque((key, identity) for key, identity in allowed.items() if key not in self.entries)
         self.refresh = False
 
@@ -89,6 +99,12 @@ class Contents:
         except OSError:
             pass
         self.entries[directory, name] = identity, body
+        self.dirty |= bool(body)
+
+    def flush(self):
+        if self.cache is not None and self.dirty and not self.pending:
+            self.cache.save(self.entries)
+            self.dirty = False
 
     def rank(self, key, identity, terms, exact):
         entry = self.entries.get(key)
@@ -104,7 +120,7 @@ class Contents:
 
 
 class Index:
-    def __init__(self, home, roots, contents=False, exclude=()):
+    def __init__(self, home, roots, contents=False, exclude=(), preference=None):
         self.home = home
         self.exclusions = {path.relative_to(home) for path in exclude
                            if path != home and path.is_relative_to(home)}
@@ -121,7 +137,9 @@ class Index:
         self.queued = set(self.roots)
         self.limit = False
         self.rows = 0
-        self.contents = Contents() if contents else None
+        cache = (SearchIndexCache(preference, home, self.roots, self.exclusions, TEXT_MAX_FILES)
+                 if contents and preference is not None and preference.cache_token else None)
+        self.contents = Contents(cache) if contents else None
 
     @property
     def busy(self):
@@ -267,6 +285,7 @@ class Index:
             self.contents.reconcile(self.directories)
         for _ in range(min(8, len(self.contents.pending))):
             self.contents.step(self.directory_fd)
+        self.contents.flush()
 
     def find(self, query):
         terms = search_text(query).split()
@@ -317,11 +336,13 @@ def main():
     parser.add_argument('mode', choices=('names', 'contents'))
     parser.add_argument('roots', type=Path, nargs='*')
     parser.add_argument('--exclude', type=Path, nargs='*', default=[])
+    parser.add_argument('--cache-policy', type=lambda value: SearchPreferences.parse(json.loads(value)))
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_AS, (192 * 1024 * 1024,) * 2)
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != args.parent:
         return 1
-    index = Index(args.home, args.roots, contents=args.mode == 'contents', exclude=args.exclude)
+    index = Index(args.home, args.roots, contents=args.mode == 'contents', exclude=args.exclude,
+                  preference=args.cache_policy)
     os.set_blocking(0, False)
     reads = [0] if index.fd < 0 else [0, index.fd]
     incoming = b''
@@ -351,6 +372,8 @@ def main():
         if request and (not index.busy or sent is None or request != sent['id'] or not sent['busy']):
             result = dict(id=request, rows=index.find(query), busy=index.busy, limited=index.limited,
                           directories=len(index.directories))
+            if index.contents and index.contents.cache:
+                result.update(cache_hits=index.contents.cache_hits, cache_saved=index.contents.cache.saved)
             if result != sent:
                 print(json.dumps(result, ensure_ascii=True), flush=True)
                 sent = result

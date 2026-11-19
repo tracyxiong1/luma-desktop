@@ -5,7 +5,7 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [desktopLocation, documentsLocation, downloadsLocation]
+    readonly property var focusControls: [desktopLocation, documentsLocation, downloadsLocation, keepIndex]
     contentWidth: availableWidth
     clip: true
 
@@ -14,6 +14,8 @@ ScrollView {
             desktop: settingsWindow.box(desktopLocation),
             documents: settingsWindow.box(documentsLocation),
             downloads: settingsWindow.box(downloadsLocation),
+            keep_index: settingsWindow.box(keepIndex),
+            keeps_index: searchLocations.keepIndex,
             locations: searchLocations.enabledLocations,
             message: searchLocations.message
         }
@@ -64,6 +66,25 @@ ScrollView {
                 LocationToggle { id: documentsLocation; location: "documents"; text: "Documents" }
                 LocationToggle { id: downloadsLocation; location: "downloads"; text: "Downloads" }
             }
+        }
+        CheckBox {
+            id: keepIndex
+            Layout.leftMargin: theme.tokens.space.page
+            text: "Keep a document index between searches"
+            checked: searchLocations.keepIndex
+            Accessible.description: "Save document text in this session profile to speed up future searches."
+            nextCheckState: function() {
+                searchLocations.setKeepIndex(!checked)
+                return searchLocations.keepIndex ? Qt.Checked : Qt.Unchecked
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            text: "Stores searchable document text in this session profile. Turn this off to remove the saved index."
+            wrapMode: Text.WordWrap
+            color: theme.tokens.colors.muted
         }
         Label {
             visible: text.length > 0
