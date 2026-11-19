@@ -242,7 +242,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。
 对声明桌面动作的应用，右键 Dock 按钮或用键盘打开应用菜单，再选择 **Actions**。有窗口时可从最后一个窗口项按 ↓ 到达 **Actions**，进入后按 ← 或选 **Back** 返回原窗口列表。仍在运行但没有窗口的应用会直接显示动作。[Dock 桌面动作验证](docs/verification/2026-11-19-m1-dock-desktop-actions.md)
-当前[真实逐窗菜单与双输入模态回归](docs/verification/2026-11-16-m1-modal-window-menu.md)分别通过原生12项和实际RFB12项；`/usr/bin/python3 scripts/verify-modal.py`与附加`--remote-input`分别运行相同矩阵。多根选择原父窗口，再由核心处理模态重定向。
+逐窗菜单选择原父窗口，再由合成器把焦点交给其模态窗口。新对话框晚于首帧取得 Wayland 窗口归属时，也会重新检查焦点。原生与认证 RFB 的 Qt 模态专项各通过 14 项，包括后台对话框和 Dock 期间的归属变化。`python3 scripts/verify-modal.py` 与附加 `--remote-input` 分别运行相同矩阵。[模态焦点验证](docs/verification/2026-11-19-m1-native-modal-admission.md)
 [Dock 验证](docs/verification/2026-11-06-m1-dock-applications.md)包含登记期间点击、成员销毁、Shell 重启和原生菜单缩放。
 点击 Dock 的 **L** 打开应用目录，按名称、ID 或说明搜索，再按 Enter 或点击启动。
 失败时保留列表并提供原因与 Retry；直接进程的启动中、无窗口、失败和退出状态可见，Shell 重启后恢复。
