@@ -11,13 +11,13 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from qt_runtime import preload_python_gui
 preload_python_gui()
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
+from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
 from appearance import Appearance
 from output_observer import OutputObserver
 from scan import display
-from tab_session import MAX_TABS, TabSession
+from tab_session import MAX_TABS, MAX_WINDOWS, TabSession
 from tasks import FileTasks
 from preview import Preview
 from open_content import OpenContent
@@ -57,12 +57,19 @@ class Browser(QAbstractListModel):
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
-    def __init__(self, initial, *, tools=True, tab_session=None):
+    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
+        self.window_slot = window_slot
         self._tab_session = tab_session
-        paths, self._active = (tab_session.restored if tab_session and tab_session.restored
-                               else ([self.initial], 0))
+        saved = tab_session.windows.get(window_slot) if tab_session else None
+        paths, self._active = saved or ([self.initial], 0)
+        self._diagnostic_path = None
+        destination = os.environ.get('LUMA_FILES_STATE_LOG')
+        if tools and destination:
+            path = Path(destination)
+            self._diagnostic_path = (path if window_slot == 1 else
+                                     path.with_stem(f'{path.stem}-{window_slot}'))
         self._tabs = [Tab(identity, [path]) for identity, path in enumerate(paths, 1)]
         self.current.loading = True
         self._next_id, self._generation = len(self._tabs) + 1, 0
@@ -81,6 +88,8 @@ class Browser(QAbstractListModel):
             self.preview.settled.connect(self.taskSettled)
             self.tasks.changed.connect(self.record)
             self.tasks.settled.connect(self.taskSettled)
+        if tab_session is not None:
+            tab_session.changed.connect(self.changed)
         QTimer.singleShot(0, self.refresh)
 
     @property
@@ -119,7 +128,7 @@ class Browser(QAbstractListModel):
     def activeTab(self): return self._active
 
     @Property(bool, constant=True)
-    def diagnostics(self): return bool(os.environ.get('LUMA_FILES_STATE_LOG'))
+    def diagnostics(self): return self._diagnostic_path is not None
 
     @Property(bool, notify=changed)
     def closingReady(self): return self._closing and not self._readers and (self.tasks is None or not self.tasks.busy) and (self.preview is None or self.preview.quiet)
@@ -135,7 +144,7 @@ class Browser(QAbstractListModel):
 
     @Property(str, notify=changed)
     def tabSessionError(self):
-        return self._tab_session.error if self._tab_session else ''
+        return self._tab_session.warning(self.window_slot) if self._tab_session else ''
 
     @Property(bool, notify=changed)
     def showHidden(self): return self.current.hidden
@@ -188,7 +197,7 @@ class Browser(QAbstractListModel):
 
     def save_tab_state(self):
         if self._tab_session:
-            self._tab_session.update([tab.path for tab in self._tabs], self._active)
+            self._tab_session.update(self.window_slot, [tab.path for tab in self._tabs], self._active)
 
     def cancel(self):
         self._refresh.stop()
@@ -497,7 +506,7 @@ class Browser(QAbstractListModel):
 
     @Slot('QVariantMap')
     def recordUi(self, ui):
-        if os.environ.get('LUMA_FILES_STATE_LOG'):
+        if self._diagnostic_path is not None:
             ui['scale'] = self.window.devicePixelRatio()
             ui['nativeFocused'] = QGuiApplication.focusWindow() is self.window
             focused = QGuiApplication.focusWindow()
@@ -508,18 +517,94 @@ class Browser(QAbstractListModel):
             self.record()
 
     def record(self):
-        destination = os.environ.get('LUMA_FILES_STATE_LOG')
-        if not destination: return
-        if self.tasks is None:return
-        path = Path(destination)
+        path = self._diagnostic_path
+        if path is None:
+            return
         temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(path=self.path, tabs=self.tabs, active=self._active, busy=self.busy,
+        temporary.write_text(json.dumps(dict(window_slot=self.window_slot, path=self.path, tabs=self.tabs, active=self._active, busy=self.busy,
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
             tab_session_error=self.tabSessionError,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, selected_rows=self.selectedRows, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
             generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, preview=self.preview.snapshot(), open_message=self.opener.message, ui=self.ui), ensure_ascii=True))
         temporary.replace(path)
+
+
+class FilesWindows(QObject):
+    def __init__(self, appearance, outputs, session):
+        super().__init__()
+        self.appearance = appearance
+        self.outputs = outputs
+        self.session = session
+        self.opened = {}
+        self.closing = set()
+        self.quit_shortcut = QShortcut(QKeySequence('Ctrl+Q'), self)
+        self.quit_shortcut.setContext(Qt.ApplicationShortcut)
+        self.quit_shortcut.setAutoRepeat(False)
+        self.quit_shortcut.activated.connect(self.quit)
+
+    def open(self, initial, slot):
+        browser = Browser(initial, tab_session=self.session, window_slot=slot)
+        engine = QQmlApplicationEngine()
+        engine.addImageProvider('preview', browser.preview.provider)
+        context = engine.rootContext()
+        context.setContextProperty('theme', self.appearance)
+        context.setContextProperty('outputs', self.outputs)
+        context.setContextProperty('browser', browser)
+        context.setContextProperty('fileTasks', browser.tasks)
+        context.setContextProperty('filePreview', browser.preview)
+        context.setContextProperty('fileOpener', browser.opener)
+        context.setContextProperty('fileWindows', self)
+        engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
+        if not engine.rootObjects():
+            shiboken6.delete(engine)
+            shiboken6.delete(browser)
+            return False
+        browser.window = engine.rootObjects()[0]
+        self.opened[slot] = (browser, engine)
+        browser.save_tab_state()
+        browser.changed.emit()
+        return True
+
+    @Slot(QObject)
+    def newWindow(self, source):
+        if source.window_slot in self.closing or source._closing:
+            return
+        slot = next((n for n in range(1, MAX_WINDOWS + 1) if n not in self.opened), None)
+        if slot is None:
+            source.current.error = f'You can have up to {MAX_WINDOWS} Files windows.'
+        elif self.open(source.current.path, slot):
+            return
+        else:
+            source.current.error = 'Could not open a new Files window.'
+        source.publish()
+
+    @Slot(QObject)
+    def closeWindow(self, browser):
+        slot = browser.window_slot
+        if slot in self.closing:
+            return
+        self.closing.add(slot)
+        if self.session is not None:
+            self.session.close(slot)
+        # Release the QML engine after its accepted closing event returns.
+        QTimer.singleShot(0, self, lambda: self.release(slot))
+
+    def quit(self):
+        for browser, _ in tuple(self.opened.values()):
+            if browser.window_slot not in self.closing:
+                browser.window.close()
+
+    def release(self, slot):
+        browser, engine = self.opened.pop(slot)
+        browser.cancel()
+        shiboken6.delete(engine)
+        shiboken6.delete(browser)
+        self.closing.discard(slot)
+
+    def dispose(self):
+        for slot in tuple(self.opened):
+            self.release(slot)
 
 
 def main():
@@ -538,27 +623,16 @@ def main():
     state_home = os.environ.get('XDG_STATE_HOME')
     if args.directory is None and mode in ('save', 'restore') and state_home:
         tab_session = TabSession(Path(state_home)/'files-tabs.json', restore=mode == 'restore')
-    browser = Browser(args.directory if args.directory is not None else str(Path.home()), tab_session=tab_session)
-    engine = QQmlApplicationEngine()
-    engine.addImageProvider("preview",browser.preview.provider)
-    engine.rootContext().setContextProperty('theme', appearance)
-    engine.rootContext().setContextProperty('browser', browser)
-    engine.rootContext().setContextProperty('fileTasks', browser.tasks)
-    engine.rootContext().setContextProperty('filePreview', browser.preview)
-    engine.rootContext().setContextProperty('fileOpener', browser.opener)
-    engine.rootContext().setContextProperty('fileOpener', browser.opener)
-    engine.rootContext().setContextProperty('outputs', outputs)
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
-    if not engine.rootObjects(): return 1
-    browser.window = engine.rootObjects()[0]
-    browser.save_tab_state()
-    browser.changed.emit()
-    app.aboutToQuit.connect(browser.cancel)
+    initial = args.directory if args.directory is not None else str(Path.home())
+    windows = FilesWindows(appearance, outputs, tab_session)
+    slots = tuple(tab_session.windows) if tab_session and tab_session.windows else (1,)
     try:
+        for slot in slots:
+            if not windows.open(initial, slot):
+                return 1
         return app.exec()
     finally:
-        # Destroy QML while its Python context objects are still alive.
-        shiboken6.delete(engine)
+        windows.dispose()
 
 
 if __name__ == '__main__':

@@ -45,8 +45,8 @@ def current(desk, pid=None):
                  and w['buffer'] and (pid is None or w['pid'] == pid)), None)
 
 
-def drag(desk, frame, dx, dy):
-    w = current(desk)
+def drag(desk, frame, dx, dy, *, window=None):
+    w = window if window is not None else current(desk)
     scale = desk.state()['outputs'][0]['scale']
     x = round((w['x'] - w['geometry_offset']['x'] + frame['x'] + frame['width']/2)*scale)
     y = round((w['y'] - w['geometry_offset']['y'] + frame['y'] + frame['height']/2)*scale)

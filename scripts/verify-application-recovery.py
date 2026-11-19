@@ -73,13 +73,14 @@ def choose_desktop(desk, name):
     raise AssertionError('Workspace keyboard action unavailable: '+name)
 
 
-def files_state(run):
-    return helpers.read(run/'files-state.json')
+def files_state(run, slot=1):
+    name = 'files-state.json' if slot == 1 else f'files-state-{slot}.json'
+    return helpers.read(run/name)
 
 
-def expect_tabs(run, paths, active):
+def expect_tabs(run, paths, active, *, slot=1):
     def loaded():
-        state = files_state(run)
+        state = files_state(run, slot)
         if (not state.get('busy', True) and state['active'] == active
                 and [tab['path'] for tab in state['tabs']] == list(map(str, paths))
                 and state['path'] == str(paths[active])):
@@ -87,10 +88,10 @@ def expect_tabs(run, paths, active):
     return wait(loaded, 'Files tabs and active folder are visible')
 
 
-def navigate(desk, path):
+def navigate(desk, path, *, slot=1):
     desk.send('key', 'ctrl+l')
     desk.send('type', '--clearmodifiers', '--', str(path))
-    wait(lambda: files_state(desk.run).get('ui', {}).get('addressText') == str(path), 'typed folder address')
+    wait(lambda: files_state(desk.run, slot).get('ui', {}).get('addressText') == str(path), 'typed folder address')
     desk.send('key', 'Return')
 
 
@@ -236,7 +237,7 @@ def main():
                 finally:
                     client.close(control)
 
-        invalid_tabs = b'{"version":2,"paths":["/"],"active":0}'
+        invalid_tabs = b'{"version":3,"paths":["/"],"active":0}'
         tabs.write_bytes(invalid_tabs)
         intent.write_text(json.dumps(dict(version=1, applications=[FILES_ID])))
         run = base/'invalid-tabs'

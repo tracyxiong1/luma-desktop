@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Exercise independent Files windows and reopen their tabs after Core loss."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import time
+
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('application_validation', ROOT/'scripts/verify-application-recovery.py')
+application = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(application)
+helpers, placement = application.helpers, application.placement
+FILES, FILES_ID = application.FILES, application.FILES_ID
+
+
+def sources():
+    return application.sources() | {str(Path(__file__).relative_to(ROOT)): hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+
+
+def windows(control):
+    return application.windows(control, FILES)
+
+
+def by_id(control, window_id):
+    return next((window for window in windows(control) if window['id'] == window_id), None)
+
+
+def activate(desk, window):
+    activate_window_menu(desk.control, desk.run, window['id'], desk.send)
+
+
+def new_window(desk):
+    ids = {window['id'] for window in windows(desk.control)}
+    desk.send('key', 'ctrl+n')
+    return wait(lambda: next((window for window in windows(desk.control) if window['id'] not in ids), None),
+                'new independently mapped Files window')
+
+
+def close_window(desk, window, slot):
+    button = wait(lambda: application.files_state(desk.run, slot).get('ui', {}).get('chrome', {}).get('close'),
+                  'real close button for the selected Files window')
+    desk.click(window, button)
+    wait(lambda: not any(w['id'] == window['id'] for w in windows(desk.control)), 'selected Files window withdrawn')
+
+
+def tabs(slot, active, *paths):
+    return dict(slot=slot, paths=list(map(str, paths)), active=active)
+
+
+def main():
+    base = ROOT/'.local/verification'/f'files-window-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    home, profile = base/'home', base/'profile'
+    home.mkdir(parents=True, mode=0o700)
+    first, second, third, extra = (home/name for name in ('Alpha', 'Beta', 'Gamma', 'Extra'))
+    for folder in (first, second, third, extra):
+        folder.mkdir()
+        (folder/(folder.name+'.txt')).write_text('real test file\n')
+    record_path = profile/'state/files-tabs.json'
+    intent = profile/'state/applications.json'
+    placement_path = profile/'state/window-placements.json'
+    original_tabs = dict(version=2, windows=[tabs(1, 1, home, first), tabs(3, 0, third, extra)])
+    references = lambda: [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
+    original_references = references()
+    result = dict(passed=False, checks=[], source_sha256=sources(), core_builds=[])
+
+    def record(name):
+        result['checks'].append(dict(name=name, passed=True))
+        print(name, flush=True)
+
+    try:
+        run = base/'original'
+        with helpers.launch(run, home, profile, demo=False) as (process, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            with ControlClient(session['runtime']) as control:
+                desk = helpers.Desktop(run, session, control)
+                primary = desk.open_app('Files', FILES)
+                activate(desk, primary)
+                desk.send('key', 'ctrl+t')
+                application.expect_tabs(run, [home, home], 1)
+                application.navigate(desk, first)
+                application.expect_tabs(run, [home, first], 1)
+
+                middle = new_window(desk)
+                activate(desk, middle)
+                application.expect_tabs(run, [first], 0, slot=2)
+                application.navigate(desk, second, slot=2)
+                application.expect_tabs(run, [second], 0, slot=2)
+
+                last = new_window(desk)
+                activate(desk, last)
+                application.expect_tabs(run, [second], 0, slot=3)
+                application.navigate(desk, third, slot=3)
+                application.expect_tabs(run, [third], 0, slot=3)
+                desk.send('key', 'ctrl+t')
+                application.expect_tabs(run, [third, third], 1, slot=3)
+                application.navigate(desk, extra, slot=3)
+                application.expect_tabs(run, [third, extra], 1, slot=3)
+                desk.send('key', 'ctrl+shift+Tab')
+                application.expect_tabs(run, [third, extra], 0, slot=3)
+                assert len({w['application'] for w in windows(control)}) == 1
+                assert len({w['pid'] for w in windows(control)}) == 1
+                record('actual New Window opens three independently navigable windows in one managed application')
+
+                activate(desk, middle)
+                close_window(desk, middle, 2)
+                assert helpers.read(record_path) == original_tabs and record_path.stat().st_mode & 0o777 == 0o600
+                record('closing the middle window removes only its record and preserves both other tab lists')
+
+                activate(desk, primary)
+                drag = wait(lambda: placement.diagnostic(desk).get('chrome', {}).get('drag'), 'primary Files titlebar')
+                primary = by_id(control, primary['id'])
+                placement.drag(desk, drag, 51, -12, window=primary)
+                moved = wait(lambda: w if (w := by_id(control, primary['id']))
+                             and w['x'] == primary['x']+51 and w['y'] == primary['y']-12 else None,
+                             'primary window moves while a second Files window stays mapped')
+                placement.saved(desk, placement_path, lambda p: p['x'] == moved['x'] and p['y'] == moved['y'])
+                old_rect, old_pid, first_epoch = placement.rect(moved), moved['pid'], control.epoch
+                wait(lambda: application.saved(intent, {FILES_ID}), 'Core confirms Files application intent')
+                application.stop_core(process, session)
+        assert helpers.read(record_path) == original_tabs
+
+        run = base/'plain'
+        with helpers.launch(run, home, profile, demo=False) as (_, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            with ControlClient(session['runtime']) as control:
+                wait(lambda: application.restore_state(run).get('saved') == [FILES_ID], 'Files recovery intent loads')
+                assert not windows(control)
+        assert helpers.read(record_path) == original_tabs
+        record('ordinary session opening preserves the multi-window record until a user opens Files')
+
+        run = base/'remote'
+        with helpers.launch(run, home, profile, demo=False, remote=True, restore_apps=True) as (process, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            with ControlClient(session['runtime']) as control:
+                assert first_epoch != control.epoch
+                def restored_windows():
+                    items = {w['title']: w for w in windows(control)}
+                    if set(items) == {'Alpha — Files', 'Gamma — Files'}:
+                        return items['Alpha — Files'], items['Gamma — Files']
+                primary, last = wait(restored_windows, 'two reconstructed actual Files windows')
+                assert primary['application'] == last['application'] and primary['pid'] == last['pid'] != old_pid
+                assert placement.rect(primary) == old_rect
+                assert control.state()['state']['launch_intents']['total_accepted'] == '0'
+                for slot, active, paths, expected in ((1, 1, [home, first], 'Alpha.txt'),
+                                                       (3, 0, [third, extra], 'Gamma.txt')):
+                    state = application.expect_tabs(run, paths, active, slot=slot)
+                    assert state['window_slot'] == slot and [r['name'] for r in state['rows']] == [expected]
+                record('authenticated session reopens both surviving Files windows and their real listings before client input')
+
+                remote = RemoteInput(session, run, control)
+                try:
+                    desk = helpers.Desktop(run, session, control, remote)
+                    activate(desk, last)
+                    desk.send('key', 'ctrl+Tab')
+                    state = application.expect_tabs(run, [third, extra], 1, slot=3)
+                    assert [r['name'] for r in state['rows']] == ['Extra.txt']
+                    application.expect_tabs(run, [home, first], 1)
+                    assert helpers.read(record_path) == dict(version=2, windows=[tabs(1, 1, home, first), tabs(3, 1, third, extra)])
+                    record('actual remote tab switching updates only the selected window')
+
+                    activate(desk, primary)
+                    close_window(desk, primary, 1)
+                    assert helpers.read(record_path) == dict(version=2, windows=[tabs(3, 1, third, extra)])
+                    assert application.saved(intent, {FILES_ID})
+                    remaining_pid = last['pid']
+                    remote_epoch = control.epoch
+                finally:
+                    remote.close(control)
+                application.stop_core(process, session)
+
+        run = base/'survivor'
+        with helpers.launch(run, home, profile, demo=False, restore_apps=True) as (_, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            with ControlClient(session['runtime']) as control:
+                desk = helpers.Desktop(run, session, control)
+                survivor = wait(lambda: desk.window(FILES), 'single surviving recovered Files window')
+                assert control.epoch != remote_epoch and survivor['pid'] != remaining_pid
+                assert len(windows(control)) == 1 and survivor['title'] == 'Extra — Files'
+                application.expect_tabs(run, [third, extra], 1, slot=3)
+                record('closing the original primary leaves the remaining window and its tab record recoverable')
+
+                activate(desk, survivor)
+                extra_window = new_window(desk)
+                application.expect_tabs(run, [extra], 0)
+                activate(desk, extra_window)
+                desk.send('key', 'ctrl+q')
+                wait(lambda: not windows(control) and application.saved(intent, set()), 'Quit withdraws all Files windows')
+                assert helpers.read(record_path) == dict(version=2, windows=[])
+                record('real Quit closes the two remaining windows and clears their recovery state')
+
+        assert len(set(result['core_builds'])) == 1 and references() == original_references
+        assert sources() == result['source_sha256']
+        result['reference_unchanged'] = True
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

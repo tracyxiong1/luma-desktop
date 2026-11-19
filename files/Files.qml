@@ -26,16 +26,17 @@ ApplicationWindow {
     Connections { target: outputs; function onChanged() { root.fitToOutput(); } }
     onClosing: close => {
         if (fileTasks.mutating && !browser.closingReady) { close.accepted = false; closeTask.open(); return; }
-        if (!browser.closingReady) { close.accepted = false; browser.shutdown(); }
+        if (!browser.closingReady) { close.accepted = false; browser.shutdown(); return; }
+        fileWindows.closeWindow(browser)
     }
     Connections { target: browser; function onCloseReady() { root.close(); } }
     Component.onCompleted: fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
     Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
+    Shortcut { sequence: "Ctrl+N"; onActivated: fileWindows.newWindow(browser) }
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
     Shortcut { sequence: "Ctrl+W"; onActivated: if (!browser.closeTab()) root.close() }
-    Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: root.close() }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
     Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
@@ -356,6 +357,7 @@ ApplicationWindow {
                 }
                 ToolButton { id: newTab; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
                 ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: if (!browser.closeTab()) root.close() }
+                ToolButton { text: "New Window"; onClicked: fileWindows.newWindow(browser) }
             }
         }
         RowLayout {
