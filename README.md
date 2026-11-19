@@ -185,6 +185,8 @@ System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独�
 
 在 **System Settings → Appearance** 勾选 **Translucent menu bar** 或 **Translucent Dock**，可分别启用主屏菜单栏和 Dock 的背景模糊。合成器会随壁纸和窗口移动更新材质。启用 **Increase contrast** 时两处临时使用实色，关闭高对比度后恢复各自的偏好。[菜单栏材质验证](docs/verification/2026-11-20-m2-menu-bar-material.md) · [Dock 材质验证](docs/verification/2026-11-20-m2-dock-material.md)
 
+同一页面的 **Translucent desktop menus** 可单独为启动器、桌面与窗口菜单、控制中心、通知中心以及顶部栏的应用菜单启用背景模糊。高对比度模式使用实色。[弹窗材质验证](docs/verification/2026-11-20-m2-popup-material.md)
+
 原生中文输入可使用本会话独立的 Fcitx：
 
 ```bash
