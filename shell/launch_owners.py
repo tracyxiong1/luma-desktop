@@ -19,6 +19,16 @@ class LaunchOwners(QObject):
         super().__init__(desktop)
         self.desktop = desktop
 
+    def action_app_matches(self, popup, desktop_id):
+        dock_row = popup.property('dockActionRow')
+        if dock_row is None:
+            return self.desktop._directory.actionDesktop == desktop_id
+        return (bool(dock_row) and popup.property('showingDesktopActions')
+                and popup.property('dockActionDesktop') == desktop_id
+                and any(str(row['id']) == dock_row and row['desktop_id'] == desktop_id
+                        and row['instance'] == popup.property('dockActionInstance')
+                        for row in self.desktop._applications.rows))
+
     def capture(self, popup, item, desktop_id):
         desktop = self.desktop
         if (not isinstance(item, QQuickItem) or not shiboken6.isValid(item)
@@ -33,7 +43,7 @@ class LaunchOwners(QObject):
         desktop_action = item.property('launchDesktopAction') or ''
         if desktop_action:
             if (popup is None or content_payload is not None or entry is None
-                    or desktop._directory.actionDesktop != desktop_id):
+                    or not self.action_app_matches(popup, desktop_id)):
                 return None
             entry = next((action for action in entry.get('actions', [])
                           if action['desktop_action'] == desktop_action), None)

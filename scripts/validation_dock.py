@@ -106,20 +106,10 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                 method='pointer', input='native XTEST')
 
 
-def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
-                         operation='activate', pointer=False, inspect_action=None):
-    """Select the exact live window in the actual keyboard-driven Dock menu.
-
-    The selected root can legitimately resolve to its modal descendant; callers
-    supply that expected focus identity rather than replacing the selected root.
-    """
+def open_window_menu(control, run, window_id, send_input):
+    """Open the live window's original Dock menu using keyboard navigation."""
     def ui():
         return json.loads((run/'shell-state.json').read_text())['switcher_ui']
-
-    assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-                         'tile_left', 'tile_right', 'tile_top_left', 'tile_top_right',
-                         'tile_bottom_left', 'tile_bottom_right', 'untile')
-    expected = window_id if expected_window_id is None else expected_window_id
 
     def current_row():
         # Startup metadata can replace an application's catalog association.
@@ -165,6 +155,22 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     wait(lambda: (current := menu()) and current['opening']==opening and current['native_focused'],
          'original popup QWindow receives native keyboard focus')
     assert any(item['window']==str(window_id) for item in opened['items']), 'Original target missing from menu'
+    return menu, opened, visited
+
+
+def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
+                         operation='activate', pointer=False, inspect_action=None):
+    """Select the exact live window in the actual keyboard-driven Dock menu.
+
+    The selected root can legitimately resolve to its modal descendant; callers
+    supply that expected focus identity rather than replacing the selected root.
+    """
+    assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
+                         'tile_left', 'tile_right', 'tile_top_left', 'tile_top_right',
+                         'tile_bottom_left', 'tile_bottom_right', 'untile')
+    expected = window_id if expected_window_id is None else expected_window_id
+    menu, opened, visited = open_window_menu(control, run, window_id, send_input)
+    application, opening = opened['application'], opened['opening']
     selected = []
     for _ in range(len(opened['items'])+1):
         current = wait(menu, 'original menu remains open')

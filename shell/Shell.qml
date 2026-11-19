@@ -958,6 +958,8 @@ ApplicationWindow {
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
                             property alias dropActive: applicationDrop.containsDrag
+                            readonly property var desktopActions: applicationInfo.desktop_actions || []
+                            readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                             height: 54
                             width: 120
                             function menuSnapshot() {
@@ -969,6 +971,9 @@ ApplicationWindow {
                                         geometry: shellWindow.buttonGeometry(item, true)})
                                 }
                                 const stateControls = []
+                                const desktopActions = []
+                                const actionToggle = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible)
+                                actionToggle.focused = dockActionToggle.activeFocus
                                 if (windowsMenu.visible) {
                                     for (let i = 0; i < windowStateItems.count; ++i) {
                                         const control = windowStateItems.itemAt(i)
@@ -976,13 +981,22 @@ ApplicationWindow {
                                             operation: control.operation, focused: control.activeFocus,
                                             geometry: shellWindow.buttonGeometry(control, true)})
                                     }
+                                    for (let i = 0; i < desktopActionItems.count; ++i) {
+                                        const control = desktopActionItems.itemAt(i)
+                                        if (control) desktopActions.push({action: control.launchDesktopAction,
+                                            name: control.text, focused: control.activeFocus, hovered: control.hovered,
+                                            geometry: shellWindow.buttonGeometry(control, true)})
+                                    }
                                 }
                                 return {application: applicationInfo.application_id,
+                                    dock_id: applicationInfo.id,
                                     visible: windowsMenu.visible, opening: windowsMenu.openingKey,
                                     native_focused: desktop.windowMenuFocused(windowsMenu),
                                     current_index: windowList.currentIndex, items: items,
                                     thumbnail_enabled: windowThumbnail.visible,
-                                    error: windowsMenu.actionError, state_controls: stateControls}
+                                    error: windowsMenu.actionError, state_controls: stateControls,
+                                    desktop_actions: desktopActions,
+                                    desktop_action_toggle: actionToggle}
                             }
                             DockButton {
                                 id: applicationButton
@@ -992,7 +1006,11 @@ ApplicationWindow {
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 text: (applicationInfo.launch_state === "starting" ? "… " : applicationInfo.launch_state === "failed" ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
                                 Accessible.name: (applicationInfo.minimized ? "Restore " : "Activate ") + applicationInfo.name
-                                Accessible.description: applicationInfo.window_count > 0 ? applicationInfo.window_count + " windows. Press Down to choose a window." : applicationInfo.detail
+                                Accessible.description: applicationEntry.desktopActions.length > 0
+                                    ? "Press Down for the application menu."
+                                    : applicationInfo.window_count > 0
+                                    ? applicationInfo.window_count + " windows. Press Down to choose a window."
+                                    : applicationInfo.detail
                                 highlighted: applicationInfo.active
                                 property string activationHandle: ""
                                 property string launchHandle: ""
@@ -1102,18 +1120,18 @@ ApplicationWindow {
                                 onPressAndHold: {
                                     const press = applicationPopupPress.take()
                                     cancelActivation()
-                                    if (applicationInfo.window_count > 0) windowsMenu.openHeld(press)
+                                    if (applicationEntry.hasMenu) windowsMenu.openHeld(press)
                                     else desktop.releasePopupCapture(press)
                                 }
                                 Keys.onDownPressed: event => {
                                     if (event.isAutoRepeat) return
                                     cancelActivation()
-                                    if (applicationInfo.window_count > 0) windowsMenu.openKey()
+                                    if (applicationEntry.hasMenu) windowsMenu.openKey()
                                 }
                                 Keys.onMenuPressed: event => {
                                     if (event.isAutoRepeat) return
                                     cancelActivation()
-                                    if (applicationInfo.window_count > 0) windowsMenu.openKey()
+                                    if (applicationEntry.hasMenu) windowsMenu.openKey()
                                 }
                                 TapHandler {
                                     acceptedButtons: Qt.RightButton
@@ -1132,7 +1150,7 @@ ApplicationWindow {
                                     onTapped: {
                                         const press = rightPopupPress.take()
                                         applicationButton.cancelActivation()
-                                        if (applicationInfo.window_count > 0)
+                                        if (applicationEntry.hasMenu)
                                             windowsMenu.openPair(press, desktop.capturePopupInput())
                                         else desktop.releasePopupCapture(press)
                                     }
@@ -1145,16 +1163,17 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 height: parent.height
                                 width: 28
-                                visible: applicationInfo.window_count > 1
+                                visible: applicationInfo.window_count > 1 || applicationEntry.desktopActions.length > 0
                                 padding: theme.tokens.space.none
-                                text: applicationInfo.window_count + "▾"
+                                text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
                                     text: windowChooser.text
                                     font.pixelSize: theme.tokens.font.small
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
-                                Accessible.name: "Choose window for " + applicationInfo.name
+                                Accessible.name: applicationEntry.desktopActions.length > 0
+                                    ? "Menu for " + applicationInfo.name : "Choose window for " + applicationInfo.name
                                 PopupPress { id: chooserPopupPress }
                                 function cancelPopupPress() { if (chooserPopupPress) chooserPopupPress.cancel() }
                                 onPressed: chooserPopupPress.begin()
@@ -1181,7 +1200,12 @@ ApplicationWindow {
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                                 property string openingKey: ""
                                 property string pendingAction: ""
+                                property string pendingLaunch: ""
                                 property string actionError: ""
+                                property string dockActionRow: ""
+                                property string dockActionInstance: ""
+                                property string dockActionDesktop: ""
+                                property bool showingDesktopActions: false
                                 property string selectedWindowTarget: ""
                                 property var tileWindowInfo: ({available: false})
                                 function refreshTileWindow() {
@@ -1268,11 +1292,58 @@ ApplicationWindow {
                                         const item = windowStateItems.itemAt(i)
                                         if (item) item.cancelState()
                                     }
+                                    for (let i = 0; i < desktopActionItems.count; ++i) {
+                                        const item = desktopActionItems.itemAt(i)
+                                        if (item) item.cancelActivation()
+                                    }
+                                }
+                                function cancelPendingLaunch() {
+                                    const original = pendingLaunch
+                                    pendingLaunch = ""
+                                    if (original.length) desktop.cancelLaunchAction(original)
+                                }
+                                function focusDesktopAction(index) {
+                                    cancelPresses()
+                                    const count = desktopActionItems.count
+                                    const next = (index + count + 1) % (count + 1)
+                                    const item = next < count ? desktopActionItems.itemAt(next) : null
+                                    if (item) {
+                                        item.forceActiveFocus(Qt.TabFocusReason)
+                                        const top = item.y
+                                        const bottom = top + item.height
+                                        if (top < desktopActionFlick.contentY) desktopActionFlick.contentY = top
+                                        else if (bottom > desktopActionFlick.contentY + desktopActionFlick.height)
+                                            desktopActionFlick.contentY = bottom - desktopActionFlick.height
+                                    } else if (dockActionToggle.visible) {
+                                        dockActionToggle.forceActiveFocus(Qt.TabFocusReason)
+                                    }
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                                function showDesktopActions(show) {
+                                    if (pendingAction.length) return
+                                    if (show && !applicationEntry.desktopActions.length) return
+                                    if (!show && !windowItems.count) return
+                                    cancelPresses()
+                                    cancelPendingLaunch()
+                                    actionError = ""
+                                    showingDesktopActions = show
+                                    const original = openingKey
+                                    Qt.callLater(function() {
+                                        if (!visible || openingKey !== original) return
+                                        if (showingDesktopActions) focusDesktopAction(0)
+                                        else choose(Math.max(0, windowList.currentIndex))
+                                    })
+                                    Qt.callLater(refreshThumbnail)
                                 }
                                 function choose(index) {
                                     if (!visible || !openingKey.length || !windowItems.count
                                             || desktop.windowMenuOpening(windowsMenu) !== openingKey) return
                                     cancelPresses()
+                                    if (dockActionToggle.visible && (index < 0 || index >= windowItems.count)) {
+                                        dockActionToggle.forceActiveFocus(Qt.TabFocusReason)
+                                        Qt.callLater(shellWindow.recordSwitcherUi)
+                                        return
+                                    }
                                     const next = (index + windowItems.count) % windowItems.count
                                     windowList.currentIndex = next
                                     const item = windowItems.itemAt(next)
@@ -1297,6 +1368,11 @@ ApplicationWindow {
                                         return true
                                     }
                                     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+                                    if (showingDesktopActions && event.key === Qt.Key_Left && windowItems.count > 0) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) showDesktopActions(false)
+                                        return true
+                                    }
                                     let direction = 0
                                     if (event.key === Qt.Key_Up || event.key === Qt.Key_Left
                                             || event.key === Qt.Key_Backtab) direction = -1
@@ -1304,30 +1380,55 @@ ApplicationWindow {
                                     else if (event.key === Qt.Key_Tab) direction = event.modifiers & Qt.ShiftModifier ? -1 : 1
                                     if (!direction) return false
                                     event.accepted = true
-                                    choose(windowList.currentIndex + direction)
+                                    if (showingDesktopActions) {
+                                        let index = desktopActionItems.count
+                                        for (let i = 0; i < desktopActionItems.count; ++i) {
+                                            const item = desktopActionItems.itemAt(i)
+                                            if (item && item.activeFocus) {
+                                                index = i
+                                                break
+                                            }
+                                        }
+                                        focusDesktopAction(index + direction)
+                                    } else if (dockActionToggle.activeFocus) {
+                                        choose(direction < 0 ? windowItems.count - 1 : 0)
+                                    } else choose(windowList.currentIndex + direction)
                                     return true
                                 }
                                 onOpened: {
                                     pendingAction = ""
                                     actionError = ""
+                                    dockActionRow = String(applicationInfo.id)
+                                    dockActionInstance = applicationInfo.instance || ""
+                                    dockActionDesktop = applicationInfo.desktop_id || ""
+                                    showingDesktopActions = !windowItems.count && applicationEntry.desktopActions.length > 0
                                     refreshTileWindow()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
                                     const original = openingKey
                                     Qt.callLater(function() {
                                         if (visible && openingKey === original
-                                                && desktop.windowMenuOpening(windowsMenu) === original) choose(0)
+                                                && desktop.windowMenuOpening(windowsMenu) === original) {
+                                            if (showingDesktopActions) focusDesktopAction(0)
+                                            else choose(0)
+                                        }
                                     })
                                 }
                                 onAboutToHide: {
                                     desktop.clearDockThumbnail(windowsMenu)
                                     cancelPresses()
+                                    cancelPendingLaunch()
                                     desktop.cancelWindowMenu(windowsMenu)
+                                    dockActionRow = ""
                                     openingKey = ""
                                     pendingAction = ""
                                 }
                                 onClosed: shellWindow.recordSwitcherUi()
                                 Connections {
                                     target: windowsMenu.contentItem ? windowsMenu.contentItem.Window.window : null
+                                    function onFrameSwapped() {
+                                        if (windowsMenu.visible && windowsMenu.showingDesktopActions)
+                                            Qt.callLater(shellWindow.recordSwitcherUi)
+                                    }
                                     function onActiveChanged() {
                                         Qt.callLater(windowsMenu.refreshThumbnail)
                                         Qt.callLater(shellWindow.recordSwitcherUi)
@@ -1335,6 +1436,13 @@ ApplicationWindow {
                                 }
                                 Connections {
                                     target: desktop
+                                    function onLaunchActionFinished(actionId, accepted, reason) {
+                                        if (windowsMenu.pendingLaunch !== actionId) return
+                                        windowsMenu.pendingLaunch = ""
+                                        windowsMenu.actionError = accepted ? "" : (reason.startsWith("D-Bus ") || reason.startsWith("This desktop action")
+                                            ? reason : "Could not run this application action.")
+                                        Qt.callLater(shellWindow.recordSwitcherUi)
+                                    }
                                     function onWindowActionFinished(actionId, accepted, reason) {
                                         if (windowsMenu.pendingAction !== actionId) return
                                         windowsMenu.pendingAction = ""
@@ -1351,14 +1459,15 @@ ApplicationWindow {
                                 contentItem: ColumnLayout {
                                     spacing: theme.tokens.space.xs
                                     Accessible.role: Accessible.PopupMenu
-                                    Accessible.name: "Windows for " + applicationInfo.name
+                                    Accessible.name: (windowsMenu.showingDesktopActions ? "Actions for " : "Windows for ") + applicationInfo.name
                                     Keys.priority: Keys.BeforeItem
                                     Keys.onPressed: event => { event.accepted = windowsMenu.handleKey(event) }
                                     Rectangle {
                                         id: windowThumbnail
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: Math.min(116, Math.max(0, desktop.outputHeight - 400))
-                                        visible: Layout.preferredHeight >= 50 && windowsMenu.selectedWindowTarget.length > 0
+                                        visible: !windowsMenu.showingDesktopActions
+                                            && Layout.preferredHeight >= 50 && windowsMenu.selectedWindowTarget.length > 0
                                         color: theme.tokens.colors.surface
                                         onXChanged: Qt.callLater(windowsMenu.refreshThumbnail)
                                         onYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
@@ -1373,6 +1482,7 @@ ApplicationWindow {
                                     }
                                     Flickable {
                                         id: windowFlick
+                                        visible: !windowsMenu.showingDesktopActions
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: Math.min(windowList.implicitHeight,
                                             Math.max(40, desktop.outputHeight - 300 - (windowThumbnail.visible ? windowThumbnail.height : 0)), 320)
@@ -1484,6 +1594,7 @@ ApplicationWindow {
                                     }
                                     Label {
                                         Layout.fillWidth: true
+                                        visible: !windowsMenu.showingDesktopActions
                                         text: {
                                             if (!windowsMenu.selectedWindowTarget.length) return "Window actions"
                                             const item = windowItems.itemAt(windowList.currentIndex)
@@ -1494,6 +1605,7 @@ ApplicationWindow {
                                     }
                                     GridLayout {
                                         Layout.fillWidth: true
+                                        visible: !windowsMenu.showingDesktopActions
                                         columns: 2
                                         columnSpacing: theme.tokens.space.xs
                                         rowSpacing: theme.tokens.space.xs
@@ -1591,8 +1703,149 @@ ApplicationWindow {
                                     }
                                     Label {
                                         Layout.fillWidth: true
+                                        visible: windowsMenu.showingDesktopActions && !desktopActionItems.count
+                                        text: "No actions available"
+                                        color: theme.tokens.colors.muted
+                                    }
+                                    Flickable {
+                                        id: desktopActionFlick
+                                        visible: windowsMenu.showingDesktopActions && desktopActionItems.count > 0
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: Math.min(desktopActionList.implicitHeight,
+                                            Math.max(40, Math.min(320, desktop.outputHeight - 180)))
+                                        contentWidth: width
+                                        contentHeight: desktopActionList.implicitHeight
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: ScrollBar {}
+                                        Column {
+                                            id: desktopActionList
+                                            width: desktopActionFlick.width
+                                            Repeater {
+                                                id: desktopActionItems
+                                                model: windowsMenu.visible && windowsMenu.showingDesktopActions
+                                                    ? applicationEntry.desktopActions : []
+                                                delegate: ItemDelegate {
+                                                    id: dockAction
+                                                    required property var modelData
+                                                    width: desktopActionList.width
+                                                    text: modelData.name
+                                                    enabled: desktop.directory.ready
+                                                    highlighted: activeFocus
+                                                    Accessible.role: Accessible.MenuItem
+                                                    Accessible.name: text
+                                                    Accessible.description: modelData.detail
+                                                    readonly property string launchTarget: windowsMenu.dockActionDesktop
+                                                    readonly property string launchDesktopAction: modelData.desktop_action
+                                                    readonly property string launchFingerprint: modelData.entry_fingerprint
+                                                    readonly property string launchOwnerKey: "dock-action:" + windowsMenu.dockActionRow
+                                                        + ":" + windowsMenu.dockActionInstance + ":" + launchDesktopAction
+                                                    property string launchHandle: ""
+                                                    property int launchKey: 0
+                                                    contentItem: Label {
+                                                        text: dockAction.text
+                                                        textFormat: Text.PlainText
+                                                        elide: Text.ElideRight
+                                                        verticalAlignment: Text.AlignVCenter
+                                                    }
+                                                    function cancelActivation() {
+                                                        if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
+                                                        launchHandle = ""
+                                                        launchKey = 0
+                                                    }
+                                                    function invalidateActivation() {
+                                                        cancelActivation()
+                                                        desktop.invalidateLaunchItem(dockAction)
+                                                    }
+                                                    function canLaunch() {
+                                                        if (windowsMenu.pendingLaunch.length || !enabled) return false
+                                                        if (!modelData.launch_blocked) return true
+                                                        windowsMenu.actionError = modelData.detail
+                                                        desktop.directory.refresh()
+                                                        return false
+                                                    }
+                                                    function beginActivation(key) {
+                                                        if (!canLaunch()) return
+                                                        cancelActivation()
+                                                        launchKey = key
+                                                        launchHandle = desktop.beginLaunchActivation(windowsMenu, dockAction,
+                                                            launchTarget, desktop.captureInput())
+                                                        if (!launchHandle.length)
+                                                            windowsMenu.actionError = "Could not run this application action."
+                                                    }
+                                                    function finishActivation() {
+                                                        const original = launchHandle
+                                                        launchHandle = ""
+                                                        launchKey = 0
+                                                        if (!original.length) return
+                                                        windowsMenu.pendingLaunch = desktop.completeLaunchActivation(original, desktop.captureInput())
+                                                        if (!windowsMenu.pendingLaunch.length)
+                                                            windowsMenu.actionError = "Could not run this application action."
+                                                    }
+                                                    onPressed: {
+                                                        forceActiveFocus(Qt.MouseFocusReason)
+                                                        beginActivation(0)
+                                                    }
+                                                    onClicked: finishActivation()
+                                                    onCanceled: cancelActivation()
+                                                    onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                                    onActiveFocusChanged: {
+                                                        if (!activeFocus) cancelActivation()
+                                                        Qt.callLater(shellWindow.recordSwitcherUi)
+                                                    }
+                                                    onLaunchOwnerKeyChanged: invalidateActivation()
+                                                    onLaunchFingerprintChanged: invalidateActivation()
+                                                    onVisibleChanged: if (!visible) invalidateActivation()
+                                                    onEnabledChanged: if (!enabled) invalidateActivation()
+                                                    Component.onDestruction: invalidateActivation()
+                                                    Accessible.onPressAction: {
+                                                        if (!canLaunch()) return
+                                                        cancelActivation()
+                                                        windowsMenu.pendingLaunch = desktop.launchAccessible(windowsMenu, dockAction, launchTarget)
+                                                        if (!windowsMenu.pendingLaunch.length)
+                                                            windowsMenu.actionError = "Could not run this application action."
+                                                    }
+                                                    Keys.priority: Keys.BeforeItem
+                                                    Keys.onPressed: event => {
+                                                        if (windowsMenu.handleKey(event)) return
+                                                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                            event.accepted = true
+                                                            if (!event.isAutoRepeat && !launchHandle.length) beginActivation(event.key)
+                                                        }
+                                                    }
+                                                    Keys.onReleased: event => {
+                                                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                            event.accepted = true
+                                                            if (!event.isAutoRepeat && launchKey === event.key) finishActivation()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Button {
+                                        id: dockActionToggle
+                                        Layout.fillWidth: true
+                                        visible: windowsMenu.showingDesktopActions ? windowItems.count > 0
+                                            : applicationEntry.desktopActions.length > 0
+                                        text: windowsMenu.showingDesktopActions ? "Back" : "Actions"
+                                        Accessible.name: windowsMenu.showingDesktopActions ? "Back to windows" : "Application actions"
+                                        onClicked: windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
+                                        onActiveFocusChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                        Keys.priority: Keys.BeforeItem
+                                        Keys.onPressed: event => {
+                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                event.accepted = true
+                                                if (!event.isAutoRepeat)
+                                                    windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
+                                            } else event.accepted = windowsMenu.handleKey(event)
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
                                         visible: windowsMenu.actionError.length > 0
                                         text: windowsMenu.actionError
+                                        textFormat: Text.PlainText
                                         wrapMode: Text.Wrap
                                         color: theme.tokens.colors.errorStrong
                                         Accessible.name: text

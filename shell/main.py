@@ -1526,6 +1526,7 @@ class Desktop(QObject):
             catalog = next((entry for entry in self._directory.entries
                             if entry['desktop_id'] == application['desktop_id']), None)
             rows[-1]['entry_fingerprint'] = catalog.get('entry_fingerprint', '') if catalog else ''
+            rows[-1]['desktop_actions'] = catalog.get('actions', []) if catalog else []
         self._applications.update(rows)
         for identity in list(self._window_models):
             if identity not in used:

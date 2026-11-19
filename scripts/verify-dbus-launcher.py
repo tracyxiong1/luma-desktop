@@ -15,7 +15,7 @@ from control_client import ControlClient
 from desktop_catalog import read_entry
 from portal_runtime import verify as verify_runtime
 from validation import path_identity, wait
-from validation_dock import activate_window
+from validation_dock import activate_window, activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -309,8 +309,7 @@ def exercise_open(desk, base, record, owners):
     record('ordinary Activate after a cold Open reuses the same registered instance')
 
 
-def exercise_actions(desk, base, record, owners):
-    run = desk.run
+def install_action_entries(run, base):
     application = ACTION_APP+'.desktop'
     exec_app = EXEC_APP+'.desktop'
     entry = run/'data/applications'/application
@@ -348,6 +347,14 @@ Exec={command} "separate action" %%
 [Desktop Action NoCommand]
 Name=Missing command
 ''')
+    return entry, entry_text, fallback
+
+
+def exercise_actions(desk, base, record, owners):
+    run = desk.run
+    application = ACTION_APP+'.desktop'
+    exec_app = EXEC_APP+'.desktop'
+    entry, entry_text, fallback = install_action_entries(run, base)
 
     def shell():
         return helpers.read(run/'shell-state.json')
@@ -477,14 +484,189 @@ Name=Missing command
     record('ordinary launch still runs the main entry after the separate Exec action')
 
 
+def exercise_dock_actions(desk, base, record, owners):
+    run = desk.run
+    entry, entry_text, fallback = install_action_entries(run, base)
+    install_service(run, base, ACTION_APP, 'cold')
+
+    def shell():
+        return helpers.read(run/'shell-state.json')
+
+    def bus_probe():
+        return helpers.read(base/(ACTION_APP+'.json'))
+
+    def launch_rows(app):
+        return [row for row in helpers.read(run/'application-service-state.json').get('launches', [])
+                if row['desktop_id'] == app+'.desktop' and row['pid']]
+
+    def active(app_id):
+        return wait(lambda: window if (window := desk.window(app_id)) and window['active'] else None,
+                    'original application window is active')
+
+    def open_menu(window_id):
+        menu, opened, _visited = open_window_menu(desk.control, run, window_id, desk.send)
+        wait(lambda: any(item['focused'] for item in menu()['items']), 'the original window row receives keyboard focus')
+        return menu, opened['opening']
+
+    def menu_for(app):
+        return next((row for row in shell().get('switcher_ui', {}).get('window_menus', [])
+                     if row['application'] == app and row['visible'] and row['opening']), None)
+
+    def move_on_dock(box):
+        state = desk.state()
+        dock = next(window for window in state['windows'] if window['shell_panel'] == 'dock')
+        scale = state['outputs'][0]['scale']
+        desk.send('mousemove', round((dock['x']+box['x']+box['width']/2)*scale),
+                  round((dock['y']+box['y']+box['height']/2)*scale))
+
+    def click_on_dock(box, button=1):
+        move_on_dock(box)
+        desk.send('click', button)
+
+    def action(menu, action_id):
+        current = menu()
+        if current:
+            return next((row for row in current['desktop_actions'] if row['action'] == action_id), None)
+
+    def click_action(menu, action_id):
+        move_on_dock(action(menu, action_id)['geometry'])
+        def hovered():
+            item = action(menu, action_id)
+            if item and item['hovered']:
+                return item
+            if item and item['geometry']['visible']:
+                move_on_dock(item['geometry'])
+        wait(hovered, 'the original action receives the actual pointer')
+        desk.send('mousedown', 1)
+        try:
+            wait(lambda: shell()['launch_actions']['presses'] == 1, 'the actual pointer press is captured')
+        finally:
+            desk.send('mouseup', 1)
+
+    def keyboard_actions(menu):
+        desk.send('key', 'Down')
+        wait(lambda: menu()['desktop_action_toggle']['focused'], 'Down reaches the Actions button from the window list')
+        desk.send('key', 'Return')
+        wait(lambda: menu()['desktop_actions'] and menu()['desktop_actions'][0]['focused'],
+             'the desktop actions receive native keyboard focus')
+
+    original = desk.open_app('Bus desktop actions', ACTION_APP)
+    observed = wait(lambda: view if (view := bus_probe()).get('calls') == 1 else None, 'the ordinary D-Bus launch')
+    owners[observed['pid']] = os.pidfd_open(observed['pid'])
+    original = active(ACTION_APP)
+    assert launch_rows(ACTION_APP)[0]['pid'] == observed['pid']
+    activate_window_menu(desk.control, run, original['id'], desk.send)
+    assert not bus_probe()['actions']
+    record('opening the original window row remains a window action for an app with desktop actions')
+
+    # The right-button path opens the actual xdg popup from the running Dock row.
+    target = desk.window(ACTION_APP)['application']
+    dock_button = wait(lambda: next((row['geometry'] for row in shell()['switcher_ui']['dock_buttons']
+                                    if row['application'] == target and row['geometry']['visible']), None),
+                       'the original visible Dock item')
+    click_on_dock(dock_button, 3)
+    opened = wait(lambda: item if (item := menu_for(target)) and item['native_focused'] else None,
+                  'the actual right-clicked Dock menu')
+    assert opened['desktop_action_toggle']['visible']
+    click_on_dock(opened['desktop_action_toggle'])
+    menu = lambda: menu_for(target)
+    first = wait(lambda: action(menu, 'First'), 'the exact First action in the original popup')
+    assert menu()['opening'] == opened['opening'] and first['name'] == '第一个动作'
+    click_action(menu, 'First')
+    wait(lambda: [item['name'] for item in bus_probe()['actions']] == ['First'], 'actual Dock pointer action reaches D-Bus')
+    wait(lambda: menu() is None and not shell()['launch_actions']['committing'],
+         'the exact successful Dock action closes the original popup')
+    assert active(ACTION_APP)['id'] == original['id'] and not fallback.exists()
+    record('the actual right-click menu and pointer selection call the exact action on the original service')
+
+    menu, opening = open_menu(original['id'])
+    keyboard_actions(menu)
+    desk.send('key', 'Left')
+    wait(lambda: not menu()['desktop_actions'] and any(item['focused'] for item in menu()['items']),
+         'Left returns to the original focused window row')
+    assert menu()['opening'] == opening
+    keyboard_actions(menu)
+    desk.send('key', 'Down')
+    wait(lambda: (item := action(menu, 'Reject')) and item['focused'], 'keyboard chooses the rejecting action')
+    desk.send('key', 'Return')
+    wait(lambda: 'The probe refused this desktop action' in menu()['error'],
+         'application error appears in its original Dock popup')
+    assert menu()['opening'] == opening and bus_probe()['calls'] == 1
+    assert [item['name'] for item in bus_probe()['actions']] == ['First']
+    record('keyboard navigation preserves the same popup and an action failure leaves the original list usable')
+
+    desk.send('key', 'Down')
+    wait(lambda: (item := action(menu, 'Second')) and item['focused'], 'keyboard chooses the second action')
+    count = desk.state()['launch_intents']['total_accepted']
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: shell()['launch_actions']['presses'] == 1, 'the real key press holds the original Dock action')
+        replacement = entry.with_suffix('.tmp')
+        replacement.write_text(entry_text.replace('Name=Second action', 'Name=Updated action'))
+        replacement.replace(entry)
+        wait(lambda: (item := action(menu, 'Second')) and item['name'] == 'Updated action',
+             'updated desktop action is published in the same Dock menu')
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: shell()['launch_actions']['presses'] == 0, 'the original held launch action is retired')
+    assert desk.state()['launch_intents']['total_accepted'] == count and menu()['opening'] == opening
+    assert [item['name'] for item in bus_probe()['actions']] == ['First']
+    click_action(menu, 'Second')
+    wait(lambda: [item['name'] for item in bus_probe()['actions']] == ['First', 'Second'],
+         'fresh action delivery reaches the same D-Bus owner')
+    wait(lambda: menu() is None, 'fresh Dock action closes the original popup')
+    assert active(ACTION_APP)['pid'] == observed['pid']
+    record('replacing an action under a held key cancels its launch, and new input reaches the updated action only once')
+
+    desk.open_app('Exec desktop actions', EXEC_APP)
+    initial = active(EXEC_APP)
+    owners[initial['pid']] = os.pidfd_open(initial['pid'])
+    initial_launch = next(row for row in launch_rows(EXEC_APP) if row['pid'] == initial['pid'])
+    menu, _opening = open_menu(initial['id'])
+    keyboard_actions(menu)
+    desk.send('key', 'Return')
+    wait(lambda: menu() is None, 'the successful Exec action closes the original Dock menu')
+    launched = wait(lambda: next((row for row in launch_rows(EXEC_APP) if row['pid'] != initial['pid']
+                                  and row['state'] == 'running'), None), 'separate Exec action runs with an owned window')
+    owners[launched['pid']] = os.pidfd_open(launched['pid'])
+    assert helpers.read(run/'applications'/launched['instance']/'probe.json')['argv'] == ['separate action', '%']
+    assert any(window['id'] == initial['id'] and window['pid'] == initial['pid'] for window in desk.state()['windows'])
+    record('the running Exec application gets a separate action process while preserving its original window')
+
+    activate_window_menu(desk.control, run, initial['id'], desk.send)
+    desk.send('key', 'ctrl+w')
+    headless = wait(lambda: next((row for row in shell().get('dock_applications', [])
+                                  if row['instance'] == initial_launch['instance'] and row['window_count'] == 0), None),
+                    'the original process remains in Dock without a mapped window')
+    row_id = headless['id']
+    box = wait(lambda: next((item['geometry'] for item in shell()['switcher_ui']['dock_buttons']
+                             if item['key'] == f'application:{row_id}' and item['geometry']['visible']), None),
+               'the exact windowless application Dock item')
+    click_on_dock(box, 3)
+    def windowless_menu():
+        return next((item for item in shell()['switcher_ui']['window_menus']
+                     if item['dock_id'] == row_id and item['visible'] and item['opening'] and item['native_focused']), None)
+    wait(lambda: action(windowless_menu, 'Run'), 'a windowless application opens its action list directly')
+    assert not windowless_menu()['items']
+    desk.send('key', 'Return')
+    started = wait(lambda: next((row for row in launch_rows(EXEC_APP) if row['pid'] not in owners
+                                 and row['state'] == 'running'), None), 'the windowless application runs its desktop action')
+    owners[started['pid']] = os.pidfd_open(started['pid'])
+    assert not select.select([owners[initial['pid']]], [], [], 0)[0] and started['pid'] != initial['pid']
+    assert helpers.read(run/'applications'/started['instance']/'probe.json')['argv'] == ['separate action', '%']
+    wait(lambda: windowless_menu() is None, 'successful windowless action closes its own Dock menu')
+    record('a still-running app with no mapped window opens its actions directly from the Dock')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--open', action='store_true', help='exercise Files document delivery')
     group.add_argument('--actions', action='store_true', help='exercise Launcher desktop actions')
+    group.add_argument('--dock-actions', action='store_true', help='exercise desktop actions in the actual Dock popup')
     args = parser.parse_args()
-    scenario = 'open' if args.open else 'actions' if args.actions else 'launcher'
+    scenario = 'open' if args.open else 'actions' if args.actions else 'dock-actions' if args.dock_actions else 'launcher'
     base = ROOT/'.local/verification'/f'dbus-{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -505,9 +687,11 @@ def main():
                         'validation_dock.py')] + [ROOT/name for name in ('files/Files.qml', 'files/open_content.py',
                         'shell/ContentOpenWindow.qml', 'shell/content_open.py',
                         'crates/luma-compositor/src/control.rs')])
-    if args.actions:
+    if args.actions or args.dock_actions:
         sources.extend(ROOT/name for name in ('tests/clients/launcher_probe.py', 'shell/launch_owners.py',
                                               'crates/luma-compositor/src/control.rs'))
+    if args.dock_actions:
+        sources.append(ROOT/'scripts/validation_dock.py')
     hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
     result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input, scenario=scenario)
 
@@ -517,14 +701,15 @@ def main():
 
     try:
         env = {'PYTHONPATH': str(verify_runtime()), 'XDG_DATA_DIRS': str(base/'empty-system-data')}
-        if args.actions:
+        if args.actions or args.dock_actions:
             env['LC_ALL'] = 'zh_CN.UTF-8'
         with helpers.launch(run, home, None, remote=args.remote_input, extra_env=env) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    check = exercise_open if args.open else exercise_actions if args.actions else exercise
+                    check = {'open': exercise_open, 'actions': exercise_actions, 'dock-actions': exercise_dock_actions,
+                             'launcher': exercise}[scenario]
                     check(helpers.Desktop(run, session, control, remote), base, record, owners)
                 except Exception:
                     state = control.state()['state']
@@ -533,7 +718,7 @@ def main():
                 finally:
                     if remote:
                         remote.close(control)
-        assert len(owners) == (1 if args.open else 3)
+        assert len(owners) == (1 if args.open else 4 if args.dock_actions else 3)
         assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(p) for p in paths] == references
         record('all real activated owners stop with the isolated session and the reference display stays intact')
