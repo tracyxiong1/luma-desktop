@@ -449,7 +449,7 @@ impl Luma {
                 self.workspaces.assign(window_id, id);
             }
         }
-        self.save_window_placement(&self.window_group_root(window));
+        self.save_window_workspace(&self.window_group_root(window));
         self.workspace_scene_boundary();
         self.restore_workspace_focus();
         true

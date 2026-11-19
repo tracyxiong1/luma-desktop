@@ -123,6 +123,7 @@ struct Instance {
     worker: u64,
     process: Option<Process>,
     profiled_files: bool,
+    restore_layout: bool,
     children: Vec<Process>,
     birth_floor: u64,
     claim: Option<u64>,
@@ -593,6 +594,12 @@ impl Luma {
             .and_then(|id| self.launch_intents.instances.get(&id))
             .is_some_and(|instance| instance.profiled_files)
     }
+
+    pub(crate) fn restores_window_layout(&self, window: &Window) -> bool {
+        self.launch_window_instance(window)
+            .and_then(|id| self.launch_intents.instances.get(&id))
+            .is_some_and(|instance| instance.restore_layout)
+    }
     /// Called before any root/transient automatic first-map activation. Unknown
     /// post-startup windows map in the background until the worker proves identity.
     /// This only withholds presentation; it never binds an instance or grants
@@ -894,12 +901,20 @@ impl Luma {
                         "start_ticks",
                         "process_handle_generation",
                         "profiled_files",
+                        "restore_layout",
                     ],
                 )?;
                 let profiled_files = match v.get("profiled_files") {
                     None => false,
                     Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
                 };
+                let restore_layout = match v.get("restore_layout") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
+                };
+                if restore_layout && !adopt {
+                    return Err("invalid_launch_request");
+                }
                 let process = Process {
                     pid: v["pid"]
                         .as_i64()
@@ -963,6 +978,7 @@ impl Luma {
                                 worker,
                                 process: None,
                                 profiled_files: false,
+                                restore_layout: false,
                                 children: Vec::new(),
                                 birth_floor: 0,
                                 claim: None,
@@ -999,13 +1015,16 @@ impl Luma {
                     return Err("launch_instance_conflict");
                 }
                 if (profiled_files && i.desktop != "org.luma.Files.desktop")
-                    || (i.process.is_some() && i.profiled_files != profiled_files)
+                    || (i.process.is_some()
+                        && (i.profiled_files != profiled_files
+                            || i.restore_layout != restore_layout))
                 {
                     return Err("launch_instance_conflict");
                 }
                 if i.process.is_none() {
                     i.process = Some(process);
                     i.profiled_files = profiled_files;
+                    i.restore_layout = restore_layout;
                     if !adopt {
                         i.birth_floor = self.next_client_generation;
                     }
@@ -1348,6 +1367,7 @@ mod tests {
                     handle: 1,
                 }),
                 profiled_files: false,
+                restore_layout: false,
                 children: Vec::new(),
                 birth_floor: 10,
                 claim: None,

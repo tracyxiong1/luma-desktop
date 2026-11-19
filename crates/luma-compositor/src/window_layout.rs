@@ -42,11 +42,27 @@ pub struct WindowLayout {
     waiting_for_tile_buffer: bool,
     pub(crate) applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
     pub(crate) drag_restore: Option<TileDrag>,
+    save_on_commit: bool,
 }
 
 impl WindowLayout {
     pub fn is_pending(&self) -> bool {
         self.pending.is_some() || self.x11.as_ref().is_some_and(|x11| x11.pending.is_some())
+    }
+
+    pub(crate) fn restored(
+        floating: Rectangle<i32, Logical>,
+        maximized: bool,
+        fullscreen: bool,
+        tile: Option<Tile>,
+    ) -> Self {
+        Self {
+            floating: Some(floating),
+            maximized: (maximized, maximized),
+            fullscreen,
+            tile,
+            ..Self::default()
+        }
     }
 }
 
@@ -184,8 +200,11 @@ impl Luma {
         if keep_floating {
             drag.released = true;
             layout.tile = None;
-            if !layout.is_pending() {
+            if layout.is_pending() {
+                layout.save_on_commit = true;
+            } else {
                 self.window_layouts.remove(window);
+                self.save_window_placement(window);
             }
         } else {
             layout.drag_restore = None;
@@ -201,6 +220,7 @@ impl Luma {
         layout.tile = Some(tile);
         layout.drag_restore = None;
         layout.maximized = (false, false);
+        layout.save_on_commit = true;
         self.configure_window_layout(window);
     }
 
@@ -249,6 +269,7 @@ impl Luma {
             layout.floating = self.retained_geometry(window);
         }
         self.cancel_window_interactions(window);
+        layout.save_on_commit = true;
         self.window_layouts.insert(window.clone(), layout);
         self.configure_window_layout(window);
         true
@@ -359,6 +380,7 @@ impl Luma {
         let latest_committed = layout
             .pending
             .is_none_or(|pending| current.is_some_and(|current| current >= pending));
+        let remember = latest_committed && layout.pending.is_some() && layout.save_on_commit;
         if !self.window_has_buffer(window) {
             return;
         }
@@ -440,6 +462,10 @@ impl Luma {
             } else if self.space.element_location(window).is_some() {
                 self.relocate_window(window, location);
             }
+        }
+        if remember {
+            self.save_committed_window_layout(window, &layout);
+            layout.save_on_commit = false;
         }
         if latest_committed
             && layout.maximized == (false, false)

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smithay::{
     desktop::Window,
-    utils::{Logical, Point, Size},
+    utils::{Logical, Point, Rectangle, Size},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 use std::{collections::BTreeMap, path::PathBuf};
@@ -11,7 +11,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 use crate::{
     placement_protocol::{valid_identity, FilesSlot, MAX_FILES_SLOTS},
     profile_storage::{self, Writer},
-    tiling::size_refusal,
+    tiling::{size_refusal, Tile},
+    window_layout::WindowLayout,
     Luma,
 };
 
@@ -29,6 +30,28 @@ enum Key {
     Files(u32),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BaseLayout {
+    #[default]
+    Floating,
+    Maximized,
+    Tiled(Tile),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedLayout {
+    base: BaseLayout,
+    fullscreen: bool,
+}
+
+impl SavedLayout {
+    fn is_floating(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Placement {
@@ -37,6 +60,8 @@ struct Placement {
     y: i32,
     width: i32,
     height: i32,
+    #[serde(default, skip_serializing_if = "SavedLayout::is_floating")]
+    layout: SavedLayout,
 }
 
 impl Placement {
@@ -46,6 +71,13 @@ impl Placement {
             && (-32768..=32768).contains(&self.y)
             && (1..=32768).contains(&self.width)
             && (1..=32768).contains(&self.height)
+    }
+
+    fn floating_rect(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        Rectangle::new(
+            (self.x, self.y).into(),
+            (self.width.min(area.size.w), self.height.min(area.size.h)).into(),
+        )
     }
 }
 
@@ -67,8 +99,14 @@ struct FilesPlacement {
 
 impl Document {
     fn valid(&self) -> bool {
-        ((self.version == 1 && self.files_windows.is_empty()) || self.version == 2)
+        ((self.version == 1 && self.files_windows.is_empty()) || matches!(self.version, 2 | 3))
             && self.windows.values().all(|placement| placement.valid())
+            && (self.version == 3
+                || self
+                    .windows
+                    .values()
+                    .chain(self.files_windows.values().map(|record| &record.placement))
+                    .all(|placement| placement.layout.is_floating()))
             && self.files_windows.iter().all(|(slot, record)| {
                 (1..=MAX_FILES_SLOTS).contains(slot)
                     && valid_identity(&record.identity)
@@ -90,6 +128,9 @@ impl Document {
     }
 
     fn set(&mut self, key: Key, identity: Option<String>, placement: Placement) {
+        if !placement.layout.is_floating() {
+            self.version = 3;
+        }
         match (key, identity) {
             (Key::Primary(app), _) => {
                 self.windows.insert(app, placement);
@@ -98,7 +139,7 @@ impl Document {
                 self.windows.insert(App::Files, placement);
             }
             (Key::Files(slot), Some(identity)) => {
-                self.version = 2;
+                self.version = self.version.max(2);
                 self.files_windows.insert(
                     slot,
                     FilesPlacement {
@@ -179,6 +220,17 @@ impl WindowPlacements {
             None => json!({"status":"disabled"}),
         }
     }
+
+    fn store(&mut self, key: Key, identity: Option<String>, placement: Placement) {
+        if !placement.valid() || self.document.get(key, identity.as_deref()) == Some(placement) {
+            return;
+        }
+        self.document.set(key, identity, placement);
+        self.revision += 1;
+        if let Some(writer) = &self.writer {
+            writer.submit(self.revision, self.document.clone());
+        }
+    }
 }
 
 impl Luma {
@@ -232,11 +284,36 @@ impl Luma {
         };
         self.window_placements.first_map.insert(key, placement);
         let Some(area) = self.work_area() else { return };
-        let size: Size<i32, Logical> = (
-            placement.width.min(area.size.w),
-            placement.height.min(area.size.h),
-        )
-            .into();
+        let floating = placement.floating_rect(area);
+        let saved = placement.layout;
+        if self.restores_window_layout(window)
+            && !saved.is_floating()
+            && !self.window_is_constrained(window)
+        {
+            let tile = match saved.base {
+                BaseLayout::Tiled(tile) => Some(tile),
+                _ => None,
+            };
+            let target = if saved.fullscreen {
+                self.output_rect()
+            } else {
+                Some(tile.map_or(area, |tile| tile.rect(area)))
+            };
+            if target.is_some_and(|target| size_refusal(window, target.size).is_none()) {
+                self.window_layouts.insert(
+                    window.clone(),
+                    WindowLayout::restored(
+                        floating,
+                        saved.base == BaseLayout::Maximized,
+                        saved.fullscreen,
+                        tile,
+                    ),
+                );
+                self.configure_window_layout(window);
+                return;
+            }
+        }
+        let size: Size<i32, Logical> = floating.size;
         if !self.window_is_constrained(window) && size_refusal(window, size).is_none() {
             window.toplevel().unwrap().with_pending_state(|state| {
                 if state.size.is_none() {
@@ -262,42 +339,86 @@ impl Luma {
     }
 
     pub(crate) fn save_window_placement(&mut self, window: &Window) {
+        if !self.window_is_constrained(window)
+            && !self
+                .window_layouts
+                .get(window)
+                .is_some_and(WindowLayout::is_pending)
+        {
+            self.save_profile_geometry(window, None, SavedLayout::default());
+        }
+    }
+
+    pub(crate) fn save_window_workspace(&mut self, window: &Window) {
+        let Some((key, identity)) = self.placement_key(window) else {
+            return;
+        };
+        if self.window_placements.owners.get(&key) != Some(window) {
+            return;
+        }
+        if let (Some(mut placement), Some(workspace)) = (
+            self.window_placements
+                .document
+                .get(key, identity.as_deref()),
+            self.window_workspace(window),
+        ) {
+            placement.workspace = workspace;
+            self.window_placements.store(key, identity, placement);
+        } else {
+            self.save_window_placement(window);
+        }
+    }
+
+    pub(crate) fn save_committed_window_layout(&mut self, window: &Window, layout: &WindowLayout) {
+        let base = if layout.maximized == (true, true) {
+            BaseLayout::Maximized
+        } else {
+            layout.tile.map_or(BaseLayout::Floating, BaseLayout::Tiled)
+        };
+        let saved = SavedLayout {
+            base,
+            fullscreen: layout.fullscreen,
+        };
+        if saved.is_floating() {
+            self.save_profile_geometry(window, None, saved);
+        } else if let Some(floating) = layout.floating {
+            self.save_profile_geometry(window, Some(floating), saved);
+        }
+    }
+
+    fn save_profile_geometry(
+        &mut self,
+        window: &Window,
+        floating: Option<Rectangle<i32, Logical>>,
+        layout: SavedLayout,
+    ) {
         let Some((key, identity)) = self.placement_key(window) else {
             return;
         };
         if self.window_placements.owners.get(&key) != Some(window)
-            || self.window_is_constrained(window)
             || !self.window_has_buffer(window)
-            || self
-                .window_layouts
-                .get(window)
-                .is_some_and(|layout| layout.is_pending())
         {
             return;
         }
-        let Some(location) = self.space.element_location(window) else {
+        let Some(rect) = floating.or_else(|| {
+            self.space
+                .element_location(window)
+                .map(|location| Rectangle::new(location, window.geometry().size))
+        }) else {
             return;
         };
         let Some(workspace) = self.window_workspace(window) else {
             return;
         };
-        let size = window.geometry().size;
         let placement = Placement {
             workspace,
-            x: location.x,
-            y: location.y,
-            width: size.w,
-            height: size.h,
+            x: rect.loc.x,
+            y: rect.loc.y,
+            width: rect.size.w,
+            height: rect.size.h,
+            layout,
         };
-        let storage = &mut self.window_placements;
-        if !placement.valid() || storage.document.get(key, identity.as_deref()) == Some(placement) {
-            return;
-        }
-        storage.document.set(key, identity, placement);
-        storage.revision += 1;
-        if let Some(writer) = &storage.writer {
-            writer.submit(storage.revision, storage.document.clone());
-        }
+        self.window_placements.store(key, identity, placement);
     }
 
     pub(crate) fn remember_initial_files_placement(&mut self, window: &Window) {

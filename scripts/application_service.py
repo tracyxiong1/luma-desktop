@@ -680,7 +680,8 @@ class ApplicationService(NativeWindowOwners):
             if slot.restored:
                 self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
                 reply = self.worker_request('worker_adopt_instance', instance=slot.instance,
-                                            desktop_id=slot.desktop_id, **process_fields, **placement_fields)
+                                            desktop_id=slot.desktop_id, restore_layout=True,
+                                            **process_fields, **placement_fields)
                 if not decimal(reply.get('instance_generation')):
                     raise EntryError('Invalid restored application generation')
                 slot.instance_generation = reply['instance_generation']
