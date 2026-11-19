@@ -13,6 +13,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 
@@ -23,9 +24,12 @@ APP = 'org.luma.Gtk4MenuProbe'
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
-def exercise(desk, a11y, record):
+def exercise(desk, a11y, orca, record):
+    def panel():
+        return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
+
     def menu():
-        return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {}).get('application_menu', {})
+        return panel().get('application_menu', {})
 
     def checked(name, value):
         role = 'check box' if name == 'Show grid' else 'radio button'
@@ -33,12 +37,39 @@ def exercise(desk, a11y, record):
         if node and ('checked' in node['states']) == value:
             return node
 
-    def open_view():
-        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
-        desk.click(bar, menu()['button'])
+    def open_root(*, keyboard=False):
+        if keyboard:
+            desk.send('key', 'Super_L+F2')
+            wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'the panel receives focus')
+            desk.send('key', 'Left')
+            wait(lambda: panel().get('selected_menu') == 'application', 'App Menu is selected')
+            desk.send('key', 'Down')
+        else:
+            bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+            desk.click(bar, menu()['button'])
         wait(lambda: menu().get('opened') and menu().get('focused'), 'the application menu receives native focus')
-        desk.send('key', 'Right')
-        wait(lambda: menu().get('title') == 'View', 'View submenu is open')
+
+    def turn_page(key, depth, title):
+        desk.send('key', key)
+        wait(lambda: menu().get('depth') == depth and menu().get('title') == title, f'{title or "root"} page is open')
+
+    def open_view():
+        open_root()
+        turn_page('Right', 1, 'Tools')
+        turn_page('Right', 2, 'View')
+
+    def speak_page(key, depth, title, phrase):
+        checkpoint = orca.checkpoint()
+        turn_page(key, depth, title)
+        return orca.hear(checkpoint, phrase)
+
+    def speak_row(key, name, state):
+        checkpoint = orca.checkpoint()
+        desk.send('key', key)
+        spoken_name = orca.hear(checkpoint, name)
+        spoken_state = orca.hear(checkpoint, state)
+        assert spoken_state['text'].rstrip('.') == state
+        return [spoken_name, spoken_state]
 
     def title():
         return desk.window(APP)['title']
@@ -50,12 +81,26 @@ def exercise(desk, a11y, record):
     endpoint = wait(lambda: desk.window(APP).get('gtk_menu'), 'Wayland provides the original menu and action paths')
     assert endpoint['application_actions'] and endpoint['window_actions']
     wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
-    open_view()
+    if orca:
+        checkpoint = orca.checkpoint()
+        open_root(keyboard=True)
+        root = orca.hear(checkpoint, 'Tools, submenu')
+        child = speak_page('Right', 1, 'Tools', 'View, submenu')
+        back = speak_page('Left', 0, '', 'Tools, submenu')
+        record('Orca announces both same-length menu pages when entering and returning', speech=[root, child, back])
+        turn_page('Right', 1, 'Tools')
+        grid = speak_page('Right', 2, 'View', 'Show grid check box not checked')
+        wide = speak_row('Down', 'Wide layout', 'selected radio button')
+        compact = speak_row('Down', 'Compact layout', 'not selected radio button')
+        record('Orca speaks the unchecked window action and both original radio states', speech=[grid, *wide, *compact])
+    else:
+        open_view()
     initial = {name: wait(lambda: checked(name, state), name+' reports its original AT-SPI check state')
                for name, state in (('Show grid', False), ('Wide layout', True), ('Compact layout', False))}
     record('GTK 4 window check and application radio rows expose their initial state', atspi=initial)
 
-    desk.send('key', 'Down', 'Down')
+    if not orca:
+        desk.send('key', 'Down', 'Down')
     wait(lambda: menu().get('selection') == 2, 'Compact layout is selected')
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=desk.session['dbus_address'],
                PYTHONPATH=str(COMPAT/'python3/dist-packages'),
@@ -75,7 +120,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'SetState',
     finally:
         desk.send('keyup', 'Return')
     wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'held Enter has released')
-    assert menu()['opened'] and menu()['depth'] == 1 and menu()['selection'] == 2
+    assert menu()['opened'] and menu()['depth'] == 2 and menu()['selection'] == 2
     assert title() == 'GTK 4 menu · grid on · wide'
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'gtk4-menu.png', desk.session['host_window'])
     record('a live state update retains the selected row and cancels the held activation', atspi=updated)
@@ -87,6 +132,10 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'SetState',
     compact = wait(lambda: checked('Compact layout', True), 'Compact layout is now checked')
     wide = wait(lambda: checked('Wide layout', False), 'Wide layout is now unchecked')
     record('Enter calls the typed radio action and the updated selection comes from GTK', atspi=[compact, wide])
+    if orca:
+        wide = speak_row('Down', 'Wide layout', 'not selected radio button')
+        compact = speak_row('Down', 'Compact layout', 'selected radio button')
+        record('Orca reads the two changed radio states after the application responds', speech=[*wide, *compact])
 
     grid = wait(lambda: checked('Show grid', True), 'the original window action is checked')
     x, y, width, height = grid['rect']
@@ -102,6 +151,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'SetState',
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--orca-runtime', type=Path)
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -109,11 +159,12 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in references]
     sources = ('scripts/verify-gtk4-application-menu.py', 'scripts/gtk_menu_worker.py', 'scripts/run-session.py',
-               'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py', 'tests/clients/gtk4_menu_probe.py',
+               'scripts/verify-shell-accessibility.py', 'scripts/validation_orca.py',
+               'tests/clients/atspi_probe.py', 'tests/clients/gtk4_menu_probe.py',
                'shell/gtk_menu.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
                'dependencies/compat-packages.txt', 'dependencies/compat-packages.sha256',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs')
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -121,19 +172,30 @@ def main():
         print(name, flush=True)
 
     try:
+        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', 'GSETTINGS_BACKEND': 'memory'}
         with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=('--with-gtk4',),
-                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
+                               extra_env=environment) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 a11y = Accessibility(session, run)
+                orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
                 try:
                     wait(lambda: a11y.request('locate'), 'real AT-SPI server')
-                    exercise(SESSION['Desktop'](run, session, control, remote), a11y, record)
+                    if orca:
+                        record('the private Orca and eSpeak NG runtime synthesize audio', speech=orca.start())
+                    exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record)
                 finally:
-                    a11y.close()
-                    if remote:
-                        remote.close(control)
+                    try:
+                        a11y.close()
+                    finally:
+                        try:
+                            if orca:
+                                result['orca_cleaned'] = orca.close()
+                        finally:
+                            if remote:
+                                remote.close(control)
+        assert a11y.process.returncode == 0 and result.get('orca_cleaned', True)
         assert proc.returncode == 0 and [path_identity(path) for path in references] == original
         record('the private session shuts down with the reference display untouched')
         result['passed'] = True

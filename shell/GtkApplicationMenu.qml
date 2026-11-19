@@ -23,6 +23,7 @@ Popup {
         return {rows: rows, title: title}
     }
     readonly property int depth: path.length
+    readonly property int rowCount: page.rows.length
     readonly property int selection: list.currentIndex
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -101,8 +102,12 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            // Keep delegates and the focused row when only action state changes.
-            model: menu.page.rows.length
+            // Each page has distinct accessible rows. Action state updates
+            // preserve the page's delegates and keyboard focus.
+            model: {
+                const pagePath = menu.path.join("/")
+                return Array.from({length: menu.rowCount}, (_, index) => pagePath + ":" + index)
+            }
             keyNavigationEnabled: true
             Accessible.name: menu.depth ? menu.page.title : qsTr("Application actions")
             Accessible.role: Accessible.List

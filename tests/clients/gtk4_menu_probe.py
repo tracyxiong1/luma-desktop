@@ -14,11 +14,12 @@ class MenuProbe(Gtk.Application):
         self.layout = Gio.SimpleAction.new_stateful('layout', GLib.VariantType.new('s'), GLib.Variant('s', 'wide'))
         self.layout.connect('notify::state', self.update_title)
         self.add_action(self.layout)
-        view, menu = Gio.Menu(), Gio.Menu()
+        view, tools, menu = Gio.Menu(), Gio.Menu(), Gio.Menu()
         view.append('Show grid', 'win.grid')
         view.append('Wide layout', 'app.layout::wide')
         view.append('Compact layout', 'app.layout::compact')
-        menu.append_submenu('View', view)
+        tools.append_submenu('View', view)
+        menu.append_submenu('Tools', tools)
         self.set_menubar(menu)
 
     def do_activate(self):
