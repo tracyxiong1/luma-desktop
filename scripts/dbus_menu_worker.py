@@ -11,6 +11,8 @@ from gtk_menu_worker import verified_exporter
 
 
 INTERFACE = 'com.canonical.dbusmenu'
+REGISTRAR_INTERFACE = 'com.canonical.AppMenu.Registrar'
+REGISTRAR_PATH = '/com/canonical/AppMenu/Registrar'
 PROPERTIES = ('label', 'type', 'enabled', 'visible', 'children-display', 'toggle-type', 'toggle-state')
 MAX_DEPTH = 5
 MAX_ROWS = 96
@@ -66,6 +68,7 @@ class Export:
         self.revision = self.structure = 0
         self.layout = None
         self.commands, self.submenus = set(), set()
+        self.layout_signals = []
 
     def call(self, name, signature, args, result=None, *, timeout=1000):
         return self.connection.call_sync(self.endpoint['bus'], self.endpoint['menu'], INTERFACE, name,
@@ -103,10 +106,18 @@ class Export:
     def refresh(self):
         self.update = 0
         try:
-            self.publish(*self.read_layout())
+            snapshot = self.read_layout()
+            if self.is_current():
+                self.publish(*snapshot)
         except (GLib.Error, ValueError, TypeError):
-            self.loop.quit()
+            self.failed()
         return GLib.SOURCE_REMOVE
+
+    def is_current(self):
+        return True
+
+    def failed(self):
+        self.loop.quit()
 
     def prepare(self, token, identity, current):
         if self.layout is None:
@@ -126,7 +137,8 @@ class Export:
                 identity in snapshot[2]
                 and layout_shape(self.layout[1], identity) == layout_shape(snapshot[0][1], identity)
             )
-        self.publish(*snapshot, preparation=dict(token=token, menu_id=identity, accepted=accepted))
+        if self.is_current():
+            self.publish(*snapshot, preparation=dict(token=token, menu_id=identity, accepted=accepted))
 
     def input(self, stream, condition):
         line = stream.readline(4097) if not condition & (GLib.IO_HUP | GLib.IO_ERR) else ''
@@ -137,35 +149,123 @@ class Export:
         identity = request.get('index')
         current = not self.update and request.get('revision') == str(self.revision)
         try:
+            if not self.endpoint or not self.is_current():
+                return GLib.SOURCE_CONTINUE
             if token := request.get('prepare'):
                 self.prepare(token, identity, current)
             elif current and identity in self.commands:
                 snapshot = self.read_layout()
+                if not self.is_current():
+                    return GLib.SOURCE_CONTINUE
                 if self.layout == snapshot[0] and identity in snapshot[1]:
                     self.call('Event', '(isvu)', (identity, 'clicked', GLib.Variant('i', 0), 0), '()')
                 self.publish(*snapshot)
         except (GLib.Error, ValueError, TypeError):
-            self.loop.quit()
+            self.failed()
         return GLib.SOURCE_CONTINUE
+
+    def track_layout(self):
+        self.layout_signals = [
+            self.connection.signal_subscribe(self.endpoint['bus'], INTERFACE, signal, self.endpoint['menu'],
+                                             None, Gio.DBusSignalFlags.NONE, self.schedule)
+            for signal in ('LayoutUpdated', 'ItemsPropertiesUpdated')
+        ]
+        self.schedule()
 
     def run(self):
         Gio.bus_watch_name_on_connection(self.connection, self.endpoint['bus'], Gio.BusNameWatcherFlags.NONE,
                                          None, lambda *_: self.loop.quit())
-        for signal in ('LayoutUpdated', 'ItemsPropertiesUpdated'):
-            self.connection.signal_subscribe(self.endpoint['bus'], INTERFACE, signal, self.endpoint['menu'], None,
-                                             Gio.DBusSignalFlags.NONE, self.schedule)
+        self.track_layout()
+        self.run_loop()
+
+    def run_loop(self):
         with os.fdopen(sys.stdin.fileno(), 'rb', buffering=0, closefd=False) as commands:
             GLib.io_add_watch(commands, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.input)
-            self.schedule()
             self.loop.run()
+
+
+class RegisteredExport(Export):
+    """Discover and revalidate a registration for one Core-bound X11 window."""
+    def __init__(self, bus, window):
+        super().__init__(bus, None)
+        self.window = window
+        self.registration = None
+        self.rescan = 0
+
+    def lookup(self):
+        try:
+            reply = self.connection.call_sync(
+                self.window['registrar'], REGISTRAR_PATH, REGISTRAR_INTERFACE, 'GetRegistration',
+                GLib.Variant('(u)', (self.window['x11_id'],)), GLib.VariantType.new('(tso)'),
+                Gio.DBusCallFlags.NO_AUTO_START, 1000, None)
+            revision, bus, menu = reply.unpack()
+            return (revision, bus, menu) if revision else None
+        except GLib.Error:
+            return None
+
+    def is_current(self):
+        if self.registration == self.lookup():
+            return True
+        self.schedule_registration()
+        return False
+
+    def failed(self):
+        if self.layout is not None:
+            self.publish((0, []), set(), set())
+            self.layout = None
+
+    def schedule_registration(self):
+        if not self.rescan:
+            self.rescan = GLib.idle_add(self.refresh_registration)
+
+    def registration_changed(self, _connection, _sender, _path, _interface, _signal, args, *_):
+        if args.unpack()[0] == self.window['x11_id']:
+            self.schedule_registration()
+
+    def refresh_registration(self):
+        self.rescan = 0
+        registration = self.lookup()
+        if registration == self.registration:
+            return GLib.SOURCE_REMOVE
+        if self.update:
+            GLib.source_remove(self.update)
+            self.update = 0
+        for subscription in self.layout_signals:
+            self.connection.signal_unsubscribe(subscription)
+        self.layout_signals = []
+        self.failed()
+        self.endpoint, self.registration = None, registration
+        if registration:
+            _, bus, menu = registration
+            endpoint = dict(self.window, bus=bus, menu=menu)
+            try:
+                if verified_exporter(self.connection, endpoint):
+                    self.endpoint = endpoint
+                    self.track_layout()
+            except GLib.Error:
+                pass
+        return GLib.SOURCE_REMOVE
+
+    def run(self):
+        registrar = self.window['registrar']
+        Gio.bus_watch_name_on_connection(self.connection, registrar, Gio.BusNameWatcherFlags.NONE,
+                                         None, lambda *_: self.loop.quit())
+        for signal in ('WindowRegistered', 'WindowUnregistered'):
+            self.connection.signal_subscribe(registrar, REGISTRAR_INTERFACE, signal, REGISTRAR_PATH,
+                                             None, Gio.DBusSignalFlags.NONE, self.registration_changed)
+        self.schedule_registration()
+        self.run_loop()
 
 
 def main():
     endpoint = json.loads(sys.argv[1])
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    if not verified_exporter(bus, endpoint):
+    if 'registrar' in endpoint:
+        RegisteredExport(bus, endpoint).run()
+    elif verified_exporter(bus, endpoint):
+        Export(bus, endpoint).run()
+    else:
         return 2
-    Export(bus, endpoint).run()
     return 0
 
 

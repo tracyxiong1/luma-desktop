@@ -811,6 +811,7 @@ class Desktop(QObject):
                     window=str(window['id']) if window else '',
                     pid=window.get('pid') if window else None,
                     x11_owner=owner,
+                    x11_id=window.get('x11_id') if owner and not window.get('blocked_by') else None,
                     gtk_menu=window.get('gtk_menu') if window and not window.get('blocked_by') else None,
                     dbus_menu=window.get('dbus_menu') if window and not window.get('blocked_by') else None,
                     desktop=state.get('workspaces', {}).get('active', '1'))

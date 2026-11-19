@@ -531,6 +531,7 @@ def main():
         subprocess.run(['dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
                         '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.GetId'],
                        env=bus_env, check=True, capture_output=True, timeout=3)
+        appmenu_registrar = None
         if args.with_qt_appmenu:
             lib = ROOT/'.local/compat/usr/lib'
             registrar_env = dict(bus_env, PYTHONPATH=str(lib/'python3/dist-packages'),
@@ -538,7 +539,11 @@ def main():
                                  LD_LIBRARY_PATH=str(lib/'x86_64-linux-gnu'))
             launch(['setpriv', '--pdeathsig', 'TERM', '/usr/bin/python3', 'scripts/appmenu_registrar.py'],
                    'appmenu-registrar', registrar_env)
-            wait_until(lambda: (run/'appmenu-registrar.log').read_text().startswith('READY\n'), children)
+            def registrar_ready():
+                line = (run/'appmenu-registrar.log').read_text().splitlines()
+                return line[0].removeprefix('READY ') if line and line[0].startswith('READY :') else None
+            wait_until(registrar_ready, children)
+            appmenu_registrar = registrar_ready()
         notification_broker = NotificationBroker(bus_address, Path(env['XDG_CONFIG_HOME'])/'luma/notification-quiet')
         ime = None
         if args.with_ime:
@@ -568,6 +573,9 @@ def main():
                 qt_env[key] = qt_base_environment[key]
         shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
+        shell_env.pop('LUMA_APPMENU_REGISTRAR', None)
+        if appmenu_registrar and xdisplay is not None:
+            shell_env['LUMA_APPMENU_REGISTRAR'] = appmenu_registrar
         if audio_server:
             shell_env['LUMA_AUDIO_SERVER'] = audio_server
         if args.power_profiles_socket:

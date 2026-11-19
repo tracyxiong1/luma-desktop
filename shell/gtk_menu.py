@@ -1,5 +1,6 @@
 """Track the current application's exported menu without blocking the Shell."""
 import json
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
@@ -58,6 +59,9 @@ class ApplicationMenu(QObject):
         endpoint = dbus_menu or current.get('gtk_menu')
         owner = current.get('x11_owner')
         pid = owner['pid'] if owner else current.get('pid')
+        registrar = os.environ.get('LUMA_APPMENU_REGISTRAR')
+        if not endpoint and registrar and owner and current.get('x11_id'):
+            dbus_menu = endpoint = dict(registrar=registrar, x11_id=current['x11_id'])
         target = dict(endpoint, pid=pid, window=current['window']) if endpoint and pid else None
         if target and dbus_menu:
             target['dbus_menu'] = True

@@ -71,7 +71,7 @@ class StartupWindows(X11Windows):
         while event.type != 19:  # MapNotify
             self.x.XWindowEvent(self.display, window, structure_notify, C.byref(event))
 
-    def recreate(self, window):
+    def recreate(self, window, *, width=1, height=1, background=None):
         # Xlib generates fresh IDs. A checked XCB request on the same X client
         # recreates the exact freed ID without editing any application state.
         bridge = C.CDLL('libX11-xcb.so.1')
@@ -85,7 +85,10 @@ class StartupWindows(X11Windows):
         xcb.xcb_create_window_checked.restype = C.c_uint
         xcb.xcb_request_check.argtypes = [C.c_void_p, C.c_uint]
         xcb.xcb_request_check.restype = C.c_void_p
-        cookie = xcb.xcb_create_window_checked(connection, 0, window, self.root, 0, 0, 1, 1, 0, 1, 0, 0, None)
+        values = (C.c_uint32 * 1)(background) if background is not None else None
+        mask = (1 << 1) if values is not None else 0  # XCB_CW_BACK_PIXEL
+        cookie = xcb.xcb_create_window_checked(connection, 0, window, self.root, 0, 0, width, height,
+                                               0, 1, 0, mask, values)
         assert not xcb.xcb_request_check(connection, cookie), 'X11 rejected reuse of the retired group leader ID'
 
 
