@@ -235,6 +235,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 在 **System Settings → Wallpaper** 选择本地 PNG、JPEG 或 WebP，可在当前会话即时更换桌面背景。设置会保存独立的图片副本，使用同一会话配置重启后仍可显示。选 **Use Default** 恢复默认背景。[壁纸验证](docs/verification/2026-11-19-m2-wallpaper.md)
 
+虚拟双屏会话可先在 **Wallpaper display** 选择主显示器或副显示器，再选图或恢复默认。两张壁纸独立保存，切回单屏期间仍保留副屏壁纸。[逐屏壁纸验证](docs/verification/2026-11-19-m2-dual-wallpaper.md)
+
 在同一页面打开 **Show Desktop Items**，桌面会显示当前配置的 Desktop 目录中的文件和文件夹。双击项目并确认 **Open** 可用应用打开文件，或在 Files 打开文件夹。该开关随会话配置保存。[桌面项目验证](docs/verification/2026-11-19-m2-desktop-items.md)
 
 启用桌面项目后，按 **Super+F3** 可显示并聚焦图标。方向键或 Tab 切换项目，Enter 或 Space 打开确认窗。按 Escape 从确认窗回到原图标，再按一次回到原窗口。进入前已显示桌面时，退出图标导航后保持显示桌面。[键盘与读屏验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md)
