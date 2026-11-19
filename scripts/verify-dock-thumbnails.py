@@ -31,7 +31,37 @@ def has_buffer(window):
     return bool((window['buffer'] or {}).get('width'))
 
 
-def exercise(base, run, desk, record, backend):
+def exercise(base, run, desk, record, backend, dual_output=False):
+    state = desk.state
+
+    def resize_dual(width, height, scale):
+        if desk.remote:
+            desk.remote.configure_output(width, height, scale)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+        physical = (round(width*scale), round(height*scale))
+
+        def ready():
+            snapshot = state()
+            canvas = snapshot.get('output_canvas') or {}
+            outputs = snapshot['outputs']
+            if (len(outputs) == 2 and outputs[0]['scale'] == scale and outputs[1]['scale'] == 1.5
+                    and (canvas.get('physical_width'), canvas.get('physical_height')) == physical):
+                return outputs
+
+        return wait(ready, 'the real mixed-DPI dual output is published')
+
+    def remote_output_change(endpoint, **values):
+        desk.remote.sequence += 1
+        code, _, body = desk.remote.http(endpoint, dict(
+            lease=desk.remote.lease, sequence=desk.remote.sequence, **values))
+        assert code == 202, body
+
+    if dual_output:
+        if desk.remote:
+            resize_dual(1280, 720, 1.25)
+        else:
+            resize_dual(1600, 900, 1)
     fixture = ROOT/'tests/clients/dock_thumbnail_probe.py'
     application = [ROOT/'.local/venv/bin/python', fixture]
     app_id = APP
@@ -41,7 +71,6 @@ def exercise(base, run, desk, record, backend):
     install_fixture_entry(base/'profile/data', APP+'.desktop', 'Thumbnail Probe',
                           application, visible=True, app_ids=[app_id])
     desk.open_app('Thumbnail Probe', app_id, desktop_id=APP+'.desktop')
-    state = desk.state
 
     def windows():
         return {window['title']: window for window in state()['windows']
@@ -130,7 +159,27 @@ def exercise(base, run, desk, record, backend):
     wait(lambda: (w := windows().get(second['title'])) and w['minimized'] and not w['visible']
          and (backend != 'x11' or not has_buffer(w)),
          'second real window stays minimized')
-    if desk.remote:
+    if dual_output:
+        left, right = state()['outputs']
+        assert first['x'] < right['x']
+        scale = left['scale']
+        sx, sy = round((first['x']+35)*scale), round((first['y']+15)*scale)
+        desk.send('mousemove', sx, sy, 'mousedown', 1, 'sleep', '.10',
+                  'mousemove', sx+30, sy, 'sleep', '.12',
+                  'mousemove', left['physical_width']+155, 220, 'mouseup', 1)
+
+        def on_secondary():
+            window = windows()[first['title']]
+            fitted = window['x'] >= right['x'] and window['x']+window['width'] <= right['x']+right['width']
+            buffer = (window.get('buffer') or {}).get('width', 0)
+            if fitted and window['visible'] and (backend == 'x11' or buffer > window['width']):
+                return window
+
+        moved = wait(on_secondary, 'actual window and its scaled buffer move fully onto the secondary output')
+        assert moved['id'] == first['id']
+        record('the same test window moves to the fractional-scale secondary output', source=moved['buffer'],
+               output=right, x=moved['x'], width=moved['width'])
+    elif desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: state()['outputs'][0]['scale'] == 1.5, 'real fractional RFB output')
 
@@ -145,6 +194,57 @@ def exercise(base, run, desk, record, backend):
     assert menu()['opening'] == opening
     record('repainting the actual window updates pixels in the same open Dock menu', **frame)
 
+    if dual_output:
+        left, right = state()['outputs']
+        assert all(x < left['physical_width'] for x, _ in frame['points'])
+        record('the primary Dock paints the secondary window without changing its output', **frame)
+        if desk.remote:
+            remote_output_change('/output/secondary/rotation', rotation=180)
+            wait(lambda: state()['outputs'][1]['rotation'] == 180, 'authorized secondary rotation applies')
+            if menu():
+                desk.send('key', 'Escape')
+            wait(lambda: menu() is None, 'previous menu closes before reopening on rotated outputs')
+            opening = open_menu()['opening']
+            select(first)
+            command('paint', 0, palette=0)
+            frame = pixels('after-secondary-rotation', first, 0)
+            assert menu()['opening'] == opening and windows()[first['title']]['x'] >= right['x']
+            record('the primary Dock still paints an upright live thumbnail from a rotated secondary', **frame)
+
+        if desk.remote:
+            resize_dual(1400, 760, 1)
+        else:
+            resize_dual(1280, 760, 1)
+        wait(lambda: menu() is None and not state().get('dock_thumbnail')
+             and not desk.control.request('metrics')['pointer_grabbed'],
+             'primary output change dismisses the old Dock popup and clears its preview')
+        assert windows()[second['title']]['minimized']
+        record('changing the primary output closes the old menu and its input context')
+        opening = open_menu()['opening']
+        select(first)
+        frame = pixels('reopened-after-primary-change', first, 0 if desk.remote else 2)
+        assert all(x < state()['outputs'][0]['physical_width'] for x, _ in frame['points'])
+        record('reopening targets the same secondary window at the new primary pixel coordinates', **frame)
+
+        if desk.remote:
+            remote_output_change('/output/secondary', connected=False)
+            wait(lambda: len(state()['outputs']) == 1 and menu() is None
+                 and not state().get('dock_thumbnail'), 'secondary withdrawal retires the old primary popup')
+            assert windows()[first['title']]['id'] == first['id']
+            open_menu()
+            select(first)
+            frame = pixels('after-secondary-unplug', first, 0)
+            record('unplugging the secondary retires its old menu and the migrated window is still previewable', **frame)
+            remote_output_change('/output/secondary', connected=True)
+            wait(lambda: len(state()['outputs']) == 2 and menu() is None
+                 and not state().get('dock_thumbnail'), 'secondary return retires the old full-width primary popup')
+            assert state()['outputs'][1]['rotation'] == 180
+            opening = open_menu()['opening']
+            select(first)
+            frame = pixels('after-secondary-replug', first, 0)
+            assert all(x < state()['outputs'][0]['physical_width'] for x, _ in frame['points'])
+            record('reconnecting the rotated output opens a fresh menu on the narrower primary', **frame)
+
     select(second)
     frame = pixels('minimized-preview', second, 1)
     assert frame['viewport']['minimized'] and not windows()[second['title']]['visible']
@@ -152,7 +252,7 @@ def exercise(base, run, desk, record, backend):
            live_buffer=has_buffer(windows()[second['title']]), **frame)
 
     select(first)
-    pixels('selected-before-close', first, 2)
+    pixels('selected-before-close', first, 0 if dual_output and desk.remote else 2)
     command('close', 0)
     wait(lambda: first['title'] not in windows() and menu() and len(menu()['items']) == 1,
          'open menu removes the original withdrawn target')
@@ -207,6 +307,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
+    parser.add_argument('--dual-output', action='store_true')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'dock-thumbnails-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -217,7 +318,7 @@ def main():
     result = dict(passed=False, checks=[], source_sha256={str(path.relative_to(ROOT)):
         hashlib.sha256(path.read_bytes()).hexdigest() for path in source_paths},
         input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
-        window_backend='x11' if args.xwayland else 'wayland')
+        window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -226,7 +327,11 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
-        flags = ('--with-x11',) if args.xwayland else ()
+        flags = ['--with-x11'] if args.xwayland else []
+        if args.dual_output:
+            flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
+            if not args.remote_input:
+                flags += ['--max-output-size', '3200x2400']
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
@@ -234,7 +339,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(base, run, desk, record, result['window_backend'])
+                    exercise(base, run, desk, record, result['window_backend'], args.dual_output)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

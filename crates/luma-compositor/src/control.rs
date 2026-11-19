@@ -823,20 +823,34 @@ impl Luma {
     }
 
     pub fn layout_shell(&mut self) {
-        let Some(geometry) = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|o| self.space.output_geometry(o))
-        else {
+        let Some((geometry, scale)) = self.space.outputs().next().and_then(|output| {
+            self.space
+                .output_geometry(output)
+                .map(|geometry| (geometry, output.current_scale().fractional_scale()))
+        }) else {
             return;
         };
+        let layout = (geometry, scale);
+        let dock_layout_changed = self
+            .dock_output_layout
+            .replace(layout)
+            .is_some_and(|previous| previous != layout);
         let shells: Vec<_> = self
             .space
             .elements()
             .filter(|w| self.is_shell(w))
             .cloned()
             .collect();
+        if dock_layout_changed {
+            self.dock_thumbnail = None;
+            // A popup is configured against its old Dock position. End its
+            // native grab before the root moves to the new output layout.
+            for window in &shells {
+                if self.is_dock(window) {
+                    self.cancel_window_interactions(window);
+                }
+            }
+        }
         for window in shells {
             let bar = self.is_menu_bar(&window);
             let content = self.is_content_dialog(&window);

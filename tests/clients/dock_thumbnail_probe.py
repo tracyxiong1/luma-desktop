@@ -24,6 +24,10 @@ class Tile(QWidget):
         self.resize(420-62*index, 246-36*index)
         self.palette_index = index
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.windowHandle().startSystemMove()
+
     def paintEvent(self, event):
         with QPainter(self) as painter:
             center = self.width()//2
