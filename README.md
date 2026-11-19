@@ -293,6 +293,8 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 启用 XWayland 时，声明 `StartupNotify=true` 的普通应用会获得 X11 启动通知。`Exec` 子进程通过 `DESKTOP_STARTUP_ID` 接收 ID，D-Bus 应用通过 `desktop-startup-id` 接收。窗口通过归属确认后，Luma 优先激活启动 ID 匹配的窗口。窗口自身没有 `_NET_STARTUP_ID` 时，可以继承同一 X11 连接上仍有效的窗口组首领的 ID。[XWayland 启动通知验证](docs/verification/2026-11-19-m1-x11-startup.md) · [窗口组验证](docs/verification/2026-11-19-m1-x11-startup-groups.md)
 
+其他 X11 启动器发出的启动通知显示在菜单栏。收到完成通知、匹配的窗口出现或等待超时后，菜单栏恢复原状态。应用与窗口归属及前台切换继续按 Luma 的输入和窗口校验处理。[外部启动通知验证](docs/verification/2026-11-19-m1-external-x11-startup.md)
+
 在启动器选中应用后，点击 **Actions** 或按右方向键可查看应用声明的桌面动作。按左方向键或点 **Back** 返回原搜索。D-Bus 应用的动作使用 `ActivateAction`。其他应用执行动作自己的 `Exec` 命令。[桌面动作验证](docs/verification/2026-11-19-m1-desktop-actions.md)
 
 先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
