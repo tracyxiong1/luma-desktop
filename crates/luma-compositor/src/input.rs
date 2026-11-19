@@ -69,11 +69,14 @@ impl Luma {
                 if !self.pressed_pointer_buttons.is_empty() {
                     self.flush_system_prefix();
                 }
-                let Some(output_geo) = self.desktop_bounds() else {
+                let Some(size) = self.host_canvas_size() else {
                     return;
                 };
-
-                let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+                let Some(pos) =
+                    self.host_to_logical(event.position_transformed(size).to_physical(1.0))
+                else {
+                    return;
+                };
 
                 let serial = SERIAL_COUNTER.next_serial();
 

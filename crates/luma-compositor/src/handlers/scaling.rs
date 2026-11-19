@@ -1,11 +1,13 @@
 use smithay::{
     delegate_fractional_scale, delegate_viewporter,
+    desktop::{find_popup_root_surface, Window},
     output::Scale,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Transform,
     wayland::{
-        compositor::{send_surface_state, with_states},
+        compositor::{get_parent, send_surface_state, with_states},
         fractional_scale::{with_fractional_scale, FractionalScaleHandler},
+        seat::WaylandFocus,
     },
 };
 
@@ -18,17 +20,83 @@ impl FractionalScaleHandler for Luma {
 }
 
 impl Luma {
-    pub fn send_scale(&self, surface: &WlSurface) {
-        let scale = self
+    fn common_output_scale(&self) -> Option<f64> {
+        let mut scales = self
             .space
             .outputs()
-            .next()
-            .map(|output| output.current_scale().fractional_scale())
-            .unwrap_or(1.0);
+            .map(|output| output.current_scale().fractional_scale());
+        let first = scales.next().unwrap_or(1.0);
+        scales.all(|scale| scale == first).then_some(first)
+    }
+
+    pub(crate) fn window_scale(&self, window: &Window) -> f64 {
+        if let Some(scale) = self.common_output_scale() {
+            return scale;
+        }
+        let output = if self.is_wallpaper(window) {
+            self.wallpaper_output(window)
+        } else {
+            self.retained_geometry(window)
+                .and_then(|rect| self.output_for_rect(rect))
+        };
+        output
+            .or_else(|| self.space.outputs().next())
+            .map_or(1.0, |output| output.current_scale().fractional_scale())
+    }
+
+    pub fn send_scale(&self, surface: &WlSurface) {
+        let scale = self
+            .common_output_scale()
+            .unwrap_or_else(|| self.surface_scale(surface));
         with_states(surface, |states| {
             with_fractional_scale(states, |state| state.set_preferred_scale(scale));
             send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
         });
+    }
+
+    fn surface_scale(&self, surface: &WlSurface) -> f64 {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        if let Some(popup) = self.popups.find_popup(&root) {
+            if let Ok(parent) = find_popup_root_surface(&popup) {
+                root = parent;
+            }
+        }
+        self.window_ids
+            .keys()
+            .find(|window| window.wl_surface().is_some_and(|s| *s == root))
+            .map_or_else(
+                || {
+                    self.space
+                        .outputs()
+                        .next()
+                        .map_or(1.0, |o| o.current_scale().fractional_scale())
+                },
+                |window| self.window_scale(window),
+            )
+    }
+
+    pub(crate) fn update_window_scale(&self, window: &Window) {
+        let scale = self.window_scale(window);
+        // The surface traversal already holds each state lock.
+        window.with_surfaces(|surface, states| {
+            with_fractional_scale(states, |state| state.set_preferred_scale(scale));
+            send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+        });
+    }
+
+    pub(crate) fn map_window_with_scale(
+        &mut self,
+        window: &Window,
+        location: smithay::utils::Point<i32, smithay::utils::Logical>,
+    ) {
+        let old_scale = self.window_scale(window);
+        self.space.map_element(window.clone(), location, false);
+        if self.window_scale(window) != old_scale {
+            self.update_window_scale(window);
+        }
     }
 
     pub fn set_scale(&mut self, scale: f64) -> bool {
@@ -51,25 +119,20 @@ impl Luma {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
-        let scale = output.current_scale().fractional_scale();
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
-            // with_surfaces already holds the surface state lock. Use the
-            // supplied state rather than re-entering with_states here.
-            window.with_surfaces(|surface, states| {
-                with_fractional_scale(states, |state| state.set_preferred_scale(scale));
-                send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
-            });
-            if self.is_shell(&window) {
-                continue;
-            }
-            if let Some(location) = self.space.element_location(&window) {
+            if let Some(location) = self
+                .space
+                .element_location(&window)
+                .filter(|_| !self.is_shell(&window))
+            {
                 // Keep ordinary floating windows above the reserved Dock area,
                 // using the same bounds as restore. Fullscreen keeps the full
                 // output; unmanaged X11 popups retain their previous bounds.
                 let position = self.clamp_window_location(&window, location);
                 self.relocate_window(&window, position);
             }
+            self.update_window_scale(&window);
         }
         let constrained: Vec<_> = self.window_layouts.keys().cloned().collect();
         for window in constrained {
@@ -82,8 +145,9 @@ impl Luma {
             .elements()
             .filter(|w| !self.on_current_workspace(w))
         {
+            let output = self.window_output(window).unwrap_or(&output);
             window.send_frame(
-                &output,
+                output,
                 self.start_time.elapsed(),
                 Some(std::time::Duration::ZERO),
                 |_, _| Some(output.clone()),

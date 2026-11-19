@@ -37,9 +37,13 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QWidget
 
 class Probe(QWidget):
+    last_click = None
+
     def mousePressEvent(self, event):
         if event.position().y() < 30:
             self.windowHandle().startSystemMove()
+        else:
+            self.last_click = [event.position().x(), event.position().y()]
 
 app = QApplication(sys.argv)
 app.setDesktopFileName(APP_ID)
@@ -56,7 +60,7 @@ def report():
         return dict(name=screen.name(), rect=screen.geometry().getRect(), scale=screen.devicePixelRatio())
     temporary = Path(REPORT).with_suffix('.tmp')
     temporary.write_text(json.dumps(dict(screens=[describe(s) for s in app.screens()],
-        window=describe(window.screen()))))
+        window=describe(window.screen()), dpr=window.devicePixelRatioF(), click=window.last_click)))
     temporary.replace(REPORT)
 timer.timeout.connect(report)
 timer.start()

@@ -189,6 +189,8 @@ def main():
                         help="use upstream only to reproduce the Qt input-order regression")
     parser.add_argument("--with-virtual-dual-output", action="store_true",
                         help="split the native host window into two side-by-side Wayland outputs")
+    parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
+                        help="set the right virtual output scale (default: 1)")
     args = parser.parse_args()
     if args.restore_apps and args.session_profile is None:
         parser.error('--restore-apps requires --session-profile')
@@ -206,6 +208,8 @@ def main():
         parser.error('--max-output-size is for native validation; --with-remote reserves 3200x2400')
     if args.with_virtual_dual_output and (args.with_remote or args.remote_input_source):
         parser.error('--with-virtual-dual-output requires a native session')
+    if args.virtual_secondary_scale is not None and not args.with_virtual_dual_output:
+        parser.error('--virtual-secondary-scale requires --with-virtual-dual-output')
     compositor_binary = ROOT / 'target' / args.profile / 'luma-compositor'
     if not compositor_binary.is_file():
         parser.error('Build the selected compositor first with scripts/build.sh'
@@ -433,8 +437,11 @@ def main():
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
         compositor_env.pop('LUMA_VIRTUAL_DUAL_OUTPUT', None)
+        compositor_env.pop('LUMA_VIRTUAL_SECONDARY_SCALE', None)
         if args.with_virtual_dual_output:
             compositor_env['LUMA_VIRTUAL_DUAL_OUTPUT'] = '1'
+            if args.virtual_secondary_scale is not None:
+                compositor_env['LUMA_VIRTUAL_SECONDARY_SCALE'] = str(args.virtual_secondary_scale)
         compositor_env[WORKER_PID] = str(os.getpid())
         compositor_env[WORKER_CAPABILITY] = worker_capability
         if session_profile is not None:

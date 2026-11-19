@@ -11,9 +11,11 @@ use smithay::{
         renderer::{
             damage::OutputDamageTracker,
             element::{
-                render_elements, solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement, utils::CropRenderElement, AsRenderElements,
-                Id, Kind,
+                render_elements,
+                solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement,
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+                AsRenderElements, Id, Kind,
             },
             gles::GlesRenderer,
         },
@@ -24,14 +26,17 @@ use smithay::{
         timer::{TimeoutAction, Timer},
         EventLoop,
     },
-    utils::{Physical, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::Luma;
 
+type CanvasSurface =
+    RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
+
 render_elements! {
     DesktopElement<=GlesRenderer>;
-    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Surface=CanvasSurface,
     Tile=SolidColorRenderElement,
 }
 
@@ -44,6 +49,47 @@ pub struct OutputRequest {
 }
 
 impl Luma {
+    /// The host framebuffer is in pixels. Its seam can differ from the
+    /// Wayland logical seams when the two outputs have different scales.
+    fn host_output_regions(&self) -> impl Iterator<Item = (&Output, Rectangle<i32, Physical>)> {
+        self.space
+            .outputs()
+            .filter_map(|output| Some((output, output.current_mode()?.size)))
+            .scan(0, |x, (output, size)| {
+                let region = Rectangle::new((*x, 0).into(), size);
+                *x += size.w;
+                Some((output, region))
+            })
+    }
+
+    pub(crate) fn host_canvas_size(&self) -> Option<Size<i32, Logical>> {
+        self.host_output_regions()
+            .map(|(_, region)| region)
+            .reduce(Rectangle::merge)
+            .map(|region| region.size.to_logical(1))
+    }
+
+    pub(crate) fn host_to_logical(
+        &self,
+        pixel: Point<f64, Physical>,
+    ) -> Option<Point<f64, Logical>> {
+        let (output, region) = self
+            .host_output_regions()
+            .find(|(_, region)| region.to_f64().contains(pixel))?;
+        let logical = self.space.output_geometry(output)?.to_f64();
+        let relative =
+            (pixel - region.loc.to_f64()).to_logical(output.current_scale().fractional_scale());
+        // A fractional conversion can round the advertised logical mode down.
+        // Keep its final host pixel inside the associated logical output.
+        Some(
+            logical.loc
+                + Point::from((
+                    relative.x.min((logical.size.w - 0.001).max(0.0)),
+                    relative.y.min((logical.size.h - 0.001).max(0.0)),
+                )),
+        )
+    }
+
     pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
         if self.space.outputs().nth(1).is_some() {
             return None;
@@ -124,7 +170,12 @@ impl Luma {
                 })
                 .collect();
             update_mode(&output, (new_x, size.h).into(), 1.0, 0);
-            update_mode(&right, (size.w - new_x, size.h).into(), 1.0, new_x);
+            update_mode(
+                &right,
+                (size.w - new_x, size.h).into(),
+                right.current_scale().fractional_scale(),
+                new_x,
+            );
             self.space.map_output(&right, (new_x, 0));
             for (window, mut position) in relocate {
                 position.x += shift;
@@ -204,6 +255,12 @@ pub fn init_winit(
     if dual_output && state.remote_input.enabled() {
         return Err("Virtual dual output requires a native session".into());
     }
+    let secondary_scale = std::env::var("LUMA_VIRTUAL_SECONDARY_SCALE")
+        .map_or(Ok(1.0), |value| value.parse::<f64>())?;
+    if ![1.0, 1.25, 1.5, 2.0].contains(&secondary_scale) || (!dual_output && secondary_scale != 1.0)
+    {
+        return Err("Invalid virtual secondary output scale".into());
+    }
     let mut attributes = smithay::reexports::winit::window::Window::default_attributes()
         .with_title("Luma Desktop")
         .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(
@@ -248,7 +305,10 @@ pub fn init_winit(
 
     let size = backend.window_size();
     let split = if dual_output { size.w / 2 } else { size.w };
-    for (name, x, width) in [("winit", 0, split), ("winit-right", split, size.w - split)] {
+    for (name, x, width, scale) in [
+        ("winit", 0, split, 1.0),
+        ("winit-right", split, size.w - split, secondary_scale),
+    ] {
         if width == 0 {
             continue;
         }
@@ -262,7 +322,7 @@ pub fn init_winit(
             },
         );
         output.create_global::<Luma>(&display_handle);
-        update_mode(&output, (width, size.h).into(), 1.0, x);
+        update_mode(&output, (width, size.h).into(), scale, x);
         state.space.map_output(&output, (x, 0));
     }
     let mut canvas = None;
@@ -336,34 +396,24 @@ pub fn init_winit(
                     });
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        let primary = state.space.outputs().next().unwrap();
-                        let scale = primary.current_scale().fractional_scale();
-                        let canvas_bounds = state.desktop_bounds().unwrap();
                         let tracker = canvas.get_or_insert_with(|| {
-                            (
-                                size,
-                                scale,
-                                OutputDamageTracker::new(size, scale, Transform::Flipped180),
-                            )
+                            (size, OutputDamageTracker::new(size, 1.0, Transform::Flipped180))
                         });
-                        if (tracker.0, tracker.1) != (size, scale) {
-                            *tracker = (
-                                size,
-                                scale,
-                                OutputDamageTracker::new(size, scale, Transform::Flipped180),
-                            );
+                        if tracker.0 != size {
+                            *tracker = (size, OutputDamageTracker::new(size, 1.0, Transform::Flipped180));
                         }
                         let mut elements = Vec::new();
-                        for output in state.space.outputs() {
-                            let mut geometry = state.space.output_geometry(output).unwrap();
-                            geometry.loc -= canvas_bounds.loc;
-                            let clip = geometry.to_physical_precise_round(scale);
+                        for (output, clip) in state.host_output_regions() {
+                            let logical = state.space.output_geometry(output).unwrap();
+                            let scale = output.current_scale().fractional_scale();
                             let fullscreen = state.foreground_fullscreen_on(output);
                             if let Some(preview) =
                                 state.tile_preview.as_ref().filter(|p| &p.output == output)
                             {
                                 let mut rect = preview.rect;
-                                rect.loc -= canvas_bounds.loc;
+                                rect.loc -= logical.loc;
+                                let mut pixels = rect.to_physical_precise_round(scale);
+                                pixels.loc += clip.loc;
                                 let color = if preview.refusal.is_some() {
                                     [0.31, 0.04, 0.06, 0.34]
                                 } else {
@@ -372,12 +422,12 @@ pub fn init_winit(
                                 elements.extend(CropRenderElement::from_element(
                                     DesktopElement::Tile(SolidColorRenderElement::new(
                                         preview.id.clone(),
-                                        rect.to_physical_precise_round(scale),
+                                        pixels,
                                         smithay::backend::renderer::utils::CommitCounter::default(),
                                         color,
                                         Kind::Unspecified,
                                     )),
-                                    scale,
+                                    1.0,
                                     clip,
                                 ));
                             }
@@ -385,20 +435,17 @@ pub fn init_winit(
                                 state.window_is_presented_on(w, output, fullscreen.as_ref())
                             }) {
                                 let location = state.space.element_location(window).unwrap()
-                                    - window.geometry().loc
-                                    - canvas_bounds.loc;
+                                    - window.geometry().loc - logical.loc;
                                 elements.extend(
-                                    window
-                                        .render_elements::<DesktopElement>(
-                                            renderer,
-                                            location.to_physical_precise_round(scale),
-                                            scale.into(),
-                                            1.0,
-                                        )
-                                        .into_iter()
-                                        .filter_map(|element| {
-                                            CropRenderElement::from_element(element, scale, clip)
-                                        }),
+                                    window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                                        renderer, location.to_physical(1), 1.0.into(), 1.0,
+                                    ).into_iter().filter_map(|surface| {
+                                        // Rasterize each logical surface into this output's
+                                        // pixel region, then clip against the host seam.
+                                        let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
+                                        let translated = RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
+                                        CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
+                                    }),
                                 );
                             }
                             if fullscreen.is_some() {
@@ -410,13 +457,13 @@ pub fn init_winit(
                                         [0.0, 0.0, 0.0, 1.0],
                                         Kind::Unspecified,
                                     )),
-                                    scale,
+                                    1.0,
                                     clip,
                                 ));
                             }
                         }
                         tracker
-                            .2
+                            .1
                             .render_output(
                                 renderer,
                                 &mut framebuffer,

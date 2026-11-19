@@ -66,8 +66,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                 window.geometry().size,
             ));
         }
-        data.space
-            .map_element(window.clone(), new_location.to_i32_round(), false);
+        data.map_window_with_scale(window, new_location.to_i32_round());
         data.update_tile_preview(window, event.location);
     }
 

@@ -80,7 +80,7 @@ impl Luma {
             .skip(1)
             .cloned()
             .collect();
-        self.space.map_element(window.clone(), location, false);
+        self.map_window_with_scale(window, location);
         for above in above {
             self.space.raise_element(&above, false);
         }
@@ -104,13 +104,6 @@ impl Luma {
             area.size.h = (area.size.h - MENU_BAR_HEIGHT - DOCK_HEIGHT - 2 * DOCK_MARGIN).max(1);
         }
         Some(area)
-    }
-
-    pub(crate) fn desktop_bounds(&self) -> Option<Rectangle<i32, Logical>> {
-        self.space
-            .outputs()
-            .filter_map(|o| self.space.output_geometry(o))
-            .reduce(Rectangle::merge)
     }
 
     pub(crate) fn output_at(&self, point: Point<f64, Logical>) -> Option<&Output> {

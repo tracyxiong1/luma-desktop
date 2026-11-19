@@ -166,7 +166,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                 location.y += self.initial_rect.size.h - self.last_window_size.h;
             }
             let _ = x11.configure(Rectangle::new(location, self.last_window_size));
-            data.space.map_element(self.window.clone(), location, false);
+            data.map_window_with_scale(&self.window, location);
             return;
         }
         let xdg = self.window.toplevel().unwrap();
