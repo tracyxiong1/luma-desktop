@@ -30,14 +30,25 @@ def exercise(desk, session, record):
     window = wait(lambda: next((w for w in desk.state()['windows']
                                 if w['mapped'] and w.get('gtk_menu') and w['title'] == 'Luma GTK Probe'), None),
                   'GTK Wayland application exports its real per-surface menu')
-    activate_window(desk.control, desk.run, window['id'], desk.send)
-    state = wait(lambda: menu() if menu().get('visible') and len(menu().get('entries', [])) == 2 else None,
-                 'Shell obtains real Gio actions')
-    assert state['window'] == str(window['id']) and state['entries'] == [
-        {'label': 'Tools › Apply Sample', 'enabled': True},
-        {'label': 'Tools › Finish Sample', 'enabled': False},
-    ], state
-    record('the actual GTK window supplies the menubar and the real disabled action state')
+    notes = wait(lambda: next((w for w in desk.state()['windows']
+                               if w['title'] == 'Luma Notes' and w['mapped'] and w['buffer']), None),
+                 'the Notes window is ready as a focus target')
+    if not any(w['id'] == window['id'] and w['active'] for w in desk.state()['windows']):
+        activate_window(desk.control, desk.run, window['id'], desk.send)
+
+    def finish_action():
+        rows = menu().get('entries', [])
+        if len(rows) == 1 and rows[0]['kind'] == 'submenu':
+            tools = rows[0]['children']
+            if len(tools) == 2 and tools[1]['kind'] == 'submenu':
+                return tools[1]['children'][0]
+        return None
+
+    assert wait(finish_action, 'Shell obtains the nested Gio actions') == {
+        'kind': 'action', 'label': 'Finish Sample', 'enabled': False, 'action': 1,
+    }
+    assert menu()['window'] == str(window['id'])
+    record('the actual GTK window supplies the original hierarchy and the real disabled action state')
 
     endpoint = dict(window['gtk_menu'], pid=os.getpid())
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
@@ -57,27 +68,89 @@ def exercise(desk, session, record):
             desk.send('key', 'Left')
         wait(lambda: panel().get('selected_menu') == 'application', 'application menu button selected')
         desk.send('key', 'Down')
-        wait(lambda: menu().get('opened'), 'actual popup opens')
+        wait(lambda: menu().get('opened') and menu().get('focused'), 'actual popup receives focus')
+
+    def pointer_open():
+        wait(lambda: not menu().get('opened'), 'previous popup is closed')
+        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        desk.click(bar, menu()['button'])
+        wait(lambda: menu().get('opened') and menu().get('focused'), 'pointer opens the focused application menu')
+
+    def level(depth, title):
+        wait(lambda: menu().get('opened') and menu().get('depth') == depth and menu().get('title') == title,
+             'original submenu level '+str(depth))
+
+    def advanced():
+        level(0, '')
+        desk.send('key', 'Right')
+        level(1, 'Tools')
+        desk.send('key', 'Down')
+        wait(lambda: menu().get('selection') == 1, 'Advanced selected')
+        desk.send('key', 'Right')
+        level(2, 'Advanced')
 
     open_menu()
+    advanced()
     desk.send('key', 'Return')
+    level(2, 'Advanced')
+    assert any(w['id'] == window['id'] and w['title'] == 'Luma GTK Probe' for w in desk.state()['windows'])
+    desk.send('key', 'Left')
+    level(1, 'Tools')
+    wait(lambda: menu().get('selection') == 1, 'the original submenu is reselected on return')
+    record('keyboard opens nested pages, skips a disabled action and restores the parent selection')
+
+    desk.send('key', 'Up', 'Return')
     wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu applied sample-target'
                      for w in desk.state()['windows']), 'original GTK window receives its typed parameter')
-    wait(lambda: menu().get('entries') and menu()['entries'][1]['enabled'], 'action enabled signal updates the menu')
+    wait(lambda: (row := finish_action()) and row['enabled'], 'action enabled signal updates the menu')
     record('keyboard invokes the original typed GAction and the enabled state updates from the exporter')
 
-    bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
-    desk.click(bar, menu()['button'])
-    wait(lambda: menu().get('opened'), 'the actual menu button opens by mouse')
-    desk.send('key', 'Down', 'Return')
-    wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu finished'
+    pointer_open()
+    advanced()
+    desk.send('key', 'Return')
+    wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1'
                      for w in desk.state()['windows']), 'newly enabled action actually executes')
     record('the pointer opens the application menu and the newly enabled action can be selected')
 
-    desk.open_app('System Settings', 'org.luma.Settings')
+    pointer_open()
+    advanced()
+    desk.send('keydown', 'Return')
+    try:
+        assert menu()['opened']
+        activate_window(desk.control, desk.run, notes['id'], desk.send)
+    finally:
+        desk.send('keyup', 'Return')
     wait(lambda: not menu().get('visible') and not menu().get('opened') and menu().get('window') == '',
          'GTK actions withdraw as focus moves to an unsupported window')
-    record('an unsupported foreground window keeps the existing Shell menus and has no borrowed application actions')
+    assert any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1' for w in desk.state()['windows'])
+    record('switching windows while a submenu action is held withdraws the original popup and its actions')
+
+    activate_window(desk.control, desk.run, window['id'], desk.send)
+    wait(finish_action, 'the GTK window advertises its menu again')
+    pointer_open()
+    advanced()
+    desk.send('keydown', 'Return')
+    try:
+        # Exercise an actual Gio model mutation independently of the popup input.
+        subprocess.run(['/usr/bin/python3', '-c', """
+import sys
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
+              GLib.Variant('(sava{sv})', ('revise-menu', [], {})),
+              GLib.VariantType.new('()'), Gio.DBusCallFlags.NONE, 1000, None)
+""", endpoint['bus'], endpoint['window_actions']], env=env, check=True, timeout=5)
+        wait(lambda: not menu().get('opened') and (row := finish_action())
+             and row['label'] == 'Replacement Sample', 'exporter structural change retires the popup')
+    finally:
+        desk.send('keyup', 'Return')
+    assert any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1' for w in desk.state()['windows'])
+    pointer_open()
+    advanced()
+    desk.send('key', 'Return')
+    wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 2'
+                     for w in desk.state()['windows']), 'the replacement submenu action remains usable')
+    record('a live structure change cancels a held action and the reopened menu dispatches the replacement')
 
 
 def main():
@@ -101,7 +174,7 @@ def main():
         print(name, flush=True)
 
     try:
-        with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input, extra_args=('--with-gtk',),
+        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=('--with-gtk',),
                                extra_env={'LUMA_GTK_MENU_FIXTURE':'1'}) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:

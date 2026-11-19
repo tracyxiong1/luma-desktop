@@ -21,6 +21,8 @@ class GtkMenu(QObject):
         self.process = None
         self.rows = []
         self.revision = ''
+        self.structure = ''
+        self.actions = set()
         self.delay = QTimer(self, singleShot=True, interval=100)
         self.delay.timeout.connect(self.start)
         desktop.changed.connect(self.sync)
@@ -32,6 +34,10 @@ class GtkMenu(QObject):
     @Property(str, notify=changed)
     def generation(self):
         return self.revision
+
+    @Property(str, notify=changed)
+    def topology(self):
+        return self.structure
 
     @Property(str, notify=changed)
     def window(self):
@@ -76,14 +82,24 @@ class GtkMenu(QObject):
             while process.canReadLine():
                 reply = json.loads(bytes(process.readLine()))
                 self.rows, self.revision = reply['rows'], reply['revision']
+                self.structure = reply['structure']
+                self.actions = set(self.enabled_actions(self.rows))
         except (KeyError, TypeError, ValueError):
             self.close()
         self.changed.emit()
 
+    @staticmethod
+    def enabled_actions(rows):
+        for row in rows:
+            if row['kind'] == 'submenu':
+                yield from GtkMenu.enabled_actions(row['children'])
+            elif row['kind'] == 'action' and row['enabled']:
+                yield row['action']
+
     @Slot(str, str, int, result=bool)
     def activate(self, window, revision, index):
         if (not self.process or self.desktop.menuInfo.get('window') != window or window != self.window
-                or revision != self.revision or not 0 <= index < len(self.rows) or not self.rows[index]['enabled']):
+                or revision != self.revision or index not in self.actions):
             return False
         payload = (json.dumps(dict(revision=revision, index=index))+'\n').encode()
         return self.process.state() == QProcess.Running and self.process.write(payload) == len(payload)
@@ -92,7 +108,7 @@ class GtkMenu(QObject):
         process.deleteLater()
         if process is self.process:
             self.process = None
-            self.rows, self.revision = [], ''
+            self.reset_rows()
             self.changed.emit()
 
     def close(self):
@@ -100,7 +116,11 @@ class GtkMenu(QObject):
         old, self.process = self.process, None
         if old is not None:
             old.kill()
-        self.rows, self.revision = [], ''
+        self.reset_rows()
+
+    def reset_rows(self):
+        self.rows, self.revision, self.structure = [], '', ''
+        self.actions.clear()
 
     def shutdown(self):
         process = self.process

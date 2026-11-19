@@ -26,7 +26,9 @@ class Probe(Gtk.Application):
             item = Gio.MenuItem.new('Apply Sample', None)
             item.set_action_and_target_value('win.apply', GLib.Variant('s', 'sample-target'))
             tools.append_item(item)
-            tools.append('Finish Sample', 'win.finish')
+            advanced = Gio.Menu()
+            advanced.append('Finish Sample', 'win.finish')
+            tools.append_submenu('Advanced', advanced)
             menu = Gio.Menu()
             menu.append_submenu('Tools', tools)
             self.set_menubar(menu)
@@ -34,7 +36,12 @@ class Probe(Gtk.Application):
         if self.menu_fixture:
             finish = Gio.SimpleAction.new('finish', None)
             finish.set_enabled(False)
-            finish.connect('activate', lambda *_: self.window.set_title('GTK menu finished'))
+            finish_count = 0
+            def finish_sample(*_):
+                nonlocal finish_count
+                finish_count += 1
+                self.window.set_title(f'GTK menu finished {finish_count}')
+            finish.connect('activate', finish_sample)
             apply = Gio.SimpleAction.new('apply', GLib.VariantType.new('s'))
             def apply_sample(_action, parameter):
                 self.window.set_title('GTK menu applied '+parameter.get_string())
@@ -42,6 +49,12 @@ class Probe(Gtk.Application):
             apply.connect('activate', apply_sample)
             self.window.add_action(apply)
             self.window.add_action(finish)
+            revise = Gio.SimpleAction.new('revise-menu', None)
+            def revise_menu(*_):
+                advanced.remove(0)
+                advanced.append('Replacement Sample', 'win.finish')
+            revise.connect('activate', revise_menu)
+            self.window.add_action(revise)
         self.window.set_default_size(540, 360)
         header = Gtk.HeaderBar(title=self.title, show_close_button=True)
         self.window.set_titlebar(header)

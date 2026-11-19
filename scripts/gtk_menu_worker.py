@@ -22,6 +22,7 @@ class Menu:
         self.loop = GLib.MainLoop()
         self.update = 0
         self.revision = 0
+        self.structure = 0
         self.actions = []
         for scope, key in (('app', 'application_actions'), ('win', 'window_actions')):
             if path := endpoint.get(key):
@@ -35,22 +36,35 @@ class Menu:
         if not self.update:
             self.update = GLib.idle_add(self.refresh)
 
-    def walk(self, model, parents, depth, seen, rows, actions):
+    def structure_changed(self, *_):
+        self.structure += 1
+        self.schedule()
+
+    def walk(self, model, depth, seen, actions):
+        rows = []
         if depth >= MAX_DEPTH or model in seen or len(seen) >= MAX_MODELS:
-            return
+            return rows
         seen.add(model)
         if model not in self.models:
-            self.models[model] = model.connect('items-changed', self.schedule)
+            self.models[model] = model.connect('items-changed', self.structure_changed)
         for index in range(min(MAX_ITEMS, model.get_n_items())):
-            if len(rows) == MAX_ITEMS:
+            if len(actions) == MAX_ITEMS:
                 break
             label_value = model.get_item_attribute_value(index, 'label', GLib.VariantType.new('s'))
             label = re.sub(r'_(.)', r'\1', label_value.get_string()).strip()[:160] if label_value else ''
-            for key in ('section', 'submenu'):
-                if link := model.get_item_link(index, key):
-                    self.walk(link, (*parents, label) if label else parents, depth+1, seen, rows, actions)
+            if section := model.get_item_link(index, 'section'):
+                children = self.walk(section, depth+1, seen, actions)
+                if children:
+                    if label:
+                        rows.append(dict(kind='heading', label=label))
+                    rows.extend(children)
+                continue
+            if submenu := model.get_item_link(index, 'submenu'):
+                if children := self.walk(submenu, depth+1, seen, actions):
+                    rows.append(dict(kind='submenu', label=label or 'Submenu', children=children))
+                continue
             action = model.get_item_attribute_value(index, 'action', GLib.VariantType.new('s'))
-            if not action or not label or len(rows) == MAX_ITEMS:
+            if not action or not label:
                 continue
             scope, _, name = action.get_string().partition('.')
             group = self.groups.get(scope)
@@ -58,8 +72,9 @@ class Menu:
                 continue
             target = model.get_item_attribute_value(index, 'target', None)
             enabled = self.available(group, name, target)
-            rows.append(dict(label=' › '.join((*parents, label))[:240], enabled=enabled))
+            rows.append(dict(kind='action', label=label, enabled=enabled, action=len(actions)))
             actions.append((group, name, target))
+        return rows
 
     @staticmethod
     def available(group, name, target):
@@ -71,13 +86,13 @@ class Menu:
 
     def refresh(self):
         self.update = 0
-        rows, actions, seen = [], [], set()
-        self.walk(self.root, (), 0, seen, rows, actions)
+        actions, seen = [], set()
+        rows = self.walk(self.root, 0, seen, actions)
         for model in self.models.keys() - seen:
             model.disconnect(self.models.pop(model))
         self.actions = actions
         self.revision += 1
-        print(json.dumps(dict(revision=str(self.revision), rows=rows)), flush=True)
+        print(json.dumps(dict(revision=str(self.revision), structure=str(self.structure), rows=rows)), flush=True)
         return GLib.SOURCE_REMOVE
 
     def read(self, stream, condition):
@@ -90,7 +105,8 @@ class Menu:
             return GLib.SOURCE_REMOVE
         request = json.loads(line)
         index = request['index']
-        if request['revision'] == str(self.revision) and type(index) is int and 0 <= index < len(self.actions):
+        if (not self.update and request['revision'] == str(self.revision)
+                and type(index) is int and 0 <= index < len(self.actions)):
             group, name, target = self.actions[index]
             if self.available(group, name, target):
                 group.activate_action(name, target)
