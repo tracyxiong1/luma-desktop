@@ -36,6 +36,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 在 Debian 12 兼容的 x86-64 环境运行 `scripts/bootstrap-ocr.sh` 后，同一入口可搜索 PDF 图像中的英文和简体中文。可选文字先进入索引，同一页的图片内文字也可命中。每份最多识别 3 个含图像的页面，每个正文搜索进程最多处理 8 份 PDF，累计 OCR 时间预算为 18 秒。超限时，已有文本层仍可搜索。启用持久索引后，重开启动器可复用已完成的结果并重试跳过的扫描件。[同页图文验证](docs/verification/2026-11-20-m3-same-page-ocr-search.md)
 
+重新运行 `scripts/bootstrap-ocr.sh` 可安装方向检测模型。OCR 会尝试校正直角旋转，包括没有页面旋转标签的扫描图像。原 PDF 的页面方向和文件字节保持原样。[旋转识别验证](docs/verification/2026-11-20-m3-rotated-pdf-ocr.md)
+
 同一入口也支持 DOCX 正文、XLSX 单元格内容和 PPTX 幻灯片文字。办公文档和 PDF 共用结构化文件的扫描预算。[办公文档搜索验证](docs/verification/2026-11-20-m3-office-search.md)
 
 OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元格及 ODP 幻灯片文字。[OpenDocument 搜索验证](docs/verification/2026-11-20-m3-opendocument-search.md)
