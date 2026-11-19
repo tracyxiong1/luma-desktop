@@ -22,6 +22,7 @@ from tab_session import (
     MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
 )
 from tasks import FileTasks
+from file_clipboard import FileClipboard
 from preview import Preview
 from open_content import OpenContent
 from window_placement_client import WindowPlacement
@@ -47,6 +48,7 @@ class Tab:
     error: str = ''
     loading: bool = False
     read_only: bool = False
+    directory_identity: dict | None = None
     watching: bool = False
     saved_selection: SelectionState | None = None
     selection_pending: bool = False
@@ -64,7 +66,7 @@ class Browser(QAbstractListModel):
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
-    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1):
+    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
@@ -99,7 +101,7 @@ class Browser(QAbstractListModel):
         self._view_checkpoint = QTimer(self, singleShot=True, interval=250)
         self._view_checkpoint.timeout.connect(self.save_tab_state)
         self.preview = Preview(self) if tools else None
-        self.tasks = FileTasks(self) if tools else None
+        self.tasks = FileTasks(self, file_clipboard) if tools else None
         self.opener = OpenContent(self) if tools else None
         if tools:
             self.preview.changed.connect(self.record)
@@ -294,6 +296,7 @@ class Browser(QAbstractListModel):
             self.beginResetModel()
             tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
+            tab.directory_identity = None
             self.endResetModel()
             process.kill()
             self.publish()
@@ -319,6 +322,7 @@ class Browser(QAbstractListModel):
                         complete = True
                         self.beginResetModel()
                         tab.rows, tab.read_only, tab.loading = pending, message['read_only'], False
+                        tab.directory_identity = message['directory_identity']
                         by_name = {row['_name']: row for row in pending}
                         if tab.selection_pending:
                             self.restore_selection(tab, by_name)
@@ -398,6 +402,7 @@ class Browser(QAbstractListModel):
         self.beginResetModel()
         self.current.rows, self.current.selected, self.current.error = [], None, ''
         self.current.selected_row, self.current.read_only = -1, False
+        self.current.directory_identity = None
         self.current.selection.clear();self.current.anchor=None
         self.current.saved_selection, self.current.selection_pending = None, False
         self.current.selection_dirty = False
@@ -619,6 +624,7 @@ class FilesWindows(QObject):
         self.appearance = appearance
         self.outputs = outputs
         self.session = session
+        self.clipboard = FileClipboard(self)
         self.placement = None
         if session is not None:
             try:
@@ -633,7 +639,7 @@ class FilesWindows(QObject):
         self.quit_shortcut.activated.connect(self.quit)
 
     def open(self, initial, slot, *, starting=False):
-        browser = Browser(initial, tab_session=self.session, window_slot=slot)
+        browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
         context = engine.rootContext()
@@ -641,6 +647,7 @@ class FilesWindows(QObject):
         context.setContextProperty('outputs', self.outputs)
         context.setContextProperty('browser', browser)
         context.setContextProperty('fileTasks', browser.tasks)
+        context.setContextProperty('fileClipboard', self.clipboard)
         context.setContextProperty('filePreview', browser.preview)
         context.setContextProperty('fileOpener', browser.opener)
         context.setContextProperty('fileWindows', self)

@@ -81,18 +81,37 @@ def enqueue(request,channel,directory):
     if operation not in ('copy','move','rename','trash'):raise ValueError('Unknown batch operation')
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
     if operation=='rename' and len(items)!=1:raise ValueError('Rename one item at a time')
+    clipboard = request.get('clipboard_destination')
+    if clipboard is not None:
+        if operation != 'copy':
+            raise ValueError('Clipboard files can only be copied')
+        folder = Path(clipboard['path']).resolve(strict=True)
+        folder_identity = clipboard['identity']
+        current = w.identity(folder)
+        if not stat.S_ISDIR(current['mode']) or any(current[key] != folder_identity[key] for key in ('dev', 'ino')):
+            raise ValueError('The paste destination folder changed; reopen it and try again')
     rows=[];seen=set()
     for index,item in enumerate(items):
         channel.poll();source=os.path.abspath(item['source'])
         if source in seen:raise ValueError('The same item appears more than once')
         seen.add(source)
         expected=item.get('source_identity')
-        if not expected:raise ValueError('Refresh the source folder before submitting this batch')
+        if clipboard is None and not expected:raise ValueError('Refresh the source folder before submitting this batch')
         # This check is repeated at execution; admission does not grant a later
         # replacement of the selected item permission to run.
         if not Path(source).name or '\0' in source:raise ValueError('Invalid source path')
         child=dict(id=str(uuid.uuid4()),operation=operation,source=source,source_identity=expected)
-        if operation!='trash':
+        if clipboard is not None:
+            target = folder / Path(source).name
+            child.update(destination=str(target), target_parent_identity=folder_identity)
+            try:
+                canonical_source = w.absolute_item(source)
+                child['source_identity'] = expected or w.identity(canonical_source)
+                if canonical_source == str(target):
+                    child['destination'] = str(target.with_name(f'{target.stem} copy{target.suffix}'))
+            except OSError as error:
+                child['preflight_error'] = str(error)
+        elif operation!='trash':
             try:
                 child['destination']=w.absolute_item(item['destination'])
                 child['target_parent_identity']=w.identity(Path(child['destination']).parent)

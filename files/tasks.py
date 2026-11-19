@@ -6,6 +6,7 @@ import sys
 import uuid
 
 from PySide6.QtCore import QObject, Property, QProcess, QTimer, Signal, Slot
+from file_clipboard import MAX_FILES
 from scan import display
 
 
@@ -13,9 +14,10 @@ class FileTasks(QObject):
     changed=Signal()
     settled=Signal()
 
-    def __init__(self,browser):
+    def __init__(self,browser,clipboard):
         super().__init__(browser)
         self.browser=browser
+        self.clipboard=clipboard
         self.process=None
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
         self._recovery={};self._request_operation=''
@@ -103,17 +105,57 @@ class FileTasks(QObject):
     @Slot(str,result=bool)
     def prepare(self,operation):
         if self.closing:return False
-        rows=[r for r in self.browser.current.rows if r['_name'] in self.browser.current.selection]
-        if not rows:return False
-        if len(rows)>4096:
-            self._message='Select at most 4096 items per batch.';self.changed.emit();return False
-        if operation=='rename'and len(rows)!=1:
-            self._message='Rename one item at a time.';self.changed.emit();return False
-        if any(not row.get('_identity')for row in rows):
-            self._message='Refresh this folder and select the items again.';self.changed.emit();return False
-        items=[dict(source=r['_path'],source_identity=r['_identity'])for r in rows]
+        items=self.selected_items(operation)
+        if not items:return False
         self._draft=dict(operation=operation,source=items[0]['source'],items=items,folder=self.browser.current.path)
         self._message='';self.changed.emit();return True
+
+    def selected_items(self, operation='copy'):
+        rows=[r for r in self.browser.current.rows if r['_name'] in self.browser.current.selection]
+        if not rows:return []
+        if len(rows)>MAX_FILES:
+            self._message=f'Select at most {MAX_FILES} items per batch.';self.changed.emit();return []
+        if operation=='rename' and len(rows)!=1:
+            self._message='Rename one item at a time.';self.changed.emit();return []
+        if any(not row.get('_identity')for row in rows):
+            self._message='Refresh this folder and select the items again.';self.changed.emit();return []
+        return [dict(source=row['_path'],source_identity=row['_identity']) for row in rows]
+
+    @Slot()
+    def copyFiles(self):
+        if self.closing or not self.clipboard:
+            return
+        items = self.selected_items()
+        if not items:
+            return
+        try:
+            self.clipboard.copy(items)
+        except ValueError as error:
+            self._message = str(error)
+        else:
+            self._message = 'Copied 1 item.' if len(items) == 1 else f'Copied {len(items)} items.'
+        self.changed.emit()
+
+    @Slot()
+    def pasteFiles(self):
+        if self.closing or not self.clipboard:
+            return
+        tab = self.browser.current
+        if tab.loading or not tab.directory_identity or tab.read_only:
+            self._message = 'Open a writable folder before pasting.'
+            self.changed.emit()
+            return
+        folder = dict(path=tab.path, identity=tab.directory_identity)
+        try:
+            items = self.clipboard.items()
+            if (self.closing or tab is not self.browser.current or tab.path != folder['path']
+                    or tab.directory_identity != folder['identity']):
+                raise ValueError('The paste destination changed.')
+        except ValueError as error:
+            self._message = str(error)
+            self.changed.emit()
+            return
+        self.enqueue('copy', items, clipboard_destination=folder)
 
     @Slot(str)
     def submit(self,destination):
@@ -128,8 +170,12 @@ class FileTasks(QObject):
                 self._message='Enter an absolute destination '+('folder.'if len(items)>1 else 'path including the file name.');self.changed.emit();return
             for item in items:
                 item['destination']=str(Path(destination)/Path(item['source']).name) if len(items)>1 else destination
-        self._draft={};batch_id=str(uuid.uuid4());self._pending.append(batch_id)
-        request=dict(operation='enqueue_batch',id=batch_id,file_operation=operation,items=items)
+        self._draft={}
+        self.enqueue(operation,items)
+
+    def enqueue(self,operation,items,**options):
+        batch_id=str(uuid.uuid4());self._pending.append(batch_id)
+        request=dict(operation='enqueue_batch',id=batch_id,file_operation=operation,items=items,**options)
         def admitted(events):
             accepted=any(e.get('event')=='batch_accepted'for e in events)
             if accepted:self._accepted.add(batch_id)

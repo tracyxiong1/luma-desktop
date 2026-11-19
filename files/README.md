@@ -65,6 +65,10 @@ python3 scripts/verify-files-reader.py
 
 ## 文件任务、队列与撤销
 
+文件列表中的 **Copy Files** 或 Ctrl+C 将所选文件、文件夹和符号链接写入当前 Wayland 会话的剪贴板。进入目标目录后使用 **Paste Files** 或 Ctrl+V。Files 接受标准 `text/uri-list` 的本地文件位置，每次最多 4,096 项，列表上限为 4 MiB。同目录粘贴会建议以 `copy` 命名副本，已有同名项时使用普通冲突对话框。地址栏和文本预览保留文本复制粘贴。
+
+Files 复制时记录选中项身份，粘贴时核对目标目录身份。外部应用提供的路径在入队时核对源文件身份。实际写入、进度、冲突和撤销使用下述文件任务队列。文件剪切、拖放和浏览器与宿主剪贴板同步仍待交付。
+
 选中项目后使用 Copy、Move 或 Trash；Rename/F2 每次处理一个项目。单项复制和移动填写包含文件名的绝对路径，多选时填写目标文件夹。确认框固定打开时的原项目、顺序和身份，期间切换标签或外部修改不会悄悄改为操作其他项目。每批最多 4096 项，超出时明确拒绝；当前实际队列容量检查为 512 项，不代表最大容量验收。
 
 文件任务在独立 `task_worker.py` 进程执行。确认后先持久入队，同一 Files 实例按确认顺序执行；原批次运行时可继续选择项目并提交其他批次。独立入队进程与当前文件操作隔离，同一 state 目录仍只有一个文件变更 worker 持有全局任务锁。界面显示进度与取消；冲突可选择 Keep both、Replace、Skip 或 Cancel。Replace 将原目标保存在回收站；Undo 可撤销最近可用项目，History 可查看最近 100 条项目记录并选择其他可撤销任务。Queue 显示最近 100 批的各状态数量；Details 展示该批全部项目结果，并提供逐项 Undo 或恢复入口。批内部分失败或 Skip 不会伪装成全部完成；已完成项目保持可独立撤销。Cancel batch 取消当前未提交操作及后续未开始项，已经提交的项目可能完成。撤销前核对输出身份和递归内容摘要；输出被修改、原位置被占用或所需回收站项目缺失时保留现有文件并报告错误。
@@ -78,6 +82,8 @@ python3 scripts/verify-files-reader.py
 ```bash
 python3 scripts/verify-file-tasks.py
 python3 scripts/verify-file-queue.py
+python3 scripts/verify-files-clipboard.py
+python3 scripts/verify-files-clipboard.py --remote-input
 python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --large-directory --held-read --recovery
 python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-narrow --large-directory --held-read --recovery --remote-input
 ```

@@ -92,6 +92,29 @@ def main():
             events=command('run_batch',target_id=batch_id)
             assert batch(events,batch_id)['counts']=={'failed':1}and not(folder/'output').exists()
             check('replaced destination parent is refused using its admitted identity')
+            paste_folder = base/'paste-target'
+            paste_folder.mkdir()
+            scanned = identity(paste_folder)
+            paste = dict(operation='enqueue_batch', file_operation='copy', items=[dict(source=str(good))],
+                         clipboard_destination=dict(path=str(paste_folder), identity=scanned))
+            paste_folder.rename(base/'previous-paste-target')
+            paste_folder.mkdir()
+            pending = start(paste)
+            events = finish(pending)
+            assert any('paste destination folder changed' in e.get('message', '') for e in events), events
+            assert not rows(pending[1]['id']) and not list(paste_folder.iterdir())
+            check('file paste refuses a replaced scanned destination before admitting any items')
+            missing = base/'missing-clipboard-source.txt'
+            paste['clipboard_destination']['identity'] = identity(paste_folder)
+            paste['items'].insert(0, dict(source=str(missing)))
+            pending = start(paste)
+            assert any(e.get('event') == 'batch_accepted' for e in finish(pending))
+            paste_id = pending[1]['id']
+            events = command('run_batch', target_id=paste_id)
+            assert batch(events, paste_id)['counts'] == {'completed': 1, 'failed': 1}
+            assert (paste_folder/good.name).read_bytes() == good.read_bytes()
+            assert not (paste_folder/missing.name).exists()
+            check('file paste records a missing external source and still copies valid items')
             conflict=dest/'conflict';conflict.write_text('old destination')
             batch_id=enqueue([item(originals[0],dest/'before-cancel'),item(originals[1],conflict),item(originals[2],dest/'after-cancel')])
             active=start(dict(operation='run_batch',target_id=batch_id));seen=[]

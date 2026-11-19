@@ -151,12 +151,16 @@ def main():
         return 1
     watched = None
     try:
+        folder = os.stat(request['path'])
         watched = watch(request['path'])
         entries = scan(request)
+        if not os.path.samestat(folder, os.stat(request['path'])):
+            raise OSError(errno.ESTALE, 'The folder changed while it was being read.')
         emit(dict(event='begin', count=len(entries)))
         for index in range(0, len(entries), 256):
             emit(dict(event='rows', rows=entries[index:index+256]))
         emit(dict(event='done', read_only=not access(request['path'], os.W_OK),
+                  directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
                   watching=watched is not None, places=places(request['initial'])))
         del entries
         while watched is not None:
