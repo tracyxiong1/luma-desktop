@@ -417,6 +417,14 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 ```
 
+在已完成本机构建准备的工作区中，`releasectl.py` 可以从指定 Git 提交制作独立版本包。激活后，下次启动使用该版本的合成器、Shell、应用和项目 Qt 运行时。预览可用 `launch --bundle <名称> -- <会话选项>`，回到上次激活的版本可用 `rollback`。[版本包与回退验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md)
+
+```bash
+/usr/bin/python3 scripts/releasectl.py stage desktop-1 --revision HEAD
+/usr/bin/python3 scripts/releasectl.py activate desktop-1
+/usr/bin/python3 scripts/releasectl.py launch -- --session-profile "$PWD/.local/profiles/desktop"
+```
+
 使用持久配置时，从启动器手动重开受支持的 Luma 应用，可恢复主窗口已保存的浮动位置、大小和所属桌面。恢复时会按当前输出约束尺寸和位置。[窗口位置恢复](docs/verification/2026-11-19-m3-window-placement.md)
 
 如需自动重开已保存的 Notes、Files 或 System Settings，在同一配置路径上添加 `--restore-apps`。
