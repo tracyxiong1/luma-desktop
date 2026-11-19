@@ -88,7 +88,7 @@ def exercise(desk, home, atspi, orca, record):
     document.write_text(BODY)
     search_view(desk, ALL, [NAME])
     mark = checkpoint()
-    if orca:
+    if orca and not desk.remote:
         atspi.press(NAME+', in Documents', 'list item')
     else:
         desk.send('key', 'Down', 'Return')
@@ -105,7 +105,15 @@ def exercise(desk, home, atspi, orca, record):
     record('native AT-SPI Press or remote keyboard activation opens an accessible confirmation for the selected file',
            speech=chooser)
 
-    desk.send('key', 'Return')
+    mark = checkpoint()
+    desk.send('keydown', 'Return')
+    try:
+        time.sleep(0.15)
+        assert not atspi.find('Open', 'push button', focused=True)
+        assert not desk.window(DOCUMENTS['APP'])
+    finally:
+        desk.send('keyup', 'Return')
+    confirm_speech = hear(mark, 'Open push button')
     atspi.node('Open', 'push button', focused=True)
     assert not desk.window(DOCUMENTS['APP'])
     desk.send('key', 'Return')
@@ -113,7 +121,7 @@ def exercise(desk, home, atspi, orca, record):
                   'actual keyboard confirmation opens the reader')
     assert reader['title'] == BODY
     wait(lambda: not state()['content_open']['request'], 'confirmed action closes Open With')
-    record('the first Enter focuses Open and a fresh Enter confirms the exact document')
+    record('releasing the first Enter focuses Open and a fresh Enter confirms the exact document', speech=confirm_speech)
 
     query(desk, '> show desktop')
     wait(lambda: any(row.get('system_action') == 'system:desktop.show'
@@ -134,10 +142,11 @@ def exercise(desk, home, atspi, orca, record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    modes = parser.add_mutually_exclusive_group(required=True)
-    modes.add_argument('--orca-runtime', type=Path)
-    modes.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--orca-runtime', type=Path)
+    parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
+    if not args.orca_runtime and not args.remote_input:
+        parser.error('select --orca-runtime or --remote-input')
     base = ROOT/'.local/verification'/f'file-search-accessibility-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
     for location in ('Desktop', 'Documents', 'Downloads'):

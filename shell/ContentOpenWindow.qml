@@ -65,8 +65,21 @@ Window {
             Accessible.role: Accessible.List
             Accessible.name: "Applications that can open the selection"
             Accessible.description: "Press Enter to focus Open, then press Enter again to confirm."
-            Keys.onReturnPressed: if (openButton.enabled) openButton.forceActiveFocus()
-            Keys.onEnterPressed: if (openButton.enabled) openButton.forceActiveFocus()
+            property int confirmationKey: 0
+            onActiveFocusChanged: if (!activeFocus) confirmationKey = 0
+            Keys.onPressed: function(event) {
+                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+                event.accepted = true
+                if (!event.isAutoRepeat && openButton.enabled) confirmationKey = event.key
+            }
+            Keys.onReleased: function(event) {
+                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+                event.accepted = true
+                if (event.isAutoRepeat) return
+                const ready = confirmationKey === event.key && openButton.enabled
+                confirmationKey = 0
+                if (ready) openButton.forceActiveFocus()
+            }
             delegate: ItemDelegate {
                 required property var modelData
                 required property int index
@@ -77,6 +90,7 @@ Window {
                 enabled: !root.controller.busy
                 Accessible.role: Accessible.ListItem
                 Accessible.name: text
+                Accessible.focusable: true
                 Accessible.selectable: true
                 Accessible.selected: highlighted
                 Accessible.onPressAction: if (enabled) root.controller.choose(index)
