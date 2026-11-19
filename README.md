@@ -304,7 +304,7 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop" --restor
 
 自动重开的 Files 恢复标签页顺序、每页当前目录和活动标签。目录已删除或无法读取时，标签仍可打开并显示读取错误。[Files 标签页恢复](docs/verification/2026-11-19-m3-files-tab-session.md)
 
-使用持久配置时，从启动器打开 Luma Notes，可打开和保存本地 UTF-8 文本文档。会话恢复会按保存的路径重开文档并读取当前磁盘内容。修改后用 **Save** 写入原文件，或用 **Save As…** 另存。[Notes 文档恢复](docs/verification/2026-11-19-m3-notes-document-recovery.md)
+使用持久配置时，从启动器打开 Luma Notes，可打开和保存本地 UTF-8 文本文档。会话恢复会重开原文档，并在有草稿时恢复最后一次成功保留的未保存修改。普通启动时也可以点 **Recover Draft**。原文件在此期间被修改或删除时，用 **Save As…** 另存恢复的内容。[Notes 草稿恢复](docs/verification/2026-11-19-m3-notes-draft-recovery.md)
 
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
