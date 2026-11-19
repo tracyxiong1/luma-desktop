@@ -18,7 +18,7 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开。交互、冲突和范围见[设置说明](settings/README.md)及[实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md)。
 
-按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，输入 `biji`、`shezhi` 或 `wenjian` 可查找内置应用。[启动器搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md)
+按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，输入 `biji`、`shezhi` 或 `wenjian` 可查找内置应用。安装、修改或删除 `.desktop` 条目后，当前查询会自动更新。[搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md) · [实时更新验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md)
 
 ## 项目资料
 
