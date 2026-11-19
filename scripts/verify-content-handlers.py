@@ -99,7 +99,7 @@ def main():
             assert not query(uri='luma-unhandled:example')['handlers']
             check('external URI resolution uses its declared scheme handler and preserves the exact URL as one argument without contacting the network')
             (config/'luma-mimeapps.list').unlink();(config/'mimeapps.list').write_text('[Default Applications]\ntext/plain=user.desktop;\n')
-            p=user/'applications/user.desktop';p.write_text(p.read_text()+'Terminal=true\n')
+            p=user/'applications/user.desktop';p.write_text(p.read_text()+'DBusActivatable=true\n')
             value=query(uri=uris[0]);assert value['default']is None and value['unavailable_default']=='user.desktop'and any(h['desktop_id']=='user.desktop'for h in value['rejected'])
             check('an unsupported explicit default is reported for user choice without silently launching or substituting another application')
             fifo=base/'fifo';os.mkfifo(fifo);assert query(uri=fifo.as_uri())['status']=='error'

@@ -122,13 +122,17 @@ Name[fr]=Plan
             entry(first, 'bad-directory.desktop', 'Path=relative\n')
             entry(first, 'bad-executable.desktop', executable='/luma/missing/application')
             entries, _ = scan_catalog(environment)
+            assert entries['terminal.desktop'].terminal
+            no_terminal = dict(environment, PATH=str(base/'empty-path'))
             for identity in ['terminal.desktop', 'dbus.desktop', 'bad-directory.desktop', 'bad-executable.desktop']:
                 try:
-                    entries[identity].argv(environment)
-                except EntryError:
+                    entries[identity].argv(no_terminal)
+                except EntryError as error:
+                    if identity == 'terminal.desktop':
+                        assert 'requires the foot' in str(error)
                     continue
                 raise AssertionError('Unsupported launch accepted: '+identity)
-            record('unsupported terminal and D-Bus activation, relative working directories and missing executables fail explicitly before spawning')
+            record('a missing terminal, unsupported D-Bus activation, relative working directories and missing executables fail explicitly before spawning')
             entry(first, 'long-name.desktop', name='中'*100)
             entry(first, 'control-name.desktop', name='Line\\nBreak')
             entry(first, 'unsupported+identity.desktop')

@@ -29,8 +29,8 @@ def main():
                 path=install_fixture_entry(data,identifier,name,[sys.executable,'-c',"from pathlib import Path;Path("+repr(str(marker))+").touch()"],visible=False)
                 path.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in path.read_text().splitlines())+'\nMimeType=text/plain;image/png;application/x-luma-settings-only;\nPath='+str(home)+'\n')
                 paths[identifier]=path
-            unsupported=install_fixture_entry(data,'terminal.desktop','Terminal application',['/bin/true'],visible=False)
-            unsupported.write_text(unsupported.read_text()+'\nMimeType=text/plain;\nTerminal=true\n')
+            unsupported=install_fixture_entry(data,'dbus.desktop','D-Bus application',['/bin/true'],visible=False)
+            unsupported.write_text(unsupported.read_text()+'\nMimeType=text/plain;\nDBusActivatable=true\n')
             def worker(request):
                 process=subprocess.Popen([sys.executable,str(ROOT/'scripts/default_applications_worker.py')],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 try:output,error=process.communicate((json.dumps(request)+'\n').encode(),timeout=20)
@@ -46,7 +46,7 @@ def main():
             described=worker(dict(command='describe',mime_type='text/plain'));assert described['status']=='ready'and described['snapshot']is not None
             assert {row['desktop_id']for row in described['handlers']}=={'first.desktop','second.desktop'}
             assert next(row['name']for row in described['handlers']if row['desktop_id']=='first.desktop')=='<b>First</b> 中文'
-            check('read-only description includes NoDisplay handlers and literal names, excludes unsupported terminal launchers and binds actual commands')
+            check('read-only description includes NoDisplay handlers and literal names, excludes unsupported D-Bus launchers and binds actual commands')
             chosen=next(row for row in described['handlers']if row['desktop_id']=='second.desktop')
             request=dict(command='save',mime_type='text/plain',desktop_id=chosen['desktop_id'],entry_fingerprint=chosen['entry_fingerprint'],snapshot=described['snapshot'])
             saved=worker(request);assert saved['status']=='saved'and not marker.exists()

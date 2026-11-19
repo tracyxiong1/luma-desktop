@@ -1,7 +1,7 @@
 """Desktop-entry discovery and conservative Exec expansion, without a shell.
 
 File-free launches remove file/URL field codes. Explicit URI launches expand
-them without a shell. D-Bus activation and terminals remain unsupported.
+them without a shell. Terminal entries use an independent Wayland terminal.
 """
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
@@ -278,6 +278,7 @@ class DesktopEntry:
     generic_name: str = ''
     keywords: tuple[str, ...] = ()
     chinese_names: tuple[str, ...] = ()
+    terminal: bool = False
 
     def argv(self, environment, uris=()):
         if self.unsupported:
@@ -289,6 +290,12 @@ class DesktopEntry:
         argv[0] = executable
         if self.directory and (not Path(self.directory).is_absolute() or not Path(self.directory).is_dir()):
             raise EntryError('Application working directory is unavailable')
+        if self.terminal:
+            terminal = find_executable('foot', environment)
+            if terminal is None:
+                raise EntryError('This application requires the foot Wayland terminal')
+            argv = [terminal, '--app-id='+self.desktop_id.removesuffix('.desktop'),
+                    '--title='+self.name, '--', *argv]
         return argv
 
     def public(self):
@@ -341,8 +348,6 @@ def read_entry(identity, path, environment, *, for_handlers=False):
     unsupported = identity_error(identity, name)
     if not unsupported and values.get('DBusActivatable') == 'true':
         unsupported = 'D-Bus application activation is not available yet'
-    elif not unsupported and values.get('Terminal') == 'true':
-        unsupported = 'Launching applications in a terminal is not available yet'
     hints = [identity.removesuffix('.desktop')]
     # These are declared protocol hints checked against this exact launched PID,
     # never a global WM_CLASS/name/PID-based application identity heuristic.
@@ -364,7 +369,8 @@ def read_entry(identity, path, environment, *, for_handlers=False):
                         unescape(values.get('Icon', '')), values.get('Exec', ''),
                         unescape(values.get('Path', '')), tuple(hints), unsupported,
                         tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)),
-                        generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name))
+                        generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name),
+                        terminal=values.get('Terminal') == 'true')
 
 
 def scan_catalog(environment, *, for_handlers=False, observe_directory=None):

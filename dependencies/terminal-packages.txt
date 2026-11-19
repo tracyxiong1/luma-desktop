@@ -1,0 +1,4 @@
+foot=1.13.1-2+deb12u1
+foot-terminfo=1.13.1-2+deb12u1
+libfcft4=3.1.5-3
+libutf8proc2=2.8.0-1
