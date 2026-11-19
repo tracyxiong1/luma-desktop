@@ -21,6 +21,7 @@ from application_model import install_fixture_entry, process_start
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,9 +71,9 @@ def popup_subtree(nodes):
 
 
 def source_hashes():
-    paths = ['shell/main.py', 'shell/input_receipts.py', 'shell/Shell.qml', 'shell/Probe.qml',
+    paths = ['shell/main.py', 'shell/catalog_search.py', 'shell/input_receipts.py', 'shell/Shell.qml', 'shell/Probe.qml',
              'scripts/run-session.sh', 'scripts/run-session.py', 'scripts/env.sh',
-             'scripts/qt_runtime.py', 'scripts/control_client.py', 'scripts/validation.py',
+             'scripts/qt_runtime.py', 'scripts/control_client.py', 'scripts/validation.py', 'scripts/validation_dock.py',
              'scripts/capture.py', 'scripts/display_lease.py', 'scripts/application_model.py',
              'scripts/application_service.py', 'scripts/application_process.py',
              'scripts/desktop_catalog.py', 'scripts/verify-shell-accessibility.py',
@@ -222,8 +223,11 @@ def main():
         return read(session_dir/'qt-ime.json').get('text')
 
     def launch():
-        return next((row for row in read(session_dir/'application-service-state.json').get('launches', [])
+        return next((row for row in reversed(read(session_dir/'application-service-state.json').get('launches', []))
                      if row['desktop_id'] == fixture_id), None)
+
+    def launcher_result():
+        return next((row for row in diagnostic().get('filtered_catalog', []) if row['desktop_id'] == fixture_id), None)
 
     def probe():
         row = launch()
@@ -415,30 +419,34 @@ def main():
             assert read(session_dir/'application-service-state.json')['launches'] == before
             record('empty results expose a readable status, preserve keyboard navigation and cannot launch a stale result')
 
-            stage = 'failure, keyboard retry and Escape focus return'
+            stage = 'unavailable item, reason announcement and Escape focus return'
             search('A11y Retry')
+            failed = wait(lambda: (row := launcher_result()) and row.get('launch_blocked') and row,
+                          'application preflight reports a missing executable')
             ev('key', 'Down')
             ev('key', 'Return')
-            failed = wait(lambda: (row := launch()) and row['state'] == 'failed' and row, 'real executable failure')
             row = accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
-            assert 'Retry' in row['description'] and 'executable' in row['description']
+            assert 'Unavailable' in row['description'] and 'executable' in row['description']
             assert any(a[0] == 'Press' for a in row['actions'])
-            wait(lambda: any(e['member'] == 'Announcement' and e['args'][3] == 'A11y Retry. Retry. '+failed['detail']
+            wait(lambda: any(e['member'] == 'Announcement' and e['args'][3] == 'A11y Retry. Unavailable. '+failed['detail']
                              for e in accessibility.request('events')), 'actual failure announcement event')
-            ev('key', 'Return')
-            retried = wait(lambda: (value := launch()) and value['state'] == 'failed'
-                           and value['instance'] != failed['instance'] and value, 'keyboard retry reaches launch service')
+            assert launch() is None
             snapshot('retryable-failure')
             ev('key', 'Escape')
             returned('-escape')
-            record('failed launch has an executable AT-SPI action and announcement; keyboard retry is real and Escape restores editable text', first_instance=failed['instance'], retry_instance=retried['instance'], text=expected_text)
+            record('unavailable launch announces its reason through AT-SPI, preserves its Press action and Escape restores editable text', text=expected_text)
 
             stage = 'AT-SPI retry starts a real editable application'
             open_directory()
             search('A11y Retry', atspi=True)
+            assert launcher_result()['launch_blocked']
             install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
                 [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
                 visible=True, app_ids=['org.luma.LauncherProbe'])
+            accessibility.press('A11y Retry', 'list item')
+            wait(lambda: (candidate := launcher_result()) and not candidate['launch_blocked'],
+                 'AT-SPI requests a refresh of the repaired entry')
+            assert launch() is None and diagnostic()['catalog_popup_visible']
             action = accessibility.press('A11y Retry', 'list item')
             started = wait(lambda: (row := launch()) and row['state'] == 'running' and row['window_ids'] and row,
                            'AT-SPI retry actually maps a window')
@@ -461,7 +469,8 @@ def main():
             record('AT-SPI Show and Close act on real applications and preserve subsequent editor input', text=expected_text)
 
             stage = 'external click overrides popup return target'
-            control.request('activate', window=started['window_ids'][0])
+            if not any(w['active'] and w['id'] == started['window_ids'][0] for w in state()['windows']):
+                activate_window(control, session_dir, started['window_ids'][0], ev)
             wait(lambda: any(w['active'] and w['id'] == started['window_ids'][0] for w in state()['windows']), 'fixture origin')
             open_directory()
             editor = note()
@@ -506,25 +515,29 @@ def main():
 
             stage = 'minimized original target invalidates popup return'
             origin = fixture_window()
-            assert control.request('activate', window=origin['id'])['status'] == 'accepted'
+            activate_window(control, session_dir, origin['id'], ev)
             wait(lambda: fixture_window()['active'], 'fixture before minimize')
             original_probe = probe()
             open_directory()
-            assert control.request('minimize', window=origin['id'])['status'] == 'accepted'
+            command_path = session_dir/'applications'/launch()['instance']/'command.json'
+            temporary = command_path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(dict(command='layout', layout='minimize',
+                                                 sequence=original_probe['command_sequence'] + 1)))
+            temporary.replace(command_path)
             wait(lambda: fixture_window()['minimized'], 'original target really minimized')
             ev('key', 'Escape')
             wait(lambda: not diagnostic().get('catalog_popup_visible'), 'popup closes after origin minimized')
             after_minimize = state()
             target = next(w for w in after_minimize['windows'] if w['id'] == origin['id'])
             assert target['minimized'] and not target['active'] and not target['visible']
-            assert note_text() == expected_text and probe() == original_probe
+            assert note_text() == expected_text and probe()['windows'] == original_probe['windows']
             click_note('-minimized-origin')
             assert fixture_window()['minimized']
             record('closing a popup cannot revive its minimized origin; one explicit Notes click remains editable',
                    origin=origin['id'], after_close=after_minimize, text=expected_text)
 
             stage = 'destroyed original target invalidates popup return'
-            assert control.request('activate', window=origin['id'])['status'] == 'accepted'
+            activate_window(control, session_dir, origin['id'], ev)
             wait(lambda: fixture_window()['active'] and not fixture_window()['minimized'], 'fixture before destroy')
             open_directory()
             assert process_start(origin['pid']) == owned[origin['pid']][0]

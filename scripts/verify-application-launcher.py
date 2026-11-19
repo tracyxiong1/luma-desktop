@@ -15,6 +15,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     run = ROOT/'.local/verification'/f'application-launcher-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py',
-               ROOT/'scripts/desktop_catalog.py', ROOT/'scripts/application_process.py', ROOT/'scripts/run-session.py', ROOT/'shell/main.py',
+               ROOT/'scripts/desktop_catalog.py', ROOT/'scripts/application_process.py', ROOT/'scripts/run-session.py',
+               ROOT/'scripts/validation_dock.py', ROOT/'shell/catalog_search.py', ROOT/'shell/main.py',
                ROOT/'shell/Shell.qml', ROOT/'tests/clients/launcher_probe.py',
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(scope='real Qt Quick application directory and process lifecycle, private software Wayland session', checks=[],
@@ -31,7 +33,7 @@ def main():
     shells, launched_pids = set(), set()
     fixture_id = 'org.luma.LauncherProbe.desktop'
     try:
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-remote', '--output-dir', str(run)],
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--max-output-size', '3200x2400', '--output-dir', str(run)],
             env=dict(os.environ, WAYLAND_DEBUG='client'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -47,7 +49,7 @@ def main():
         def entry(identity):
             return next((row for row in diagnostic().get('application_catalog', []) if row['desktop_id'] == identity), None)
         def launch(identity=fixture_id):
-            return next((row for row in service()['launches'] if row['desktop_id'] == identity), None)
+            return next((row for row in reversed(service()['launches']) if row['desktop_id'] == identity), None)
         def probe():
             path = run/'applications'/launch()['instance']/'probe.json'
             return json.loads(path.read_text()) if path.exists() else None
@@ -77,14 +79,16 @@ def main():
                 if diagnostic().get('catalog_popup_visible'):
                     ev('key', 'Escape'); wait(lambda:not diagnostic().get('catalog_popup_visible'), 'previous directory closes')
                 window = shell()
-                ev('mousemove', round((window['x']+43)*scale), round((window['y']+43)*scale), 'click', 1)
+                button = diagnostic()['switcher_ui']['buttons']['launcher']
+                ev('mousemove', round((window['x']+button['x']+button['width']/2)*scale),
+                   round((window['y']+button['y']+button['height']/2)*scale), 'click', 1)
                 wait(lambda:diagnostic().get('catalog_popup_visible') and shell()['popup_count']>0, 'native application directory')
                 ev('key', 'ctrl+a'); ev('type', '--clearmodifiers', query)
                 wait(lambda:diagnostic().get('catalog_query')==query, 'real search text')
                 return wait(lambda:diagnostic().get('filtered_catalog'), 'search result')
             def enter(): ev('key', 'Return')
             wait(lambda:shell() and diagnostic().get('application_service_ready'), 'Shell and launch service')
-            ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+            ev('windowfocus', '--sync', session['host_window'])
             assert not windows()
             for invalid in [dict(command='hello', id=1, version=1, token='错误'),
                             dict(command='hello', id=1, version=1, token=[]), [], {'id': True}]:
@@ -129,16 +133,23 @@ def main():
 
             missing = run/'missing-probe'
             install(fixture_id, 'Launcher Probe', [str(missing)], app_ids=['org.luma.LauncherProbe'])
-            open_directory('Launcher Probe'); enter()
-            failure = wait(lambda:(row:=entry(fixture_id)) and row['state']=='failed' and row, 'visible spawn failure')
-            assert diagnostic()['catalog_popup_visible'] and 'executable' in failure['detail'] and launch()['pid'] is None
-            assert fixture_row()['launch_state']=='failed'
+            original_row, = open_directory('Launcher Probe')
+            failure = wait(lambda:(row:=entry(fixture_id)) and row['state']=='unavailable' and row, 'visible executable error')
+            assert diagnostic()['catalog_popup_visible'] and 'executable' in failure['detail'] and launch() is None
+            assert not failure['entry_fingerprint'] and failure['launch_blocked']
             capture(session['display'], session['xauthority'], run/'launch-failure.png', session['host_window'])
-            record('a missing executable leaves the result list open with an actionable failure and a failed Dock entry; no process is fabricated')
+            record('a missing executable stays in the ranked list with its specific error and no launch instance')
 
             literal = ['argument with spaces', 'literal$HOME', '100%', '`not a command`']
             install(fixture_id, 'Launcher Probe', [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py'), '--delay-ms', '3500', *literal], app_ids=['org.luma.LauncherProbe'])
-            # The existing result is retried without reopening or refreshing it.
+            # The unavailable row refreshes discovery. Its first gesture cannot
+            # authorize the replacement declaration that arrives afterward.
+            enter()
+            refreshed = wait(lambda:next((row for row in diagnostic()['filtered_catalog']
+                if row['desktop_id']==fixture_id and row['entry_fingerprint'] and not row['launch_blocked']), None),
+                'the same open list refreshes the repaired application')
+            assert refreshed['id'] == original_row['id'] and launch() is None
+            assert diagnostic()['catalog_popup_visible'] and diagnostic()['catalog_query']=='Launcher Probe'
             enter()
             pending = wait(lambda:(row:=launch()) and row['state']=='starting' and row['pid'] and row, 'retry starts real process')
             launched_pids.add(pending['pid'])
@@ -152,7 +163,7 @@ def main():
             assert probe()['argv']==literal and not probe()['control_token_present']
             assert probe()['runtime']==session['runtime'] and probe()['data_home']==str(run/'data') and probe()['bus']==session['dbus_address']
             assert probe()['state_home']==str(run/'state')
-            record('Retry re-reads the installed command, starts one real process, exposes starting and no-window phases, preserves its Dock button on mapping and passes literal argv/private environment', pid=pending['pid'])
+            record('the same result refreshes after repair and a new press starts one real process with intact argv and Dock identity', pid=pending['pid'])
 
             wait(lambda:fixture_windows()[0]['active'], 'fixture actual focus')
             ev('type', '--clearmodifiers', 'first-window')
@@ -164,7 +175,9 @@ def main():
 
             ev('key', 'ctrl+w')
             wait(lambda:len(fixture_windows())==1, 'second window hidden')
-            control.request('activate', window=fixture_windows()[0]['id'])
+            original = fixture_windows()[0]
+            if not original['active']:
+                activate_window(control, run, original['id'], ev)
             ev('key', 'ctrl+w')
             wait(lambda:entry(fixture_id)['state']=='running_no_window' and not fixture_windows(), 'last window hidden while process lives')
             assert Path('/proc',str(pending['pid'])).exists() and fixture_row()['window_count']==0
@@ -195,14 +208,14 @@ def main():
             path = install(unsupported_id, 'Unsupported Terminal', ['/bin/true'])
             path.write_text(path.read_text()+'Terminal=true\n')
             open_directory('Unsupported Terminal'); enter()
-            wait(lambda:entry(unsupported_id)['state']=='failed', 'visible unsupported terminal launch')
-            assert launch(unsupported_id)['pid'] is None and 'terminal' in entry(unsupported_id)['detail']
+            wait(lambda:entry(unsupported_id)['state']=='unavailable', 'visible unsupported terminal launch')
+            assert launch(unsupported_id) is None and 'terminal' in entry(unsupported_id)['detail']
             record('unsupported terminal activation is a visible launch failure and does not invoke the host desktop')
             identity_id = 'org.luma.InvalidIdentity.desktop'
             install(identity_id, '中'*100, ['/bin/true'])
             open_directory(identity_id); enter()
-            wait(lambda:entry(identity_id)['state']=='failed', 'unsupported identity is visible')
-            assert launch(identity_id)['pid'] is None and 'UTF-8' in entry(identity_id)['detail']
+            wait(lambda:entry(identity_id)['state']=='unavailable', 'unsupported identity is visible')
+            assert launch(identity_id) is None and 'UTF-8' in entry(identity_id)['detail']
             record('a localized name beyond the core identity byte limit produces a visible pre-launch failure instead of launching an ungroupable window')
 
 

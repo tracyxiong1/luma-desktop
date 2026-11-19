@@ -1421,7 +1421,10 @@ class Desktop(QObject):
         # launch identity. Merging groups keeps the oldest overlapping button.
         candidates = list(state['applications'])
         known_instances = {(a['desktop_id'], a['instance']) for a in candidates if a['mapped_window_ids']}
+        latest_instances = {launch['desktop_id']: launch['instance'] for launch in self._directory.launches}
         for launch in self._directory.launches:
+            if launch['state'] == 'failed' and latest_instances[launch['desktop_id']] != launch['instance']:
+                continue
             if launch['state'] in ('starting', 'running', 'running_no_window', 'failed') and (launch['desktop_id'], launch['instance']) not in known_instances:
                 candidates.append(dict(id=0, desktop_id=launch['desktop_id'], instance=launch['instance'],
                     name=launch['name'], window_ids=[], mapped_window_ids=[], minimized=False, active=False,
