@@ -30,6 +30,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 总览底部的上一窗口、下一窗口、打开和关闭按钮支持鼠标点击及原生 AT-SPI Press。[AT-SPI 操作验证](docs/verification/2026-11-19-m2-overview-atspi-actions.md)
 
+可在菜单栏 **Desktops** 中选择 **Window Overview** 或 **Application Overview**。认证 RFB 可以直接点击菜单入口。[菜单入口验证](docs/verification/2026-11-19-m2-overview-menu.md)
+
 ## 项目资料
 
 - [持续开发与交付 Handoff](HANDOFF.md)
