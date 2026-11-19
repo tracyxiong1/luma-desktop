@@ -183,7 +183,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独立设置 **Accent color** 和 **Increase contrast**。Auto 默认 07:00 开始浅色、19:00 开始深色。可编辑两项本地时间后选择 **Save schedule**。Dock、菜单、Notes、Files、设置和标准文件选择器共用配色。偏好保存在本次会话的配置目录，Shell 重启后继续使用。可用 Tab 和 Space 操作选项，左右方向键切换外观模式。[强调色验证](docs/verification/2026-11-19-m1-accent-colors.md) · [自动明暗验证](docs/verification/2026-11-19-m1-automatic-appearance.md) · [高对比度验证](docs/verification/2026-11-19-m1-high-contrast.md)
 
-在 **System Settings → Appearance** 勾选 **Translucent menu bar** 可启用主屏菜单栏的背景模糊。合成器会随壁纸和窗口移动更新材质。启用 **Increase contrast** 时，菜单栏临时使用实色，关闭高对比度后恢复已保存的材质偏好。[菜单栏材质验证](docs/verification/2026-11-20-m2-menu-bar-material.md)
+在 **System Settings → Appearance** 勾选 **Translucent menu bar** 或 **Translucent Dock**，可分别启用主屏菜单栏和 Dock 的背景模糊。合成器会随壁纸和窗口移动更新材质。启用 **Increase contrast** 时两处临时使用实色，关闭高对比度后恢复各自的偏好。[菜单栏材质验证](docs/verification/2026-11-20-m2-menu-bar-material.md) · [Dock 材质验证](docs/verification/2026-11-20-m2-dock-material.md)
 
 原生中文输入可使用本会话独立的 Fcitx：
 
