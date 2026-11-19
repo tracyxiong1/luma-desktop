@@ -154,7 +154,7 @@ def main():
     for name, text in expected.items():
         (home/name).write_text(text+'\n', encoding='utf-8')
     path = profile/'state/document-recovery.json'
-    placement_path = profile/'state/window-placements.json'
+    placement_path = profile/'state/window-document-placements.json'
     names = ('Alpha 中文.txt', 'Beta.txt')
     result = dict(passed=False, checks=[], core_builds=[])
 
@@ -227,7 +227,7 @@ def main():
                             and second.get('minimized') is True
                             and desk.state()['window_placement_storage']['status'] == 'saved')
                 wait(committed, 'durable independent document placements')
-                assert helpers.read(placement_path)['version'] == 5
+                assert helpers.read(placement_path)['version'] == 1
                 record('confirmed independent reader geometry, workspace, committed tile and minimization are written')
                 recovery.stop_core(process, session)
                 before = path.read_bytes()
@@ -298,16 +298,19 @@ def main():
                     original_focus = wait(lambda: ui if (ui := settings_focus()).get('native_focused')
                                           and ui.get('recovery_navigation', {}).get('focused') else None,
                                           'the clicked Recovery navigation button has native focus')
-                    desk.send('key', 'Tab')
-                    next_focus = wait(lambda: ui if (ui := settings_focus()).get('native_focused')
-                                      and ui.get('focus_item') != original_focus['focus_item'] else None,
-                                      'Tab advances past the Recovery navigation button')
-                    through_wallpaper = next_focus.get('wallpaper_navigation', {}).get('focused', False)
-                    if through_wallpaper:
+                    traversed = []
+                    current_focus = original_focus
+                    for expected_next in ('wallpaper_navigation', 'search_navigation', None):
                         desk.send('key', 'Tab')
-                    wait(lambda: rendered_report(run).get('focused'), 'the report can be reached by keyboard focus')
-                    record('real Tab navigation reaches the Recovery results from the sidebar',
-                           through_wallpaper=through_wallpaper)
+                        current_focus = wait(lambda: ui if (ui := settings_focus()).get('native_focused')
+                                             and ui.get('focus_item') != current_focus['focus_item'] else None,
+                                             'Tab advances native Settings focus')
+                        if rendered_report(run).get('focused'):
+                            break
+                        assert expected_next and current_focus.get(expected_next, {}).get('focused'), current_focus
+                        traversed.append(expected_next)
+                    assert rendered_report(run).get('focused')
+                    record('real Tab navigation reaches the Recovery results from the sidebar', traversed=traversed)
                     activate_window_menu(control, run, alpha['id'], desk.send)
                     desk.send('key', 'ctrl+q')
                     wait(lambda: outcome(names[0]).get('state') == 'closed'

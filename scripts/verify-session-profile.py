@@ -24,8 +24,8 @@ def read(path):
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
-def command(run, action):
-    return subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/sessionctl.py'), str(run), action],
+def command(run, action, *, session_root=ROOT):
+    return subprocess.run(['/usr/bin/python3', str(session_root/'scripts/sessionctl.py'), str(run), action],
                           text=True, capture_output=True, timeout=5)
 
 
@@ -49,7 +49,7 @@ def sources():
 
 @contextmanager
 def launch(run, home, profile, *, remote=False, restore_apps=False, restore_documents=False,
-           demo=True, extra_env=None, extra_args=()):
+           demo=True, extra_env=None, extra_args=(), session_root=ROOT):
     args = ['--output-dir', str(run)]
     if demo:
         args.append('--with-demo')
@@ -63,7 +63,8 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
         args.append('--restore-documents')
     environment = dict(os.environ, HOME=str(home), LUMA_FILES_STATE_LOG=str(run/'files-state.json'))
     environment.update(extra_env or {})
-    process = subprocess.Popen([SESSION, *args, *extra_args], cwd=ROOT, env=environment,
+    process = subprocess.Popen([str(session_root/'scripts/run-session.sh'), *args, *extra_args],
+                               cwd=session_root, env=environment,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = None
     try:
@@ -76,7 +77,7 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
         yield process, session
     finally:
         if process.poll() is None:
-            stopped = command(run, 'stop') if session else None
+            stopped = command(run, 'stop', session_root=session_root) if session else None
             if not stopped or stopped.returncode != 0:
                 os.killpg(process.pid, signal.SIGTERM)
         stdout, stderr = process.communicate(timeout=18)

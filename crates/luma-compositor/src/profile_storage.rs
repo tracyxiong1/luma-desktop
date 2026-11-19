@@ -38,7 +38,7 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path, max_bytes: usize) -> io::Re
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
-fn save<T: Serialize>(value: &T, path: &Path) -> io::Result<()> {
+pub(crate) fn save<T: Serialize>(value: &T, path: &Path) -> io::Result<()> {
     let directory = path.parent().unwrap();
     let mut name = std::ffi::OsString::from(".");
     name.push(path.file_name().unwrap());
@@ -96,18 +96,29 @@ pub(crate) struct Writer<T> {
 
 impl<T: Serialize + Send + 'static> Writer<T> {
     pub(crate) fn start(path: PathBuf) -> io::Result<Self> {
+        Self::start_with(path, save::<T>)
+    }
+
+    pub(crate) fn start_with(
+        path: PathBuf,
+        persist: impl FnMut(&T, &Path) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
         let queue = Arc::new((Mutex::new(Writes::default()), Condvar::new()));
         let local = Arc::clone(&queue);
         let thread = thread::Builder::new()
             .name("profile-storage".into())
-            .spawn(move || Self::run(local, path))?;
+            .spawn(move || Self::run(local, path, persist))?;
         Ok(Self {
             queue,
             thread: Some(thread),
         })
     }
 
-    fn run(queue: Arc<(Mutex<Writes<T>>, Condvar)>, path: PathBuf) {
+    fn run(
+        queue: Arc<(Mutex<Writes<T>>, Condvar)>,
+        path: PathBuf,
+        mut persist: impl FnMut(&T, &Path) -> io::Result<()>,
+    ) {
         let (writes, wake) = &*queue;
         loop {
             let next = {
@@ -121,7 +132,7 @@ impl<T: Serialize + Send + 'static> Writer<T> {
             let Some((revision, layout)) = next else {
                 return;
             };
-            let result = save(&layout, &path);
+            let result = persist(&layout, &path);
             if let Err(error) = &result {
                 tracing::warn!(%error, path = %path.display(), "Could not save profile state");
             }

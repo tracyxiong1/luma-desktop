@@ -6,7 +6,11 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     placement_protocol::{valid_identity, ProfileSlot, MAX_PROFILE_SLOTS},
@@ -17,6 +21,9 @@ use crate::{
 };
 
 const MAX_DOCUMENT_WINDOWS: usize = 32;
+const MAX_PLACEMENT_BYTES: usize = 16384;
+const LEGACY_COMBINED_VERSION: u32 = 5;
+const DOCUMENT_PLACEMENT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +112,7 @@ impl Placement {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
     version: u32,
@@ -118,26 +125,131 @@ struct Document {
     document_windows: Vec<DocumentPlacement>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SlotPlacement {
     identity: String,
     placement: Placement,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DocumentPlacement {
     fingerprint: String,
     placement: Placement,
 }
 
+fn valid_document_placements(records: &[DocumentPlacement]) -> bool {
+    records.len() <= MAX_DOCUMENT_WINDOWS
+        && records.iter().enumerate().all(|(index, record)| {
+            let bytes = record.fingerprint.as_bytes();
+            bytes.len() == 64
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                && record.placement.valid()
+                && !records[..index]
+                    .iter()
+                    .any(|other| other.fingerprint == record.fingerprint)
+        })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentPlacements {
+    version: u32,
+    document_windows: Vec<DocumentPlacement>,
+}
+
+fn document_path(path: &Path) -> PathBuf {
+    path.with_file_name("window-document-placements.json")
+}
+
+struct PlacementStorage {
+    base: Option<Document>,
+    documents: Vec<DocumentPlacement>,
+}
+
+impl PlacementStorage {
+    fn load(path: &Path) -> io::Result<(Self, Document)> {
+        let base = profile_storage::load::<Document>(path, MAX_PLACEMENT_BYTES)?;
+        if base.as_ref().is_some_and(|base| !base.valid()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid or unsupported window placements",
+            ));
+        }
+        let documents = match profile_storage::load::<DocumentPlacements>(
+            &document_path(path),
+            MAX_PLACEMENT_BYTES,
+        )? {
+            Some(extension)
+                if extension.version == DOCUMENT_PLACEMENT_VERSION
+                    && valid_document_placements(&extension.document_windows) =>
+            {
+                extension.document_windows
+            }
+            None => Vec::new(),
+            Some(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid or unsupported document window placements",
+                ));
+            }
+        };
+        let mut state = base.clone().unwrap_or_default();
+        let embedded = std::mem::replace(&mut state.document_windows, documents.clone());
+        if state.version == LEGACY_COMBINED_VERSION {
+            state.version = 4;
+            // A legacy session can update the combined file after a rollback.
+            // Keep its latest entries over any overlapping extension entries.
+            for record in embedded {
+                state.remember_document(record);
+            }
+        }
+        Ok((Self { base, documents }, state))
+    }
+
+    fn needs_migration(&self) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|base| base.version == LEGACY_COMBINED_VERSION)
+    }
+
+    fn save(&mut self, state: &Document, path: &Path) -> io::Result<()> {
+        if self.documents != state.document_windows
+            || (self.needs_migration() && !state.document_windows.is_empty())
+        {
+            let extension = DocumentPlacements {
+                version: DOCUMENT_PLACEMENT_VERSION,
+                document_windows: state.document_windows.clone(),
+            };
+            // Keep the combined file intact until the extracted records are durable.
+            profile_storage::save(&extension, &document_path(path))?;
+            self.documents = extension.document_windows;
+        }
+        let base = Document {
+            document_windows: Vec::new(),
+            // Clone only the fields written to the base file.
+            version: state.version,
+            windows: state.windows.clone(),
+            files_windows: state.files_windows.clone(),
+            notes_windows: state.notes_windows.clone(),
+        };
+        if self.base.as_ref() != Some(&base) {
+            profile_storage::save(&base, path)?;
+            self.base = Some(base);
+        }
+        Ok(())
+    }
+}
+
 impl Document {
     fn valid(&self) -> bool {
-        matches!(self.version, 1..=5)
+        matches!(self.version, 1..=LEGACY_COMBINED_VERSION)
             && (self.version >= 2 || self.files_windows.is_empty())
             && (self.version >= 4 || self.notes_windows.is_empty())
-            && (self.version >= 5 || self.document_windows.is_empty())
+            && (self.version == LEGACY_COMBINED_VERSION || self.document_windows.is_empty())
             && self.windows.values().all(|placement| placement.valid())
             && (self.version >= 3
                 || self
@@ -154,22 +266,7 @@ impl Document {
                         && valid_identity(&record.identity)
                         && record.placement.valid()
                 })
-            && self.document_windows.len() <= MAX_DOCUMENT_WINDOWS
-            && self
-                .document_windows
-                .iter()
-                .enumerate()
-                .all(|(index, record)| {
-                    let bytes = record.fingerprint.as_bytes();
-                    bytes.len() == 64
-                        && bytes
-                            .iter()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-                        && record.placement.valid()
-                        && !self.document_windows[..index]
-                            .iter()
-                            .any(|other| other.fingerprint == record.fingerprint)
-                })
+            && valid_document_placements(&self.document_windows)
     }
 
     fn get(&self, key: Key, identity: Option<&str>) -> Option<Placement> {
@@ -193,7 +290,9 @@ impl Document {
     }
 
     fn set(&mut self, key: Key, identity: Option<String>, placement: Placement) {
-        if !placement.layout.is_floating() || placement.minimized {
+        if !matches!(key, Key::Document(_))
+            && (!placement.layout.is_floating() || placement.minimized)
+        {
             self.version = self.version.max(3);
         }
         match (key, identity) {
@@ -219,21 +318,23 @@ impl Document {
             }
             (Key::Slot(_, _), None) => {}
             (Key::Document(fingerprint), _) => {
-                // Keep the most recently changed placements, including across restarts.
-                let records = &mut self.document_windows;
-                records.retain(|record| record.fingerprint.as_bytes() != fingerprint);
-                if records.len() >= MAX_DOCUMENT_WINDOWS {
-                    records.remove(0);
-                }
-                records.push(DocumentPlacement {
+                self.remember_document(DocumentPlacement {
                     fingerprint: std::str::from_utf8(&fingerprint)
                         .expect("validated document fingerprint")
                         .into(),
                     placement,
                 });
-                self.version = 5;
             }
         }
+    }
+
+    fn remember_document(&mut self, placement: DocumentPlacement) {
+        let records = &mut self.document_windows;
+        records.retain(|record| record.fingerprint != placement.fingerprint);
+        if records.len() >= MAX_DOCUMENT_WINDOWS {
+            records.remove(0);
+        }
+        records.push(placement);
     }
 }
 
@@ -266,24 +367,32 @@ impl WindowPlacements {
 
     pub(crate) fn restore(&mut self, path: PathBuf) {
         self.profile_enabled = true;
-        match profile_storage::load::<Document>(&path, 16384) {
-            Ok(Some(document)) if document.valid() => {
-                self.document = document;
-            }
-            Ok(None) => {}
-            Ok(Some(_)) => {
-                tracing::warn!(
-                    "Workspace profile contains invalid or unsupported window placements"
-                );
-                return;
-            }
+        let (mut storage, document) = match PlacementStorage::load(&path) {
+            Ok(value) => value,
             Err(error) => {
                 tracing::warn!(%error, "Could not load window placements");
                 return;
             }
-        }
-        match Writer::start(path) {
-            Ok(writer) => self.writer = Some(writer),
+        };
+        self.document = document;
+        let needs_migration = storage.needs_migration();
+        let mut legacy_snapshot = needs_migration.then(|| self.document.clone());
+        match Writer::start_with(path, move |state, path| {
+            // Finish the conversion before writing edits that could be masked by
+            // the still-readable legacy records after an interrupted migration.
+            if let Some(snapshot) = &legacy_snapshot {
+                storage.save(snapshot, path)?;
+                legacy_snapshot = None;
+            }
+            storage.save(state, path)
+        }) {
+            Ok(writer) => {
+                if needs_migration {
+                    self.revision += 1;
+                    writer.submit(self.revision, self.document.clone());
+                }
+                self.writer = Some(writer);
+            }
             Err(error) => tracing::warn!(%error, "Could not start window placement storage"),
         }
     }
@@ -599,11 +708,13 @@ mod tests {
         };
         document.set(keys[0], None, updated);
         document.set(keys[MAX_DOCUMENT_WINDOWS], None, placement);
+        assert_eq!(document.version, 1);
+        document.version = LEGACY_COMBINED_VERSION;
         let bytes = serde_json::to_vec(&document).unwrap();
-        assert!(bytes.len() < 16384);
+        assert!(bytes.len() < MAX_PLACEMENT_BYTES);
         let mut reloaded: Document = serde_json::from_slice(&bytes).unwrap();
         assert!(reloaded.valid());
-        assert_eq!(reloaded.version, 5);
+        assert_eq!(reloaded.version, LEGACY_COMBINED_VERSION);
         assert!(reloaded.get(primary, None) == Some(placement));
         assert!(reloaded.get(keys[0], None) == Some(updated));
         assert!(reloaded.get(keys[1], None).is_none());

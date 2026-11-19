@@ -80,7 +80,7 @@ def main():
         local_page(home/name, title)
     original_bytes = {name: (home/name).read_bytes() for name, _ in paths}
     intent = profile/'state/document-recovery.json'
-    layout = profile/'state/window-placements.json'
+    layout = profile/'state/window-document-placements.json'
     sources = recovery.sources()
     for name in ('verify-chromium-document-recovery.py', 'verify-document-recovery.py',
                  'document_recovery.py', 'application_content.py', 'desktop_catalog.py'):
