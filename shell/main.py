@@ -35,6 +35,7 @@ from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from content_open import ContentOpen
 from file_search import FileSearch
+from gtk_menu import GtkMenu
 
 
 class ShellHealth(QObject):
@@ -554,6 +555,8 @@ class Desktop(QObject):
         QGuiApplication.instance().aboutToQuit.connect(self.stop_dock_entry_observation)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._file_search = FileSearch(self)
+        self._gtk_menu = GtkMenu(self)
+        QGuiApplication.instance().aboutToQuit.connect(self._gtk_menu.shutdown)
         self._directory = ApplicationDirectory(self.token, self)
         self._content_open = ContentOpen(self)
         self._file_search.changed.connect(self._directory.search_changed)
@@ -576,6 +579,10 @@ class Desktop(QObject):
 
     @Property(QObject, constant=True)
     def contentOpen(self):return self._content_open
+
+    @Property(QObject, constant=True)
+    def gtkMenu(self):
+        return self._gtk_menu
 
     @Property(QObject, constant=True)
     def applications(self):
@@ -801,6 +808,8 @@ class Desktop(QObject):
         application = next((a for a in state.get('applications', []) if window and a['id']==window['application']), None)
         return dict(name=(application['name'] if application else window['title']) if window else 'Desktop',
                     window=str(window['id']) if window else '',
+                    pid=window.get('pid') if window else None,
+                    gtk_menu=window.get('gtk_menu') if window and not window.get('blocked_by') else None,
                     desktop=state.get('workspaces', {}).get('active', '1'))
 
     @Property('QVariantMap', notify=changed)

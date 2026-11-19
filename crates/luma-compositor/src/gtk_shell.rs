@@ -1,4 +1,5 @@
-//! GTK's legacy modal hint and configure metadata; no global-menu capabilities.
+//! GTK modal, configure and per-surface menu metadata.
+use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -47,6 +48,45 @@ struct SurfaceHints(Mutex<Vec<Weak<GtkSurface1>>>);
 pub struct GtkSurfaceData {
     surface: WlSurface,
     modal: AtomicBool,
+    menu: Mutex<Option<MenuExport>>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct MenuExport {
+    bus: String,
+    menu: String,
+    window_actions: Option<String>,
+    application_actions: Option<String>,
+}
+
+fn object_path(path: &str) -> bool {
+    path.len() <= 512
+        && path.strip_prefix('/').is_some_and(|suffix| {
+            suffix.is_empty()
+                || suffix.split('/').all(|part| {
+                    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+        })
+}
+
+fn unique_bus(bus: &str) -> bool {
+    bus.len() <= 255
+        && bus.strip_prefix(':').is_some_and(|suffix| {
+            suffix.contains('.')
+                && suffix.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+        })
+}
+
+pub fn menu_export(surface: &WlSurface) -> Option<MenuExport> {
+    surfaces(surface)
+        .iter()
+        .rev()
+        .find_map(|hint| hint.data::<GtkSurfaceData>()?.menu.lock().ok()?.clone())
 }
 
 pub fn init(display: &DisplayHandle) {
@@ -173,6 +213,7 @@ impl Dispatch<GtkShell1, ()> for Luma {
                     GtkSurfaceData {
                         surface: surface.clone(),
                         modal: AtomicBool::new(false),
+                        menu: Mutex::new(None),
                     },
                 );
                 with_states(&surface, |states| {
@@ -217,10 +258,26 @@ impl Dispatch<GtkSurface1, GtkSurfaceData> for Luma {
                 data.modal.store(false, Ordering::Relaxed);
                 state.enforce_modal_focus();
             }
-            // These hints must not bypass the activation or application-identity policy.
-            gtk_surface1::Request::SetDbusProperties { .. }
-            | gtk_surface1::Request::Present { .. }
-            | gtk_surface1::Request::RequestFocus { .. } => {}
+            gtk_surface1::Request::SetDbusProperties {
+                menubar_path,
+                app_menu_path,
+                unique_bus_name,
+                window_object_path,
+                application_object_path,
+                ..
+            } => {
+                let menu = menubar_path
+                    .or(app_menu_path)
+                    .filter(|path| object_path(path));
+                let bus = unique_bus_name.filter(|name| unique_bus(name));
+                *data.menu.lock().unwrap() = menu.zip(bus).map(|(menu, bus)| MenuExport {
+                    bus,
+                    menu,
+                    window_actions: window_object_path.filter(|path| object_path(path)),
+                    application_actions: application_object_path.filter(|path| object_path(path)),
+                });
+            }
+            gtk_surface1::Request::Present { .. } | gtk_surface1::Request::RequestFocus { .. } => {}
             _ => unreachable!(),
         }
     }

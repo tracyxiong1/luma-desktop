@@ -12,14 +12,36 @@ from gi.repository import Gdk, GdkPixbuf, Gtk, Gio, GLib
 
 class Probe(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id="org.luma.GtkProbe", flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self.menu_fixture = os.environ.get('LUMA_GTK_MENU_FIXTURE') == '1'
+        flags = Gio.ApplicationFlags.FLAGS_NONE if self.menu_fixture else Gio.ApplicationFlags.NON_UNIQUE
+        super().__init__(application_id="org.luma.GtkProbe", flags=flags)
         self.connect("activate", self.activate_probe)
         self.dialog = None
         self.preedit = ''
 
     def activate_probe(self, _app):
         self.title = os.environ.get("LUMA_GTK_TITLE", "Luma GTK Probe")
+        if self.menu_fixture:
+            tools = Gio.Menu()
+            item = Gio.MenuItem.new('Apply Sample', None)
+            item.set_action_and_target_value('win.apply', GLib.Variant('s', 'sample-target'))
+            tools.append_item(item)
+            tools.append('Finish Sample', 'win.finish')
+            menu = Gio.Menu()
+            menu.append_submenu('Tools', tools)
+            self.set_menubar(menu)
         self.window = Gtk.ApplicationWindow(application=self, title=self.title)
+        if self.menu_fixture:
+            finish = Gio.SimpleAction.new('finish', None)
+            finish.set_enabled(False)
+            finish.connect('activate', lambda *_: self.window.set_title('GTK menu finished'))
+            apply = Gio.SimpleAction.new('apply', GLib.VariantType.new('s'))
+            def apply_sample(_action, parameter):
+                self.window.set_title('GTK menu applied '+parameter.get_string())
+                finish.set_enabled(True)
+            apply.connect('activate', apply_sample)
+            self.window.add_action(apply)
+            self.window.add_action(finish)
         self.window.set_default_size(540, 360)
         header = Gtk.HeaderBar(title=self.title, show_close_button=True)
         self.window.set_titlebar(header)

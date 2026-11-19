@@ -990,8 +990,7 @@ impl Luma {
                     .into_iter()
                     .map(|tile| (tile.name().to_owned(), json!(self.tile_refusal(window, tile))))
                     .collect();
-                Some(
-                    json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
+                let mut value = json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
@@ -1026,8 +1025,11 @@ impl Luma {
                 "tile_right_refusal": tile_refusals["right"],
                 "tile_refusals":tile_refusals,
                 "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
-                "active":self.active_window.as_ref() == Some(window)}),
-                )
+                "active":self.active_window.as_ref() == Some(window)});
+                if let Some(menu) = surface.as_deref().and_then(crate::gtk_shell::menu_export) {
+                    value["gtk_menu"] = json!(menu);
+                }
+                Some(value)
             })
             .collect();
         self.applications.refresh(&windows);

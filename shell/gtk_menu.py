@@ -1,0 +1,109 @@
+"""Track GTK menus for the current window without blocking the Shell."""
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKER = ROOT/'scripts/gtk_menu_worker.py'
+COMPAT = ROOT/'.local/compat/usr/lib'
+MAX_REPLY = 128 * 1024
+
+
+class GtkMenu(QObject):
+    changed = Signal()
+
+    def __init__(self, desktop):
+        super().__init__(desktop)
+        self.desktop = desktop
+        self.target = None
+        self.process = None
+        self.rows = []
+        self.revision = ''
+        self.delay = QTimer(self, singleShot=True, interval=100)
+        self.delay.timeout.connect(self.start)
+        desktop.changed.connect(self.sync)
+
+    @Property('QVariantList', notify=changed)
+    def entries(self):
+        return self.rows
+
+    @Property(str, notify=changed)
+    def generation(self):
+        return self.revision
+
+    @Property(str, notify=changed)
+    def window(self):
+        return self.target['window'] if self.target else ''
+
+    def sync(self):
+        current = self.desktop.menuInfo
+        endpoint = current.get('gtk_menu')
+        target = dict(endpoint, pid=current['pid'], window=current['window']) if endpoint and current.get('pid') else None
+        if target == self.target:
+            return
+        self.close()
+        self.target = target
+        self.changed.emit()
+        if target:
+            self.delay.start()
+
+    def start(self):
+        if not self.target:
+            return
+        process = QProcess(self)
+        self.process = process
+        environment = QProcessEnvironment.systemEnvironment()
+        environment.insert('PYTHONPATH', str(COMPAT/'python3/dist-packages'))
+        environment.insert('GI_TYPELIB_PATH', str(COMPAT/'x86_64-linux-gnu/girepository-1.0'))
+        environment.insert('LD_LIBRARY_PATH', str(COMPAT/'x86_64-linux-gnu'))
+        process.setProcessEnvironment(environment)
+        process.setStandardErrorFile(QProcess.nullDevice())
+        process.readyReadStandardOutput.connect(lambda: self.receive(process))
+        process.finished.connect(lambda *_: self.ended(process))
+        process.errorOccurred.connect(lambda error: self.ended(process) if error == QProcess.FailedToStart else None)
+        process.start('/usr/bin/python3', [str(WORKER), json.dumps(self.target)])
+
+    def receive(self, process):
+        if process is not self.process:
+            return
+        if process.bytesAvailable() > MAX_REPLY:
+            self.close()
+            self.changed.emit()
+            return
+        try:
+            while process.canReadLine():
+                reply = json.loads(bytes(process.readLine()))
+                self.rows, self.revision = reply['rows'], reply['revision']
+        except (KeyError, TypeError, ValueError):
+            self.close()
+        self.changed.emit()
+
+    @Slot(str, str, int, result=bool)
+    def activate(self, window, revision, index):
+        if (not self.process or self.desktop.menuInfo.get('window') != window or window != self.window
+                or revision != self.revision or not 0 <= index < len(self.rows) or not self.rows[index]['enabled']):
+            return False
+        payload = (json.dumps(dict(revision=revision, index=index))+'\n').encode()
+        return self.process.state() == QProcess.Running and self.process.write(payload) == len(payload)
+
+    def ended(self, process):
+        process.deleteLater()
+        if process is self.process:
+            self.process = None
+            self.rows, self.revision = [], ''
+            self.changed.emit()
+
+    def close(self):
+        self.delay.stop()
+        old, self.process = self.process, None
+        if old is not None:
+            old.kill()
+        self.rows, self.revision = [], ''
+
+    def shutdown(self):
+        process = self.process
+        self.close()
+        if process is not None:
+            process.waitForFinished(500)

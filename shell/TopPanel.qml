@@ -21,12 +21,12 @@ Window {
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
     property int selectedMenu: 0
     function selectMenu(direction) {
-        const count = desktopMenu.visible ? 2 : 4
+        const count = desktopMenu.visible ? 2 : appMenuButton.visible ? 5 : 4
         selectedMenu = (selectedMenu + direction + count) % count
         if (desktopMenu.visible) {
             desktopMenu.alternatePage = selectedMenu === 1
         } else {
-            const button = [desktopButton, windowButton, controlButton, notificationButton][selectedMenu]
+            const button = [desktopButton, windowButton, controlButton, notificationButton, appMenuButton][selectedMenu]
             button.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         }
         record()
@@ -61,7 +61,10 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: ["desktops", "window", "controls", "notifications"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: ["desktops", "window", "controls", "notifications", "application"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            application_menu: {visible: appMenuButton.visible, opened: appMenu.visible, window: bridge.gtkMenu.window,
+                entries: bridge.gtkMenu.entries, button: {x: appMenuButton.x + appMenuButton.parent.x,
+                    y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
             notification_button: {x: notificationButton.x + notificationButton.parent.x, y: notificationButton.y + notificationButton.parent.y,
@@ -309,6 +312,37 @@ Window {
             text: panel.clockText
             color: theme.tokens.colors.text
             Accessible.name: "Time: " + text
+        }
+        ToolButton {
+            id: appMenuButton
+            visible: panel.bridge.gtkMenu.entries.length > 0
+            text: qsTr("App Menu")
+            Accessible.name: qsTr("Application Menu")
+            Layout.fillHeight: true
+            Layout.maximumHeight: panel.height
+            PopupTrigger { id: appMenuPress; bridge: panel.bridge }
+            onPressed: { panel.selectedMenu = 4; appMenuPress.begin() }
+            onClicked: appMenu.openPair(appMenuPress.take(), panel.bridge.capturePopupInput())
+            onCanceled: appMenuPress.cancel()
+            onActiveFocusChanged: {
+                if (!activeFocus) appMenuPress.cancel()
+                else panel.selectedMenu = 4
+            }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            Keys.onDownPressed: event => { if (!event.isAutoRepeat) appMenu.openKey() }
+            Accessible.onPressAction: appMenu.openAccessible()
+            GtkApplicationMenu {
+                id: appMenu
+                parent: appMenuButton
+                bridge: panel.bridge
+                parentPosition: Qt.point(Math.max(0, appMenuButton.x + appMenuButton.parent.x
+                    + appMenuButton.width - width), panel.height)
+                onOpened: Qt.callLater(panel.record)
+                onClosed: Qt.callLater(panel.record)
+            }
         }
     }
 }
