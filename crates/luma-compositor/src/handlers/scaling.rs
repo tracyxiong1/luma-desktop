@@ -46,7 +46,12 @@ impl Luma {
 
     pub fn send_scale(&self, surface: &WlSurface) {
         let scale = self
-            .common_output_scale()
+            .cursor
+            .surface()
+            .filter(|current| *current == surface)
+            .and_then(|_| self.cursor_output())
+            .map(|output| output.current_scale().fractional_scale())
+            .or_else(|| self.common_output_scale())
             .unwrap_or_else(|| self.surface_scale(surface));
         with_states(surface, |states| {
             with_fractional_scale(states, |state| state.set_preferred_scale(scale));

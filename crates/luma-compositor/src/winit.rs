@@ -15,7 +15,7 @@ use smithay::{
         winit::{self, WinitEvent},
     },
     desktop::Window,
-    input::pointer::MotionEvent,
+    input::pointer::{CursorIcon, MotionEvent},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
@@ -94,7 +94,9 @@ impl Luma {
 
     /// The host framebuffer is in pixels. Its seam can differ from the
     /// Wayland logical seams when the two outputs have different scales.
-    fn host_output_regions(&self) -> impl Iterator<Item = (&Output, Rectangle<i32, Physical>)> {
+    pub(crate) fn host_output_regions(
+        &self,
+    ) -> impl Iterator<Item = (&Output, Rectangle<i32, Physical>)> {
         self.space
             .outputs()
             .filter_map(|output| Some((output, output.current_mode()?.size)))
@@ -135,7 +137,7 @@ impl Luma {
         )
     }
 
-    fn pointer_host_position(&self) -> Option<Point<f64, Physical>> {
+    pub(crate) fn pointer_host_position(&self) -> Option<Point<f64, Physical>> {
         let position = self.seat.get_pointer()?.current_location();
         self.host_output_regions().find_map(|(output, region)| {
             let area = self.space.output_geometry(output)?.to_f64();
@@ -628,6 +630,7 @@ pub fn init_winit(
         },
     )?;
 
+    let mut applied_cursor = Some(CursorIcon::Default);
     event_loop
         .handle()
         .insert_source(winit, move |event, _, data| {
@@ -640,6 +643,10 @@ pub fn init_winit(
                     state.apply_output_size(size);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
+                WinitEvent::CursorLeft => {
+                    state.needs_redraw |= state.cursor.surface().is_some();
+                    state.cursor.inside = false;
+                }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
@@ -662,6 +669,14 @@ pub fn init_winit(
                         state.refresh_modal_pointer();
                     }
                     let mut backend = backend.borrow_mut();
+                    let icon = state.cursor.host_icon();
+                    if applied_cursor != icon {
+                        if let Some(icon) = icon {
+                            backend.window().set_cursor(icon);
+                        }
+                        backend.window().set_cursor_visible(icon.is_some());
+                        applied_cursor = icon;
+                    }
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
 
@@ -704,6 +719,18 @@ pub fn init_winit(
                     let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;
                     let elapsed = state.start_time.elapsed();
+                    if let Some((surface, output)) =
+                        state.cursor.surface().zip(state.cursor_output())
+                    {
+                        state.send_scale(surface);
+                        smithay::desktop::utils::send_frames_surface_tree(
+                            surface,
+                            output,
+                            elapsed,
+                            Some(Duration::ZERO),
+                            |_, _| Some(output.clone()),
+                        );
+                    }
                     let send_frame = |window: &Window, output: &Output| {
                         window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| {
                             Some(output.clone())

@@ -10,6 +10,8 @@ Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code �
 
 Notes、Files、System Settings 和文件选择器使用共享标题栏。拖动标题可移动窗口，拖动四边或角落可调整尺寸。支持全屏的应用可用 F11 切换，双击标题在工作区填满与原尺寸之间切换。文件选择器标题栏提供关闭，审阅期间暂停标题栏动作。组件接入方式与验证见[共享窗口装饰](docs/verification/2026-11-19-m1-window-chrome.md)。
 
+窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)
+
 Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中文件后按 Space，使用翻页、缩放和 Retry；运行时准备与当前边界见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。该能力仍在分项验证中。
 
 独立会话可用 `--with-portal` 启动标准 FileChooser 前端和 Luma Qt Quick 打开／保存／目录选择窗口；已验证普通 Qt Widgets 消费端及原生/RFB 输入。SaveFiles 可批量选择保存目录、审阅冲突后的名称并按原顺序返回位置，见[批量保存记录](docs/verification/2026-11-18-m2-save-files.md)。`--with-document-portal` 可启用真实 FUSE 文档授权，配置、实际隔离客户端与剩余范围见[文档授权记录](docs/verification/2026-11-18-m2-document-portal.md)及[门户依赖](dependencies/portal/README.md)。

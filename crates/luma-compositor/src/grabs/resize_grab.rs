@@ -3,10 +3,11 @@ use crate::{pointer_focus::PointerFocus, Luma};
 use smithay::{
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
-        GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent,
-        GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData as PointerGrabStartData,
-        MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
+        AxisFrame, ButtonEvent, CursorIcon, GestureHoldBeginEvent, GestureHoldEndEvent,
+        GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+        GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
+        GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
+        RelativeMotionEvent,
     },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -40,6 +41,18 @@ impl From<xdg_toplevel::ResizeEdge> for ResizeEdge {
     #[inline]
     fn from(x: xdg_toplevel::ResizeEdge) -> Self {
         Self::from_bits(x as u32).unwrap()
+    }
+}
+
+impl ResizeEdge {
+    pub(crate) fn cursor(self) -> CursorIcon {
+        match self {
+            Self::TOP | Self::BOTTOM => CursorIcon::NsResize,
+            Self::LEFT | Self::RIGHT => CursorIcon::EwResize,
+            Self::TOP_LEFT | Self::BOTTOM_RIGHT => CursorIcon::NwseResize,
+            Self::TOP_RIGHT | Self::BOTTOM_LEFT => CursorIcon::NeswResize,
+            _ => CursorIcon::Default,
+        }
     }
 }
 
@@ -313,7 +326,8 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
         &self.start_data
     }
 
-    fn unset(&mut self, _data: &mut Luma) {
+    fn unset(&mut self, data: &mut Luma) {
+        data.set_operation_cursor(None);
         if let Some(top) = self.window.toplevel() {
             cancel(top.wl_surface());
             top.with_pending_state(|state| {

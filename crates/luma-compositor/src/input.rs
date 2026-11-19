@@ -86,6 +86,8 @@ impl Luma {
                 let Some(pos) = position else {
                     return;
                 };
+                self.cursor.inside = true;
+                self.needs_redraw |= self.cursor.surface().is_some();
 
                 let serial = SERIAL_COUNTER.next_serial();
 

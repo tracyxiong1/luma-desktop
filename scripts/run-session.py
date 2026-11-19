@@ -749,7 +749,7 @@ def main():
                                # recent-input window. Keep its normal idle cadence.
                                '-setdefer', '-1',
                                '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect',
-                               '-noxdamage', '-clear_all', '-noadd_keysyms', '-noremote'],
+                               '-noxdamage', '-clear_all', '-noadd_keysyms', '-cursor_drag', '-noremote'],
                               'remote-exporter-1', remote_environment)
             wait_until(rfb_socket.exists, [exporter])
             exporter_identity = exporter_build.verify_process(exporter, rfb_socket, source_epoch)

@@ -17,9 +17,10 @@ use smithay::{
         },
     },
     desktop::Window,
+    input::pointer::CursorImageSurfaceData,
     output::Output,
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
-    wayland::seat::WaylandFocus,
+    wayland::{compositor::with_states, seat::WaylandFocus},
 };
 
 use crate::Luma;
@@ -60,6 +61,46 @@ impl Canvas {
         size: Size<i32, Physical>,
     ) {
         let mut elements = Vec::new();
+        let host_region = Rectangle::from_size(size);
+        if let Some((surface, position, output)) = state
+            .cursor
+            .surface()
+            .zip(state.pointer_host_position())
+            .zip(state.cursor_output())
+            .map(|((surface, position), output)| (surface, position, output))
+        {
+            let hotspot = with_states(surface, |states| {
+                states
+                    .data_map
+                    .get::<CursorImageSurfaceData>()
+                    .map_or_else(Point::default, |data| data.lock().unwrap().hotspot)
+            });
+            let scale = output.current_scale().fractional_scale();
+            let origin = position - hotspot.to_f64().to_physical(scale);
+            let limit = f64::from(size.w.max(size.h)) + 32768.0;
+            if origin.x.abs().max(origin.y.abs()) < limit {
+                let origin = origin.to_i32_round();
+                let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                    render_elements_from_surface_tree(
+                        renderer,
+                        surface,
+                        (0, 0),
+                        1.0,
+                        1.0,
+                        Kind::Cursor,
+                    );
+                elements.extend(surfaces.into_iter().filter_map(|element| {
+                    let scaled = RescaleRenderElement::from_element(element, (0, 0).into(), scale);
+                    let placed =
+                        RelocateRenderElement::from_element(scaled, origin, Relocate::Relative);
+                    CropRenderElement::from_element(
+                        DesktopElement::Surface(placed),
+                        1.0,
+                        host_region,
+                    )
+                }));
+            }
+        }
         let mut used_rotated_target = false;
         for (output, region) in state.host_output_regions() {
             let transform = output.current_transform();

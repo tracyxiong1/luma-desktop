@@ -91,6 +91,10 @@
     {
       "path": "dependencies/smithay/0022-text-input-keep-ime-serial-on-cursor-only.patch",
       "sha256": "74297fc94d5079676b43c77b0313084bbeec28b6b3c3d4e0e1bb6e5e735a7ad1"
+    },
+    {
+      "path": "dependencies/smithay/0023-winit-pointer-leave.patch",
+      "sha256": "a30b02d3c4b9f95c49d03e1f5373ff907cfc2d6964cc29072be90ffcd83690ab"
     }
   ]
 }

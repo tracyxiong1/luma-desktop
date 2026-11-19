@@ -1,0 +1,28 @@
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -591,6 +591,7 @@
+                 };
+                 (self.callback)(WinitEvent::Input(event));
+             }
++            WindowEvent::CursorLeft { .. } => (self.callback)(WinitEvent::CursorLeft),
+             WindowEvent::CursorMoved { position, .. } => {
+                 let size = self.inner.window.inner_size();
+                 let x = position.x / size.width as f64;
+@@ -711,7 +712,6 @@
+             | WindowEvent::Destroyed
+             | WindowEvent::CursorEntered { .. }
+             | WindowEvent::AxisMotion { .. }
+-            | WindowEvent::CursorLeft { .. }
+             | WindowEvent::ModifiersChanged(_)
+             | WindowEvent::KeyboardInput { .. }
+             | WindowEvent::HoveredFile(_)
+@@ -883,6 +883,9 @@
+         scale_factor: f64,
+     },
+ 
++    /// The pointer left the underlying window.
++    CursorLeft,
++
+     /// The focus state of the window changed
+     Focus(bool),
+ 

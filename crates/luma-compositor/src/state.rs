@@ -34,6 +34,7 @@ pub struct Luma {
     pub input_method_pid: Arc<std::sync::atomic::AtomicI32>,
     pub input_method_connected: bool,
     pub needs_redraw: bool,
+    pub(crate) cursor: crate::cursor::Cursor,
     pub pending_output: Option<crate::winit::OutputRequest>,
     pub output_request_serial: u64,
     pub output_applied_serial: u64,
@@ -135,6 +136,7 @@ impl Luma {
         crate::handlers::text_input::init(&dh, input_method_pid.clone());
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
+        smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let xdg_activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
@@ -176,6 +178,7 @@ impl Luma {
             input_method_pid,
             input_method_connected: false,
             needs_redraw: true,
+            cursor: Default::default(),
             pending_output: None,
             output_request_serial: 0,
             output_applied_serial: 0,

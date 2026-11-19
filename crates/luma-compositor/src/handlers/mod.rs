@@ -40,8 +40,11 @@ impl SeatHandler for Luma {
     fn cursor_image(
         &mut self,
         _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
+        image: smithay::input::pointer::CursorImageStatus,
     ) {
+        // A repeated set_cursor can change the hotspot on the same surface.
+        self.cursor.image = image;
+        self.needs_redraw = true;
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyboardFocus>) {
@@ -54,6 +57,8 @@ impl SeatHandler for Luma {
 }
 
 delegate_seat!(Luma);
+impl smithay::wayland::tablet_manager::TabletSeatHandler for Luma {}
+smithay::delegate_cursor_shape!(Luma);
 
 //
 // Wl Data Device

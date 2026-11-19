@@ -183,6 +183,7 @@ impl XdgShellHandler for Luma {
             };
 
             pointer.set_grab(self, grab, serial, Focus::Clear);
+            self.set_operation_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
         }
     }
 
@@ -227,14 +228,16 @@ impl XdgShellHandler for Luma {
 
             crate::gtk_shell::send_pending_configure(&surface);
 
+            let edges = resize_grab::ResizeEdge::from(edges);
             let grab = ResizeSurfaceGrab::start(
                 start_data,
                 window,
-                edges.into(),
+                edges,
                 Rectangle::new(initial_window_location, initial_window_size),
             );
 
             pointer.set_grab(self, grab, serial, Focus::Clear);
+            self.set_operation_cursor(Some(edges.cursor()));
         }
     }
 

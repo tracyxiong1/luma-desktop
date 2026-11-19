@@ -3,6 +3,7 @@
 
 mod applications;
 mod control;
+mod cursor;
 mod dock_folder_drop;
 mod dock_keyboard;
 mod dock_thumbnail;

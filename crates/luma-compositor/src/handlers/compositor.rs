@@ -38,6 +38,14 @@ impl CompositorHandler for Luma {
         self.send_scale(surface);
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        use smithay::input::pointer::CursorImageStatus;
+        if matches!(&self.cursor.image, CursorImageStatus::Surface(current) if current == surface) {
+            self.cursor.image = CursorImageStatus::default_named();
+            self.needs_redraw = true;
+        }
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         self.frame_trace.commit();
         self.needs_redraw = true;

@@ -669,6 +669,7 @@ impl XwmHandler for Luma {
             SERIAL_COUNTER.next_serial(),
             Focus::Clear,
         );
+        self.set_operation_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
     }
     fn resize_request(&mut self, _: XwmId, surface: X11Surface, _: u32, edge: X11ResizeEdge) {
         let Some((window, start_data)) = self.x11_grab(&surface) else {
@@ -698,6 +699,7 @@ impl XwmHandler for Luma {
             SERIAL_COUNTER.next_serial(),
             Focus::Clear,
         );
+        self.set_operation_cursor(Some(edges.cursor()));
     }
     fn disconnected(&mut self, xwm: XwmId) {
         self.external_startups = Default::default();

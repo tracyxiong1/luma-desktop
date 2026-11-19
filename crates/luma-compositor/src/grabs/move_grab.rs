@@ -204,6 +204,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
     }
 
     fn unset(&mut self, data: &mut Luma) {
+        data.set_operation_cursor(None);
         if let Some(window) = self.window.as_ref().filter(|_| self.tile_drag.is_some()) {
             data.finish_tiled_drag(window, false);
         } else if let Some(window) = self.window.as_ref().filter(|window| {
