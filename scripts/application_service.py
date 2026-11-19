@@ -26,6 +26,7 @@ from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
+from launcher_pinyin import pinyin_forms
 from application_content import FOLDER_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
 from document_recovery import DocumentLaunch, FAILURE_MESSAGES
 
@@ -1472,7 +1473,12 @@ class ApplicationService(NativeWindowOwners):
                 launch_error = ''
             except EntryError as error:
                 fingerprint, launch_error = '', str(error)[:256]
-            entries.append(dict(entry.public(), entry_fingerprint=fingerprint, launch_blocked=bool(launch_error),
+            public = entry.public()
+            pronunciation = tuple(dict.fromkeys(form for name in (entry.name, *entry.chinese_names)
+                                                if (form := pinyin_forms(name)) is not None))
+            if pronunciation:
+                public['pronunciation'] = pronunciation
+            entries.append(dict(public, entry_fingerprint=fingerprint, launch_blocked=bool(launch_error),
                 state=item['state'] if item else ('running' if applications else 'unavailable' if launch_error else 'available'),
                 detail=launch_error or (item['detail'] if item else 'Running' if applications else ''),
                 instance=item['instance'] if item else '',

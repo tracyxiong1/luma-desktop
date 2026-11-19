@@ -69,6 +69,17 @@ Keywords=bad\q;
             assert not entries['broken-search.desktop'].generic_name and not entries['broken-search.desktop'].keywords
             assert entries['broken-search.desktop'].argv(environment) == ['/bin/true']
             record('localized search metadata decodes string lists and malformed optional fields leave valid apps launchable')
+            entry(first, 'translated-search.desktop', r'''Name[zh_CN]=重庆地图
+Name[zh_HK]=bad\q
+Name[zh_TW]=重慶地圖
+Name[fr]=Plan
+''', name='Atlas Editor')
+            foreign, errors = scan_catalog(environment | {'LANG': 'fr_CA.UTF-8'})
+            assert not errors
+            translation = foreign['translated-search.desktop']
+            assert translation.name == 'Plan' and translation.chinese_names == ('重庆地图', '重慶地圖')
+            assert translation.public()['chinese_names'] == translation.chinese_names
+            record('valid alternate Chinese labels survive unrelated locale selection and malformed translations')
             entry(first, 'ordered.desktop', 'OnlyShowIn=Luma;\nNotShowIn=Other;\n')
             entries, _ = scan_catalog(environment | {'XDG_CURRENT_DESKTOP': 'Luma:Other'})
             assert 'ordered.desktop' in entries

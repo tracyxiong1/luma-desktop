@@ -111,6 +111,22 @@ def search_keywords(value):
     return tuple(dict.fromkeys(word for word in keywords if word and len(word.encode()) <= 64))[:12]
 
 
+def chinese_names(values, name):
+    names = []
+    for key in sorted(values):
+        if not re.fullmatch(r'Name\[zh(?:[_@-][\w@.-]+)?\]', key):
+            continue
+        try:
+            alias = unescape(values[key])
+        except EntryError:
+            continue
+        if alias and alias != name and len(alias.encode()) <= 256 and alias not in names and '\x00' not in alias:
+            names.append(alias)
+            if len(names) == 4:
+                break
+    return tuple(names)
+
+
 def tokenize_exec(value):
     """Desktop Exec double-quote rules differ from POSIX shlex single quotes."""
     value = unescape(value)
@@ -261,6 +277,7 @@ class DesktopEntry:
     mime_types: tuple[str, ...] = ()
     generic_name: str = ''
     keywords: tuple[str, ...] = ()
+    chinese_names: tuple[str, ...] = ()
 
     def argv(self, environment, uris=()):
         if self.unsupported:
@@ -275,8 +292,11 @@ class DesktopEntry:
         return argv
 
     def public(self):
-        return {'desktop_id': self.desktop_id, 'name': self.name, 'comment': self.comment,
+        entry = {'desktop_id': self.desktop_id, 'name': self.name, 'comment': self.comment,
                 'generic_name': self.generic_name, 'keywords': self.keywords, 'unsupported': self.unsupported}
+        if self.chinese_names:
+            entry['chinese_names'] = self.chinese_names
+        return entry
 
 
 def read_entry(identity, path, environment, *, for_handlers=False):
@@ -344,7 +364,7 @@ def read_entry(identity, path, environment, *, for_handlers=False):
                         unescape(values.get('Icon', '')), values.get('Exec', ''),
                         unescape(values.get('Path', '')), tuple(hints), unsupported,
                         tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)),
-                        generic_name=generic_name, keywords=keywords)
+                        generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name))
 
 
 def scan_catalog(environment, *, for_handlers=False, observe_directory=None):

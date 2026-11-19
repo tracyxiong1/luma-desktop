@@ -42,14 +42,45 @@ def match_rank(query, terms, name, words, aliases, desktop_id, comment):
     return None
 
 
+@lru_cache(maxsize=1024)
+def pronunciation_aliases(pronunciation):
+    full, initials = set(), set()
+    for spelling, abbreviated, alternate in pronunciation:
+        for variant in filter(None, (spelling, alternate)):
+            normalized = search_text(variant)
+            full.update((normalized, normalized.replace(' ', '')))
+        normalized = search_text(abbreviated)
+        initials.update((*normalized.split(), normalized.replace(' ', '')))
+    return full, initials
+
+
+def pronunciation_rank(query, terms, fields, pronunciation):
+    if not pronunciation or not query.isascii():
+        return None
+    full, initials = pronunciation_aliases(pronunciation)
+    if query in full:
+        return 6
+    name, _, aliases, _, _ = fields
+    searchable = (name, *aliases, *full)
+    remaining = [term for term in terms if not any(term in field for field in searchable)]
+    if not remaining:
+        return 7
+    if all(len(term) >= 2 and any(word.startswith(term) for word in initials) for term in remaining):
+        return 8
+    return None
+
+
 def ranked_entries(entries, query):
     query = search_text(query)
     terms = tuple(dict.fromkeys(query.split()))
     matches = []
     for entry in entries:
-        fields = indexed_fields(entry['name'], entry.get('generic_name', ''), tuple(entry.get('keywords', ())),
+        aliases = (*entry.get('keywords', ()), *entry.get('chinese_names', ()))
+        fields = indexed_fields(entry['name'], entry.get('generic_name', ''), aliases,
                                 entry['desktop_id'], entry.get('comment', ''))
         rank = match_rank(query, terms, *fields)
+        if rank is None:
+            rank = pronunciation_rank(query, terms, fields, tuple(map(tuple, entry.get('pronunciation', ()))))
         if rank is not None:
             name_matches = sum(term in fields[0] for term in terms)
             matches.append((rank, -name_matches, fields[0], entry['desktop_id'], entry))

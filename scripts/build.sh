@@ -2,6 +2,7 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$LUMA_ROOT"
+/usr/bin/python3 scripts/launcher_pinyin.py
 /usr/bin/python3 scripts/bootstrap-smithay.py
 /usr/bin/python3 scripts/bootstrap-fonts.py
 /usr/bin/python3 scripts/bootstrap-preview.py --check
