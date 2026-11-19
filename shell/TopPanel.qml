@@ -84,6 +84,10 @@ Window {
     }
     onFrameSwapped: record()
     Connections {
+        target: bridge.gtkMenu
+        function onChanged() { Qt.callLater(panel.record) }
+    }
+    Connections {
         target: bridge
         function onChanged() { Qt.callLater(panel.record) }
         function onPopupPointerHeaderPressed(popup, index) {

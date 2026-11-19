@@ -24,7 +24,7 @@ APP = 'org.luma.Gtk4MenuProbe'
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
-def exercise(desk, a11y, orca, record):
+def exercise(desk, a11y, orca, record, xwayland):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -72,13 +72,19 @@ def exercise(desk, a11y, orca, record):
         return [spoken_name, spoken_state]
 
     def title():
-        return desk.window(APP)['title']
+        return gtk_window()['title']
 
-    window = wait(lambda: desk.window(APP), 'mapped GTK 4 application')
-    assert window['backend'] == 'wayland' and window['pid'] == desk.session['gtk4_pid']
+    def gtk_window():
+        if not xwayland:
+            return desk.window(APP)
+        return next((w for w in desk.state()['windows'] if w['mapped'] and w['visible'] and w['buffer']
+                     and (w.get('x11_owner') or {}).get('pid') == desk.session['gtk4_pid']), None)
+
+    window = wait(gtk_window, 'mapped GTK 4 application')
+    assert window['backend'] == ('x11' if xwayland else 'wayland') and window['pid'] == desk.session['gtk4_pid']
     if not window['active']:
         activate_window(desk.control, desk.run, window['id'], desk.send)
-    endpoint = wait(lambda: desk.window(APP).get('gtk_menu'), 'Wayland provides the original menu and action paths')
+    endpoint = wait(lambda: gtk_window().get('gtk_menu'), 'the original window provides menu and action paths')
     assert endpoint['application_actions'] and endpoint['window_actions']
     wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
     if orca:
@@ -106,16 +112,19 @@ def exercise(desk, a11y, orca, record):
                PYTHONPATH=str(COMPAT/'python3/dist-packages'),
                GI_TYPELIB_PATH=str(COMPAT/'x86_64-linux-gnu/girepository-1.0'),
                LD_LIBRARY_PATH=str(COMPAT/'x86_64-linux-gnu'))
-    desk.send('keydown', 'Return')
-    try:
+    def fixture_call(method, parameters):
         subprocess.run(['/usr/bin/python3', '-c', """
 import sys
 from gi.repository import Gio, GLib
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'SetState',
-              GLib.Variant('(sva{sv})', ('grid', GLib.Variant('b', True), {})),
+bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
+              GLib.Variant.parse(None, sys.argv[4], None, None),
               GLib.VariantType.new('()'), Gio.DBusCallFlags.NONE, 1000, None)
-""", endpoint['bus'], endpoint['window_actions']], env=env, check=True, timeout=5)
+""", endpoint['bus'], endpoint['window_actions'], method, parameters], env=env, check=True, timeout=5)
+
+    desk.send('keydown', 'Return')
+    try:
+        fixture_call('SetState', "('grid', <true>, @a{sv} {})")
         updated = wait(lambda: checked('Show grid', True), 'the open submenu exposes the external app state change')
     finally:
         desk.send('keyup', 'Return')
@@ -147,10 +156,43 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'SetState',
     grid = wait(lambda: checked('Show grid', False), 'Show grid returns unchecked after GTK toggles it')
     record('a pointer click toggles the original window action and reports the resulting unchecked state', atspi=grid)
 
+    def view_rows():
+        return menu()['entries'][0]['children'][0]['children']
+
+    def set_visibility(visible):
+        state = 'true' if visible else 'false'
+        fixture_call('Activate', f"('visibility', [<{state}>], @a{{sv}} {{}})")
+
+    assert len(view_rows()) == 3
+    set_visibility(True)
+    wait(lambda: not menu().get('opened') and len(view_rows()) == 5, 'adding visible rows retires the popup')
+    assert [(row['label'], row['enabled']) for row in view_rows()[3:]] == [
+        ('Enable-only action', True), ('Registered-only action', False),
+    ]
+    record('hidden-when distinguishes an unavailable action from a registered but disabled action')
+
+    open_view()
+    desk.send('key', 'Down', 'Down', 'Down')
+    wait(lambda: menu().get('selection') == 3, 'the newly enabled action is selected')
+    desk.send('keydown', 'Return')
+    try:
+        set_visibility(False)
+        wait(lambda: not menu().get('opened') and len(view_rows()) == 3, 'hiding rows retires their activation')
+    finally:
+        desk.send('keyup', 'Return')
+    assert title() == 'GTK 4 menu · grid off · compact'
+    set_visibility(True)
+    wait(lambda: len(view_rows()) == 5, 'the original optional actions return')
+    open_view()
+    desk.send('key', 'Down', 'Down', 'Down', 'Return')
+    wait(lambda: title() == 'GTK 4 optional action · 1', 'only the fresh activation reaches the restored action')
+    record('hiding the selected action cancels held Enter and showing it allows one fresh activation')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--orca-runtime', type=Path)
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
@@ -163,8 +205,10 @@ def main():
                'tests/clients/atspi_probe.py', 'tests/clients/gtk4_menu_probe.py',
                'shell/gtk_menu.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
                'dependencies/compat-packages.txt', 'dependencies/compat-packages.sha256',
-               'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs')
-    result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), checks=[], source_sha256={
+               'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
+               'dependencies/smithay/0024-x11-gtk-menu-properties.patch', 'scripts/x11_client_identity.py')
+    result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), xwayland=args.xwayland,
+                  checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -173,7 +217,8 @@ def main():
 
     try:
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', 'GSETTINGS_BACKEND': 'memory'}
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=('--with-gtk4',),
+        backend = '--with-gtk4-x11' if args.xwayland else '--with-gtk4'
+        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=(backend,),
                                extra_env=environment) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
@@ -184,7 +229,7 @@ def main():
                     wait(lambda: a11y.request('locate'), 'real AT-SPI server')
                     if orca:
                         record('the private Orca and eSpeak NG runtime synthesize audio', speech=orca.start())
-                    exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record)
+                    exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record, args.xwayland)
                 finally:
                     try:
                         a11y.close()

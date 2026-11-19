@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read one verified GTK Wayland window's Gio menu and actions."""
+"""Read one verified GTK window's Gio menu and actions."""
 import json
 import re
 import sys
@@ -12,6 +12,12 @@ from x11_client_identity import X11IdentityError, process_start_ticks
 MAX_ITEMS = 32
 MAX_MODELS = 32
 MAX_DEPTH = 5
+STRING = GLib.VariantType.new('s')
+
+
+def attribute(model, index, name):
+    value = model.get_item_attribute_value(index, name, STRING)
+    return value.get_string() if value is not None else ''
 
 
 class Menu:
@@ -42,9 +48,9 @@ class Menu:
         self.structure += 1
         self.schedule()
 
-    def walk(self, model, depth, seen, actions):
+    def walk(self, model, path, seen, actions, namespace=''):
         rows = []
-        if depth >= MAX_DEPTH or model in seen or len(seen) >= MAX_MODELS:
+        if len(path) >= MAX_DEPTH or model in seen or len(seen) >= MAX_MODELS:
             return rows
         seen.add(model)
         if model not in self.models:
@@ -52,37 +58,46 @@ class Menu:
         for index in range(min(MAX_ITEMS, model.get_n_items())):
             if len(actions) == MAX_ITEMS:
                 break
-            label_value = model.get_item_attribute_value(index, 'label', GLib.VariantType.new('s'))
-            label = re.sub(r'_(.)', r'\1', label_value.get_string()).strip()[:160] if label_value else ''
-            if section := model.get_item_link(index, 'section'):
-                children = self.walk(section, depth+1, seen, actions)
+            label = re.sub(r'_(.)', r'\1', attribute(model, index, 'label')).strip()[:160]
+            item_path = (*path, index)
+            section = model.get_item_link(index, 'section')
+            link = section if section is not None else model.get_item_link(index, 'submenu')
+            if link is not None:
+                local_namespace = attribute(model, index, 'action-namespace')
+                child_namespace = '.'.join(filter(None, (namespace, local_namespace)))
+                children = self.walk(link, item_path, seen, actions, child_namespace)
                 if children:
-                    if label:
-                        rows.append(dict(kind='heading', label=label))
-                    rows.extend(children)
+                    if section is not None:
+                        if label:
+                            rows.append(dict(kind='heading', label=label))
+                        rows.extend(children)
+                    else:
+                        rows.append(dict(kind='submenu', label=label or 'Submenu', children=children))
                 continue
-            if submenu := model.get_item_link(index, 'submenu'):
-                if children := self.walk(submenu, depth+1, seen, actions):
-                    rows.append(dict(kind='submenu', label=label or 'Submenu', children=children))
-                continue
-            action = model.get_item_attribute_value(index, 'action', GLib.VariantType.new('s'))
+            action = attribute(model, index, 'action')
             if not action or not label:
                 continue
-            scope, _, name = action.get_string().partition('.')
+            qualified = f'{namespace}.{action}' if namespace else action
+            scope, _, name = qualified.partition('.')
             group = self.groups.get(scope)
             if group is None or not name:
                 continue
             target = model.get_item_attribute_value(index, 'target', None)
             info = group.query_action(name)
             valid = self.matches_target(info, target)
-            row = dict(kind='action', label=label, enabled=valid and info.enabled, action=len(actions))
+            enabled = valid and info.enabled
+            hidden_when = attribute(model, index, 'hidden-when')
+            if (hidden_when == 'action-missing' and not valid
+                    or hidden_when == 'action-disabled' and not enabled):
+                continue
+            row = dict(kind='action', label=label, enabled=enabled, action=len(actions))
             if valid and info.state is not None:
                 if target is not None:
                     row.update(indicator='radio', checked=info.state.equal(target))
                 elif info.state.get_type_string() == 'b':
                     row.update(indicator='check', checked=info.state.get_boolean())
             rows.append(row)
-            actions.append((group, name, target))
+            actions.append((item_path, group, name, target))
         return rows
 
     @staticmethod
@@ -94,9 +109,11 @@ class Menu:
     def refresh(self):
         self.update = 0
         actions, seen = [], set()
-        rows = self.walk(self.root, 0, seen, actions)
+        rows = self.walk(self.root, (), seen, actions)
         for model in self.models.keys() - seen:
             model.disconnect(self.models.pop(model))
+        if [entry[0] for entry in actions] != [entry[0] for entry in self.actions]:
+            self.structure += 1
         self.actions = actions
         self.revision += 1
         print(json.dumps(dict(revision=str(self.revision), structure=str(self.structure), rows=rows)), flush=True)
@@ -114,7 +131,7 @@ class Menu:
         index = request['index']
         if (not self.update and request['revision'] == str(self.revision)
                 and type(index) is int and 0 <= index < len(self.actions)):
-            group, name, target = self.actions[index]
+            _, group, name, target = self.actions[index]
             info = group.query_action(name)
             if info.enabled and self.matches_target(info, target):
                 group.activate_action(name, target)

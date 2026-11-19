@@ -1,4 +1,4 @@
-"""Export window and application actions from a real GTK 4 Wayland window."""
+"""Export window and application actions from a real GTK 4 window."""
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -15,9 +15,24 @@ class MenuProbe(Gtk.Application):
         self.layout.connect('notify::state', self.update_title)
         self.add_action(self.layout)
         view, tools, menu = Gio.Menu(), Gio.Menu(), Gio.Menu()
-        view.append('Show grid', 'win.grid')
-        view.append('Wide layout', 'app.layout::wide')
-        view.append('Compact layout', 'app.layout::compact')
+        grid = Gio.Menu()
+        grid.append('Show grid', 'grid')
+        grid_section = Gio.MenuItem.new_section(None, grid)
+        grid_section.set_attribute_value('action-namespace', GLib.Variant('s', 'win'))
+        view.append_item(grid_section)
+        layout = Gio.Menu()
+        layout.append('Wide layout', 'layout::wide')
+        layout.append('Compact layout', 'layout::compact')
+        layout_section = Gio.MenuItem.new_section(None, layout)
+        layout_section.set_attribute_value('action-namespace', GLib.Variant('s', 'app'))
+        view.append_item(layout_section)
+        for label, action, condition in (
+            ('Enable-only action', 'win.gated', 'action-disabled'),
+            ('Registered-only action', 'win.optional', 'action-missing'),
+        ):
+            item = Gio.MenuItem.new(label, action)
+            item.set_attribute_value('hidden-when', GLib.Variant('s', condition))
+            view.append_item(item)
         tools.append_submenu('View', view)
         menu.append_submenu('Tools', tools)
         self.set_menubar(menu)
@@ -31,6 +46,16 @@ class MenuProbe(Gtk.Application):
         self.grid = Gio.SimpleAction.new_stateful('grid', None, GLib.Variant('b', False))
         self.grid.connect('notify::state', self.update_title)
         self.window.add_action(self.grid)
+        self.gated_count = 0
+        self.gated = Gio.SimpleAction.new('gated', None)
+        self.gated.set_enabled(False)
+        self.gated.connect('activate', self.gated_activated)
+        self.window.add_action(self.gated)
+        self.optional = Gio.SimpleAction.new('optional', None)
+        self.optional.set_enabled(False)
+        visibility = Gio.SimpleAction.new('visibility', GLib.VariantType.new('b'))
+        visibility.connect('activate', self.set_visibility)
+        self.window.add_action(visibility)
         self.window.set_child(Gtk.Label(label='GTK 4 application menu'))
         self.update_title()
         self.window.present()
@@ -38,6 +63,17 @@ class MenuProbe(Gtk.Application):
     def update_title(self, *_):
         grid = 'on' if self.grid.get_state().get_boolean() else 'off'
         self.window.set_title(f'GTK 4 menu · grid {grid} · {self.layout.get_state().get_string()}')
+
+    def gated_activated(self, *_):
+        self.gated_count += 1
+        self.window.set_title(f'GTK 4 optional action · {self.gated_count}')
+
+    def set_visibility(self, _action, value):
+        self.gated.set_enabled(value.get_boolean())
+        if value.get_boolean():
+            self.window.add_action(self.optional)
+        else:
+            self.window.remove_action('optional')
 
 
 if __name__ == '__main__':

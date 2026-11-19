@@ -178,7 +178,9 @@ def main():
                         help="remember and reopen local documents opened through Files in the session profile")
     parser.add_argument("--with-demo", action="store_true")
     parser.add_argument("--with-gtk", action="store_true")
-    parser.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
+    gtk4_backend = parser.add_mutually_exclusive_group()
+    gtk4_backend.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
+    gtk4_backend.add_argument("--with-gtk4-x11", action="store_true", help="start the GTK 4 menu sample on private XWayland")
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
@@ -199,6 +201,7 @@ def main():
     parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
     args = parser.parse_args()
+    with_xwayland = args.with_x11 or args.with_gtk4_x11
     if args.restore_apps and args.session_profile is None:
         parser.error('--restore-apps requires --session-profile')
     if args.restore_documents and args.session_profile is None:
@@ -443,7 +446,7 @@ def main():
             env['LUMA_REMOTE_CANCEL_KEY'] = '202'
         xdisplay = None
         compositor_fds = ()
-        if args.with_x11:
+        if with_xwayland:
             xdisplay_lease = DisplayLease(200, 300)
             display_leases.append(xdisplay_lease)
             xdisplay = xdisplay_lease.number
@@ -495,7 +498,7 @@ def main():
                                                '--name', '^Luma Desktop$'], env=env, text=True).strip()
         if not host_window.isdecimal():
             raise RuntimeError('Cannot identify the private compositor output window')
-        if args.with_x11:
+        if with_xwayland:
             wait_until(lambda: "LUMA_XWAYLAND_READY" in (run / "compositor.log").read_text(), children)
             for path in [Path(f"/tmp/.X11-unix/X{xdisplay}"), Path(f"/tmp/.X{xdisplay}-lock")]:
                 stat = path.stat()
@@ -635,7 +638,7 @@ def main():
         app_env.pop("LUMA_CONTROL_TOKEN", None)
         app_env.pop("DISPLAY", None)
         gtk = gtk4 = chromium = x11 = None
-        if args.with_gtk or args.with_x11 or args.with_gtk4:
+        if args.with_gtk or args.with_x11 or args.with_gtk4 or args.with_gtk4_x11:
             compat = ROOT / ".local/compat/usr"
             gtk_env = dict(app_env, GDK_BACKEND="wayland", GTK_CSD="1",
                            WAYLAND_DEBUG=os.environ.get("LUMA_CLIENT_WAYLAND_DEBUG", "0"),
@@ -651,10 +654,14 @@ def main():
                 gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env,
                              hold_application=True)
                 application_model.track(gtk, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['gtk_probe.py'])
-            if args.with_gtk4:
+            if args.with_gtk4 or args.with_gtk4_x11:
                 command = ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk4_menu_probe.py')]
                 install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Gtk4MenuProbe.desktop', 'GTK 4 Menu Probe', command)
-                gtk4 = launch(command, 'gtk4', dict(gtk_env, GSK_RENDERER='cairo'), hold_application=True)
+                gtk4_env = dict(gtk_env, GSK_RENDERER='cairo')
+                if args.with_gtk4_x11:
+                    gtk4_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'], GDK_BACKEND='x11')
+                    gtk4_env.pop('WAYLAND_DISPLAY', None)
+                gtk4 = launch(command, 'gtk4', gtk4_env, hold_application=True)
                 application_model.track(gtk4, 'org.luma.Gtk4MenuProbe.desktop', 'validation', 'GTK 4 Menu Probe',
                                         ['org.luma.Gtk4MenuProbe'])
             if args.with_x11:
