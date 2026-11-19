@@ -50,6 +50,8 @@ Popup {
         list.forceActiveFocus()
     }
     function openSubmenu(index) {
+        const identity = page.rows[index]?.menu_id
+        if (identity !== undefined) source.prepare(originalWindow, identity)
         path = [...path, index]
         Qt.callLater(focusRow, 0)
     }
@@ -64,7 +66,10 @@ Popup {
         originalTopology = source.topology
         path = []
     }
-    onOpened: focusRow(0)
+    onOpened: {
+        source.prepare(originalWindow, 0)
+        focusRow(0)
+    }
     Connections {
         target: menu.source
         function onChanged() {

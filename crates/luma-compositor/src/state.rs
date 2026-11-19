@@ -130,6 +130,7 @@ impl Luma {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         crate::gtk_shell::init(&dh);
+        crate::qt_appmenu::init(&dh);
         crate::shell_input::init(&dh);
         crate::dock_folder_drop::init(&dh);
         let input_method_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));

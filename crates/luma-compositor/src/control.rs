@@ -1034,6 +1034,14 @@ impl Luma {
                 if let Some(menu) = menu {
                     value["gtk_menu"] = json!(menu);
                 }
+                let qt_menu = match window.x11_surface() {
+                    Some(x11) if value["x11_owner"].is_object() => crate::qt_appmenu::x11_menu_export(x11),
+                    Some(_) => None,
+                    None => surface.as_deref().and_then(crate::qt_appmenu::menu_export),
+                };
+                if let Some(menu) = qt_menu {
+                    value["dbus_menu"] = json!(menu);
+                }
                 Some(value)
             })
             .collect();

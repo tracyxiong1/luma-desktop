@@ -76,7 +76,7 @@ impl MenuExport {
     }
 }
 
-fn object_path(path: &str) -> bool {
+pub(crate) fn object_path(path: &str) -> bool {
     path.len() <= 512
         && path.strip_prefix('/').is_some_and(|suffix| {
             suffix.is_empty()
@@ -86,7 +86,7 @@ fn object_path(path: &str) -> bool {
         })
 }
 
-fn unique_bus(bus: &str) -> bool {
+pub(crate) fn unique_bus(bus: &str) -> bool {
     bus.len() <= 255
         && bus.strip_prefix(':').is_some_and(|suffix| {
             suffix.contains('.')

@@ -1,4 +1,4 @@
-"""Track GTK menus for the current window without blocking the Shell."""
+"""Track the current application's exported menu without blocking the Shell."""
 import json
 from pathlib import Path
 
@@ -6,12 +6,13 @@ from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTi
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKER = ROOT/'scripts/gtk_menu_worker.py'
+GTK_WORKER = ROOT/'scripts/gtk_menu_worker.py'
+DBUS_WORKER = ROOT/'scripts/dbus_menu_worker.py'
 COMPAT = ROOT/'.local/compat/usr/lib'
 MAX_REPLY = 128 * 1024
 
 
-class GtkMenu(QObject):
+class ApplicationMenu(QObject):
     changed = Signal()
 
     def __init__(self, desktop):
@@ -45,10 +46,13 @@ class GtkMenu(QObject):
 
     def sync(self):
         current = self.desktop.menuInfo
-        endpoint = current.get('gtk_menu')
+        dbus_menu = current.get('dbus_menu')
+        endpoint = dbus_menu or current.get('gtk_menu')
         owner = current.get('x11_owner')
         pid = owner['pid'] if owner else current.get('pid')
         target = dict(endpoint, pid=pid, window=current['window']) if endpoint and pid else None
+        if target and dbus_menu:
+            target['dbus_menu'] = True
         if target and owner:
             target.update(start_ticks=owner['start_ticks'], binding=owner['binding'])
         if target == self.target:
@@ -73,7 +77,8 @@ class GtkMenu(QObject):
         process.readyReadStandardOutput.connect(lambda: self.receive(process))
         process.finished.connect(lambda *_: self.ended(process))
         process.errorOccurred.connect(lambda error: self.ended(process) if error == QProcess.FailedToStart else None)
-        process.start('/usr/bin/python3', [str(WORKER), json.dumps(self.target)])
+        worker = DBUS_WORKER if self.target.get('dbus_menu') else GTK_WORKER
+        process.start('/usr/bin/python3', [str(worker), json.dumps(self.target)])
 
     def receive(self, process):
         if process is not self.process:
@@ -96,7 +101,7 @@ class GtkMenu(QObject):
     def enabled_actions(rows):
         for row in rows:
             if row['kind'] == 'submenu':
-                yield from GtkMenu.enabled_actions(row['children'])
+                yield from ApplicationMenu.enabled_actions(row['children'])
             elif row['kind'] == 'action' and row['enabled']:
                 yield row['action']
 
@@ -105,8 +110,18 @@ class GtkMenu(QObject):
         if (not self.process or self.desktop.menuInfo.get('window') != window or window != self.window
                 or revision != self.revision or index not in self.actions):
             return False
-        payload = (json.dumps(dict(revision=revision, index=index))+'\n').encode()
-        return self.process.state() == QProcess.Running and self.process.write(payload) == len(payload)
+        return self.send(index)
+
+    @Slot(str, int)
+    def prepare(self, window, index):
+        if self.target and self.target.get('dbus_menu') and window == self.window:
+            self.send(index, prepare=True)
+
+    def send(self, index, *, prepare=False):
+        if not self.process or self.process.state() != QProcess.Running:
+            return False
+        payload = (json.dumps(dict(revision=self.revision, index=index, prepare=prepare))+'\n').encode()
+        return self.process.write(payload) == len(payload)
 
     def ended(self, process):
         process.deleteLater()

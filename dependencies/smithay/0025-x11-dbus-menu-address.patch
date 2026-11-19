@@ -1,0 +1,120 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -191,6 +191,8 @@
+             _GTK_APP_MENU_OBJECT_PATH,
+             _GTK_WINDOW_OBJECT_PATH,
+             _GTK_APPLICATION_OBJECT_PATH,
++            _KDE_NET_WM_APPMENU_SERVICE_NAME,
++            _KDE_NET_WM_APPMENU_OBJECT_PATH,
+             _NET_WM_WINDOW_TYPE,
+             _NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+             _NET_WM_WINDOW_TYPE_DIALOG,
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -55,7 +55,15 @@
+     ]
+ }
+ 
+-pub(super) fn metadata_atoms(atoms: &Atoms) -> [Atom; 17] {
++pub(super) fn dbus_menu_atoms(atoms: &Atoms) -> [Atom; 2] {
++    [
++        atoms._KDE_NET_WM_APPMENU_SERVICE_NAME,
++        atoms._KDE_NET_WM_APPMENU_OBJECT_PATH,
++    ]
++}
++
++pub(super) fn metadata_atoms(atoms: &Atoms) -> [Atom; 19] {
++    let [dbus_service, dbus_path] = dbus_menu_atoms(atoms);
+     let [bus, menubar, app_menu, window_actions, app_actions] = gtk_menu_atoms(atoms);
+     [
+         atoms._NET_WM_NAME,
+@@ -75,6 +83,8 @@
+         app_menu,
+         window_actions,
+         app_actions,
++        dbus_service,
++        dbus_path,
+     ]
+ }
+ 
+@@ -188,6 +198,8 @@
+                 vec![atoms._NET_WM_NAME, AtomEnum::WM_NAME.into()]
+             } else if gtk_menu_atoms(atoms).contains(&n.atom) {
+                 gtk_menu_atoms(atoms).to_vec()
++            } else if dbus_menu_atoms(atoms).contains(&n.atom) {
++                dbus_menu_atoms(atoms).to_vec()
+             } else {
+                 vec![n.atom]
+             };
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -83,6 +83,7 @@
+     startup_id: Option<String>,
+     pid: Option<u32>,
+     gtk_menu: GtkMenuProperties,
++    dbus_menu: Option<(String, String)>,
+     protocols: Protocols,
+     hints: Option<WmHints>,
+     normal_hints: Option<WmSizeHints>,
+@@ -162,6 +163,7 @@
+     StartupId,
+     Pid,
+     GtkMenu,
++    DBusMenu,
+ }
+ 
+ impl X11Surface {
+@@ -202,6 +204,7 @@
+                 startup_id: None,
+                 pid: None,
+                 gtk_menu: GtkMenuProperties::default(),
++                dbus_menu: None,
+                 protocols: Vec::new(),
+                 hints: None,
+                 normal_hints: None,
+@@ -678,14 +681,21 @@
+         self.state.lock().unwrap().gtk_menu.clone()
+     }
+ 
++    /// Return the DBusMenu address read by the X11 event thread.
++    pub fn dbus_menu_address(&self) -> Option<(String, String)> {
++        self.state.lock().unwrap().dbus_menu.clone()
++    }
++
+     pub(super) fn update_properties(&self, properties: &Properties) {
+         let gtk_atoms = super::prepared::gtk_menu_atoms(&self.atoms);
++        let dbus_atoms = super::prepared::dbus_menu_atoms(&self.atoms);
+         for atom in super::prepared::metadata_atoms(&self.atoms) {
+-            if !gtk_atoms.contains(&atom) {
++            if !gtk_atoms.contains(&atom) && !dbus_atoms.contains(&atom) {
+                 self.update_property(atom, properties);
+             }
+         }
+-        self.update_property(self.atoms._GTK_UNIQUE_BUS_NAME, properties);
++        self.update_property(gtk_atoms[0], properties);
++        self.update_property(dbus_atoms[0], properties);
+     }
+ 
+     /// Apply replies already read on the ordered X11 event thread. No server I/O
+@@ -780,6 +790,21 @@
+                 };
+                 Some(WmWindowProperty::GtkMenu)
+             }
++            atom if super::prepared::dbus_menu_atoms(&self.atoms).contains(&atom) => {
++                let ascii = |atom| {
++                    let reply = properties.get(atom)?;
++                    if ![AtomEnum::STRING.into(), self.atoms.UTF8_STRING].contains(&reply.type_)
++                        || reply.format != 8 || reply.bytes_after != 0 || reply.value.len() > 512
++                        || !reply.value.is_ascii()
++                    {
++                        return None;
++                    }
++                    std::str::from_utf8(&reply.value).ok().map(str::to_owned)
++                };
++                state.dbus_menu = ascii(self.atoms._KDE_NET_WM_APPMENU_SERVICE_NAME)
++                    .zip(ascii(self.atoms._KDE_NET_WM_APPMENU_OBJECT_PATH));
++                Some(WmWindowProperty::DBusMenu)
++            }
+             _ => None,
+         }
+     }

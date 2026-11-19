@@ -183,6 +183,7 @@ def main():
     gtk4_backend.add_argument("--with-gtk4-x11", action="store_true", help="start the GTK 4 menu sample on private XWayland")
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
+    parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser and Settings backends with the locked frontend")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
@@ -530,6 +531,14 @@ def main():
         subprocess.run(['dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
                         '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.GetId'],
                        env=bus_env, check=True, capture_output=True, timeout=3)
+        if args.with_qt_appmenu:
+            lib = ROOT/'.local/compat/usr/lib'
+            registrar_env = dict(bus_env, PYTHONPATH=str(lib/'python3/dist-packages'),
+                                 GI_TYPELIB_PATH=str(lib/'x86_64-linux-gnu/girepository-1.0'),
+                                 LD_LIBRARY_PATH=str(lib/'x86_64-linux-gnu'))
+            launch(['setpriv', '--pdeathsig', 'TERM', '/usr/bin/python3', 'scripts/appmenu_registrar.py'],
+                   'appmenu-registrar', registrar_env)
+            wait_until(lambda: (run/'appmenu-registrar.log').read_text().startswith('READY\n'), children)
         notification_broker = NotificationBroker(bus_address, Path(env['XDG_CONFIG_HOME'])/'luma/notification-quiet')
         ime = None
         if args.with_ime:

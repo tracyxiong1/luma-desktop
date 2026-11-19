@@ -35,7 +35,7 @@ from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from content_open import ContentOpen
 from file_search import FileSearch
-from gtk_menu import GtkMenu
+from gtk_menu import ApplicationMenu
 
 
 class ShellHealth(QObject):
@@ -555,7 +555,7 @@ class Desktop(QObject):
         QGuiApplication.instance().aboutToQuit.connect(self.stop_dock_entry_observation)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._file_search = FileSearch(self)
-        self._gtk_menu = GtkMenu(self)
+        self._gtk_menu = ApplicationMenu(self)
         QGuiApplication.instance().aboutToQuit.connect(self._gtk_menu.shutdown)
         self._directory = ApplicationDirectory(self.token, self)
         self._content_open = ContentOpen(self)
@@ -812,6 +812,7 @@ class Desktop(QObject):
                     pid=window.get('pid') if window else None,
                     x11_owner=owner,
                     gtk_menu=window.get('gtk_menu') if window and not window.get('blocked_by') else None,
+                    dbus_menu=window.get('dbus_menu') if window and not window.get('blocked_by') else None,
                     desktop=state.get('workspaces', {}).get('active', '1'))
 
     @Property('QVariantMap', notify=changed)

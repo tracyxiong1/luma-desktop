@@ -145,20 +145,26 @@ class Menu:
         self.loop.run()
 
 
-def main():
-    endpoint = json.loads(sys.argv[1])
-    connection = Gio.bus_get_sync(Gio.BusType.SESSION)
+def verified_exporter(connection, endpoint):
     pid = connection.call_sync(
         'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
         GLib.Variant('(s)', (endpoint['bus'],)), GLib.VariantType.new('(u)'), Gio.DBusCallFlags.NONE, 1000, None)
     if pid.unpack()[0] != endpoint['pid']:
-        return 2
+        return False
     if 'start_ticks' in endpoint:
         try:
             if process_start_ticks(endpoint['pid']) != endpoint['start_ticks']:
-                return 2
+                return False
         except X11IdentityError:
-            return 2
+            return False
+    return True
+
+
+def main():
+    endpoint = json.loads(sys.argv[1])
+    connection = Gio.bus_get_sync(Gio.BusType.SESSION)
+    if not verified_exporter(connection, endpoint):
+        return 2
     Menu(connection, endpoint).run()
     return 0
 
