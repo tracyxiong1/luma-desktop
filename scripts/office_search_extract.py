@@ -1,4 +1,4 @@
-"""Read text from internal parts of bounded Office Open XML packages."""
+"""Read text from bounded Open XML and OpenDocument office packages."""
 from io import BytesIO
 from pathlib import PurePosixPath
 import posixpath
@@ -56,29 +56,32 @@ def parse_xml(data):
 
 
 class Package:
-    def __init__(self, archive):
+    def __init__(self, archive, marker):
         self.archive = archive
         names = archive.namelist()
         if len(names) > MAX_MEMBERS:
             raise OfficeLimit('Package entry limit')
         self.names = set(names)
-        if len(self.names) != len(names) or '[Content_Types].xml' not in self.names:
+        if len(self.names) != len(names) or marker not in self.names:
             raise ValueError('Invalid Office package')
         self.parts = 0
         self.bytes_read = 0
 
-    def xml(self, part):
+    def read(self, part, limit=MAX_PART_BYTES):
         info = self.archive.getinfo(part)
-        if (self.parts >= MAX_PARTS or info.file_size > MAX_PART_BYTES
+        if (self.parts >= MAX_PARTS or info.file_size > limit
                 or self.bytes_read + info.file_size > MAX_XML_BYTES):
-            raise OfficeLimit('Office XML budget')
+            raise OfficeLimit('Office part budget')
         with self.archive.open(info) as source:
-            data = source.read(MAX_PART_BYTES+1)
+            data = source.read(limit+1)
         if len(data) != info.file_size:
-            raise ValueError('Invalid XML member length')
+            raise ValueError('Invalid package member length')
         self.parts += 1
         self.bytes_read += len(data)
-        return parse_xml(data)
+        return data
+
+    def xml(self, part):
+        return parse_xml(self.read(part))
 
     def relationships(self, source):
         parent = PurePosixPath(source)
@@ -195,18 +198,25 @@ def slides(package, source, root):
         yield from paragraphs(slide, drawing)
 
 
+def open_xml(archive, mode):
+    package = Package(archive, '[Content_Types].xml')
+    source = related(package, '', package.relationships(''), 'officeDocument')
+    root = package.xml(source)
+    if mode == 'docx':
+        return word(root)
+    if mode == 'xlsx':
+        return spreadsheets(package, source, root)
+    return slides(package, source, root)
+
+
 def extract(data, mode, max_text):
     try:
         with ZipFile(BytesIO(data)) as archive:
-            package = Package(archive)
-            source = related(package, '', package.relationships(''), 'officeDocument')
-            root = package.xml(source)
-            if mode == 'docx':
-                spans = word(root)
-            elif mode == 'xlsx':
-                spans = spreadsheets(package, source, root)
+            if mode in ('odt', 'ods', 'odp'):
+                from opendocument_search_extract import paragraphs
+                spans = paragraphs(Package(archive, 'mimetype'), mode)
             else:
-                spans = slides(package, source, root)
+                spans = open_xml(archive, mode)
             body = bytearray()
             for text in spans:
                 if not text:

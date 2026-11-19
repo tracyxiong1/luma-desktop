@@ -51,7 +51,7 @@ class FileSearch(QObject):
             return 'Choose folders in System Settings → Search to search files.'
         if not self.query:
             if self.contents:
-                return 'Search plain text, PDF, DOCX, XLSX and PPTX.'
+                return 'Search plain text, PDF, Office and OpenDocument files.'
             return 'Search filenames or type ?? to search document text.'
         if self.error:
             return 'File search is unavailable. Close and reopen the Launcher to retry.'

@@ -5,7 +5,7 @@ import resource
 import sys
 
 
-FORMATS = ('pdf', 'docx', 'xlsx', 'pptx')
+FORMATS = ('pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp')
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_DOCUMENT_TEXT = 64 * 1024
 UNSUPPORTED = 2
