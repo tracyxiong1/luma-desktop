@@ -314,6 +314,17 @@ impl Control {
                         "shell_action" => {
                             state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
+                        "set_menu_bar_material" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Some(enabled) = request["enabled"].as_bool() {
+                                state.needs_redraw |= enabled != state.menu_bar_material;
+                                state.menu_bar_material = enabled;
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_menu_bar_material");
+                            }
+                        }
                         "dock_thumbnail" => {
                             match state.dock_thumbnail_command(peer.id, peer.pid, &request) {
                                 Ok(()) => reply["status"] = json!("accepted"),
@@ -584,6 +595,7 @@ impl Control {
                 state.cancel_dock_keyboard();
                 state.cancel_pending_activation();
                 state.shell_pid = None;
+                state.menu_bar_material = false;
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
                 state.cancel_overview();

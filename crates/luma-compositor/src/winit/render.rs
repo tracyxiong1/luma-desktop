@@ -24,8 +24,12 @@ use smithay::{
 };
 
 use crate::Luma;
+use std::ops::Range;
 
 use super::RetainedDockThumbnail;
+
+mod menu_material;
+use menu_material::MenuMaterial;
 
 type CanvasSurface =
     RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
@@ -35,11 +39,12 @@ render_elements! {
     Surface=CanvasSurface,
     Tile=SolidColorRenderElement,
     Output=TextureRenderElement<GlesTexture>,
+    Material=smithay::backend::renderer::gles::element::TextureShaderElement,
 }
 
 const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 
-struct RotatedTarget {
+struct OffscreenTarget {
     size: Size<i32, Physical>,
     texture: GlesTexture,
     tracker: OutputDamageTracker,
@@ -48,7 +53,8 @@ struct RotatedTarget {
 #[derive(Default)]
 pub(super) struct Canvas {
     host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
-    rotated: Option<RotatedTarget>,
+    rotated: Option<OffscreenTarget>,
+    menu_material: MenuMaterial,
 }
 
 impl Canvas {
@@ -102,10 +108,26 @@ impl Canvas {
             }
         }
         let mut used_rotated_target = false;
+        let mut used_menu_material = false;
         for (output, region) in state.host_output_regions() {
             let transform = output.current_transform();
             if transform == Transform::Normal {
-                output_elements(state, output, region, presented, renderer, &mut elements);
+                let start = elements.len();
+                let menu =
+                    output_elements(state, output, region, presented, renderer, &mut elements);
+                if let Some(menu) = menu {
+                    let scale = output.current_scale().fractional_scale();
+                    if let Some(layer) = self.menu_material.layer(
+                        renderer,
+                        &elements[start..menu.start],
+                        &elements[menu.end..],
+                        region,
+                        scale,
+                    ) {
+                        used_menu_material = true;
+                        elements.insert(menu.end, layer);
+                    }
+                }
                 continue;
             }
             // Compose in logical orientation first so clients retain their own
@@ -117,7 +139,7 @@ impl Canvas {
                 .as_ref()
                 .is_none_or(|target| target.size != extent)
             {
-                self.rotated = Some(RotatedTarget {
+                self.rotated = Some(OffscreenTarget {
                     size: extent,
                     texture: renderer
                         .create_buffer(Fourcc::Abgr8888, (extent.w, extent.h).into())
@@ -160,6 +182,9 @@ impl Canvas {
         if !used_rotated_target {
             self.rotated = None;
         }
+        if !used_menu_material {
+            self.menu_material.clear();
+        }
         if self
             .host
             .as_ref()
@@ -186,7 +211,7 @@ fn output_elements(
     presented: &[Window],
     renderer: &mut GlesRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
-) {
+) -> Option<Range<usize>> {
     let logical = state.space.output_geometry(output).unwrap();
     let scale = output.current_scale().fractional_scale();
     if let Some(scene) = state.overview.scene.as_ref() {
@@ -200,7 +225,7 @@ fn output_elements(
             }
             overview_elements(state, scene, board, scale, clip, renderer, elements);
         }
-        return;
+        return None;
     }
     let fullscreen = state.foreground_fullscreen_on(output);
     let thumbnail = state.dock_thumbnail_region();
@@ -226,6 +251,7 @@ fn output_elements(
             clip,
         ));
     }
+    let mut menu = None;
     for window in presented
         .iter()
         .rev()
@@ -237,7 +263,11 @@ fn output_elements(
             pixels.loc += clip.loc;
             append_thumbnail(state, renderer, target, pixels, clip, elements);
         }
+        let start = elements.len();
         append_window(state, window, logical, scale, clip, renderer, elements);
+        if state.menu_bar_material && state.is_menu_bar(window) {
+            menu = Some(start..elements.len());
+        }
     }
     if fullscreen.is_some() {
         elements.extend(CropRenderElement::from_element(
@@ -252,6 +282,7 @@ fn output_elements(
             clip,
         ));
     }
+    menu
 }
 
 fn append_window(

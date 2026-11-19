@@ -496,8 +496,11 @@ class Desktop(QObject):
     systemActionFinished = Signal(str, bool)
     launchActionFinished = Signal(str, bool, str)
 
-    def __init__(self, health_channel=None):
+    def __init__(self, appearance, health_channel=None):
         super().__init__()
+        self._appearance = appearance
+        self._menu_bar_material = None
+        appearance.changed.connect(self.sync_menu_bar_material)
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
         self._applications = ApplicationModel(self)
@@ -873,6 +876,14 @@ class Desktop(QObject):
         self.pending[self.sequence] = name
         self.socket.write((json.dumps(request) + "\n").encode())
 
+    def sync_menu_bar_material(self):
+        if not self.ready:
+            return
+        enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
+        if enabled != self._menu_bar_material:
+            self._menu_bar_material = enabled
+            self.command("set_menu_bar_material", enabled=enabled)
+
     def hello(self):
         self.command("hello", version=1, token=self.token)
 
@@ -915,6 +926,8 @@ class Desktop(QObject):
                         self.socket.abort()
                         return
                     self._registered = True
+                    self._menu_bar_material = None
+                    self.sync_menu_bar_material()
                     self._last_dock_entry_generation = 0
                     pending, self._pending_dock_entry_notices = self._pending_dock_entry_notices, []
                     for notice in pending:
@@ -2030,7 +2043,7 @@ def main():
     engine.rootContext().setContextProperty('noteDocument', None)
     engine.rootContext().setContextProperty('notesWindows', None)
     engine.rootContext().setContextProperty("probe", probe)
-    desktop = None if args.demo else Desktop(health_channel)
+    desktop = None if args.demo else Desktop(appearance, health_channel)
     if desktop:
         engine.addImageProvider(PROVIDER, ApplicationIcons())
         from audio_output import AudioOutput

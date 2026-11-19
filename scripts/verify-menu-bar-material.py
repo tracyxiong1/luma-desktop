@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Sample the real menu bar above a wallpaper and a moving Wayland window."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import struct
+import tempfile
+
+from PIL import Image, ImageDraw
+
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+placement = runpy.run_path(str(ROOT/'scripts/verify-window-placement.py'))
+helpers = placement['helpers']
+SETTINGS = 'org.luma.Settings'
+LEFT = (25, 65, 245)
+RIGHT = (245, 65, 25)
+
+
+def wallpaper(destination, left, right):
+    image = Image.new('RGB', (1280, 800), left)
+    ImageDraw.Draw(image).rectangle((640, 0, 1279, 799), fill=right)
+    temporary = destination.with_suffix('.next')
+    image.save(temporary, format='PNG')
+    temporary.chmod(0o600)
+    os.replace(temporary, destination)
+
+
+def remote_strip(remote, x, width, height):
+    pixel_format = struct.pack('!BBBBHHHBBBxxx', 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+    remote.send(b'\x00'*4 + pixel_format, 'request little-endian true color')
+    remote.send(struct.pack('!BBHi', 2, 0, 1, 0), 'request raw RFB encoding')
+    remote.send(struct.pack('!BBHHHH', 3, 0, x, 0, width, height), 'request the menu bar pixels')
+    kind, _, count = struct.unpack('!BBH', remote.socket.receive(4))
+    assert kind == 0 and count > 0
+    image = Image.new('RGB', (width, height))
+    coverage = Image.new('1', image.size)
+    for _ in range(count):
+        left, top, w, h, encoding = struct.unpack('!HHHHi', remote.socket.receive(12))
+        assert encoding == 0 and 0 < left+w <= 3200 and 0 < top+h <= 2400, (left, top, w, h, encoding)
+        pixels = remote.socket.receive(w*h*4)
+        destination = max(left, x), top, min(left+w, x+width), min(top+h, height)
+        if destination[0] < destination[2] and destination[1] < destination[3]:
+            tile = Image.frombytes('RGB', (w, h), pixels, 'raw', 'BGRX')
+            bounds = (destination[0]-left, 0, destination[2]-left, destination[3]-top)
+            image.paste(tile.crop(bounds), (destination[0]-x, top))
+            coverage.paste(1, (destination[0]-x, top, destination[2]-x, destination[3]))
+    assert coverage.getextrema() == (1, 1), 'RFB update did not cover the requested strip'
+    return image
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    parent = ROOT/'.local/verification'
+    parent.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix='menu-bar-material-', dir=parent))
+    print(base, flush=True)
+    home, profile = base/'home', base/'profile'
+    home.mkdir(mode=0o700)
+    target = profile/'config/wallpaper.png'
+    preference = profile/'config/luma/appearance.json'
+    inputs = ['crates/luma-compositor/src/winit/render.rs',
+              'crates/luma-compositor/src/winit/render/menu_material.rs',
+              'crates/luma-compositor/src/winit/render/menu_blur.frag',
+              'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/control.rs',
+              'scripts/appearance.py', 'scripts/appearance_preferences.py',
+              'shell/main.py', 'shell/TopPanel.qml', 'settings/Displays.qml', 'ui/tokens.json',
+              'scripts/verify-menu-bar-material.py']
+    tokens = helpers.read(ROOT/'ui/tokens.json')
+    header = tuple(bytes.fromhex(tokens['colors']['light']['header'][1:]))
+    contrast_header = tuple(bytes.fromhex(tokens['highContrastColors']['light']['header'][1:]))
+    reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    identities = [path_identity(path) for path in reference]
+    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+                  source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in inputs})
+
+    def record(name, **values):
+        result['checks'].append(dict(name=name, **values))
+        print(name, flush=True)
+
+    def exercise(desk, remote):
+        session, run = desk.session, desk.run
+
+        def shot(name):
+            return capture(session['display'], session['xauthority'], run/(name+'.png'), session['host_window'])
+
+        def sampled(name, valid):
+            def matches():
+                image = shot(name)
+                pixels = [image.getpixel((image.width//2 + dx, round(14*scale())))
+                          for dx in (-65, -3, 3, 65)]
+                return pixels if valid(pixels) else None
+            try:
+                return wait(matches, name)
+            except AssertionError as error:
+                image = shot(name)
+                pixels = [image.getpixel((image.width//2 + dx, round(14*scale())))
+                          for dx in (-65, -3, 3, 65)]
+                raise AssertionError(f'{error}, observed {pixels}') from error
+
+        def scale():
+            return desk.state()['outputs'][0]['scale']
+
+        def settings(control):
+            desk.control_click('display-settings.json', SETTINGS, control)
+
+        def note():
+            return next((w for w in desk.state()['windows'] if w['pid'] == session['demo_pid']
+                         and w['mapped'] and w['visible'] and w['buffer']), None)
+
+        def gradient(points):
+            a, left_edge, right_edge, b = [pixel[0] for pixel in points]
+            return b-a >= 28 and a < left_edge < right_edge < b
+
+        wallpaper(target, LEFT, RIGHT)
+        wait(lambda: any(window['shell_panel'] == 'wallpaper' and window['buffer']
+                         for window in desk.state()['windows']), 'wallpaper commits a real buffer')
+        sampled('opaque-default', lambda points: points == [header]*4)
+        report = desk.control.request('set_menu_bar_material', enabled=True)
+        assert report['status'] == 'rejected' and report['reason'] == 'shell_registration_required'
+        record('menu bar is solid by default and an unregistered peer cannot request material')
+
+        desk.open_app('System Settings', SETTINGS)
+        settings('appearance')
+        def appearance_ready():
+            ui = helpers.read(run/'display-settings.json').get('ui', {})
+            return (ui.get('section') == 'appearance' and ui.get('native_focused')
+                    and ui['material_control']['x'] >= ui['viewport']['x']
+                    and ui['material_control']['y'] >= ui['viewport']['y'])
+        wait(appearance_ready, 'visible Appearance control coordinates')
+        settings('material_control')
+        wait(lambda: helpers.read(preference).get('translucent_menu_bar') is True, 'saved real checkbox')
+        blended = sampled('translucency', gradient)
+        record('real menu bar pixels blend both wallpaper colors across the edge', pixels=blended)
+
+        window = wait(note, 'actual Notes window')
+        activate_window_menu(desk.control, run, window['id'], desk.send)
+        frame = wait(lambda: helpers.read(run/'qt-ime.json').get('chrome', {}).get('chrome', {}).get('drag'),
+                     'actual Notes titlebar')
+        window = note()
+        assert window['y'] > 40
+        x = round((window['x']+window['width']/2)*scale())
+        y = round(24*scale())
+        background = shot('before-window').getpixel((x, y))
+        placement['drag'](desk, frame, 0, 28-window['y'], window=window)
+        wait(lambda: note()['y'] == 28, 'Notes touches the bottom of the menu bar')
+        over_window = wait(lambda: current if (current := shot('window-backdrop').getpixel((x, y)))[0]
+                           > background[0]+8 else None, 'neighboring Notes pixels feed the material')
+        placement['drag'](desk, frame, 0, window['y']-28, window=note())
+        wait(lambda: note()['y'] == window['y'], 'Notes leaves the sample region')
+        wait(lambda: shot('window-retired').getpixel((x, y)) == background, 'no residue after moving the window')
+        record('moving Notes into and out of the sampling strip changes only the live backdrop',
+               wallpaper_pixel=background, window_pixel=over_window)
+
+        wallpaper(target, RIGHT, LEFT)
+        flipped = sampled('wallpaper-updated', lambda points: gradient(list(reversed(points))))
+        record('replacing the live wallpaper retires the previous blurred pixels', pixels=flipped)
+
+        settings_window = desk.window(SETTINGS)
+        activate_window_menu(desk.control, run, settings_window['id'], desk.send)
+        settings('contrast_control')
+        sampled('high-contrast', lambda points: points == [contrast_header]*4)
+        assert helpers.read(preference).get('translucent_menu_bar') is True
+        settings('contrast_control')
+        sampled('restored-material', lambda points: gradient(list(reversed(points))))
+        record('Increase contrast suppresses material and releasing it restores the preference')
+
+        if not remote:
+            restarted = helpers.command(run, 'restart-shell')
+            assert restarted.returncode == 0, restarted.stderr
+            wait(lambda: (state := helpers.read(run/'session.json')).get('shell_status') == 'running'
+                 and state['shell_pid'] != session['shell_pid'], 'replacement Shell starts')
+            sampled('shell-restarted', lambda points: gradient(list(reversed(points))))
+            record('the replacement Shell restores the saved material without relaunching the desktop')
+
+        if remote:
+            previous = desk.state()['outputs'][0]
+            remote.configure_output(1440, 960, 1.5)
+            wait(lambda: scale() == 1.5
+                 and desk.state()['outputs'][0]['configuration_id'] != previous['configuration_id'],
+                 'actual RFB output commits 1.5×')
+            rendered = sampled('fractional', lambda points: gradient(list(reversed(points))))
+            output = desk.state()['outputs'][0]
+            strip = remote_strip(remote, output['physical_width']//2-66, 133, 42)
+            strip.save(run/'decoded-rfb.png')
+            transferred = [strip.getpixel((66+dx, 21)) for dx in (-65, -3, 3, 65)]
+            assert transferred == rendered, (transferred, rendered)
+            record('decoded authenticated RFB pixels match at the committed 1.5× scale', pixels=transferred)
+
+        settings('material_control')
+        sampled('solid-restored', lambda points: points == [header]*4)
+        assert not helpers.read(preference).get('translucent_menu_bar', False)
+        record('turning material off immediately renders the original opaque color')
+
+    try:
+        with helpers.launch(base/'live', home, profile, remote=args.remote_input) as (_, session):
+            result['core_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, base/'live', control) if args.remote_input else None
+                try:
+                    exercise(helpers.Desktop(base/'live', session, control, remote), remote)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert [path_identity(path) for path in reference] == identities
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

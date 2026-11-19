@@ -73,6 +73,10 @@ class Appearance(QObject):
     def highContrast(self):
         return self._preference.high_contrast
 
+    @Property(bool, notify=changed)
+    def translucentMenuBar(self):
+        return self._preference.translucent_menu_bar
+
     @Property(str, notify=changed)
     def accent(self):
         return self._preference.accent
@@ -100,7 +104,7 @@ class Appearance(QObject):
     @Property('QVariantMap', notify=changed)
     def tokens(self):
         return dict(colors=palette_colors(self.source, self._preference, self._scheme),
-                    **{key: self.source[key] for key in ('space', 'radius', 'font', 'layer', 'motion')})
+                    **{key: self.source[key] for key in ('space', 'radius', 'font', 'layer', 'motion', 'material')})
 
     @Slot()
     def reload(self):
@@ -163,6 +167,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseHighContrast(self, contrast):
         return self.save_preference(high_contrast=contrast)
+
+    @Slot(bool, result=bool)
+    def chooseTranslucentMenuBar(self, enabled):
+        return self.save_preference(translucent_menu_bar=enabled)
 
     @Slot(str, result=bool)
     def chooseAccent(self, accent):

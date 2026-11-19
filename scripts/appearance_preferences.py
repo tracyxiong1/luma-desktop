@@ -24,6 +24,7 @@ class Preferences:
     light_at: str = '07:00'
     dark_at: str = '19:00'
     accent: str = 'default'
+    translucent_menu_bar: bool = False
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -39,6 +40,8 @@ class Preferences:
         value = dict(version=1, scheme=self.mode, reduce_motion=self.reduce_motion)
         if self.high_contrast:
             value['high_contrast'] = True
+        if self.translucent_menu_bar:
+            value['translucent_menu_bar'] = True
         if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
             value.update(light_at=self.light_at, dark_at=self.dark_at)
         if self.accent != Preferences.accent:
@@ -70,12 +73,13 @@ def read_preference(path, source):
     scheme = preference.get('scheme')
     reduced = preference.get('reduce_motion', False)
     contrast = preference.get('high_contrast', False)
+    translucent_menu_bar = preference.get('translucent_menu_bar', False)
     light_at = preference.get('light_at', Preferences.light_at)
     dark_at = preference.get('dark_at', Preferences.dark_at)
     accent = preference.get('accent', Preferences.accent)
     if (preference.get('version') != 1 or not isinstance(scheme, str)
             or scheme not in MODES or type(reduced) is not bool or type(contrast) is not bool
-            or not valid_schedule(light_at, dark_at)
+            or type(translucent_menu_bar) is not bool or not valid_schedule(light_at, dark_at)
             or not isinstance(accent, str) or accent not in source['accents']):
         raise ValueError('Invalid appearance preference')
-    return Preferences(scheme, reduced, contrast, light_at, dark_at, accent)
+    return Preferences(scheme, reduced, contrast, light_at, dark_at, accent, translucent_menu_bar)

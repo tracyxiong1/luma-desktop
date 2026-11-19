@@ -13,7 +13,14 @@ Window {
     title: "Luma Menu Bar"
     flags: Qt.FramelessWindowHint
     Component.onCompleted: bridge.bindPanelRoot(panel)
-    color: theme.tokens.colors.header
+    color: "transparent"
+    readonly property color headerColor: theme.tokens.colors.header
+    Rectangle {
+        anchors.fill: parent
+        z: -1
+        color: Qt.rgba(panel.headerColor.r, panel.headerColor.g, panel.headerColor.b,
+                       theme.translucentMenuBar && !theme.highContrast ? theme.tokens.material.menuBarTintAlpha : 1)
+    }
     readonly property bool notificationCenterOpen: notificationCenter.visible
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
     function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm") }
