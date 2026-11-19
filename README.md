@@ -284,7 +284,10 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 `Terminal=true` 条目使用 foot 原生终端，可从启动器搜索或在 Files 的“打开方式”中启动。系统已有 foot 时可直接使用。Debian 12 兼容 x86-64 开发机可运行 `scripts/bootstrap-terminal.sh` 准备项目私有依赖。[终端应用验证](docs/verification/2026-11-19-m1-terminal-launcher.md)
 
-启动器和 Files 通过私有总线启动 `DBusActivatable=true` 的应用，运行需要 `busctl`。启动器使用 `Activate`。Files 的默认打开和 Open With 使用 `Open` 交付所选文件，已验证冷启动、复用同一阅读器及失败反馈。桌面动作、启动令牌、固定项和完整目录兼容仍待验收。[D-Bus 应用激活验证](docs/verification/2026-11-19-m1-dbus-launcher.md) · [D-Bus 文档打开验证](docs/verification/2026-11-19-m2-dbus-open.md)
+启动器和 Files 通过私有总线启动 `DBusActivatable=true` 的应用，运行需要 `busctl`。启动器普通启动使用 `Activate`。Files 的默认打开和 Open With 使用 `Open` 交付所选文件，已验证冷启动、复用同一阅读器及失败反馈。启动令牌、固定项和完整目录兼容仍待验收。[D-Bus 应用激活验证](docs/verification/2026-11-19-m1-dbus-launcher.md) · [D-Bus 文档打开验证](docs/verification/2026-11-19-m2-dbus-open.md)
+
+在启动器选中应用后，点击 **Actions** 或按右方向键可查看应用声明的桌面动作。按左方向键或点 **Back** 返回原搜索。D-Bus 应用的动作使用 `ActivateAction`。其他应用执行动作自己的 `Exec` 命令。[桌面动作验证](docs/verification/2026-11-19-m1-desktop-actions.md)
+
 先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
 Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点；当前仅验证 US 布局及 Super 先按的顺序。
 [切换器首版验证](docs/verification/2026-11-06-m1-window-switcher.md)记录同一 debug 构建的 40 项专项，
