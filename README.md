@@ -306,6 +306,8 @@ Files 可用 **New Window** 或 `Ctrl+N` 打开独立窗口。自动重开时会
 
 使用持久配置时，从启动器打开 Luma Notes，可打开和保存本地 UTF-8 文本文档。会话恢复会重开原文档，并在有草稿时恢复最后一次成功保留的未保存修改。普通启动时也可以点 **Recover Draft**。原文件在此期间被修改或删除时，用 **Save As…** 另存恢复的内容。[Notes 草稿恢复](docs/verification/2026-11-19-m3-notes-draft-recovery.md)
 
+Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` 可逐窗重开文档和草稿，并恢复位置和工作区。普通启动后可点 **Recover Other Windows** 找回其他窗口。[Notes 多窗口恢复](docs/verification/2026-11-19-m3-notes-window-recovery.md)
+
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
