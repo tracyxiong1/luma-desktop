@@ -351,6 +351,8 @@ ApplicationWindow {
                         return {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
+                            result: item ? shellWindow.buttonGeometry(item, opened) : null,
+                            search_focused: applicationSearch.activeFocus,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
                             error: actionError
                         }
@@ -401,9 +403,9 @@ ApplicationWindow {
                         if (!item || !opened || desktop.launchMenuOpening(applicationDirectory) !== openingKey) return
                         if (!allowLaunch(item)) return
                         keyboardKey = key
-                        keyboardHandle = desktop.beginLaunchActivation(applicationDirectory,
+                        keyboardHandle = desktop.beginCatalogActivation(applicationDirectory,
                             item, item.launchTarget, desktop.captureInput())
-                        actionError = keyboardHandle.length ? "" : "Could not open this application."
+                        actionError = keyboardHandle.length ? "" : failureMessage()
                     }
                     function finishCurrent(key) {
                         if (keyboardKey !== key) return
@@ -411,8 +413,11 @@ ApplicationWindow {
                         keyboardHandle = ""
                         keyboardKey = 0
                         if (!original.length) return
-                        pendingAction = desktop.completeLaunchActivation(original, desktop.captureInput())
-                        actionError = pendingAction.length ? "" : "Could not open this application."
+                        pendingAction = desktop.completeCatalogActivation(original, desktop.captureInput(), desktop.directory.systemMode)
+                        actionError = pendingAction.length ? "" : failureMessage()
+                    }
+                    function failureMessage() {
+                        return desktop.directory.systemMode ? "Desktop action could not be applied." : "Could not open this application."
                     }
                     Component.onCompleted: desktop.registerPopup(applicationDirectory)
                     function openPair(press, release, query) {
@@ -445,6 +450,11 @@ ApplicationWindow {
                     }
                     Connections {
                         target: desktop
+                        function onSystemActionFinished(actionId, accepted) {
+                            if (applicationDirectory.pendingAction !== actionId) return
+                            applicationDirectory.pendingAction = ""
+                            applicationDirectory.actionError = accepted ? "" : applicationDirectory.failureMessage()
+                        }
                         function onLaunchActionFinished(actionId, accepted, reason) {
                             if (applicationDirectory.pendingAction !== actionId) return
                             applicationDirectory.pendingAction = ""
@@ -472,7 +482,7 @@ ApplicationWindow {
                             Label {
                                 text: applicationDirectory.showingActions
                                     ? desktop.directory.actionAppName || "Application actions"
-                                    : applicationDirectory.title
+                                    : desktop.directory.systemMode ? "Desktop Actions" : applicationDirectory.title
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
@@ -499,8 +509,9 @@ ApplicationWindow {
                             id: applicationSearch
                             Layout.fillWidth: true
                             visible: !applicationDirectory.showingActions
-                            placeholderText: "Search applications"
+                            placeholderText: "Search apps or type > for desktop actions"
                             Accessible.name: "Search applications"
+                            Accessible.description: "Type greater-than to search desktop actions."
                             readonly property var unavailableItem: {
                                 const item = applicationList.currentItem
                                 return unavailableTarget && item && item.launchTarget === unavailableTarget && item.launchError
@@ -508,7 +519,8 @@ ApplicationWindow {
                             }
                             onUnavailableItemChanged: if (!unavailableItem) unavailableTarget = ""
                             readonly property bool emptyResults: applicationDirectory.opened
-                                && desktop.directory.ready && desktop.directory.count === 0
+                                && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
+                                && desktop.directory.count === 0
                             property bool settledEmpty: false
                             property string unavailableTarget: ""
                             Timer {
@@ -535,6 +547,7 @@ ApplicationWindow {
                                 updateEmptyFeedback()
                             }
                             onActiveFocusChanged: {
+                                Qt.callLater(shellWindow.recordSwitcherUi)
                                 if (!activeFocus) {
                                     unavailableTarget = ""
                                     applicationDirectory.cancelKeyboard()
@@ -634,16 +647,17 @@ ApplicationWindow {
                                 required property int index
                                 readonly property string launchError: catalogInfo.launch_blocked ? catalogInfo.detail : ""
                                 readonly property string actionText: launchError.length ? "Unavailable"
+                                    : systemAction.length ? "Run"
                                     : catalogInfo.state === "failed" ? "Retry"
                                     : catalogInfo.state === "running" ? "Show"
                                     : catalogInfo.state === "starting" ? "Starting…"
                                     : catalogInfo.state === "running_no_window" ? "Running" : launchDesktopAction ? "Run" : "Open"
-                                readonly property string detailText: catalogInfo.detail || (launchDesktopAction ? "" : catalogInfo.comment || catalogInfo.desktop_id)
+                                readonly property string detailText: catalogInfo.detail || (launchDesktopAction || systemAction ? "" : catalogInfo.comment || catalogInfo.desktop_id)
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 width: ListView.view.width
                                 height: 62
-                                enabled: desktop.directory.ready
+                                enabled: systemAction.length ? desktop.ready : desktop.directory.ready
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus
                                 Accessible.role: Accessible.ListItem
@@ -654,6 +668,7 @@ ApplicationWindow {
                                 Accessible.selectable: true
                                 Accessible.selected: ListView.isCurrentItem
                                 readonly property string launchTarget: catalogInfo.desktop_id
+                                readonly property string systemAction: catalogInfo.system_action || ""
                                 readonly property string launchDesktopAction: catalogInfo.desktop_action || ""
                                 readonly property bool hasActions: Boolean(catalogInfo.actions && catalogInfo.actions.length)
                                 readonly property string launchFingerprint: catalogInfo.entry_fingerprint || ""
@@ -677,17 +692,17 @@ ApplicationWindow {
                                     cancelActivation()
                                     if (!applicationDirectory.allowLaunch(applicationResult)) return
                                     activationKey = key
-                                    activationHandle = desktop.beginLaunchActivation(applicationDirectory,
+                                    activationHandle = desktop.beginCatalogActivation(applicationDirectory,
                                         applicationResult, launchTarget, desktop.captureInput())
-                                    applicationDirectory.actionError = activationHandle.length ? "" : "Could not open this application."
+                                    applicationDirectory.actionError = activationHandle.length ? "" : applicationDirectory.failureMessage()
                                 }
                                 function finishActivation() {
                                     const original = activationHandle
                                     activationHandle = ""
                                     activationKey = 0
                                     if (!original.length) return
-                                    applicationDirectory.pendingAction = desktop.completeLaunchActivation(original, desktop.captureInput())
-                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : "Could not open this application."
+                                    applicationDirectory.pendingAction = desktop.completeCatalogActivation(original, desktop.captureInput(), systemAction.length > 0)
+                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : applicationDirectory.failureMessage()
                                 }
                                 Accessible.onPressAction: {
                                     cancelActivation()
@@ -695,9 +710,9 @@ ApplicationWindow {
                                     applicationList.currentIndex = index
                                     forceActiveFocus(Qt.OtherFocusReason)
                                     if (!applicationDirectory.allowLaunch(applicationResult)) return
-                                    applicationDirectory.pendingAction = desktop.launchAccessible(applicationDirectory,
+                                    applicationDirectory.pendingAction = desktop.catalogAccessible(applicationDirectory,
                                         applicationResult, launchTarget)
-                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : "Could not open this application."
+                                    applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : applicationDirectory.failureMessage()
                                 }
                                 onPressed: {
                                     applicationList.currentIndex = index
@@ -750,7 +765,7 @@ ApplicationWindow {
                                 }
                                 contentItem: RowLayout {
                                     Luma.PlatformIcon {
-                                        visible: !applicationResult.launchDesktopAction
+                                        visible: !applicationResult.launchDesktopAction && !applicationResult.systemAction
                                         source: visible ? catalogInfo.icon_url : ""
                                         Layout.preferredWidth: 36
                                         Layout.preferredHeight: 36
@@ -761,6 +776,7 @@ ApplicationWindow {
                                         Label { text: catalogInfo.name; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; color: theme.tokens.colors.text; font.pixelSize: theme.tokens.font.subtitle; Accessible.ignored: true }
                                         Label {
                                             text: applicationResult.detailText
+                                            visible: !applicationResult.systemAction || text.length > 0
                                             textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
@@ -781,7 +797,8 @@ ApplicationWindow {
                             Label {
                                 anchors.centerIn: parent
                                 visible: desktop.directory.count === 0
-                                text: applicationDirectory.showingActions ? "No actions available" : applicationDirectory.emptyMessage
+                                text: applicationDirectory.showingActions ? "No actions available"
+                                    : desktop.directory.systemMode ? "No desktop actions found" : applicationDirectory.emptyMessage
                                 color: theme.tokens.colors.muted
                                 Accessible.ignored: true
                             }
@@ -795,7 +812,8 @@ ApplicationWindow {
                                     id: catalogStatus
                                     width: parent.width
                                     visible: !catalogFeedback.visible
-                                    text: desktop.directory.message || (applicationDirectory.showingActions
+                                    text: desktop.directory.systemMode ? desktop.directory.systemFeedback
+                                        : desktop.directory.message || (applicationDirectory.showingActions
                                         ? (desktop.directory.count ? "" : "No actions available") : desktop.directory.count === 0
                                         ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
                                     wrapMode: Text.Wrap

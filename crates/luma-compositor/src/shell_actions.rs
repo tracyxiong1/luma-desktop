@@ -395,8 +395,17 @@ impl Request {
         {
             return Err("unsupported_action");
         }
+        let optional_popup_context = matches!(
+            action,
+            Action::OpenApplication(_)
+                | Action::Workspace {
+                    operation: crate::workspaces::WorkspaceOperation::ShowDesktop(_)
+                        | crate::workspaces::WorkspaceOperation::Switch(_),
+                    ..
+                }
+        );
         if let Actor::NativeAccessibility { popup_context, .. } = actor {
-            if !matches!(action, Action::OpenApplication(_))
+            if !optional_popup_context
                 && matches!(
                     action,
                     Action::ActivateWindow(_) | Action::SetWindowState { .. }
@@ -411,7 +420,7 @@ impl Request {
                 popup_context: Some(_),
                 ..
             }
-        ) && !matches!(action, Action::OpenApplication(_))
+        ) && !optional_popup_context
         {
             return Err("invalid_action_request");
         }
@@ -887,6 +896,10 @@ impl Luma {
                     }) {
                         return Err("popup_context_required");
                     }
+                } else if let (Action::Workspace { .. }, Some(context)) =
+                    (&request.action, popup_context)
+                {
+                    self.validate_launch_popup_surface(context, origin, &p.surface)?;
                 }
                 Some(p)
             }
@@ -1193,6 +1206,19 @@ mod tests {
         assert!(Request::parse(&value).is_err()); // switch cannot hide a window target
         value["action"].as_object_mut().unwrap().remove("window");
         assert!(Request::parse(&value).is_ok());
+    }
+
+    #[test]
+    fn search_popup_context_accepts_only_declared_workspace_operations() {
+        let mut value = request();
+        value["popup_context"] = json!("3");
+        value["action"] = json!({"type":"workspace","revision":"1","operation":"show_desktop"});
+        assert!(Request::parse(&value).is_ok());
+        value["action"] =
+            json!({"type":"workspace","revision":"1","operation":"switch","workspace":"4"});
+        assert!(Request::parse(&value).is_ok());
+        value["action"] = json!({"type":"workspace","revision":"1","operation":"create"});
+        assert_eq!(Request::parse(&value), Err("invalid_action_request"));
     }
 
     #[test]

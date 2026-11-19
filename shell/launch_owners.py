@@ -38,6 +38,10 @@ class LaunchOwners(QObject):
         content_payload = desktop._content_open.owner_content(item,desktop_id) if item.property('launchContentRequest') else None
         entry = next((value for value in desktop._directory.entries
                       if value['desktop_id'] == desktop_id), None)
+        system_action = item.property('systemAction')
+        if system_action and popup is not None and desktop._directory.systemMode:
+            entry = next((value for value in desktop._directory._model.rows
+                          if value.get('system_action') == system_action == desktop_id), None)
         if content_payload is not None:entry=desktop._content_open.target
         elif item.property('launchContentRequest'):return None
         desktop_action = item.property('launchDesktopAction') or ''

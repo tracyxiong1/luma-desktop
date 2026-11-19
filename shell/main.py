@@ -1,5 +1,6 @@
 """Independent Qt Quick process; Wayland owns all native surfaces and input."""
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -22,13 +23,14 @@ from PySide6.QtNetwork import QLocalSocket
 import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
-from catalog_search import ranked_entries
+from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, PROVIDER, icon_url
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
 from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions,
                             tile_size_summary)
 from workspace_actions import WorkspaceActions
+from system_actions import SystemActions, UNDO
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from content_open import ContentOpen
@@ -220,6 +222,14 @@ class ApplicationDirectory(QObject):
     def count(self):
         return len(self._model.rows)
 
+    @Property(bool, notify=changed)
+    def systemMode(self):
+        return self.query.lstrip().startswith('>')
+
+    @Property(str, notify=changed)
+    def systemFeedback(self):
+        return self.parent()._system_actions.feedback
+
     @Property(str, notify=changed)
     def actionDesktop(self):
         return self.action_desktop_id
@@ -283,7 +293,15 @@ class ApplicationDirectory(QObject):
 
     def filter(self):
         rows = []
-        if self.action_desktop_id:
+        if self.systemMode:
+            desktop = self.parent()
+            state = desktop.workspaces
+            query = search_text(self.query.lstrip()[1:])
+            first = query.partition(' ')[0]
+            explicit_undo = 'undo'.startswith(first) or '撤销'.startswith(first)
+            entries = ranked_entries([choice.row(state['revision']) for choice in desktop._system_actions.choices(state)
+                                      if choice.key != UNDO or explicit_undo], query)
+        elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in entry.get('actions', [])]
         else:
@@ -444,6 +462,7 @@ class Desktop(QObject):
     pointerMenuArmFinished = Signal(QObject, bool, str)
     windowActionFinished = Signal(str, bool, str)
     workspaceActionFinished = Signal(str, bool, str)
+    systemActionFinished = Signal(str, bool)
     launchActionFinished = Signal(str, bool, str)
 
     def __init__(self, health_channel=None):
@@ -466,6 +485,7 @@ class Desktop(QObject):
         self._switcher_confirmations = SwitcherConfirmations(self._dock_actions)
         self._preview_actions = PreviewActions(self._dock_actions)
         self._workspace_actions = WorkspaceActions(self._dock_actions)
+        self._system_actions = SystemActions(self._dock_actions)
         self._workspaces_model = WorkspaceModel(self)
         self._launch_actions = LaunchActions(self._dock_actions)
         self.revision = -1
@@ -891,9 +911,14 @@ class Desktop(QObject):
                     self.launch_core_reply(message)
                 elif command in ('dock_folder_reserve', 'dock_folder_deliver'):
                     self._content_open.folder_core_reply(command, message)
-                elif command in ('preview_action','workspace_action'):
+                elif command in ('preview_action','workspace_action','system_action'):
                     try:
-                        if command == 'workspace_action':
+                        if command == 'system_action':
+                            result = self._system_actions.reply(message.get('id'), message)
+                            if result:
+                                self.refresh_system_results()
+                                self.systemActionFinished.emit(*result)
+                        elif command == 'workspace_action':
                             action = self._workspace_actions.reply(message.get('id'), message)
                             if action:
                                 self.workspaceActionFinished.emit(action.action_id,
@@ -923,13 +948,21 @@ class Desktop(QObject):
             elif message.get("event") == "snapshot" and message.get("epoch") == self.epoch:
                 if message["revision"] < self.revision:
                     continue
+                old_workspaces = self.workspaces
                 self.revision = message["revision"]
                 self.last_snapshot = message
+                if old_workspaces != self.workspaces:
+                    self.refresh_system_results()
                 self.update_applications(message["state"])
                 self._content_open.observe()
                 self._connected = True
                 self.changed.emit()
                 self.record_state()
+
+    def refresh_system_results(self):
+        if self._directory.systemMode:
+            self._directory.filter()
+            self._directory.changed.emit()
 
     def directory_changed(self):
         self._content_open.observe()
@@ -967,6 +1000,7 @@ class Desktop(QObject):
                 dock_actions=self._dock_actions.snapshot(),
                 preview_actions=self._preview_actions.snapshot(),
                 workspace_actions=self._workspace_actions.snapshot(),
+                system_actions=dict(self._system_actions.snapshot(), feedback=self._system_actions.feedback),
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui,
@@ -994,6 +1028,7 @@ class Desktop(QObject):
         self._dock_actions.disconnect()
         self._preview_actions.disconnect()
         self._workspace_actions.disconnect()
+        self._system_actions.disconnect()
         self._workspaces_model.update([])
         self._window_actions.disconnect()
         self._launch_actions.disconnect()
@@ -1344,6 +1379,7 @@ class Desktop(QObject):
 
     @Slot(str)
     def cancelLaunchAction(self, action_id):
+        self._system_actions.cancel(action_id)
         self._launch_actions.cancel(action_id)
         for action, launch_id in list(self._launch_actions.committing.values()):
             if action.plan.transport == 'dbus' and action.action_id == action_id:
@@ -1354,6 +1390,76 @@ class Desktop(QObject):
     @Slot(QObject, result=str)
     def launchMenuOpening(self, popup):
         return self._popups.menu_key(popup)
+
+    def selected_system_action(self, popup, item, target):
+        if (not self.ready or not self._directory.systemMode or not self._directory.popup_visible
+                or not isinstance(item, QObject) or not shiboken6.isValid(item)
+                or item.property('systemAction') != target):
+            raise ActionError('desktop_action_unavailable')
+        owner = self._launch_owners.capture(popup, item, target)
+        if owner is None:
+            raise ActionError('desktop_action_unavailable')
+        context = self._launch_owners.context(owner)
+        if not context:
+            raise ActionError('popup_context_required')
+        choice = next((choice for choice in self._system_actions.choices(self.workspaces)
+                       if choice.key == target), None)
+        if choice is None:
+            raise ActionError('desktop_action_unavailable')
+        return owner, context, choice
+
+    def reject_system_action(self, error):
+        self._system_actions.reject(error)
+        self.record_state()
+        return ''
+
+    @Slot(QObject, QObject, str, str, result=str)
+    def beginCatalogActivation(self, popup, item, target, receipt):
+        if not target.startswith('system:'):
+            return self.beginLaunchActivation(popup, item, target, receipt)
+        try:
+            owner, context, choice = self.selected_system_action(popup, item, target)
+            actions = self._system_actions
+            handle = actions.begin(self.workspaces, choice.operation, choice.destination, '', receipt)
+            actions.owners[handle] = owner, context, choice
+            self.record_state()
+            return handle
+        except ActionError as error:
+            return self.reject_system_action(error)
+
+    def submit_system_action(self, action, context, choice):
+        plan = choice, self._system_actions.inverse(choice, self.workspaces)
+        action_id = self.send_workspace_action(replace(action, popup_context=context), system=True)
+        self._system_actions.plans[action_id] = plan
+        return action_id
+
+    @Slot(str, str, bool, result=str)
+    def completeCatalogActivation(self, handle, receipt, system):
+        if not system:
+            return self.completeLaunchActivation(handle, receipt)
+        try:
+            actions = self._system_actions
+            captured = actions.owners.pop(handle, None)
+            if captured is None:
+                raise ActionError('press_unavailable')
+            owner, context, choice = captured
+            if self._launch_owners.context(owner) != context:
+                actions.cancel(handle)
+                raise ActionError('desktop_action_unavailable')
+            return self.submit_system_action(actions.finish(handle, self.workspaces, receipt), context, choice)
+        except ActionError as error:
+            return self.reject_system_action(error)
+
+    @Slot(QObject, QObject, str, result=str)
+    def catalogAccessible(self, popup, item, target):
+        if not target.startswith('system:'):
+            return self.launchAccessible(popup, item, target)
+        try:
+            _owner, context, choice = self.selected_system_action(popup, item, target)
+            action = self._system_actions.accessible(self.workspaces, choice.operation, choice.destination, '')
+            return self.submit_system_action(action, context, choice)
+        except ActionError as error:
+            return self.reject_system_action(error)
 
     @Slot(QObject)
     def cancelLaunchMenu(self, popup):
@@ -1577,12 +1683,13 @@ class Desktop(QObject):
     @Slot(str)
     def cancelWorkspaceAction(self, handle):self._workspace_actions.cancel(handle)
 
-    def send_workspace_action(self, action):
+    def send_workspace_action(self, action, *, system=False):
         if not self._registered:raise ActionError('shell_unavailable')
         self.sequence+=1
         request=dict(action.message(),id=self.sequence)
-        self._workspace_actions.submitted(self.sequence,action)
-        self.pending[self.sequence]='workspace_action'
+        actions = self._system_actions if system else self._workspace_actions
+        actions.submitted(self.sequence, action)
+        self.pending[self.sequence] = 'system_action' if system else 'workspace_action'
         encoded=(json.dumps(request)+'\n').encode()
         if self.socket.write(encoded)!=len(encoded):self.socket.abort();raise ActionError('action_transport_failed')
         self.record_state();return action.action_id

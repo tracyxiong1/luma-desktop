@@ -85,10 +85,12 @@ class PreviewAction:
         value = dict(command='shell_action', action_id=self.action_id, epoch=self.epoch,
                      shell_generation=self.shell_generation, actor=self.actor,
                      action=dict(self.operation))
+        if self.popup_context:
+            value['popup_context'] = self.popup_context
         if self.actor == 'input':
             value['trigger'] = dict(press=self.press, release=self.release)
         elif self.actor == 'pointer_menu_release':
-            value.update(popup_context=self.popup_context, trigger=dict(release=self.release))
+            value['trigger'] = dict(release=self.release)
         else:
             value['invocation'] = self.invocation
         return value
