@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise incremental filename search and explicit opens in a real session."""
+"""Exercise incremental filename and document search in a real session."""
 import argparse
 import hashlib
 import json
@@ -35,8 +35,16 @@ def exercise(desk, home, document, restricted, record):
         wait(lambda: shell()['switcher_ui'].get('catalog_popup_native_focused')
              and shell()['switcher_ui']['catalog_actions']['search_focused'], 'focused Launcher search')
         desk.send('key', 'ctrl+a', 'BackSpace')
+        wait(lambda: shell()['catalog_query'] == '', 'original search cleared')
+        request = shell()['file_search']['request']
         desk.send('type', '--clearmodifiers', '--', text)
-        wait(lambda: shell().get('catalog_query') == text, 'literal query '+text)
+        if text.startswith('??'):
+            # The state log intentionally redacts document search terms.
+            steps = sum(not character.isspace() for character in text)
+            wait(lambda: shell()['catalog_query'] == '??' and shell()['file_search']['request'] >= request + steps,
+                 'document query delivered')
+        else:
+            wait(lambda: shell().get('catalog_query') == text, 'literal query '+text)
 
     def matches(*expected):
         def current():
@@ -169,6 +177,80 @@ def exercise(desk, home, document, restricted, record):
     wait(lambda: not Path(f'/proc/{pid}').exists() and [row['desktop_id'] for row in shell()['filtered_catalog']]
          == ['org.luma.Settings.desktop'], 'ordinary catalog query replaces file search and its worker')
     record('switching search modes reaps the index and preserves ordinary application matches')
+
+    primary = moved/'Agenda.txt'
+    sentence = 'Luma entry with SIGNAL CAFE\u0301 ATLAS inside the document'
+    primary.write_text(sentence+'\n')
+    late = moved/'Appendix.TXT'
+    late.write_text('x' * 62000 + '\n' + sentence)
+    lookalike = moved/'signal cafe atlas.txt'
+    lookalike.write_text('unrelated text')
+    (moved/'Oversized.txt').write_text(sentence + '\n' + 'x' * 65536)
+    (moved/'Binary.txt').write_bytes(sentence.encode() + b'\x00\xff')
+    (moved/'Invalid encoding.txt').write_bytes(sentence.encode() + b'\xf0\x80')
+    (moved/'.Hidden.txt').write_text(sentence)
+    outside = home/'Outside.txt'
+    outside.write_text(sentence)
+    (moved/'Linked.txt').symlink_to(outside)
+    private = moved/'Private/Confidential.txt'
+    (moved/'Private').chmod(0o700)
+    private.write_text(sentence)
+    (moved/'Private').chmod(0)
+
+    query('? signal cafe atlas')
+    state = matches(lookalike.name)
+    names_pid = state['file_search']['worker_pid']
+    desk.send('key', 'Home')
+    desk.send('type', '--clearmodifiers', '--', '?')
+    state = matches(primary.name, late.name)
+    assert state['file_search']['contents'] and state['file_search']['limited']
+    assert not Path(f'/proc/{names_pid}').exists()
+    assert state['catalog_query'] == '??'
+    assert 'inside the document' not in (desk.run/'shell-state.json').read_text()
+    wait(lambda: shell()['switcher_ui']['catalog_actions']['result'], 'rendered content result geometry')
+    time.sleep(.15)
+    shot('content-search')
+    record('body-only search normalizes UTF-8 and finds matches near EOF within limits while excluding inaccessible, binary and oversized documents')
+
+    private.parent.chmod(0o700)
+    matches(primary.name, late.name, private.name)
+    private.parent.chmod(0)
+    matches(primary.name, late.name)
+    late.unlink()
+    matches(primary.name)
+    moved_primary = home/'Documents/Meeting agenda.txt'
+    primary.rename(moved_primary)
+    matches(moved_primary.name)
+    wait(lambda: shell()['filtered_catalog'][0]['detail'] == 'Documents', 'content move rebinds the original path')
+    record('the open body query follows permission changes, deletion and cross-directory renames')
+
+    desk.send('keydown', 'Return')
+    before = moved_primary.stat()
+    moved_primary.write_text('y' * before.st_size)
+    os.utime(moved_primary, ns=(before.st_atime_ns, before.st_mtime_ns))
+    matches()
+    desk.send('keyup', 'Return')
+    assert not shell()['content_open']['request']
+    moved_primary.write_text(sentence)
+    matches(moved_primary.name)
+    record('an in-place edit invalidates body hits and their original keypress even when size and mtime match')
+
+    desk.send('key', 'Return')
+    window, ui = chooser(moved_primary, DOCUMENTS['DESKTOP'])
+    desk.click(window, ui['open'])
+    wait(lambda: any(row['app_id'] == DOCUMENTS['APP'] and row['title'] == sentence and opened(row)
+                     for row in desk.state()['windows']), 'opened the exact result from a body query')
+    record('content results use the same explicit Open With path and open the original document')
+
+    query('?? signal cafe atlas')
+    state = matches(moved_primary.name)
+    contents_pid = state['file_search']['worker_pid']
+    desk.send('key', 'Home', 'Right', 'BackSpace')
+    wait(lambda: shell()['catalog_query'] == '? signal cafe atlas', 'back to name mode in the same popup')
+    state = matches(lookalike.name)
+    assert not state['file_search']['contents'] and not Path(f'/proc/{contents_pid}').exists()
+    record('leaving body mode destroys the text index and returns to filename matching')
+    private.parent.chmod(0o700)
 
 
 def main():

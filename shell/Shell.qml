@@ -491,6 +491,7 @@ ApplicationWindow {
                             Label {
                                 text: applicationDirectory.showingActions
                                     ? desktop.directory.actionAppName || "Application actions"
+                                    : desktop.directory.contentSearch ? "Search File Contents"
                                     : desktop.directory.fileMode ? "Search Files"
                                     : desktop.directory.systemMode ? "Desktop Actions" : applicationDirectory.title
                                 Layout.fillWidth: true
@@ -519,9 +520,9 @@ ApplicationWindow {
                             id: applicationSearch
                             Layout.fillWidth: true
                             visible: !applicationDirectory.showingActions
-                            placeholderText: "Search apps, > actions, or ? files"
+                            placeholderText: "Search apps, > actions, ? files, ?? text"
                             Accessible.name: "Search applications"
-                            Accessible.description: "Type greater-than for desktop actions or question mark for file search."
+                            Accessible.description: "Type greater-than for desktop actions, one question mark for filenames, or two for document text."
                             readonly property var unavailableItem: {
                                 const item = applicationList.currentItem
                                 return unavailableTarget && item && item.launchTarget === unavailableTarget && item.launchError

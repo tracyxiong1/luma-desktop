@@ -24,6 +24,7 @@ class FileSearch(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.query = None
+        self.contents = False
         self.request = 0
         self.process = None
         self.stopping = False
@@ -36,28 +37,33 @@ class FileSearch(QObject):
     @property
     def message(self):
         if not self.query:
-            return 'Search filenames in Desktop, Documents and Downloads.'
+            if self.contents:
+                return 'Search small UTF-8 documents in Desktop, Documents and Downloads.'
+            return 'Search filenames or type ?? to search document text.'
         if self.error:
             return 'File search is unavailable. Close and reopen the Launcher to retry.'
         if self.busy:
-            return 'Searching files…'
+            return 'Searching document text…' if self.contents else 'Searching files…'
         count = len(self.rows)
         label = f'{count} results' if count > 1 else '1 result' if count else 'No files found'
         return label + (' · Search limits reached' if self.limited else '')
 
-    def search(self, query):
+    def search(self, query, *, contents=False):
         if query is not None:
             query = query.strip()[:512]
-        if query == self.query:
+        if (query, contents) == (self.query, self.contents):
             return
-        self.query = query
+        changed_mode = contents != self.contents
+        self.query, self.contents = query, contents
         self.request += 1
         self.clear()
         self.error = False
         self.deadline.stop()
-        if query is None:
+        if query is None or changed_mode:
             self.stop()
-        elif query and self.process is None:
+        if query is None:
+            return
+        if query and self.process is None:
             self.start()
         elif query and self.stopping:
             self.deadline.start()
@@ -81,7 +87,8 @@ class FileSearch(QObject):
         self.process = process
         self.deadline.start()
         roots = [QStandardPaths.writableLocation(location) for location in ROOTS]
-        process.start(sys.executable, [str(WORKER), str(os.getpid()), str(Path.home()), *roots])
+        mode = 'contents' if self.contents else 'names'
+        process.start(sys.executable, [str(WORKER), str(os.getpid()), str(Path.home()), mode, *roots])
 
     def send(self):
         process = self.process

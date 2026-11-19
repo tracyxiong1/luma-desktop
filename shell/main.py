@@ -235,6 +235,10 @@ class ApplicationDirectory(QObject):
     def fileMode(self):
         return self.query.lstrip().startswith('?')
 
+    @Property(bool, notify=changed)
+    def contentSearch(self):
+        return self.query.lstrip().startswith('??')
+
     @Property(str, notify=changed)
     def fileFeedback(self):
         return self.parent()._file_search.message
@@ -300,8 +304,10 @@ class ApplicationDirectory(QObject):
         self.sync_search()
 
     def sync_search(self):
-        query = self.query.lstrip()[1:] if self.fileMode and self.popup_visible else None
-        self.parent()._file_search.search(query)
+        active = self.fileMode and self.popup_visible
+        contents = active and self.contentSearch
+        query = self.query.lstrip()[2 if contents else 1:] if active else None
+        self.parent()._file_search.search(query, contents=contents)
         self.search_changed()
 
     def search_changed(self):
@@ -1011,7 +1017,8 @@ class Desktop(QObject):
                 {key: value for key, value in row.items() if key != 'windowsModel'}
                 for row in self._applications.rows], application_catalog=self._directory.entries,
                 launches=self._directory.launches, application_service_ready=self._directory.ready,
-                catalog_query=self._directory.query, filtered_catalog=self._directory._model.rows,
+                catalog_query='??' if self._directory.contentSearch else self._directory.query,
+                filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
                 shell_root_focused=self._root_focused,
                 pointer_menu_arm=self._pointer_arm_last,
@@ -1025,6 +1032,7 @@ class Desktop(QObject):
                 workspace_actions=self._workspace_actions.snapshot(),
                 system_actions=dict(self._system_actions.snapshot(), feedback=self._system_actions.feedback),
                 file_search=dict(busy=self._file_search.busy, limited=self._file_search.limited,
+                                 contents=self._file_search.contents, request=self._file_search.request,
                                  message=self._file_search.message,
                                  worker_pid=self._file_search.process.processId() if self._file_search.process else 0),
                 window_actions=self._window_actions.snapshot(),

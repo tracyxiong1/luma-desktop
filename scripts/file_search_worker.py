@@ -1,9 +1,10 @@
-"""Ephemeral, incremental filename index for the session launcher's XDG roots."""
+"""Ephemeral filename and document indexes for the session launcher's XDG roots."""
 import collections
 import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import select
 import stat
@@ -23,10 +24,86 @@ LIMIT_DIRS = 256
 LIMIT_ROWS = 20000
 LIMIT_DIRECTORY_ENTRIES = 8192
 LIMIT_RESULTS = 64
+TEXT_EXTENSIONS = ('.txt', '.md', '.markdown', '.rst', '.org', '.csv', '.tsv', '.log')
+TEXT_MAX_BYTES = 64 * 1024
+TEXT_TOTAL_BYTES = 8 * 1024 * 1024
+TEXT_MAX_FILES = 512
+BINARY_CONTROLS = re.compile(rb'[\x00-\x08\x0b\x0e-\x1f\x7f]')
+
+
+def read_text(fd, name, identity):
+    """Pin a verified regular file before opening it for I/O."""
+    try:
+        pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            if current_identity(os.fstat(pinned)) != identity:
+                return ''
+            with open(f'/proc/self/fd/{pinned}', 'rb') as document:
+                data = document.read(TEXT_MAX_BYTES + 1)
+                if (len(data) != identity[3] or current_identity(os.fstat(document.fileno())) != identity
+                        or BINARY_CONTROLS.search(data)):
+                    return ''
+        finally:
+            os.close(pinned)
+        return search_text(data.decode('utf-8-sig'))
+    except (OSError, UnicodeError):
+        return ''
+
+
+class Contents:
+    def __init__(self):
+        self.refresh = True
+        self.pending = collections.deque()
+        self.entries = {}
+        self.limited = False
+
+    def reconcile(self, directories):
+        allowed, total = {}, 0
+        self.limited = False
+        for directory in sorted(directories):
+            _, files, _ = directories[directory]
+            for name in sorted(files):
+                _, identity, folder = files[name]
+                if folder or not name.casefold().endswith(TEXT_EXTENSIONS) or not identity[3]:
+                    continue
+                size = identity[3]
+                if size > TEXT_MAX_BYTES or len(allowed) >= TEXT_MAX_FILES or total + size > TEXT_TOTAL_BYTES:
+                    self.limited = True
+                    continue
+                allowed[directory, name] = identity
+                total += size
+        self.entries = {key: entry for key, entry in self.entries.items() if allowed.get(key) == entry[0]}
+        self.pending = collections.deque((key, identity) for key, identity in allowed.items() if key not in self.entries)
+        self.refresh = False
+
+    def step(self, directory_fd):
+        (directory, name), identity = self.pending.popleft()
+        body = ''
+        try:
+            fd = directory_fd(directory)
+            try:
+                body = read_text(fd, name, identity)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+        self.entries[directory, name] = identity, body
+
+    def rank(self, key, identity, terms, exact):
+        entry = self.entries.get(key)
+        if entry is None or entry[0] != identity:
+            return None
+        body = entry[1]
+        offset = body.find(exact)
+        if offset != -1:
+            return False, offset
+        if all(term in body for term in terms):
+            return True, body.find(terms[0])
+        return None
 
 
 class Index:
-    def __init__(self, home, roots):
+    def __init__(self, home, roots, contents=False):
         self.home = home
         candidates = {path.relative_to(home) for path in roots if path != home and path.is_relative_to(home)
                       and all(not part.startswith('.') for part in path.relative_to(home).parts)}
@@ -40,6 +117,15 @@ class Index:
         self.queued = set(self.roots)
         self.limit = False
         self.rows = 0
+        self.contents = Contents() if contents else None
+
+    @property
+    def busy(self):
+        return bool(self.pending or (self.contents and (self.contents.refresh or self.contents.pending)))
+
+    @property
+    def limited(self):
+        return self.limit or bool(self.contents and self.contents.limited)
 
     def queue(self, path):
         if path not in self.queued:
@@ -64,6 +150,8 @@ class Index:
                 watch, files, _ = self.directories.pop(previous)
                 self.rows -= len(files)
                 self.unwatch(watch, previous)
+                if self.contents:
+                    self.contents.refresh = True
 
     def unwatch(self, watch, path):
         if watch >= 0 and self.watches.get(watch) == path:
@@ -125,6 +213,8 @@ class Index:
             os.close(fd)
         self.directories[path] = (watch, files, children)
         self.rows += len(files) - len(old_files)
+        if self.contents and files != old_files:
+            self.contents.refresh = True
         replaced = {child for child in old_children & children
                     if old_files[child.name][1][:2] != files[child.name][1][:2]}
         for removed in (old_children - children) | replaced:
@@ -162,6 +252,16 @@ class Index:
             if watch < 0:
                 self.queue(path)
 
+    def advance(self):
+        for _ in range(min(8, len(self.pending))):
+            self.step()
+        if self.pending or self.contents is None:
+            return
+        if self.contents.refresh:
+            self.contents.reconcile(self.directories)
+        for _ in range(min(8, len(self.contents.pending))):
+            self.contents.step(self.directory_fd)
+
     def find(self, query):
         terms = search_text(query).split()
         if not terms:
@@ -169,12 +269,19 @@ class Index:
         exact = ' '.join(terms)
         candidates = []
         for directory, (_, files, _) in self.directories.items():
-            parent = search_text(display(str(directory)))
+            parent = search_text(display(str(directory))) if self.contents is None else ''
             for name, (normalized, identity, folder) in files.items():
-                if all(term in normalized or term in parent for term in terms):
+                if self.contents:
+                    rank = self.contents.rank((directory, name), identity, terms, exact)
+                    if rank is None:
+                        continue
+                elif all(term in normalized or term in parent for term in terms):
                     rank = (normalized != exact, not all(term in normalized for term in terms),
-                            not normalized.startswith(terms[0]), normalized, str(directory), name)
-                    candidates.append((rank, directory, name, identity, folder))
+                            not normalized.startswith(terms[0]))
+                else:
+                    continue
+                rank += normalized, str(directory), name
+                candidates.append((rank, directory, name, identity, folder))
         results = []
         for _, directory, name, identity, folder in sorted(candidates):
             try:
@@ -198,11 +305,11 @@ class Index:
 
 
 def main():
-    parent, home, *roots = sys.argv[1:]
+    parent, home, mode, *roots = sys.argv[1:]
     resource.setrlimit(resource.RLIMIT_AS, (192 * 1024 * 1024,) * 2)
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != int(parent):
         return 1
-    index = Index(Path(home), [Path(path) for path in roots])
+    index = Index(Path(home), [Path(path) for path in roots], contents=mode == 'contents')
     os.set_blocking(0, False)
     reads = [0] if index.fd < 0 else [0, index.fd]
     incoming = b''
@@ -210,7 +317,7 @@ def main():
     next_scan = time.monotonic() + 5
     while True:
         now = time.monotonic()
-        ready, _, _ = select.select(reads, [], [], 0 if index.pending else max(0, next_scan-now))
+        ready, _, _ = select.select(reads, [], [], 0 if index.busy else max(0, next_scan-now))
         now = time.monotonic()
         if 0 in ready:
             block = os.read(0, 8192)
@@ -228,10 +335,9 @@ def main():
         if now >= next_scan:
             index.retry()
             next_scan = now + 5
-        for _ in range(min(8, len(index.pending))):
-            index.step()
-        if request and (not index.pending or sent is None or request != sent['id']):
-            result = dict(id=request, rows=index.find(query), busy=bool(index.pending), limited=index.limit,
+        index.advance()
+        if request and (not index.busy or sent is None or request != sent['id'] or not sent['busy']):
+            result = dict(id=request, rows=index.find(query), busy=index.busy, limited=index.limited,
                           directories=len(index.directories))
             if result != sent:
                 print(json.dumps(result, ensure_ascii=True), flush=True)
