@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Verify keyboard and assistive input against the real native desktop grid."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import time
+
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_orca import OrcaSpeech
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT/'scripts'/filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+desktop_items = load('desktop_items_validation', 'verify-desktop-items.py')
+accessibility = load('accessibility_validation', 'verify-shell-accessibility.py')
+helpers = desktop_items.helpers
+documents = desktop_items.documents
+
+
+def grid(desk):
+    return desktop_items.shell(desk).get('desktop_items_ui', {})
+
+
+def focused(desk, name):
+    view = grid(desk)
+    return view.get('native_focused') and any(row['focused'] and row['name'] == name for row in view['rows'])
+
+
+def pane(desk):
+    return desk.state()['dock_keyboard']
+
+
+def focus_open(desk):
+    for _ in range(8):
+        if desktop_items.shell(desk)['content_open']['ui']['open'].get('focused'):
+            return
+        desk.send('key', 'Tab')
+        time.sleep(.15)
+    raise AssertionError('The actual Open button could not be reached by Tab')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--orca-runtime', type=Path)
+    args = parser.parse_args()
+    if args.remote_input and args.orca_runtime:
+        parser.error('Orca and the AT-SPI action exercise use a native session')
+
+    base = ROOT/'.local/verification'/f'desktop-items-keyboard-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    home, profile = base/'home', base/'profile'
+    home.mkdir(parents=True, mode=0o700)
+    directory = home/'Desktop'
+    folder = directory/'Album Folder'
+    folder.mkdir(parents=True)
+    document = directory/'Travel Notes.txt'
+    document.write_text('opened using the desktop keyboard', encoding='utf-8')
+
+    sources = desktop_items.workspace.sources()
+    files = list((ROOT/'shell').glob('*.py')) + list((ROOT/'shell').glob('*.qml'))
+    files += [Path(__file__), ROOT/'tests/clients/atspi_probe.py']
+    files += [ROOT/'scripts'/name for name in ('verify-desktop-items.py', 'verify-shell-accessibility.py',
+              'verify-document-recovery.py', 'verify-wallpaper.py', 'validation_orca.py', 'desktop_items_scan.py',
+              'desktop_items_preference.py', 'application_content.py', 'content_open_worker.py')]
+    sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=sources)
+
+    def record(name, **values):
+        result['checks'].append(dict(name=name, passed=True, **values))
+        print(name, flush=True)
+
+    environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory')
+    try:
+        run = base/'desktop'
+        with helpers.launch(run, home, profile, remote=args.remote_input, extra_env=environment) as (_, session):
+            result['running_core_sha256'] = session['compositor_build']['sha256']
+            documents.install_reader(base, profile)
+            with ControlClient(session['runtime']) as control:
+                client = RemoteInput(session, run, control) if args.remote_input else None
+                orca = actor = None
+                try:
+                    desk = helpers.Desktop(run, session, control, client)
+                    desktop_items.toggled(desk, True)
+                    wait(lambda: desktop_items.panel(desk, 'desktop_items'), 'real nonempty desktop items')
+                    note_id = next(w['id'] for w in desk.state()['windows'] if w['pid'] == session['demo_pid'])
+
+                    def note():
+                        return next(w for w in desk.state()['windows'] if w['id'] == note_id)
+
+                    activate_window_menu(control, run, note_id, desk.send)
+                    desk.click(note(), dict(x=100, y=205, width=0, height=0))
+                    desk.send('type', '--clearmodifiers', '--', 'original text')
+                    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'original text', 'real Notes editing')
+                    activate_window_menu(control, run, note_id, desk.send, operation='fullscreen')
+                    wait(lambda: note()['fullscreen'] and not note()['layout_pending'], 'actual Notes fullscreen')
+                    items_id = next(w['id'] for w in desk.state()['windows'] if w['shell_panel'] == 'desktop_items')
+                    assert items_id not in control.request('metrics')['presented_windows']
+
+                    if args.orca_runtime:
+                        orca = OrcaSpeech(args.orca_runtime, session, run)
+                        result['orca_start'] = orca.start()
+                        actor = accessibility.Accessibility(session, run)
+                        result['atspi_registration'] = wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
+
+                    def enter(name):
+                        desk.send('key', 'Super_L+F3')
+                        wait(lambda: pane(desk)['panel'] == 'desktop_items' and focused(desk, name),
+                             'native desktop item receives focus: '+name)
+
+                    speech = orca.checkpoint() if orca else None
+                    enter(folder.name)
+                    assert pane(desk)['return_window'] == note_id and not note()['visible']
+                    wait(lambda: items_id in control.request('metrics')['presented_windows'], 'desktop grid is presented')
+                    details = dict(panel=pane(desk))
+                    if orca:
+                        details['speech'] = orca.hear(speech, 'Album Folder push button')
+                    record('Super+F3 enters the actual grid above the previously fullscreen Notes', **details)
+
+                    speech = orca.checkpoint() if orca else None
+                    desk.send('key', 'Down')
+                    wait(lambda: focused(desk, document.name), 'Down reaches the document')
+                    details = dict()
+                    if orca:
+                        details['speech'] = orca.hear(speech, 'Travel Notes.txt push button')
+                    desk.send('key', 'Home')
+                    wait(lambda: focused(desk, folder.name), 'Home reselects the first item')
+                    desk.send('key', 'Tab')
+                    wait(lambda: focused(desk, document.name), 'Tab advances to the document')
+                    generation = pane(desk)['generation']
+                    enter(document.name)
+                    assert pane(desk)['generation'] == generation
+                    record('arrow, Home and Tab navigate real item focus and repeat entry keeps selection', **details)
+
+                    desk.send('keydown', 'Return', 'key', 'Escape', 'keyup', 'Return')
+                    wait(lambda: not pane(desk)['active'] and note()['active'] and note()['fullscreen'],
+                         'Escape returns to the original fullscreen editor')
+                    assert not desktop_items.presented_chooser(desk)
+                    assert helpers.read(run/'qt-ime.json')['text'] == 'original text'
+                    assert not desktop_items.workspace.model(desk)['desktop_shown']
+                    record('Escape restores the original fullscreen focus and drops the held activation')
+
+                    activate_window_menu(control, run, note_id, desk.send, operation='unfullscreen')
+                    wait(lambda: not note()['fullscreen'] and not note()['layout_pending'], 'Notes restores before item open')
+                    enter(document.name)
+                    if actor:
+                        node = actor.node(document.name, 'push button', focused=True)
+                        assert actor.request('press', path=node['path'])
+                    else:
+                        desk.send('key', 'Return')
+                    desktop_items.chooser(desk, document, documents.DESKTOP)
+                    desk.send('key', 'Escape')
+                    wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, document.name),
+                         'chooser Escape returns to the original desktop item')
+                    assert desk.window(documents.APP) is None
+                    desk.send('key', 'Escape')
+                    wait(lambda: note()['active'] and not pane(desk)['active'], 'second Escape restores Notes')
+                    record('the item opens its chooser and Escape returns through the item to the original app',
+                           atspi=actor is not None)
+
+                    desktop_items.wallpaper.key(desk, 'd')
+                    wait(lambda: desktop_items.workspace.model(desk)['desktop_shown'], 'explicit Show Desktop')
+                    enter(document.name)
+                    desk.send('key', 'Escape')
+                    wait(lambda: not pane(desk)['active'] and not grid(desk)['native_focused'], 'explicit desktop focus leaves')
+                    assert desktop_items.workspace.model(desk)['desktop_shown']
+                    desktop_items.wallpaper.key(desk, 'd')
+                    wait(lambda: note()['active'], 'Show Desktop restores the original application')
+                    record('leaving the item grid preserves an explicitly shown desktop')
+
+                    enter(document.name)
+                    desk.send('key', 'space')
+                    desktop_items.chooser(desk, document, documents.DESKTOP)
+                    focus_open(desk)
+                    desk.send('key', 'Return')
+                    target = wait(lambda: desk.window(documents.APP), 'managed reader opens from keyboard confirmation')
+                    assert target['title'] == document.read_text()
+                    record('Space and keyboard confirmation open the original document through the normal launch path')
+                finally:
+                    if actor:
+                        actor.close()
+                    if orca:
+                        assert orca.close()
+                    if client:
+                        client.close(control)
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

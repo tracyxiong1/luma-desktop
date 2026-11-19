@@ -234,31 +234,32 @@ impl Luma {
             }
             return true;
         }
-        if pressed
-            && logo_down
-            && !self.system_keys.prefix.is_empty()
-            && matches!(event.code.raw(), 68 | 72) // Super+F2 menu bar / Super+F6 Dock
-            && self.system_keys.physical.iter().all(|key| logo(*key) || *key == event.code)
-            && self.shell_input.fresh_key_press(event, self.capture_shell_input_origin())
-            && self.system_keys.prefix.iter().all(|prefix| {
-                logo(prefix.code)
-                    && self.shell_input.fresh_key_press(*prefix, self.capture_shell_input_origin())
-            })
-            && self.dock_entry_ready(if event.code.raw() == 68 { ShellEntryTarget::MenuBar } else { ShellEntryTarget::Dock })
-        {
+        if let Some(kind) = ShellEntryTarget::shortcut(event.code.raw()).filter(|kind| {
+            pressed
+                && logo_down
+                && !self.system_keys.prefix.is_empty()
+                && self
+                    .system_keys
+                    .physical
+                    .iter()
+                    .all(|key| logo(*key) || *key == event.code)
+                && self
+                    .shell_input
+                    .fresh_key_press(event, self.capture_shell_input_origin())
+                && self.system_keys.prefix.iter().all(|prefix| {
+                    logo(prefix.code)
+                        && self
+                            .shell_input
+                            .fresh_key_press(*prefix, self.capture_shell_input_origin())
+                })
+                && self.dock_entry_ready(*kind)
+        }) {
             // Claim before set_focus: its synchronous callback cancels prefix
             // queues, and neither shortcut edge may enter XKB or the IME.
             self.system_keys.prefix.clear();
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
-            self.enter_dock_keyboard(
-                event,
-                if event.code.raw() == 68 {
-                    ShellEntryTarget::MenuBar
-                } else {
-                    ShellEntryTarget::Dock
-                },
-            );
+            self.enter_dock_keyboard(event, kind);
             return true;
         }
         if pressed

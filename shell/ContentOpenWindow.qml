@@ -29,7 +29,7 @@ Window {
                     handlers.push({index:item.index,x:point.x,y:point.y,width:item.width,height:item.height})
                 }
             }
-            root.controller.recordUi({defaults:{x:d.x,y:d.y,width:defaultButton.width,height:defaultButton.height,enabled:defaultButton.enabled},handlers:handlers,request:root.controller.requestKey,open: {x:p.x,y:p.y,width:openButton.width,height:openButton.height,enabled:openButton.enabled},cancel:{x:c.x,y:c.y,width:cancelButton.width,height:cancelButton.height},visible:root.visible,filesText:root.controller.files})
+            root.controller.recordUi({defaults:{x:d.x,y:d.y,width:defaultButton.width,height:defaultButton.height,enabled:defaultButton.enabled},handlers:handlers,request:root.controller.requestKey,open: {x:p.x,y:p.y,width:openButton.width,height:openButton.height,enabled:openButton.enabled,focused:openButton.activeFocus},cancel:{x:c.x,y:c.y,width:cancelButton.width,height:cancelButton.height},visible:root.visible,filesText:root.controller.files})
         }
     }
     ColumnLayout {

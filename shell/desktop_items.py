@@ -20,6 +20,7 @@ class DesktopItems(QObject):
         self.preference.changed.connect(self.preference_changed)
         self.path = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
         self.items = {}
+        self.generation = 0
         self.error = ''
         self.process = None
         self.complete = False
@@ -38,6 +39,10 @@ class DesktopItems(QObject):
     @Property(str, notify=changed)
     def message(self):
         return self.error
+
+    @Property(str, notify=changed)
+    def revision(self):
+        return str(self.generation)
 
     def preference_changed(self):
         if self.preference.shown and Path(self.path).is_absolute() and Path(self.path) != Path.home():
@@ -109,13 +114,24 @@ class DesktopItems(QObject):
 
     def publish(self, items, message):
         if (items, message) != (self.items, self.error):
+            if items != self.items:
+                self.generation += 1
             self.items, self.error = items, message
             self.changed.emit()
 
     @Slot(str, str)
     def open(self, uri, receipt):
+        if receipt:
+            self.choose(uri)
+
+    @Slot(str, QObject)
+    def openAccessible(self, uri, window):
+        if self.desktop.panelRootFocused(window):
+            self.choose(uri)
+
+    def choose(self, uri):
         item = self.items.get(uri)
-        if not self.preference.shown or not item or not receipt:
+        if not self.preference.shown or not item:
             return
         source = {key: item[key] for key in ('uri', 'identity', 'target_identity')}
         self.desktop.contentOpen.open_desktop_item(source)

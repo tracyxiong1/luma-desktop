@@ -7,30 +7,86 @@ Window {
     required property var bridge
     title: "Luma Desktop Items"
     transientParent: null
-    flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+    flags: Qt.FramelessWindowHint
     width: Math.max(1, bridge.outputWidth)
     height: Math.max(1, bridge.outputHeight)
     color: "transparent"
     visible: bridge.ready && (items.count > 0 || status.visible)
     property string selected: ""
+    property int activationKey: 0
+    property string activationItem: ""
+    property string activationRevision: ""
 
-    function updateInputRegion() {
+    Component.onCompleted: bridge.bindPanelRoot(root)
+
+    function record() {
         desktopItems.setInputRegion(root, items.x, items.y, items.width, items.height)
         if (!root.visible) return
         const rows = []
+        const focused = bridge.panelRootFocused(root)
         for (const child of items.contentItem.children) {
             if (child.objectName !== "desktop-item") continue
             const point = child.mapToItem(root.contentItem, 0, 0)
             if (point.y < items.y || point.y + child.height > items.y + items.height) continue
-            rows.push({name: child.text, x: point.x, y: point.y, width: child.width, height: child.height})
+            rows.push({name: child.text, x: point.x, y: point.y, width: child.width, height: child.height,
+                focused: focused && child.activeFocus})
         }
-        bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected})
+        bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected, native_focused: focused})
+    }
+    function selectIndex(index) {
+        if (index < 0 || index >= items.count) return
+        const row = items.model[index]
+        if (!row) return
+        activationKey = 0
+        selected = row.uri
+        items.currentIndex = index
+        items.positionViewAtIndex(index, GridView.Contain)
+        items.forceActiveFocus(Qt.TabFocusReason)
+        Qt.callLater(root.record)
+    }
+    function focusSelected() {
+        if (!bridge.panelRootFocused(root)) return
+        const index = items.model.findIndex(row => row.uri === selected)
+        selectIndex(index >= 0 ? index : 0)
+    }
+    function navigate(event) {
+        if (!bridge.panelRootFocused(root) || items.count === 0
+                || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return
+        const index = items.currentIndex
+        const column = index % Math.max(1, items.columns)
+        let next = index
+        switch (event.key) {
+        case Qt.Key_Left: if (column < items.columns - 1) next++; break
+        case Qt.Key_Right: if (column > 0) next--; break
+        case Qt.Key_Up: next -= items.columns; break
+        case Qt.Key_Down: next += items.columns; break
+        case Qt.Key_Home: next = 0; break
+        case Qt.Key_End: next = items.count - 1; break
+        case Qt.Key_Tab:
+        case Qt.Key_Backtab:
+            const step = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1
+            next = (index + step + items.count) % items.count
+            break
+        default: return
+        }
+        event.accepted = true
+        selectIndex(next)
     }
     onVisibleChanged: {
-        if (visible) Qt.callLater(updateInputRegion)
+        if (visible) Qt.callLater(record)
         else bridge.recordDesktopItemsUi({rows: [], count: 0})
     }
-    onSelectedChanged: Qt.callLater(updateInputRegion)
+    onSelectedChanged: Qt.callLater(record)
+    Connections {
+        target: bridge
+        function onPanelRootEntered(window) {
+            if (window === root) root.focusSelected()
+        }
+    }
+    Connections {
+        target: desktopItems
+        function onChanged() { Qt.callLater(root.focusSelected) }
+    }
     GridView {
         id: items
         anchors.right: parent.right
@@ -46,11 +102,13 @@ Window {
         clip: true
         layoutDirection: Qt.RightToLeft
         boundsBehavior: Flickable.StopAtBounds
+        keyNavigationEnabled: false
         model: desktopItems.rows
-        onXChanged: Qt.callLater(root.updateInputRegion)
-        onWidthChanged: Qt.callLater(root.updateInputRegion)
-        onHeightChanged: Qt.callLater(root.updateInputRegion)
-        onContentYChanged: Qt.callLater(root.updateInputRegion)
+        Keys.onPressed: event => root.navigate(event)
+        onXChanged: Qt.callLater(root.record)
+        onWidthChanged: Qt.callLater(root.record)
+        onHeightChanged: Qt.callLater(root.record)
+        onContentYChanged: Qt.callLater(root.record)
         onCountChanged: if (!count) root.selected = ""
         delegate: AbstractButton {
             id: item
@@ -58,11 +116,14 @@ Window {
             objectName: "desktop-item"
             width: items.cellWidth
             height: items.cellHeight
-            focusPolicy: Qt.NoFocus
+            focusPolicy: Qt.StrongFocus
+            focus: GridView.isCurrentItem
             topPadding: 9
             property bool doubleActivation: false
             text: modelData.name
             Accessible.name: text
+            Accessible.role: Accessible.Button
+            Accessible.onPressAction: desktopItems.openAccessible(modelData.uri, root)
             ToolTip.visible: hovered && label.truncated
             ToolTip.text: text
             onClicked: root.selected = modelData.uri
@@ -72,13 +133,38 @@ Window {
                 doubleActivation = false
             }
             onCanceled: doubleActivation = false
-            onTextChanged: Qt.callLater(root.updateInputRegion)
-            Component.onCompleted: Qt.callLater(root.updateInputRegion)
+            onActiveFocusChanged: {
+                if (!activeFocus) root.activationKey = 0
+                Qt.callLater(root.record)
+            }
+            Keys.onPressed: event => {
+                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space) return
+                event.accepted = true
+                if (!event.isAutoRepeat && root.bridge.panelRootFocused(root) && root.bridge.captureInput()) {
+                    root.activationKey = event.key
+                    root.activationItem = modelData.uri
+                    root.activationRevision = desktopItems.revision
+                }
+            }
+            Keys.onReleased: event => {
+                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space) return
+                event.accepted = true
+                if (event.isAutoRepeat || root.activationKey !== event.key) return
+                root.activationKey = 0
+                if (root.activationItem === modelData.uri && root.activationRevision === desktopItems.revision
+                        && root.bridge.panelRootFocused(root)) {
+                    desktopItems.open(modelData.uri, root.bridge.captureInput())
+                }
+            }
+            onTextChanged: Qt.callLater(root.record)
+            Component.onCompleted: Qt.callLater(root.record)
             background: Rectangle {
                 anchors.margins: 3
                 radius: theme.tokens.radius.medium
                 color: root.selected === item.modelData.uri ? theme.tokens.colors.selection
                        : item.hovered ? theme.tokens.colors.panel : "transparent"
+                border.width: item.activeFocus ? 2 : 0
+                border.color: theme.tokens.colors.focus
             }
             contentItem: Column {
                 spacing: 5

@@ -16,13 +16,24 @@ const MAX_POPUPS: usize = 64;
 pub(crate) enum ShellEntryTarget {
     Dock,
     MenuBar,
+    DesktopItems,
 }
 
 impl ShellEntryTarget {
+    pub(crate) fn shortcut(code: u32) -> Option<Self> {
+        match code {
+            68 => Some(Self::MenuBar),      // Super+F2
+            69 => Some(Self::DesktopItems), // Super+F3
+            72 => Some(Self::Dock),         // Super+F6
+            _ => None,
+        }
+    }
+
     fn matches(self, state: &Luma, window: &Window) -> bool {
         match self {
             Self::Dock => state.is_dock(window),
             Self::MenuBar => state.is_menu_bar(window),
+            Self::DesktopItems => state.is_desktop_items(window),
         }
     }
 
@@ -30,6 +41,7 @@ impl ShellEntryTarget {
         match self {
             Self::Dock => "dock",
             Self::MenuBar => "menu_bar",
+            Self::DesktopItems => "desktop_items",
         }
     }
 }
@@ -42,11 +54,17 @@ struct DockFocus {
     target: Option<Window>,
     order: u64,
     popups: Vec<WlSurface>,
+    desktop_dialog: Option<(Window, WlSurface)>,
 }
 
 impl DockFocus {
     fn contains(&self, focus: &KeyboardFocus) -> bool {
-        focus.surface() == &self.surface || self.popups.contains(focus.surface())
+        focus.surface() == &self.surface
+            || self.popups.contains(focus.surface())
+            || self
+                .desktop_dialog
+                .as_ref()
+                .is_some_and(|(_, surface)| surface == focus.surface())
     }
 }
 
@@ -99,6 +117,59 @@ impl Luma {
             .current
             .as_ref()
             .is_some_and(|saved| self.dock_context_valid(saved))
+    }
+
+    pub(crate) fn desktop_items_keyboard_active(&self) -> bool {
+        self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+            saved.kind == ShellEntryTarget::DesktopItems && self.dock_context_valid(saved)
+        })
+    }
+
+    pub(crate) fn enter_desktop_items_dialog(&mut self, window: &Window) -> bool {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let focused = keyboard.current_focus();
+        let Some(surface) = window.wl_surface().map(|surface| surface.into_owned()) else {
+            return false;
+        };
+        let valid = self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+            saved.kind == ShellEntryTarget::DesktopItems
+                && saved.desktop_dialog.is_none()
+                && self.dock_context_valid(saved)
+                && focused
+                    .as_ref()
+                    .is_some_and(|focus| focus.surface() == &saved.surface)
+        });
+        if !valid {
+            return false;
+        }
+        self.dock_keyboard.current.as_mut().unwrap().desktop_dialog =
+            Some((window.clone(), surface.clone()));
+        keyboard.set_focus(
+            self,
+            Some(KeyboardFocus::Wayland(surface)),
+            SERIAL_COUNTER.next_serial(),
+        );
+        true
+    }
+
+    pub(crate) fn return_from_desktop_items_dialog(&mut self, window: &Window) -> bool {
+        let Some(saved) = self.dock_keyboard.current.as_ref().filter(|saved| {
+            self.dock_context_valid(saved)
+                && saved
+                    .desktop_dialog
+                    .as_ref()
+                    .is_some_and(|(dialog, _)| dialog == window)
+        }) else {
+            return false;
+        };
+        let surface = saved.surface.clone();
+        self.dock_keyboard.current.as_mut().unwrap().desktop_dialog = None;
+        self.seat.get_keyboard().unwrap().set_focus(
+            self,
+            Some(KeyboardFocus::Wayland(surface)),
+            SERIAL_COUNTER.next_serial(),
+        );
+        true
     }
 
     pub(crate) fn dock_keyboard_snapshot(&self) -> serde_json::Value {
@@ -274,6 +345,7 @@ impl Luma {
             target,
             order: self.focus_choice_order(),
             popups: Vec::new(),
+            desktop_dialog: None,
         });
         self.layout_shell();
         let serial = SERIAL_COUNTER.next_serial();

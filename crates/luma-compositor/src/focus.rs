@@ -414,6 +414,9 @@ impl Luma {
         self.send_scale(&surface);
         if self.is_shell(window) {
             self.layout_shell();
+            if self.is_desktop_content_dialog(window) && !self.enter_desktop_items_dialog(window) {
+                self.activate(window);
+            }
             return;
         }
         if window
@@ -566,7 +569,7 @@ impl Luma {
             }
         }
         self.cancel_window_interactions(window);
-        if was_active {
+        if was_active && !self.return_from_desktop_items_dialog(window) {
             self.focus_next_window(parent);
         }
         self.complete_pending_activation();
