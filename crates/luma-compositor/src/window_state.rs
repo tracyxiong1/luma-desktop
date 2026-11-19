@@ -8,6 +8,23 @@ use smithay::{
 
 use crate::Luma;
 
+pub(crate) fn fit_window_origin(
+    window: Rectangle<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    (
+        window.loc.x.clamp(
+            area.loc.x,
+            area.loc.x + (area.size.w - window.size.w).max(0),
+        ),
+        window.loc.y.clamp(
+            area.loc.y,
+            area.loc.y + (area.size.h - window.size.h).max(0),
+        ),
+    )
+        .into()
+}
+
 impl Luma {
     pub(crate) fn window_group_root(&self, window: &Window) -> Window {
         let mut root = window.clone();
@@ -231,18 +248,8 @@ impl Luma {
                     self.output_work_area(output)
                 }
             });
-        if let Some(output) = output {
-            let size = window.geometry().size;
-            return (
-                location
-                    .x
-                    .clamp(output.loc.x, output.loc.x + (output.size.w - size.w).max(0)),
-                location
-                    .y
-                    .clamp(output.loc.y, output.loc.y + (output.size.h - size.h).max(0)),
-            )
-                .into();
-        }
-        location
+        output.map_or(location, |area| {
+            fit_window_origin(Rectangle::new(location, window.geometry().size), area)
+        })
     }
 }

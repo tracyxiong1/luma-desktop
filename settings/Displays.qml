@@ -74,7 +74,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
-                : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
+                : [desktopWidth, desktopHeight, scaleChoice, virtualScaleChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -92,6 +92,7 @@ ApplicationWindow {
         }
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
+            virtual_scale: box(virtualScaleChoice), virtual_scale_popup: virtualScaleChoice.popup.visible,
             close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
@@ -500,6 +501,23 @@ ApplicationWindow {
                         onActivated: displays.edit(window.displayState.draft.width, window.displayState.draft.height, window.displayState.supported_scales[index])
                     }
                 }
+                RowLayout {
+                    visible: window.displayState.virtual_scale_supported
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    Label { text: qsTr("Secondary display scale") }
+                    ComboBox {
+                        id: virtualScaleChoice
+                        Layout.fillWidth: true
+                        model: window.displayState.supported_scales.map(value => Math.round(value * 100) + "%")
+                        currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
+                        enabled: window.displayState.can_edit_virtual_scale
+                        Accessible.name: qsTr("Secondary display scale")
+                        Accessible.onPressAction: if (enabled) popup.open()
+                        onActivated: displays.edit_virtual_scale(window.displayState.supported_scales[index])
+                    }
+                }
                 Label {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
@@ -518,7 +536,7 @@ ApplicationWindow {
                     Accessible.role: Accessible.AlertMessage
                 }
                 RowLayout {
-                    visible: !window.displayState.multiple_outputs
+                    visible: !window.displayState.multiple_outputs || window.displayState.virtual_scale_supported
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }
@@ -526,7 +544,7 @@ ApplicationWindow {
                     Button {
                         id: resetButton
                         text: "Reset"
-                        enabled: window.displayState.can_edit && (window.displayState.dirty || window.displayState.error)
+                        enabled: window.displayState.can_reset
                         onClicked: displays.reset()
                     }
                     Button { id: applyButton; text: "Apply"; highlighted: true; enabled: window.displayState.can_apply; onClicked: displays.apply() }

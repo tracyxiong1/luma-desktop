@@ -230,7 +230,11 @@ impl Control {
                     reply["consumed"] = json!(false);
                     reply["replayed"] = json!(false);
                 }
-                let remote_authorization = if matches!(command, "configure_output" | "set_scale") {
+                let output_command = matches!(
+                    command,
+                    "configure_output" | "set_scale" | "configure_virtual_output_scale"
+                );
+                let remote_authorization = if output_command {
                     state
                         .remote_input
                         .authorize_owner(peer.id, peer.pid, &request)
@@ -252,9 +256,7 @@ impl Control {
                     reply["reason"] = json!("stale_epoch");
                 } else if RETIRED_MUTATIONS.contains(&command) {
                     reply["reason"] = json!("shell_action_required");
-                } else if !state.remote_input.allows_input()
-                    && matches!(command, "set_scale" | "configure_output")
-                {
+                } else if !state.remote_input.allows_input() && output_command {
                     reply["reason"] = json!("remote_input_not_active");
                 } else if let Err(reason) = remote_authorization {
                     reply["reason"] = json!(reason);
@@ -495,13 +497,20 @@ impl Control {
                                 reply["reason"] = json!("unsupported_scale");
                             }
                         }
-                        "configure_output" => {
-                            let serial = request["width"].as_i64().and_then(|width| {
-                                request["height"].as_i64().and_then(|height| {
-                                    request["scale"].as_f64().and_then(|scale| {
-                                        state.configure_output(width, height, scale)
-                                    })
-                                })
+                        "configure_output" | "configure_virtual_output_scale" => {
+                            let serial = request["scale"].as_f64().and_then(|scale| {
+                                if command == "configure_virtual_output_scale" {
+                                    state.configure_virtual_output_scale(
+                                        request["output"].as_str()?,
+                                        scale,
+                                    )
+                                } else {
+                                    state.configure_output(
+                                        request["width"].as_i64()?,
+                                        request["height"].as_i64()?,
+                                        scale,
+                                    )
+                                }
                             });
                             if let Some(serial) = serial {
                                 reply["status"] = json!("accepted");
@@ -949,6 +958,7 @@ impl Luma {
                 "primary":self.space.outputs().next() == Some(output),
                 "width":geometry.size.w, "height":geometry.size.h,
                 "scale":output.current_scale().fractional_scale(),
+                "virtual_scale_editable":self.can_configure_virtual_scale(output),
                 "physical_width":output.current_mode().map(|mode| mode.size.w),
                 "physical_height":output.current_mode().map(|mode| mode.size.h),
                 "work_area":self.output_work_area(output).map(|r| json!({"x":r.loc.x,"y":r.loc.y,"width":r.size.w,"height":r.size.h})),

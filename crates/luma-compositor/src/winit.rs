@@ -29,7 +29,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
-use crate::Luma;
+use crate::{window_state::fit_window_origin, Luma};
 
 type CanvasSurface =
     RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
@@ -137,74 +137,8 @@ impl Luma {
         };
         let right = self.space.outputs().nth(1).cloned();
         if let Some(right) = right {
-            let new_x = size.w / 2;
-            let old_x = self.space.output_geometry(&right).unwrap().loc.x;
-            let shift = new_x - old_x;
-            let relocate = self
-                .space
-                .elements()
-                .filter(|w| !self.is_shell(w) && self.window_output(w) == Some(&right))
-                .filter_map(|w| self.space.element_location(w).map(|p| (w.clone(), p)))
-                .collect::<Vec<_>>();
-            // Resolve retained rectangles against the old outputs. A window
-            // spanning the seam follows the output with the larger overlap.
-            let retained_right: HashSet<_> = self
-                .minimized_windows
-                .iter()
-                .chain(self.unmapped_windows.iter())
-                .chain(self.restoring_windows.iter())
-                .filter(|(window, position)| {
-                    self.output_for_rect(Rectangle::new(**position, window.geometry().size))
-                        == Some(&right)
-                })
-                .filter_map(|(window, _)| self.window_ids.get(window).copied())
-                .collect();
-            let floating_right: HashSet<_> = self
-                .window_layouts
-                .iter()
-                .filter_map(|(window, layout)| {
-                    let rect = layout.floating?;
-                    (self.output_for_rect(rect) == Some(&right))
-                        .then(|| self.window_ids.get(window).copied())
-                        .flatten()
-                })
-                .collect();
-            update_mode(&output, (new_x, size.h).into(), 1.0, 0);
-            update_mode(
-                &right,
-                (size.w - new_x, size.h).into(),
-                right.current_scale().fractional_scale(),
-                new_x,
-            );
-            self.space.map_output(&right, (new_x, 0));
-            for (window, mut position) in relocate {
-                position.x += shift;
-                self.relocate_window(&window, position);
-            }
-            for (window, position) in self
-                .minimized_windows
-                .iter_mut()
-                .chain(self.unmapped_windows.iter_mut())
-                .chain(self.restoring_windows.iter_mut())
-            {
-                if self
-                    .window_ids
-                    .get(window)
-                    .is_some_and(|id| retained_right.contains(id))
-                {
-                    position.x += shift;
-                }
-            }
-            for (window, layout) in &mut self.window_layouts {
-                if let Some(rect) = layout.floating.as_mut().filter(|_| {
-                    self.window_ids
-                        .get(window)
-                        .is_some_and(|id| floating_right.contains(id))
-                }) {
-                    rect.loc.x += shift;
-                }
-            }
-            self.refresh_output_surfaces();
+            let scale = right.current_scale().fractional_scale();
+            self.apply_virtual_modes(&output, &right, size, scale);
             return;
         }
         let scale = self.pending_output.map_or_else(
@@ -216,6 +150,118 @@ impl Luma {
         update_mode(&output, size, scale, 0);
         if let Some(request) = self.pending_output.take() {
             self.output_applied_serial = request.serial;
+        }
+        self.refresh_output_surfaces();
+    }
+    pub(crate) fn can_configure_virtual_scale(&self, output: &Output) -> bool {
+        !self.remote_input.enabled() && self.space.outputs().nth(1) == Some(output)
+    }
+
+    pub fn configure_virtual_output_scale(&mut self, name: &str, scale: f64) -> Option<u64> {
+        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
+            return None;
+        }
+        let left = self.space.outputs().next()?.clone();
+        let right = self.space.outputs().nth(1)?.clone();
+        if name != right.name() || !self.can_configure_virtual_scale(&right) {
+            return None;
+        }
+        let mut size = left.current_mode()?.size;
+        size.w += right.current_mode()?.size.w;
+        let serial = self.output_request_serial.checked_add(1)?;
+        if right.current_scale().fractional_scale() != scale {
+            self.apply_virtual_modes(&left, &right, size, scale);
+        }
+        self.output_request_serial = serial;
+        self.output_applied_serial = serial;
+        Some(serial)
+    }
+
+    fn apply_virtual_modes(
+        &mut self,
+        left: &Output,
+        right: &Output,
+        size: Size<i32, Physical>,
+        right_scale: f64,
+    ) {
+        let new_x = size.w / 2;
+        let scale_changed = right.current_scale().fractional_scale() != right_scale;
+        let old_x = self.space.output_geometry(right).unwrap().loc.x;
+        let shift = new_x - old_x;
+        let relocate = self
+            .space
+            .elements()
+            .filter(|w| !self.is_shell(w) && self.window_output(w) == Some(right))
+            .filter_map(|w| self.space.element_location(w).map(|p| (w.clone(), p)))
+            .collect::<Vec<_>>();
+        // Resolve retained rectangles against the old outputs. A window
+        // spanning the seam follows the output with the larger overlap.
+        let retained_right: HashSet<_> = self
+            .minimized_windows
+            .iter()
+            .chain(self.unmapped_windows.iter())
+            .chain(self.restoring_windows.iter())
+            .filter(|(window, position)| {
+                self.output_for_rect(Rectangle::new(**position, window.geometry().size))
+                    == Some(right)
+            })
+            .filter_map(|(window, _)| self.window_ids.get(window).copied())
+            .collect();
+        let floating_right: HashSet<_> = self
+            .window_layouts
+            .iter()
+            .filter_map(|(window, layout)| {
+                let rect = layout.floating?;
+                (self.output_for_rect(rect) == Some(right))
+                    .then(|| self.window_ids.get(window).copied())
+                    .flatten()
+            })
+            .collect();
+        update_mode(left, (new_x, size.h).into(), 1.0, 0);
+        if scale_changed {
+            for (window, _) in &relocate {
+                self.cancel_window_interactions(window);
+            }
+        }
+        update_mode(right, (size.w - new_x, size.h).into(), right_scale, new_x);
+        self.space.map_output(right, (new_x, 0));
+        let right_area = self.space.output_geometry(right).unwrap();
+        let adjust = |mut rect: Rectangle<i32, Logical>| {
+            rect.loc.x += shift;
+            if scale_changed {
+                fit_window_origin(rect, right_area)
+            } else {
+                rect.loc
+            }
+        };
+        for (window, position) in relocate {
+            self.relocate_window(
+                &window,
+                adjust(Rectangle::new(position, window.geometry().size)),
+            );
+        }
+        for (window, position) in self
+            .minimized_windows
+            .iter_mut()
+            .chain(self.unmapped_windows.iter_mut())
+            .chain(self.restoring_windows.iter_mut())
+        {
+            if self
+                .window_ids
+                .get(window)
+                .is_some_and(|id| retained_right.contains(id))
+            {
+                *position = adjust(Rectangle::new(*position, window.geometry().size));
+            }
+        }
+        for (window, layout) in &mut self.window_layouts {
+            if let Some(rect) = layout.floating.as_mut().filter(|_| {
+                self.window_ids
+                    .get(window)
+                    .is_some_and(|id| floating_right.contains(id))
+            }) {
+                rect.loc = adjust(*rect);
+            }
         }
         self.refresh_output_surfaces();
     }

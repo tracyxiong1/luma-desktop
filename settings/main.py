@@ -44,6 +44,7 @@ class Displays(QObject):
         self.remote = None
         self.output = {}
         self.outputs = []
+        self.virtual_scale_output = {}
         self.wallpapers = Wallpapers(self, editable=True)
         self.windows = []
         self.draft = {'width': 1280, 'height': 800, 'scale': 1.0}
@@ -71,7 +72,7 @@ class Displays(QObject):
         encoded = (json.dumps(dict(command=command, id=self.sequence, epoch=self.epoch, **values)) + '\n').encode()
         if self.socket.write(encoded) != len(encoded):
             self.socket.abort()
-        elif command == 'configure_output':
+        elif command in ('configure_output', 'configure_virtual_output_scale'):
             self.audit(dict(event='queued', request=dict(id=self.sequence, **values)))
         return self.sequence
 
@@ -125,9 +126,10 @@ class Displays(QObject):
             self.windows = state['windows']
             self.outputs = state['outputs']
             self.output = self.outputs[0] if self.outputs else {}
+            self.virtual_scale_output = next((o for o in self.outputs if o.get('virtual_scale_editable')), {})
             self.wallpapers.update(self.outputs)
-            if self.output and not self.dirty and self.pending is None:
-                self.draft = {key: self.output[key] for key in ('width', 'height', 'scale')}
+            if not self.dirty and self.pending is None:
+                self.sync_draft()
             self.settle()
             self.publish()
             return
@@ -149,7 +151,7 @@ class Displays(QObject):
                 self.message = self.change_error or (
                     'Use the display options in your browser to resize this remote desktop.' if self.remote else '')
                 self.publish()
-        elif command == 'configure_output':
+        elif command in ('configure_output', 'configure_virtual_output_scale'):
             self.audit(dict(event='reply', reply={key: value.get(key) for key in
                 ('id', 'status', 'reason', 'configuration_id')}))
             if self.pending is None or value.get('id') != self.pending['request']:
@@ -165,22 +167,35 @@ class Displays(QObject):
     def settle(self):
         if not self.pending or 'configuration_id' not in self.pending or not self.output:
             return
+        target = self.output
+        keys = ('width', 'height', 'scale')
+        if 'output' in self.pending:
+            target = self.virtual_scale_output
+            keys = ('scale',)
+            if target.get('name') != self.pending['output']:
+                self.fail_change('The selected display is no longer available.')
+                return
         expected = self.pending['configuration_id']
-        actual = self.output['configuration_id']
+        actual = target['configuration_id']
         if actual < expected:
             return
         if actual > expected:
             self.fail_change('The display was changed by another operation. Review its current size.')
             return
-        if any(self.output[key] != self.pending[key] for key in ('width', 'height', 'scale')):
+        if any(target[key] != self.pending[key] for key in keys):
             return
         if any(window['layout_pending'] for window in self.windows if window['mapped']):
             return
         self.pending = self.deadline = None
         self.dirty = False
         self.error = False
-        self.draft = {key: self.output[key] for key in ('width', 'height', 'scale')}
+        self.sync_draft()
         self.message = 'Display settings applied.'
+
+    def sync_draft(self):
+        output = self.virtual_scale_output or self.output
+        if output:
+            self.draft = {key: output[key] for key in ('width', 'height', 'scale')}
 
     def fail_change(self, message):
         self.pending = self.deadline = None
@@ -198,16 +213,23 @@ class Displays(QObject):
         valid = (640 <= self.draft['width'] <= maximum_width and self.draft['width'] % 4 == 0
                  and 480 <= self.draft['height'] <= maximum_height and self.draft['height'] % 4 == 0)
         multiple = len(self.outputs) > 1
-        can_edit = self.ready and self.remote is False and self.pending is None and not multiple
-        message = ('Resize the host window to change these virtual displays.'
-                   if self.ready and multiple else self.message)
+        controls_ready = self.ready and self.remote is False and self.pending is None
+        can_edit = controls_ready and not multiple
+        can_edit_virtual_scale = controls_ready and bool(self.virtual_scale_output)
+        message = self.message or ('Resize the host window to change the virtual displays’ pixel dimensions.'
+                                   if self.ready and multiple else '')
         return dict(ready=self.ready, remote=self.remote is True, output=self.output,
                     outputs=self.outputs, multiple_outputs=multiple,
                     draft=self.draft, dirty=self.dirty, busy=self.pending is not None,
                     can_edit=can_edit,
-                    can_apply=can_edit and self.dirty and valid,
+                    can_edit_virtual_scale=can_edit_virtual_scale,
+                    virtual_scale_supported=bool(self.virtual_scale_output),
+                    can_reset=(can_edit or can_edit_virtual_scale) and (self.dirty or self.error),
+                    can_apply=self.dirty and ((can_edit and valid)
+                                              or (can_edit_virtual_scale and scale in SCALES)),
                     max_width=maximum_width, max_height=maximum_height,
-                    supported_scales=[s for s in SCALES if 640*s <= maximum[0] and 480*s <= maximum[1]],
+                    supported_scales=list(SCALES) if self.virtual_scale_output else
+                        [s for s in SCALES if 640*s <= maximum[0] and 480*s <= maximum[1]],
                     message=message, error=self.error)
 
     @Slot(int, int, float)
@@ -232,13 +254,22 @@ class Displays(QObject):
 
     @Slot()
     def reset(self):
-        if not self.model['can_edit']:
+        if not self.model['can_reset']:
             return
-        self.draft = {key: self.output[key] for key in ('width', 'height', 'scale')}
+        self.sync_draft()
         self.dirty = False
         self.change_error = ''
         self.error = False
         self.message = ''
+        self.publish()
+
+    @Slot(float)
+    def edit_virtual_scale(self, scale):
+        if self.model['can_edit_virtual_scale'] and scale in SCALES:
+            self.draft = dict(self.draft, scale=scale)
+            self.dirty = scale != self.virtual_scale_output['scale']
+            self.message = self.change_error
+            self.error = bool(self.change_error)
         self.publish()
 
     @Slot()
@@ -246,14 +277,20 @@ class Displays(QObject):
         if not self.model['can_apply']:
             return
         # Exactly one user request; never replay it after timeout or reconnect.
-        self.pending = dict(self.draft, request=self.sequence + 1)
+        if self.virtual_scale_output:
+            command = 'configure_virtual_output_scale'
+            values = dict(output=self.virtual_scale_output['name'], scale=self.draft['scale'])
+        else:
+            command = 'configure_output'
+            values = self.draft
+        self.pending = dict(values, request=self.sequence + 1)
         self.deadline = time.monotonic() + 10
         self.message = 'Requesting display change…'
         self.error = False
         self.change_error = ''
         # Set the pending identity before write: an immediate socket error may
         # synchronously clear it. Never recreate pending after such an EOF.
-        self.send('configure_output', **self.draft)
+        self.send(command, **values)
         self.publish()
 
     @Slot('QVariantMap')
