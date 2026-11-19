@@ -302,6 +302,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop" --restor
 
 新开的实例使用已保存的主窗口位置和桌面。已运行的应用保持原实例。会话记录可查看重开结果。[应用重开验证](docs/verification/2026-11-19-m3-application-recovery.md)
 
+自动重开的 Files 恢复标签页顺序、每页当前目录和活动标签。目录已删除或无法读取时，标签仍可打开并显示读取错误。[Files 标签页恢复](docs/verification/2026-11-19-m3-files-tab-session.md)
+
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
