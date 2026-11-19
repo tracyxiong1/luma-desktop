@@ -20,6 +20,7 @@ import sys
 import time
 
 from application_model import process_start
+from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
 from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
@@ -189,6 +190,7 @@ class ApplicationService(NativeWindowOwners):
         self.token = (self.runtime/'control.token').read_text()
         self.revision = 0
         self.catalog, self.catalog_errors = {}, []
+        self.catalog_watch = CatalogWatch(self.environment)
         self.slots, self.plans, self.preparations, self.commits, self.peers = {}, {}, {}, {}, {}
         self.journal = None
         self.plan_queue = deque()
@@ -218,7 +220,9 @@ class ApplicationService(NativeWindowOwners):
         self.document_recovery = document_recovery
 
     def refresh(self):
-        self.catalog, self.catalog_errors = scan_catalog(self.environment)
+        directories = set()
+        self.catalog, self.catalog_errors = scan_catalog(self.environment, observe_directory=directories.add)
+        self.catalog_watch.sync(directories)
 
     def audit(self, command, **values):
         # This is bounded diagnostic data, never an authorization source.
@@ -1557,6 +1561,8 @@ class ApplicationService(NativeWindowOwners):
             next_update = 0
             while not stopped.is_set():
                 self.io(.05)
+                if self.catalog_watch.changed():
+                    self.refresh()
                 self.reconcile_window_owners()
                 if time.monotonic() >= next_update:
                     try:
@@ -1581,6 +1587,7 @@ class ApplicationService(NativeWindowOwners):
             self.shutdown()
 
     def shutdown(self):
+        self.catalog_watch.close()
         for peer in list(self.peers.values()):
             self.close_peer(peer)
         if self.server is not None:

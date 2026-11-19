@@ -80,6 +80,14 @@ Keywords=bad\q;
             entries, errors = scan_catalog(environment)
             assert 'override.desktop' not in entries and any(error['desktop_id']=='override.desktop' for error in errors)
             record('malformed higher-priority entries produce a diagnostic and never fall through to a lower launch command')
+            fifo = user/'applications/pipe.desktop'
+            os.mkfifo(fifo)
+            entry(first, 'pipe.desktop', name='Fallback')
+            entries, errors = scan_catalog(environment)
+            assert 'pipe.desktop' not in entries
+            assert any(error == {'desktop_id': 'pipe.desktop', 'error': 'Desktop entry is not a regular file'}
+                       for error in errors)
+            record('discovery skips non-regular desktop entries promptly and preserves XDG override priority')
             for code in 'fFuU':
                 assert expand_exec('/bin/echo before %'+code+' after', 'Name', '', '/tmp/test.desktop') == ['/bin/echo', 'before', 'after']
             assert expand_exec('/bin/echo %c %k %i %% %d %D %n %N %v %m', 'A %k name', 'icon with space', '/tmp/file name.desktop') == ['/bin/echo', 'A %k name', '/tmp/file name.desktop', '--icon', 'icon with space', '%']

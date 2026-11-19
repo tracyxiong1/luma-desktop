@@ -481,7 +481,11 @@ ApplicationWindow {
                             model: desktop.directory.model
                             clip: true
                             spacing: theme.tokens.space.xs
-                            currentIndex: count > 0 ? 0 : -1
+                            currentIndex: -1
+                            onCountChanged: {
+                                if (count === 0) currentIndex = -1
+                                else if (currentIndex < 0) currentIndex = 0
+                            }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
                             Accessible.name: "Application results"

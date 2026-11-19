@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import re
+import stat
 import unicodedata
 from urllib.parse import urlsplit, unquote_to_bytes, quote_from_bytes
 
@@ -58,12 +59,14 @@ def data_roots(environment):
                               if path and Path(path).is_absolute()))
 
 
-def desktop_paths(environment):
+def desktop_paths(environment, observe_directory=None):
     """Yield the first path per ID, including hidden or malformed overrides."""
     seen, count = set(), 0
     for root in data_roots(environment):
         directory = root/'applications'
         for current, dirs, files in os.walk(directory, followlinks=False):
+            if observe_directory is not None:
+                observe_directory(Path(current))
             dirs.sort()
             for name in sorted(files):
                 if not name.endswith('.desktop'):
@@ -277,7 +280,9 @@ class DesktopEntry:
 
 
 def read_entry(identity, path, environment, *, for_handlers=False):
-    with path.open('rb') as source:
+    with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK | os.O_NOCTTY)) as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise EntryError('Desktop entry is not a regular file')
         raw = source.read(MAX_FILE_BYTES+1)
     if len(raw) > MAX_FILE_BYTES:
         raise EntryError('Desktop entry exceeds the 128 KiB limit')
@@ -342,10 +347,10 @@ def read_entry(identity, path, environment, *, for_handlers=False):
                         generic_name=generic_name, keywords=keywords)
 
 
-def scan_catalog(environment, *, for_handlers=False):
+def scan_catalog(environment, *, for_handlers=False, observe_directory=None):
     entries, errors = {}, []
     try:
-        for identity, path in desktop_paths(environment):
+        for identity, path in desktop_paths(environment, observe_directory):
             try:
                 entry = read_entry(identity, path, environment, for_handlers=for_handlers)
                 if entry is not None:

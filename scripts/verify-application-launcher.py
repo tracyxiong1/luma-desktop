@@ -142,9 +142,8 @@ def main():
 
             literal = ['argument with spaces', 'literal$HOME', '100%', '`not a command`']
             install(fixture_id, 'Launcher Probe', [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py'), '--delay-ms', '3500', *literal], app_ids=['org.luma.LauncherProbe'])
-            # The unavailable row refreshes discovery. Its first gesture cannot
-            # authorize the replacement declaration that arrives afterward.
-            enter()
+            # Discovery refreshes the open query as the installed entry changes.
+            # A new gesture authorizes the now-visible declaration.
             refreshed = wait(lambda:next((row for row in diagnostic()['filtered_catalog']
                 if row['desktop_id']==fixture_id and row['entry_fingerprint'] and not row['launch_blocked']), None),
                 'the same open list refreshes the repaired application')

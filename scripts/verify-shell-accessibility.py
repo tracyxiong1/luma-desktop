@@ -443,9 +443,8 @@ def main():
             install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
                 [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
                 visible=True, app_ids=['org.luma.LauncherProbe'])
-            accessibility.press('A11y Retry', 'list item')
             wait(lambda: (candidate := launcher_result()) and not candidate['launch_blocked'],
-                 'AT-SPI requests a refresh of the repaired entry')
+                 'the open accessible search receives the repaired entry')
             assert launch() is None and diagnostic()['catalog_popup_visible']
             action = accessibility.press('A11y Retry', 'list item')
             started = wait(lambda: (row := launch()) and row['state'] == 'running' and row['window_ids'] and row,
