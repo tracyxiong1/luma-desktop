@@ -289,6 +289,8 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 有前台启动授权时，Luma 通过 `XDG_ACTIVATION_TOKEN` 向 `Exec` 子进程交付启动令牌，通过 `activation-token` 参数向 D-Bus 应用交付。原生 Wayland 应用可以指定本次启动要激活的窗口，包括尚未映射的窗口。令牌只能使用一次，用户重新选择前台窗口后，旧令牌随即失去前台权限。[Wayland 启动令牌验证](docs/verification/2026-11-19-m1-launch-activation-token.md)
 
+原生 Wayland 前台应用也可以凭刚收到的键盘或鼠标事件申请一次性令牌，并将焦点交给当前工作区内的另一个应用窗口。接收窗口可以稍后映射。令牌从按下时起有效五秒，前台改选或远程输入租约结束会撤销授权。[客户端激活验证](docs/verification/2026-11-19-m1-client-activation.md)
+
 在启动器选中应用后，点击 **Actions** 或按右方向键可查看应用声明的桌面动作。按左方向键或点 **Back** 返回原搜索。D-Bus 应用的动作使用 `ActivateAction`。其他应用执行动作自己的 `Exec` 命令。[桌面动作验证](docs/verification/2026-11-19-m1-desktop-actions.md)
 
 先按 Super 再按 Tab 可预览应用，Super+反引号预览同应用根窗口；后加 Shift 反向，释放最后一个 Super 确认，Escape 取消。
