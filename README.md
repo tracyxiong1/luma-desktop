@@ -294,6 +294,14 @@ scripts/run-session.sh --with-demo --session-profile "$PWD/.local/profiles/deskt
 
 使用持久配置时，从启动器手动重开受支持的 Luma 应用，可恢复主窗口已保存的浮动位置、大小和所属桌面。恢复时会按当前输出约束尺寸和位置。[窗口位置恢复](docs/verification/2026-11-19-m3-window-placement.md)
 
+如需自动重开已保存的 Notes、Files 或 System Settings，在同一配置路径上添加 `--restore-apps`。
+
+```bash
+scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop" --restore-apps
+```
+
+新开的实例使用已保存的主窗口位置和桌面。已运行的应用保持原实例。会话记录可查看重开结果。[应用重开验证](docs/verification/2026-11-19-m3-application-recovery.md)
+
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
