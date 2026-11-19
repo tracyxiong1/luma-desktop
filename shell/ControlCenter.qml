@@ -6,9 +6,11 @@ Popup {
     id: controls
     required property var bridge
     required property var audio
+    required property var power
     required property point parentPosition
     readonly property bool explicitPosition: true
     readonly property var sound: audio.view
+    readonly property var supply: power.view
     property bool devicesExpanded: false
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -29,10 +31,12 @@ Popup {
     onOpened: {
         contentItem.forceActiveFocus()
         audio.watch(true)
+        power.watch(true)
     }
     onClosed: {
         devicesExpanded = false
         audio.watch(false)
+        power.watch(false)
     }
 
     component SoundButton: Button {
@@ -296,6 +300,44 @@ Popup {
                     .arg(index + 1).arg(modelData.width).arg(modelData.height).arg(modelData.scale)
                 color: theme.tokens.colors.muted
                 wrapMode: Text.WordWrap
+            }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: theme.tokens.colors.border
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: qsTr("Power")
+                color: theme.tokens.colors.text
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignRight
+                wrapMode: Text.WordWrap
+                text: {
+                    const supply = controls.supply
+                    if (supply.status === "loading") return qsTr("Checking power status…")
+                    if (supply.status === "unavailable") return qsTr("Power service unavailable")
+                    if (supply.status === "absent") return qsTr("No battery or UPS detected")
+                    const device = supply.ups ? qsTr("UPS") : qsTr("Battery")
+                    const states = [qsTr("Status unknown"), qsTr("Charging"), qsTr("Discharging"),
+                        qsTr("Empty"), qsTr("Fully charged"), qsTr("Waiting to charge"), qsTr("Waiting to discharge")]
+                    const state = states[supply.state]
+                    if (supply.warning === 3)
+                        return supply.percentage < 0 ? qsTr("%1 low · %2").arg(device).arg(state)
+                            : qsTr("%1 %2% · Low · %3").arg(device).arg(supply.percentage).arg(state)
+                    if (supply.warning >= 4)
+                        return supply.percentage < 0 ? qsTr("%1 critical · %2").arg(device).arg(state)
+                            : qsTr("%1 %2% · Critical · %3").arg(device).arg(supply.percentage).arg(state)
+                    return supply.percentage < 0 ? qsTr("%1 · %2").arg(device).arg(state)
+                        : qsTr("%1 %2% · %3").arg(device).arg(supply.percentage).arg(state)
+                }
+                color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             }
         }
     }

@@ -1831,6 +1831,7 @@ def main():
     desktop = None if args.demo else Desktop(health_channel)
     if desktop:
         from audio_output import AudioOutput
+        from power_status import PowerStatus
         from wallpaper import Wallpapers
         from desktop_items import DesktopItems
         from desktop_calendar import DesktopCalendar
@@ -1846,6 +1847,7 @@ def main():
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
         engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop, AudioDeviceModel(desktop)))
+        engine.rootContext().setContextProperty("powerStatus", PowerStatus(desktop))
         engine.rootContext().setContextProperty("notifications", notifications)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):

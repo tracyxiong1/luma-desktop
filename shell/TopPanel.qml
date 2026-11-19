@@ -246,6 +246,7 @@ Window {
                 parent: controlButton
                 bridge: panel.bridge
                 audio: audioOutput
+                power: powerStatus
                 parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
                     + controlButton.width - width), panel.height)
                 onOpened: Qt.callLater(panel.record)
