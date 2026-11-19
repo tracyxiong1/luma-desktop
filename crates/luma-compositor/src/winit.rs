@@ -325,11 +325,15 @@ pub fn init_winit(
                         .collect();
                     // Put the items behind regular windows and the wallpaper
                     // behind the items, regardless of when either mapped.
-                    for is_layer in [Luma::is_desktop_items, Luma::is_wallpaper] {
-                        if let Some(layer) = presented.iter().position(|w| is_layer(state, w)) {
-                            presented[..=layer].rotate_right(1);
+                    presented.sort_by_cached_key(|window| {
+                        if state.is_wallpaper(window) {
+                            0
+                        } else if state.is_desktop_items(window) {
+                            1
+                        } else {
+                            2
                         }
-                    }
+                    });
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         let primary = state.space.outputs().next().unwrap();

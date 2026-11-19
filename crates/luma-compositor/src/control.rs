@@ -610,18 +610,26 @@ impl Luma {
             && self.window_pid(window) == self.shell_pid
     }
 
-    fn shell_title_matches(&self, window: &Window, title: &str) -> bool {
+    fn read_shell_title<T>(&self, window: &Window, read: impl FnOnce(&str) -> T) -> Option<T> {
         // This is a layout hint inside the authenticated Shell process, never
         // proof of Shell identity for another client's title or app_id.
-        self.is_shell(window)
-            && window.toplevel().is_some_and(|top| {
-                with_states(top.wl_surface(), |states| {
-                    states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .is_some_and(|data| data.lock().unwrap().title.as_deref() == Some(title))
-                })
-            })
+        if !self.is_shell(window) {
+            return None;
+        }
+        let top = window.toplevel()?;
+        with_states(top.wl_surface(), |states| {
+            let data = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()?
+                .lock()
+                .unwrap();
+            data.title.as_deref().map(read)
+        })
+    }
+
+    fn shell_title_matches(&self, window: &Window, title: &str) -> bool {
+        self.read_shell_title(window, |actual| actual == title)
+            .unwrap_or(false)
     }
 
     pub(crate) fn is_menu_bar(&self, window: &Window) -> bool {
@@ -629,7 +637,21 @@ impl Luma {
     }
 
     pub(crate) fn is_wallpaper(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Desktop Background")
+        self.read_shell_title(window, |title| {
+            title == "Luma Desktop Background" || title.starts_with("Luma Desktop Background: ")
+        })
+        .unwrap_or(false)
+    }
+
+    pub(crate) fn wallpaper_output(&self, window: &Window) -> Option<&smithay::output::Output> {
+        self.read_shell_title(window, |title| {
+            if title == "Luma Desktop Background" {
+                return self.space.outputs().next();
+            }
+            let name = title.strip_prefix("Luma Desktop Background: ")?;
+            self.space.outputs().find(|output| output.name() == name)
+        })
+        .flatten()
     }
 
     pub(crate) fn is_desktop_items(&self, window: &Window) -> bool {
@@ -764,6 +786,17 @@ impl Luma {
             let bar = self.is_menu_bar(&window);
             let content = self.is_content_dialog(&window);
             let background = self.is_desktop_background(&window);
+            let geometry = if self.is_wallpaper(&window) {
+                let Some(geometry) = self
+                    .wallpaper_output(&window)
+                    .and_then(|output| self.space.output_geometry(output))
+                else {
+                    continue;
+                };
+                geometry
+            } else {
+                geometry
+            };
             let size = if background {
                 (geometry.size.w.max(1), geometry.size.h.max(1))
             } else if bar {

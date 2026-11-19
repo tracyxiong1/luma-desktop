@@ -6,13 +6,20 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [chooseButton, clearButton, showItems, showCalendar]
+    readonly property var focusControls: [outputChoice, chooseButton, clearButton, showItems, showCalendar]
+    readonly property var wallpaper: {
+        const displays = wallpapers.displays
+        return displays.length > 0 && outputChoice.currentIndex >= 0
+            ? wallpapers.get(outputChoice.currentValue) : null
+    }
     clip: true
     contentWidth: availableWidth
 
     function diagnostics() {
         return {choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
-                busy: wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
+                busy: !!wallpaper && wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
+                output_choice: settingsWindow.box(outputChoice), output_names: outputChoice.model.map(row => row.name),
+                selected_output: outputChoice.currentValue || "",
                 chooser_visible: chooser.visible, desktop_items: settingsWindow.box(showItems),
                 items_shown: desktopItemsPreference.shown, desktop_calendar: settingsWindow.box(showCalendar),
                 calendar_shown: desktopCalendarPreference.shown}
@@ -20,11 +27,17 @@ ScrollView {
 
     Dialogs.FileDialog {
         id: chooser
+        property var target: null
         title: "Choose Wallpaper"
         parentWindow: root.settingsWindow
-        currentFolder: wallpaper.homeFolder
+        currentFolder: wallpapers.homeFolder
         nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP)", "All files (*)"]
-        onAccepted: wallpaper.choose(selectedFile)
+        onAccepted: {
+            if (target && wallpapers.get(target.name) === target)
+                target.choose(selectedFile)
+            target = null
+        }
+        onRejected: target = null
     }
 
     ColumnLayout {
@@ -37,6 +50,16 @@ ScrollView {
             font.pixelSize: theme.tokens.font.page
             font.bold: true
         }
+        ComboBox {
+            id: outputChoice
+            Layout.leftMargin: theme.tokens.space.page
+            visible: model.length > 1
+            enabled: !chooser.visible
+            model: wallpapers.displays
+            textRole: "label"
+            valueRole: "name"
+            Accessible.name: "Wallpaper display"
+        }
         Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
@@ -48,7 +71,7 @@ ScrollView {
             Image {
                 id: preview
                 anchors.fill: parent
-                source: root.visible ? wallpaper.source : ""
+                source: root.visible && root.wallpaper ? root.wallpaper.source : ""
                 asynchronous: true
                 cache: false
                 fillMode: Image.PreserveAspectCrop
@@ -63,14 +86,17 @@ ScrollView {
             Button {
                 id: chooseButton
                 text: "Choose Image…"
-                enabled: !wallpaper.busy
-                onClicked: chooser.open()
+                enabled: !!root.wallpaper && !root.wallpaper.busy
+                onClicked: {
+                    chooser.target = root.wallpaper
+                    chooser.open()
+                }
             }
             Button {
                 id: clearButton
                 text: "Use Default"
-                enabled: !wallpaper.busy && wallpaper.configured
-                onClicked: wallpaper.clear()
+                enabled: !!root.wallpaper && !root.wallpaper.busy && root.wallpaper.configured
+                onClicked: root.wallpaper.clear()
             }
         }
         Label {
@@ -79,10 +105,10 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: wallpaper.busy ? "Importing image…" : wallpaper.message
+            text: !root.wallpaper ? "" : root.wallpaper.busy ? "Importing image…" : root.wallpaper.message
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
-            color: wallpaper.busy ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
+            color: root.wallpaper && root.wallpaper.busy ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
             Accessible.role: Accessible.AlertMessage
         }
         CheckBox {

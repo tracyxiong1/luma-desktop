@@ -4,19 +4,21 @@ import QtQuick.Window
 Window {
     id: backgroundWindow
     required property var bridge
-    title: "Luma Desktop Background"
+    required property var background
+    readonly property bool primary: background && background.output.primary
+    title: background ? "Luma Desktop Background: " + background.name : "Luma Desktop Background"
     transientParent: null
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
-    width: Math.max(1, bridge.outputWidth)
-    height: Math.max(1, bridge.outputHeight)
+    width: background ? Math.max(1, background.output.width) : 1
+    height: background ? Math.max(1, background.output.height) : 1
     property bool imageAvailable: false
-    visible: bridge.ready && (imageAvailable || desktopCalendar.shown)
+    visible: bridge.ready && background && (imageAvailable || (primary && desktopCalendar.shown))
     color: "#1a1a1a"
 
     Image {
         id: image
         anchors.fill: parent
-        source: wallpaper.source
+        source: backgroundWindow.background ? backgroundWindow.background.source : ""
         asynchronous: true
         cache: false
         retainWhileLoading: true
@@ -31,12 +33,14 @@ Window {
         id: calendarWidget
         x: 16
         y: 42
-        visible: backgroundWindow.visible && desktopCalendar.shown
+        visible: backgroundWindow.visible && backgroundWindow.primary && desktopCalendar.shown
         onVisibleChanged: Qt.callLater(backgroundWindow.recordCalendar)
         onHeightChanged: Qt.callLater(backgroundWindow.recordCalendar)
     }
 
-    function recordCalendar() { bridge.recordDesktopCalendarUi(calendarWidget.diagnostics()) }
+    function recordCalendar() {
+        if (primary) bridge.recordDesktopCalendarUi(calendarWidget.diagnostics())
+    }
     Connections {
         target: desktopCalendar
         function onChanged() { Qt.callLater(backgroundWindow.recordCalendar) }

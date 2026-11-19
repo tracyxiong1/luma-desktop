@@ -1652,15 +1652,17 @@ def main():
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(health_channel)
     if desktop:
-        from wallpaper import Wallpaper
+        from wallpaper import Wallpapers
         from desktop_items import DesktopItems
         from desktop_calendar import DesktopCalendar
-        wallpaper = Wallpaper(app)
+        wallpapers = Wallpapers(desktop)
+        desktop.changed.connect(lambda: wallpapers.update(
+            desktop.last_snapshot['state']['outputs'] if desktop.last_snapshot else []))
         desktop_items = DesktopItems(desktop)
         desktop_calendar = DesktopCalendar(desktop)
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
-        engine.rootContext().setContextProperty('wallpaper', wallpaper)
+        engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):

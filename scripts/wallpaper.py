@@ -1,4 +1,5 @@
 """Watch the session's normalized wallpaper and import a user-selected image."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,10 +15,15 @@ from wallpaper_import import MAX_BYTES
 
 class Wallpaper(QObject):
     changed = Signal()
+    outputChanged = Signal()
 
-    def __init__(self, parent, *, editable=False):
+    def __init__(self, parent, output, *, editable=False):
         super().__init__(parent)
-        self.path = Path(os.environ['XDG_CONFIG_HOME'])/'wallpaper.png'
+        self._output = output
+        name = output['name']
+        filename = ('wallpaper.png' if name == 'winit' else
+                    f'wallpaper-output-{hashlib.sha256(name.encode()).hexdigest()}.png')
+        self.path = Path(os.environ['XDG_CONFIG_HOME'])/filename
         self.editable = editable
         self.worker = self.candidate = None
         self.timed_out = False
@@ -46,9 +52,18 @@ class Wallpaper(QObject):
     def message(self):
         return self.message_text
 
-    @Property(QUrl, constant=True)
-    def homeFolder(self):
-        return QUrl.fromLocalFile(str(Path.home()))
+    @Property('QVariantMap', notify=outputChanged)
+    def output(self):
+        return self._output
+
+    @Property(str, constant=True)
+    def name(self):
+        return self._output['name']
+
+    def update_output(self, output):
+        if output != self._output:
+            self._output = output
+            self.outputChanged.emit()
 
     def reload(self):
         identity = None
@@ -153,3 +168,50 @@ class Wallpaper(QObject):
             worker.waitForFinished(1000)
             self.cleanup(self.candidate)
             self.candidate = None
+
+
+class Wallpapers(QObject):
+    """Keep the observer and import destination stable across output resizes."""
+
+    changed = Signal()
+
+    def __init__(self, parent, *, editable=False):
+        super().__init__(parent)
+        self.editable = editable
+        self.outputs = {}
+        self.entries = []
+
+    @Property('QVariantList', notify=changed)
+    def displays(self):
+        return self.entries
+
+    @Property(QUrl, constant=True)
+    def homeFolder(self):
+        return QUrl.fromLocalFile(str(Path.home()))
+
+    @Slot(str, result=QObject)
+    def get(self, name):
+        return self.outputs.get(name)
+
+    def update(self, outputs):
+        names = {output['name'] for output in outputs}
+        for name in self.outputs.keys() - names:
+            removed = self.outputs.pop(name)
+            removed.close()
+            removed.deleteLater()
+        entries = []
+        for output in outputs:
+            name = output['name']
+            if name in self.outputs:
+                self.outputs[name].update_output(output)
+            else:
+                self.outputs[name] = Wallpaper(self, output, editable=self.editable)
+            label = 'Primary display' if output.get('primary') else 'Secondary display'
+            entries.append(dict(name=name, label=label))
+        if entries != self.entries:
+            self.entries = entries
+            self.changed.emit()
+
+    def close(self):
+        for output in self.outputs.values():
+            output.close()

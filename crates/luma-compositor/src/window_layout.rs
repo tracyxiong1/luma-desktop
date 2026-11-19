@@ -139,6 +139,9 @@ impl Luma {
     }
 
     pub(crate) fn window_output(&self, window: &Window) -> Option<&Output> {
+        if self.is_wallpaper(window) {
+            return self.wallpaper_output(window);
+        }
         self.window_layouts
             .get(window)
             .and_then(|layout| layout.output.as_ref())
@@ -611,6 +614,7 @@ impl Luma {
     ) -> bool {
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
+            && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
             && (!self.desktop_items_keyboard_active()
                 || (self.is_shell(window)
                     && (!self.is_content_dialog(window) || self.is_desktop_content_dialog(window))))

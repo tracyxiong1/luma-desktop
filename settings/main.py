@@ -14,7 +14,7 @@ preload_python_gui()
 from appearance import Appearance
 from default_applications import DefaultApplications
 from session_recovery import SessionRecovery
-from wallpaper import Wallpaper
+from wallpaper import Wallpapers
 from desktop_preferences import DesktopVisibilityPreference
 
 from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
@@ -44,6 +44,7 @@ class Displays(QObject):
         self.remote = None
         self.output = {}
         self.outputs = []
+        self.wallpapers = Wallpapers(self, editable=True)
         self.windows = []
         self.draft = {'width': 1280, 'height': 800, 'scale': 1.0}
         self.dirty = False
@@ -124,6 +125,7 @@ class Displays(QObject):
             self.windows = state['windows']
             self.outputs = state['outputs']
             self.output = self.outputs[0] if self.outputs else {}
+            self.wallpapers.update(self.outputs)
             if self.output and not self.dirty and self.pending is None:
                 self.draft = {key: self.output[key] for key in ('width', 'height', 'scale')}
             self.settle()
@@ -308,7 +310,6 @@ def main():
     displays = Displays()
     preferences = DefaultApplications(displays)
     recovery = SessionRecovery(displays)
-    wallpaper = Wallpaper(displays, editable=True)
     desktop_items = DesktopVisibilityPreference(displays, 'items', editable=True)
     desktop_calendar = DesktopVisibilityPreference(displays, 'calendar', editable=True)
     displays.preferences = preferences
@@ -319,7 +320,7 @@ def main():
     engine.rootContext().setContextProperty('displays', displays)
     engine.rootContext().setContextProperty('preferences', preferences)
     engine.rootContext().setContextProperty('sessionRecovery', recovery)
-    engine.rootContext().setContextProperty('wallpaper', wallpaper)
+    engine.rootContext().setContextProperty('wallpapers', displays.wallpapers)
     engine.rootContext().setContextProperty('desktopItemsPreference', desktop_items)
     engine.rootContext().setContextProperty('desktopCalendarPreference', desktop_calendar)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
@@ -328,7 +329,7 @@ def main():
     try:
         return app.exec()
     finally:
-        wallpaper.close()
+        displays.wallpapers.close()
 
 
 if __name__ == '__main__':

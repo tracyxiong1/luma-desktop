@@ -1,11 +1,19 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
 import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: shellWindow
-    WallpaperWindow { bridge: desktop }
+    Instantiator {
+        model: wallpapers.displays
+        delegate: WallpaperWindow {
+            required property var modelData
+            bridge: desktop
+            background: wallpapers.get(modelData.name)
+        }
+    }
     DesktopItemsWindow { bridge: desktop }
     TopPanel { bridge: desktop }
     ContentOpenWindow { controller: desktop.contentOpen }
