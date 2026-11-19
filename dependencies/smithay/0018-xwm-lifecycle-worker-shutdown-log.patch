@@ -1,0 +1,21 @@
+--- a/src/xwayland/xwm/fence.rs
++++ b/src/xwayland/xwm/fence.rs
+@@ -660,10 +660,15 @@
+         // Both steps precede either join: unblock bounded sends and X11 reads/writes.
+         self.channel.take();
+         let _ = rustix::net::shutdown(self.connection.stream(), rustix::net::Shutdown::Both);
++        let mut joined = 0;
+         for handle in [self.reader.take(), self.waker.take()].into_iter().flatten() {
+-            if handle.join().is_err() {
+-                warn!("XWM lifecycle worker panicked during shutdown");
+-            }
++            match handle.join() {
++                Ok(()) => joined += 1,
++                Err(_) => warn!("XWM lifecycle worker panicked during shutdown"),
++            }
++        }
++        if joined == 2 {
++            tracing::info!("XWM_LIFECYCLE_WORKERS_JOINED");
+         }
+     }
+ }

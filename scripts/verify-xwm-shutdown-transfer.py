@@ -24,6 +24,7 @@ from application_model import process_start
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
+from validation_dock import activate_window
 from x11_selection_client import X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,14 +113,12 @@ def case_main(args):
             subprocess.run(['xdotool', *map(str, values)], env=dict(os.environ, DISPLAY=session['display'],
                 XAUTHORITY=session['xauthority']), check=True, capture_output=True, timeout=5)
         def activate(value):
-            assert control.request('activate', window=value['id'])['status']=='accepted'
-            wait(lambda:any(w['id']==value['id'] and w['active'] for w in windows()), 'native focus')
+            result.setdefault('dock_input', []).append(activate_window(control, run, value['id'], ev))
         def requested(target):
             atom = raw.atom(target)
             return wait(lambda:raw.take(30, lambda value:value.target==atom), 'selection request '+target)
         x11 = wait(lambda:window('Luma X11 Probe'), 'mapped X11 window')
-        notes = wait(lambda:window('Luma Notes'), 'mapped native Notes')
-        ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+        ev('windowfocus', '--sync', session['host_window'])
         raw = X11Selection(session['xwayland_display'], session['xwayland_authority'])
         fixture = SelectionFixture(args.binary, session, run)
         result['fixture_pid'] = fixture.process.pid
@@ -191,11 +190,10 @@ def case_main(args):
                exited and server_state == 'T', seconds=elapsed, server_state=server_state)
         assert exited, 'Compositor did not finish local XWM shutdown within 2 seconds'
         log = (run/'compositor.log').read_text()
-        joined = next((line for line in log.splitlines() if 'X11_SOURCE_READER_JOINED' in line), '')
+        joined = next((line for line in log.splitlines() if 'XWM_LIFECYCLE_WORKERS_JOINED' in line), '')
         complete = next((line for line in log.splitlines() if 'LUMA_XWM_SHUTDOWN_COMPLETE' in line), '')
-        ordered = (joined and complete and 'connection_shutdown' in joined and 'true' in joined
-                   and log.index('X11_SOURCE_READER_JOINED') < log.index('LUMA_XWM_SHUTDOWN_COMPLETE'))
-        record('dedicated reader joins and registered transfer cleanup returns before process exit',
+        ordered = joined and complete and log.index(joined) < log.index(complete)
+        record('both lifecycle workers join and registered transfer cleanup returns before process exit',
                ordered and 'panicked at' not in log, joined=joined, complete=complete)
         output, _ = process.communicate(timeout=12)
         (run/'launcher.log').write_bytes(output)
@@ -298,7 +296,8 @@ def main():
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     build = run/'client-build'
     paths = [Path(__file__), ROOT/'scripts/x11_selection_client.py', ROOT/'scripts/x11_test_client.py',
-             ROOT/'scripts/selection_fixture.py', ROOT/'tests/clients/selection_protocol.c',
+             ROOT/'scripts/selection_fixture.py', ROOT/'scripts/validation_dock.py',
+             ROOT/'tests/clients/selection_protocol.c',
              ROOT/'scripts/run-session.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/application_model.py',
              ROOT/'scripts/desktop_catalog.py', ROOT/'shell/main.py', ROOT/'shell/Shell.qml',

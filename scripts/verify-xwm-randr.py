@@ -25,6 +25,7 @@ from application_model import process_start
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 from x11_selection_client import Event, X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,6 +105,7 @@ def hashes():
              ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/desktop_catalog.py',
              ROOT/'scripts/display_lease.py', ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py',
+             ROOT/'scripts/validation_dock.py',
              ROOT/'scripts/capture.py', ROOT/'scripts/x11_test_client.py', ROOT/'scripts/x11_selection_client.py',
              ROOT/'scripts/compat-bin/Xwayland', ROOT/'scripts/qt_runtime.py',
              ROOT/'shell/main.py', ROOT/'shell/Probe.qml', ROOT/'shell/Shell.qml',
@@ -305,7 +307,10 @@ def main():
         x11 = wait(lambda: window(session['x11_pid']), 'mapped X11 fixture')
         notes = wait(lambda: window(session['demo_pid']), 'mapped Notes')
         ev('windowfocus', '--sync', session['host_window'])
-        assert control.request('activate', window=notes['id'])['status'] == 'accepted'
+        if not notes['active']:
+            result['dock_input'] = activate_window(control, run, notes['id'], ev)
+        notes = window(session['demo_pid'])
+        ev('mousemove', notes['x'] + 90, notes['y'] + 180, 'click', 1)
         wait(lambda: note().get('focused') and window(session['demo_pid'])['active'], 'editable native focus')
         ev('type', '--delay', 20, '--', 'native')
         wait(lambda: note()['text'] == 'native', 'real native input calibration')
@@ -428,12 +433,11 @@ def main():
                 mark('server resumed after bounded shutdown failure', core_exited=recovered)
             else:
                 log = (run/'compositor.log').read_text()
-                join_marker = log.find('X11_SOURCE_READER_JOINED')
+                join_marker = log.find('XWM_LIFECYCLE_WORKERS_JOINED')
                 complete_marker = log.find('LUMA_XWM_SHUTDOWN_COMPLETE')
-                join_line = next((line for line in log.splitlines() if 'X11_SOURCE_READER_JOINED' in line), '')
-                actual_join = (0 <= join_marker < complete_marker and 'connection_shutdown' in join_line
-                               and 'true' in join_line)
-                record('core shutdown logs prove opted-in reader join before XWM cleanup returns',
+                join_line = next((line for line in log.splitlines() if 'XWM_LIFECYCLE_WORKERS_JOINED' in line), '')
+                actual_join = 0 <= join_marker < complete_marker
+                record('core shutdown logs prove both lifecycle workers joined before XWM cleanup returns',
                        passed=actual_join, join_marker=join_line,
                        complete_marker=next((line for line in log.splitlines() if 'LUMA_XWM_SHUTDOWN_COMPLETE' in line), ''))
                 # Keep the server stopped. The existing session supervisor must

@@ -71,6 +71,10 @@
     {
       "path": "dependencies/smithay/0017-xwm-retired-window-errors.patch",
       "sha256": "fa9965be2b9ab6857c0a273e96836c6f651a92440b4229a008f6760f6584994f"
+    },
+    {
+      "path": "dependencies/smithay/0018-xwm-lifecycle-worker-shutdown-log.patch",
+      "sha256": "6a28f54eebdd041c6d36e3796e31e5e1396d12b96e21b4771a048aefe1cfdbad"
     }
   ]
 }
