@@ -27,7 +27,7 @@ def identity(path):
 
 def main():
     run=ROOT/'.local/verification'/f'preview-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
-    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py']
+    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py']
     result=dict(scope=__doc__,checks=[],sources={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in paths})
     children=[]
     libc=ctypes.CDLL(None,use_errno=True);assert libc.prctl(36,1,0,0,0)==0

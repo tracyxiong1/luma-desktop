@@ -22,6 +22,7 @@ ApplicationWindow {
         case "appearance": return appearancePage
         case "applications": return defaultApplicationsPage
         case "recovery": return recoveryPage
+        case "wallpaper": return wallpaperPage
         default: return page
         }
     }
@@ -71,7 +72,9 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck]
-            : (section === "applications" ? defaultApplicationsPage.focusControls : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
+            : (section === "applications" ? defaultApplicationsPage.focusControls
+                : section === "wallpaper" ? wallpaperPage.focusControls
+                : [desktopWidth, desktopHeight, scaleChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -95,6 +98,7 @@ ApplicationWindow {
             accent_popup: accentChoice.popup.visible,
             native_focused: displays.windowFocused(window),
             recovery_navigation: box(recoveryNavigation), recovery: recoveryPage.diagnostics(),
+            wallpaper_navigation: box(wallpaperNavigation), wallpaper: wallpaperPage.diagnostics(),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
@@ -142,6 +146,14 @@ ApplicationWindow {
                     onClicked: window.section = "recovery"
                     background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "recovery" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: recoveryNavigation.visualFocus ? 2 : 0 }
                 }
+                ToolButton {
+                    id: wallpaperNavigation
+                    Layout.fillWidth: true
+                    text: "Wallpaper"
+                    Accessible.name: "Wallpaper"
+                    onClicked: window.section = "wallpaper"
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "wallpaper" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: wallpaperNavigation.visualFocus ? 2 : 0 }
+                }
                 Item { Layout.fillHeight: true }
             }
         }
@@ -155,6 +167,13 @@ ApplicationWindow {
         SessionRecovery {
             id: recoveryPage
             visible: window.section === "recovery"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        Wallpaper {
+            id: wallpaperPage
+            settingsWindow: window
+            visible: window.section === "wallpaper"
             Layout.fillWidth: true
             Layout.fillHeight: true
         }

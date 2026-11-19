@@ -45,7 +45,7 @@ def main():
         *[ROOT/'scripts'/name for name in ('appearance.py', 'appearance_preferences.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
           'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
-          'validation_remote.py', 'validation_dock.py', 'preview_runtime.py', 'preview_fixtures.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
+          'validation_remote.py', 'validation_dock.py', 'preview_runtime.py', 'preview_fixtures.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
     sources.append(ROOT/'dependencies/preview/source.json')
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))

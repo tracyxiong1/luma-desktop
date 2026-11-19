@@ -610,7 +610,7 @@ impl Luma {
             && self.window_pid(window) == self.shell_pid
     }
 
-    pub(crate) fn is_menu_bar(&self, window: &Window) -> bool {
+    fn shell_title_matches(&self, window: &Window, title: &str) -> bool {
         // This is a layout hint inside the authenticated Shell process, never
         // proof of Shell identity for another client's title or app_id.
         self.is_shell(window)
@@ -619,30 +619,28 @@ impl Luma {
                     states
                         .data_map
                         .get::<XdgToplevelSurfaceData>()
-                        .is_some_and(|data| {
-                            data.lock().unwrap().title.as_deref() == Some("Luma Menu Bar")
-                        })
+                        .is_some_and(|data| data.lock().unwrap().title.as_deref() == Some(title))
                 })
             })
+    }
+
+    pub(crate) fn is_menu_bar(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Menu Bar")
+    }
+
+    pub(crate) fn is_wallpaper(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Desktop Background")
     }
 
     pub(crate) fn is_dock(&self, window: &Window) -> bool {
-        self.is_shell(window) && !self.is_menu_bar(window) && !self.is_content_dialog(window)
+        self.is_shell(window)
+            && !self.is_menu_bar(window)
+            && !self.is_content_dialog(window)
+            && !self.is_wallpaper(window)
     }
 
     pub(crate) fn is_content_dialog(&self, window: &Window) -> bool {
-        // Only a layout hint for a window of the already authenticated Shell.
-        self.is_shell(window)
-            && window.toplevel().is_some_and(|top| {
-                with_states(top.wl_surface(), |states| {
-                    states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .is_some_and(|data| {
-                            data.lock().unwrap().title.as_deref() == Some("Luma Open With")
-                        })
-                })
-            })
+        self.shell_title_matches(window, "Luma Open With")
     }
 
     pub fn activate(&mut self, window: &Window) {
@@ -665,6 +663,7 @@ impl Luma {
         if !self.remote_input.allows_input()
             || !self.window_workspace_admitted(window)
             || !self.mapped_windows.contains(window)
+            || self.is_wallpaper(window)
             || window
                 .x11_surface()
                 .is_some_and(|x| x.is_override_redirect())
@@ -750,7 +749,10 @@ impl Luma {
         for window in shells {
             let bar = self.is_menu_bar(&window);
             let content = self.is_content_dialog(&window);
-            let size = if bar {
+            let wallpaper = self.is_wallpaper(&window);
+            let size = if wallpaper {
+                (geometry.size.w.max(1), geometry.size.h.max(1))
+            } else if bar {
                 (
                     geometry.size.w.max(1),
                     crate::window_layout::MENU_BAR_HEIGHT,
@@ -772,7 +774,7 @@ impl Luma {
             }
             self.space.map_element(
                 window.clone(),
-                if bar {
+                if bar || wallpaper {
                     (geometry.loc.x, geometry.loc.y)
                 } else if content {
                     (
@@ -787,7 +789,9 @@ impl Luma {
                 },
                 false,
             );
-            self.space.raise_element(&window, false);
+            if !wallpaper {
+                self.space.raise_element(&window, false);
+            }
             self.needs_redraw = true;
         }
     }
@@ -845,8 +849,8 @@ impl Luma {
                     json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
-                "role": if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
-                "shell_panel": if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_dock(window) {Some("dock")} else {None},
+                "role": if self.is_wallpaper(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
+                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),

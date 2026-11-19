@@ -1637,6 +1637,9 @@ def main():
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(health_channel)
     if desktop:
+        from wallpaper import Wallpaper
+        wallpaper = Wallpaper(app)
+        engine.rootContext().setContextProperty('wallpaper', wallpaper)
         engine.rootContext().setContextProperty("desktop", desktop)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):

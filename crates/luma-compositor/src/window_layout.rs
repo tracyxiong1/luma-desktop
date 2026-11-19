@@ -534,7 +534,8 @@ impl Luma {
                 self.is_window_descendant(window, &full)
                     || self.is_content_dialog(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
-                        && self.is_shell(window))
+                        && self.is_shell(window)
+                        && !self.is_wallpaper(window))
             })
     }
 
@@ -542,7 +543,7 @@ impl Luma {
         self.space
             .elements()
             .rev()
-            .filter(|w| self.window_is_presented(w))
+            .filter(|w| self.window_is_presented(w) && !self.is_wallpaper(w))
             .find_map(|w| {
                 let location = self.space.element_location(w)? - w.geometry().loc;
                 if self.space.element_bbox(w)?.to_f64().contains(pos)

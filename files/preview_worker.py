@@ -14,7 +14,6 @@ ROOT=Path(__file__).resolve().parents[1]
 MAX_FILE=64*1024*1024
 TEXT_BYTES=256*1024
 TEXT_CHARS=100000
-MAX_SOURCE_PIXELS=64*1024*1024
 MAX_RENDER=2048
 FORMATS={'png','jpeg','jpg','webp','gif','bmp','tiff','tif','ico','pbm','pgm','ppm','xbm','xpm'}
 
@@ -41,19 +40,10 @@ def png_result(image,**metadata):
 
 
 def raster(data,width,height,format_name):
-    from PySide6.QtCore import QBuffer,QByteArray,QIODevice,QSize,Qt
-    from PySide6.QtGui import QImageReader
-    buffer=QBuffer();buffer.setData(QByteArray(data));buffer.open(QIODevice.ReadOnly)
-    reader=QImageReader(buffer,QByteArray(format_name.encode()));reader.setAutoTransform(True);QImageReader.setAllocationLimit(128)
-    size=reader.size()
-    if size.width()<=0 or size.height()<=0:raise ValueError('This image has invalid dimensions.')
-    if size.width()*size.height()>MAX_SOURCE_PIXELS:raise ValueError('This image exceeds the 64 megapixel preview limit.')
-    if size.width()>width or size.height()>height:reader.setScaledSize(size.scaled(QSize(width,height),Qt.KeepAspectRatio))
-    image=reader.read()
-    if image.isNull():raise ValueError('This image could not be decoded: '+reader.errorString())
-    if image.width()>width or image.height()>height:image=image.scaled(width,height,Qt.KeepAspectRatio,Qt.SmoothTransformation)
+    from raster_image import decode_raster
+    image,size,animated=decode_raster(data,width,height,format_name)
     return png_result(image,kind='image',width=size.width(),height=size.height(),format=format_name,
-                      message='First frame' if reader.supportsAnimation()else '')
+                      message='First frame' if animated else '')
 
 
 def pdf(data,width,height,page_index):

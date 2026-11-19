@@ -235,12 +235,15 @@ pub fn init_winit(
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
 
-                    let presented: Vec<_> = state
+                    let mut presented: Vec<_> = state
                         .space
                         .elements()
                         .filter(|w| state.window_is_presented(w))
                         .cloned()
                         .collect();
+                    if let Some(background) = presented.iter().position(|w| state.is_wallpaper(w)) {
+                        presented[..=background].rotate_right(1);
+                    }
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         {

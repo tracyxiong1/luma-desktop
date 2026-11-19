@@ -14,6 +14,7 @@ preload_python_gui()
 from appearance import Appearance
 from default_applications import DefaultApplications
 from session_recovery import SessionRecovery
+from wallpaper import Wallpaper
 
 from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
@@ -299,6 +300,7 @@ def main():
     displays = Displays()
     preferences = DefaultApplications(displays)
     recovery = SessionRecovery(displays)
+    wallpaper = Wallpaper(displays, editable=True)
     displays.preferences = preferences
     preferences.changed.connect(displays.record)
     appearance = Appearance(app)
@@ -307,10 +309,14 @@ def main():
     engine.rootContext().setContextProperty('displays', displays)
     engine.rootContext().setContextProperty('preferences', preferences)
     engine.rootContext().setContextProperty('sessionRecovery', recovery)
+    engine.rootContext().setContextProperty('wallpaper', wallpaper)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        wallpaper.close()
 
 
 if __name__ == '__main__':
