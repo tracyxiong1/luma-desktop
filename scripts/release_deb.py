@@ -1,0 +1,106 @@
+"""Package co-installable, sealed release payloads for Debian systems."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+from release_archive import check_link
+
+
+SYSTEM_ROOT = Path('/usr/lib/luma-desktop')
+LAUNCHER_PACKAGE = 'luma-desktop-launcher'
+LAUNCHER_VERSION = '0.1.0'
+HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libegl1', 'libgl1',
+                'libgl1-mesa-dri', 'libxkbcommon0', 'libxres1', 'util-linux',
+                'x11-xkb-utils', 'xauth', 'xdotool', 'xvfb')
+LAUNCHER = '''#!/bin/sh
+set -eu
+script=$(readlink -f "$0")
+prefix=$(dirname "$(dirname "$script")")
+library="$prefix/lib/luma-desktop"
+store="${XDG_STATE_HOME:-$HOME/.local/state}/luma-desktop/releases"
+exec /usr/bin/python3 -B "$library/launcher/releasectl.py" --store "$store" --system-root "$library" "$@"
+'''
+
+
+def system_slot(manifest):
+    name = manifest['name']
+    if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', name):
+        raise ValueError('Debian bundles require a lowercase name using letters, digits, dots or hyphens')
+    return f'{name}-{manifest["payload"]["sha256"][:24]}'
+
+
+def build_deb(output, package, version, description, dependencies, populate):
+    if not re.fullmatch(r'[0-9][a-zA-Z0-9.+:~\-]*', version):
+        raise ValueError('Invalid Debian package version')
+    subprocess.run(['/usr/bin/dpkg', '--validate-version', version], check=True)
+    architecture = subprocess.check_output(['/usr/bin/dpkg', '--print-architecture'], text=True).strip()
+    output = output.expanduser().absolute()
+    if os.path.lexists(output):
+        raise FileExistsError(f'Package already exists: {output}')
+    with tempfile.TemporaryDirectory(prefix='.deb-', dir=output.parent) as temporary:
+        stage = Path(temporary)/'package'
+        control = stage/'DEBIAN'
+        control.mkdir(parents=True)
+        populate(stage)
+        (control/'control').write_text(
+            f'Package: {package}\nVersion: {version}\nArchitecture: {architecture}\n'
+            'Section: x11\nPriority: optional\nMaintainer: Luma Desktop project <luma@localhost>\n'
+            f'Depends: {", ".join(dependencies)}\nDescription: {description}\n')
+        archive = Path(temporary)/'output.deb'
+        subprocess.run(['/usr/bin/dpkg-deb', '--root-owner-group', '-Zgzip', '-z1',
+                        '--build', str(stage), str(archive)], check=True, stdout=subprocess.DEVNULL)
+        with archive.open('rb') as handle:
+            checksum = hashlib.file_digest(handle, 'sha256').hexdigest()
+            os.fsync(handle.fileno())
+        os.link(archive, output)
+        fd = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return dict(package=package, version=version, architecture=architecture,
+                archive=str(output), sha256=checksum)
+
+
+def launcher_deb(output, version):
+    def populate(stage):
+        files = stage/SYSTEM_ROOT.relative_to('/')/'launcher'
+        files.mkdir(parents=True)
+        for name in ('releasectl.py', 'release_archive.py', 'release_deb.py'):
+            shutil.copy2(Path(__file__).resolve().parent/name, files/name)
+        wrapper = stage/'usr/bin/luma-desktop'
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text(LAUNCHER)
+        wrapper.chmod(0o755)
+
+    return build_deb(output, LAUNCHER_PACKAGE, version, 'Luma Desktop version selection and launcher',
+                     ('coreutils', 'python3 (>= 3.11)'), populate)
+
+
+def bundle_deb(directory, manifest, output, version):
+    slot = system_slot(manifest)
+    config = (directory/'.local/venv/pyvenv.cfg').read_text()
+    match = re.search(r'^version = (\d+)\.(\d+)\.\d+$', config, re.M)
+    if not match:
+        raise ValueError('Could not identify the sealed Python runtime for Debian dependencies')
+    major, minor = map(int, match.groups())
+    python = (f'python3 (>= {major}.{minor})', f'python3 (<< {major}.{minor + 1})')
+
+    def populate(stage):
+        payload = stage/SYSTEM_ROOT.relative_to('/')/'versions'/slot
+        shutil.copytree(directory, payload, symlinks=True)
+        for path in payload.rglob('*'):
+            name = path.relative_to(payload)
+            if path.is_symlink():
+                check_link(payload, name, path.readlink())
+            elif path.stat().st_mode & 0o7000:
+                raise ValueError(f'Privileged file mode in Debian bundle: {name}')
+
+    package = f'luma-desktop-release-{slot}'
+    result = build_deb(output, package, version, 'Luma Desktop sealed release bundle',
+                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python), populate)
+    return dict(result, bundle=f'system:{slot}')

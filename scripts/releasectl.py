@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 
 from release_archive import pack, unpack
+from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_SCHEMA = 'luma.desktop-bundle.v1'
@@ -33,6 +34,15 @@ def version_name(value):
     if not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', value):
         raise ValueError(f'Invalid bundle name: {value!r}')
     return value
+
+
+def release_reference(value):
+    if isinstance(value, str) and value.startswith('system:'):
+        name = value.removeprefix('system:')
+        if not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,63}-[0-9a-f]{24}', name):
+            raise ValueError(f'Invalid system bundle reference: {value!r}')
+        return value
+    return version_name(value)
 
 
 def sync_directory(path):
@@ -172,7 +182,7 @@ def fingerprint(directory, *, seal=False):
 
 
 class Releases:
-    def __init__(self, store):
+    def __init__(self, store, system_root=SYSTEM_ROOT):
         store = store.expanduser().absolute()
         store.mkdir(mode=0o700, parents=True, exist_ok=True)
         for directory in (store, store/'versions'):
@@ -183,6 +193,7 @@ class Releases:
         self.store = store.resolve(strict=True)
         self.versions = self.store/'versions'
         self.selection = self.store/'selection.json'
+        self.system_versions = system_root.expanduser().resolve()/'versions'
 
     @contextmanager
     def locked(self):
@@ -200,7 +211,7 @@ class Releases:
             raise ValueError('Invalid bundle selection record')
         for name in ('active', 'previous'):
             if value[name] is not None:
-                version_name(value[name])
+                release_reference(value[name])
         return value
 
     def stage(self, name, revision, profile, *, with_remote=False):
@@ -257,7 +268,15 @@ class Releases:
         return manifest
 
     def validate(self, name):
-        directory = self.versions/version_name(name)
+        release_reference(name)
+        if name.startswith('system:'):
+            slot = name.removeprefix('system:')
+            directory = self.system_versions/slot
+            manifest = self.validate_directory(directory)
+            if system_slot(manifest) != slot:
+                raise ValueError(f'System bundle identity changed: {name}')
+            return directory, manifest
+        directory = self.versions/name
         return directory, self.validate_directory(directory, name)
 
     def export(self, name, output):
@@ -329,6 +348,7 @@ class Releases:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', type=Path, default=ROOT/'.local/releases')
+    parser.add_argument('--system-root', type=Path, default=SYSTEM_ROOT)
     commands = parser.add_subparsers(dest='command', required=True)
     stage = commands.add_parser('stage', help='build a sealed bundle for the requested Git revision')
     stage.add_argument('name', type=version_name)
@@ -336,27 +356,38 @@ def main():
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
-    export.add_argument('name', type=version_name)
+    export.add_argument('name', type=release_reference)
     export.add_argument('archive', type=Path)
     install = commands.add_parser('install', help='verify and install an archive without activating it')
     install.add_argument('archive', type=Path)
     install.add_argument('--sha256', required=True, help='archive digest obtained from the producer')
+    deb = commands.add_parser('deb', help='build a co-installable Debian package for a sealed bundle')
+    deb.add_argument('name', type=release_reference)
+    deb.add_argument('archive', type=Path)
+    deb.add_argument('--version', default=LAUNCHER_VERSION)
+    launcher = commands.add_parser('deb-launcher', help='build the shared Debian launcher package')
+    launcher.add_argument('archive', type=Path)
+    launcher.add_argument('--version', default=LAUNCHER_VERSION)
     activate = commands.add_parser('activate', help='select the bundle for the next desktop launch')
-    activate.add_argument('name', type=version_name)
+    activate.add_argument('name', type=release_reference)
     commands.add_parser('rollback', help='select the previous complete bundle')
     commands.add_parser('status', help='show the active and previous selections')
     launch = commands.add_parser('launch', help='launch a bundle with normal session options')
-    launch.add_argument('--bundle', type=version_name)
+    launch.add_argument('--bundle', type=release_reference)
     launch.add_argument('options', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        releases = Releases(args.store)
+        releases = Releases(args.store, args.system_root)
         if args.command == 'stage':
             result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote)
         elif args.command == 'export':
             result = releases.export(args.name, args.archive)
         elif args.command == 'install':
             result = releases.install(args.archive, args.sha256)
+        elif args.command == 'deb':
+            result = bundle_deb(*releases.validate(args.name), args.archive, args.version)
+        elif args.command == 'deb-launcher':
+            result = launcher_deb(args.archive, args.version)
         elif args.command == 'status':
             result = releases.state()
         elif args.command == 'launch':

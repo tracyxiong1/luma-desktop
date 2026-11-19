@@ -32,12 +32,13 @@ def cli(store, *args, failure=''):
 
 
 @contextmanager
-def launch(store, run, home, profile, *, with_registrar=False, bundle=None, remote=False):
+def launch(store, run, home, profile, *, with_registrar=False, bundle=None, remote=False, launcher=None):
     flags = ['--with-x11', '--with-qt-appmenu'] if with_registrar else []
     if remote:
         flags.append('--with-remote')
     environment = dict(os.environ, HOME=str(home))
-    command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store), 'launch']
+    command = [str(launcher)] if launcher else ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py')]
+    command += ['--store', str(store), 'launch']
     if bundle:
         command += ['--bundle', bundle]
     command += ['--', '--output-dir', str(run), '--session-profile', str(profile), *flags]
