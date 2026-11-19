@@ -1066,6 +1066,7 @@ impl Luma {
             "output_canvas":output_canvas,
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
             "launch_intents":self.launch_intents.snapshot(),
+            "x11_startup_feedback":self.external_startups.feedback(),
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "tile_preview":self.tile_preview_model(),

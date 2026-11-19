@@ -537,6 +537,22 @@ impl XwmHandler for Luma {
         self.needs_redraw = true;
     }
 
+    fn startup_notification_fragment(
+        &mut self,
+        _: XwmId,
+        sender: u32,
+        begin: bool,
+        data: [u8; 20],
+    ) {
+        self.external_startups.fragment(
+            sender,
+            begin,
+            data,
+            self.next_window_id,
+            std::time::Instant::now(),
+        );
+    }
+
     fn map_window_request(&mut self, _: XwmId, surface: X11Surface) {
         if let Err(error) = surface.set_mapped(true) {
             tracing::warn!(%error, "X11 map failed");
@@ -684,6 +700,7 @@ impl XwmHandler for Luma {
         );
     }
     fn disconnected(&mut self, xwm: XwmId) {
+        self.external_startups = Default::default();
         self.cancel_xwayland_file_drag();
         if let Some(wm) = self.xwm.as_mut() {
             wm.cancel_xdnd(&self.loop_handle);

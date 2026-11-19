@@ -29,12 +29,15 @@ class StartupWindows(X11Windows):
                                          C.c_uint, C.c_int, C.c_uint, C.c_void_p, C.c_ulong, C.c_void_p]
         self.x.XCreateWindow.restype = C.c_ulong
         self.x.XWindowEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_long, C.POINTER(Event)]
+        self.x.XSendEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_long, C.POINTER(Event)]
         atom = lambda name: self.x.XInternAtom(self.display, name, 0)
         self.startup_id = atom(b'_NET_STARTUP_ID')
         self.utf8 = atom(b'UTF8_STRING')
         self.begin = atom(b'_NET_STARTUP_INFO_BEGIN')
         self.more = atom(b'_NET_STARTUP_INFO')
         self.wm_hints = atom(b'WM_HINTS')
+        self.wm_class = atom(b'WM_CLASS')
+        self.string = atom(b'STRING')
         self.partial = {}
         self.messages = []
 
@@ -48,6 +51,11 @@ class StartupWindows(X11Windows):
         values = (C.c_ulong * 9)(1 << 6, 0, 0, 0, 0, 0, 0, 0, leader)
         self.x.XChangeProperty(self.display, window, self.wm_hints, self.wm_hints, 32, 0,
                                C.cast(values, C.c_char_p), len(values))
+        self.x.XSync(self.display, 0)
+
+    def set_class(self, window, instance, class_name):
+        data = (instance+'\0'+class_name+'\0').encode('ascii')
+        self.x.XChangeProperty(self.display, window, self.wm_class, self.string, 8, 0, data, len(data))
         self.x.XSync(self.display, 0)
 
     def input_only(self):
@@ -84,6 +92,19 @@ class StartupWindows(X11Windows):
     def observe(self):
         self.x.XSelectInput(self.display, self.root, 1 << 22)  # PropertyChangeMask
         self.x.XSync(self.display, 0)
+
+    def emit(self, sender, chunk, *, begin, format=8):
+        assert len(chunk) <= 20
+        event = ClientMessage(type=33, display=self.display, window=sender,
+                              message_type=self.begin if begin else self.more, format=format)
+        C.memmove(C.addressof(event) + ClientMessage.data.offset, chunk, len(chunk))
+        assert self.x.XSendEvent(self.display, self.root, 0, 1 << 22, C.cast(C.byref(event), C.POINTER(Event)))
+
+    def broadcast(self, message):
+        sender = self.input_only()
+        for index in range(0, len(message), 20):
+            self.emit(sender, message[index:index+20], begin=index == 0)
+        self.destroy(sender)
 
     def read(self):
         while self.x.XPending(self.display):

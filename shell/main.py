@@ -730,6 +730,11 @@ class Desktop(QObject):
                     window=str(window['id']) if window else '',
                     desktop=state.get('workspaces', {}).get('active', '1'))
 
+    @Property('QVariantMap', notify=changed)
+    def startupFeedback(self):
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        return state.get('x11_startup_feedback', {'count': 0, 'name': ''})
+
     @Slot(str, result='QVariantMap')
     def menuWindowInfo(self, target):
         # Read-only presentation state; the item's original target and native

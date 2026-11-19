@@ -40,6 +40,7 @@ mod winit;
 mod workspace_storage;
 mod workspaces;
 mod x11_layout;
+mod x11_startup_notifications;
 mod xdg_activation;
 mod xwayland;
 
@@ -105,6 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         data.refresh_client_activation();
         data.refresh_x11_startups();
+        data.refresh_external_startups();
         if let Err(error) = data.display_handle.flush_clients() {
             tracing::warn!(%error, "Wayland client flush failed");
         }

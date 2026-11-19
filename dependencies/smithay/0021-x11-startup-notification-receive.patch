@@ -1,0 +1,37 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -353,6 +353,16 @@
+         geometry: Rectangle<i32, Logical>,
+         above: Option<X11Window>,
+     );
++    /// Receive one fragment of a startup notification from another X11 client.
++    fn startup_notification_fragment(
++        &mut self,
++        _xwm: XwmId,
++        _sender: X11Window,
++        _begin: bool,
++        _data: [u8; 20],
++    ) {
++    }
++
+     /// A window property has changed.
+     fn property_notify(&mut self, xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+         let _ = (xwm, window, property);
+@@ -2539,6 +2549,17 @@
+             )?;
+         }
+         Event::ClientMessage(msg) => {
++            if [xwm.atoms._NET_STARTUP_INFO_BEGIN, xwm.atoms._NET_STARTUP_INFO].contains(&msg.type_) {
++                let client_bits = !conn.setup().resource_id_mask;
++                if msg.format == 8 && msg.response_type & 0x80 != 0 && msg.window != x11rb::NONE
++                    && msg.window & client_bits != conn.setup().resource_id_base
++                {
++                    let begin = msg.type_ == xwm.atoms._NET_STARTUP_INFO_BEGIN;
++                    drop(_guard);
++                    state.startup_notification_fragment(xwm_id, msg.window, begin, msg.data.as_data8());
++                }
++                return Ok(());
++            }
+             debug!(atom = msg.type_, message = ?msg, "got X11 client event message");
+             match msg.type_ {
+                 x if x == xwm.atoms.WL_SURFACE_ID => {

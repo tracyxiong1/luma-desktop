@@ -83,6 +83,10 @@
     {
       "path": "dependencies/smithay/0020-x11-startup-group-leader.patch",
       "sha256": "4ab0ccb95012f4c10291773b46f6f64d33c72a2bdf976be2eb93a2fde7562e6e"
+    },
+    {
+      "path": "dependencies/smithay/0021-x11-startup-notification-receive.patch",
+      "sha256": "f0cca1dd0162b752b2a44ffe2555dc95cde07c7f3a06ca38cfd416ed660ce854"
     }
   ]
 }

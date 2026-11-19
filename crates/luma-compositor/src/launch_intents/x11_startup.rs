@@ -130,9 +130,13 @@ impl Luma {
     pub(super) fn end_x11_startup(&mut self, id: u64) {
         if let Some(sequence) = self.launch_intents.x11_startups.remove(&id) {
             if self.xwayland_generation == sequence.xwayland {
-                self.send_x11_startup(format!("remove: ID={}", quote(&sequence.id)));
+                self.send_x11_startup_remove(&sequence.id);
             }
         }
+    }
+
+    pub(crate) fn send_x11_startup_remove(&self, id: &str) {
+        self.send_x11_startup(format!("remove: ID={}", quote(id)));
     }
 
     pub(crate) fn refresh_x11_startups(&mut self) {

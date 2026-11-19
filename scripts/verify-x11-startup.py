@@ -149,6 +149,7 @@ def exercise(desk, x11, owners, record, groups):
     startup = wire['ID']
     assert wire['NAME'] == NAME and wire['SCREEN'] == '0'
     assert removed(startup) == 0
+    assert desk.state()['x11_startup_feedback']['count'] == 0
     record('one framed startup message carries the exact localized name and environment ID', id_sha256=digest(startup))
 
     foreign = x11.create('Unrelated connection')

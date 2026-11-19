@@ -55,6 +55,9 @@ Window {
             window: bridge.menuInfo.window, truncated: currentApp.truncated, clock: clockText, compact: width < 720,
             application_geometry: {x: app.x, width: currentApp.width},
             clock_geometry: {x: clock.x, width: timeLabel.width},
+            startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
+                text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
+                x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus, selected_menu: selectedMenu === 0 ? "desktops" : "window", input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
@@ -184,10 +187,20 @@ Window {
             }
         }
         Label {
-            visible: panel.width >= 720
-            text: "Desktop " + panel.bridge.menuInfo.desktop
+            id: statusLabel
+            readonly property var startup: panel.bridge.startupFeedback
+            readonly property bool reportingStartup: startup.count > 0
+            visible: panel.width >= 720 || (panel.width >= 480 && reportingStartup)
+            Layout.maximumWidth: reportingStartup ? Math.min(240, Math.floor(panel.width * 0.26)) : implicitWidth
+            text: !reportingStartup ? "Desktop " + panel.bridge.menuInfo.desktop
+                : startup.count > 1 ? qsTr("Starting %1 apps…").arg(startup.count)
+                : startup.name ? qsTr("Starting %1…").arg(startup.name) : qsTr("Starting an app…")
             textFormat: Text.PlainText
+            elide: Text.ElideRight
             color: theme.tokens.colors.muted
+            Accessible.focusable: false
+            Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
+            onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
         }
         Label {
             id: timeLabel
