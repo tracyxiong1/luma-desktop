@@ -606,8 +606,8 @@ impl Luma {
         output: &Output,
         fullscreen: Option<&Window>,
     ) -> bool {
-        if self.is_overview_status(window) {
-            return self.overview.scene.is_some()
+        if self.is_overview_status(window) || self.is_notification(window) {
+            return (self.overview.scene.is_some() || self.is_notification(window))
                 && self.space.outputs().next() == Some(output)
                 && self.space.element_location(window).is_some()
                 && self.mapped_windows.contains(window)
@@ -642,7 +642,7 @@ impl Luma {
         let fullscreen = self.foreground_fullscreen_on(output);
         let windows = self.space.elements().rev().filter(|w| {
             self.window_is_presented_on(w, output, fullscreen.as_ref())
-                && (self.overview.scene.is_none() || self.is_overview_status(w))
+                && (self.overview.scene.is_none() || self.is_overview_status(w) || self.is_notification(w))
                 && !self.is_wallpaper(w)
                 // The X11 drag icon can follow the pointer across a native drop site.
                 && !w.x11_surface().is_some_and(|x11| x11.window_type() == Some(WmWindowType::Dnd))

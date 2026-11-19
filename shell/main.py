@@ -1809,20 +1809,25 @@ def main():
         from wallpaper import Wallpapers
         from desktop_items import DesktopItems
         from desktop_calendar import DesktopCalendar
+        from notifications import Notifications
         wallpapers = Wallpapers(desktop)
         desktop.changed.connect(lambda: wallpapers.update(
             desktop.last_snapshot['state']['outputs'] if desktop.last_snapshot else []))
         desktop_items = DesktopItems(desktop)
         desktop_calendar = DesktopCalendar(desktop)
+        notifications = Notifications(desktop, desktop)
+        app.aboutToQuit.connect(notifications.close)
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
+        engine.rootContext().setContextProperty("notifications", notifications)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):
         return 1
     if desktop:
         desktop.bind_root_window(engine.rootObjects()[0])
+        notifications.start()
     return app.exec()
 
 

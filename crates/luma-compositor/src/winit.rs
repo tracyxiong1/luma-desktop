@@ -674,7 +674,9 @@ pub fn init_winit(
                     // Put the items behind regular windows and the wallpaper
                     // behind the items, regardless of when either mapped.
                     presented.sort_by_cached_key(|window| {
-                        if state.is_wallpaper(window) {
+                        if state.is_notification(window) {
+                            3
+                        } else if state.is_wallpaper(window) {
                             0
                         } else if state.is_desktop_items(window) {
                             1
@@ -709,10 +711,9 @@ pub fn init_winit(
                     };
                     state.presented_windows = if let Some(scene) = state.overview.scene.as_ref() {
                         if let Some(primary) = scene.boards.first() {
-                            for status in presented
-                                .iter()
-                                .filter(|window| state.is_overview_status(window))
-                            {
+                            for status in presented.iter().filter(|window| {
+                                state.is_overview_status(window) || state.is_notification(window)
+                            }) {
                                 send_frame(status, &primary.output);
                             }
                         }

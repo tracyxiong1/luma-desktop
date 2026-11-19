@@ -783,9 +783,9 @@ impl Luma {
             if self.overview.buttons.is_empty()
                 && self.seat.get_pointer().is_some_and(|pointer| {
                     !pointer.pressed_buttons().is_empty()
-                        || self
-                            .window_under(position)
-                            .is_some_and(|(window, _)| self.is_overview_status(window))
+                        || self.window_under(position).is_some_and(|(window, _)| {
+                            self.is_overview_status(window) || self.is_notification(window)
+                        })
                 })
             {
                 return false;
