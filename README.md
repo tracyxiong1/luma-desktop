@@ -24,6 +24,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 有多个工作区时，可在 `Super+F9` 总览中将窗口拖到顶部的工作区编号，或用 `Super+Shift+←/→` 移动所选窗口。点击编号切换工作区。[跨工作区拖拽验证](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 
+在虚拟双屏会话中，两屏各自显示所属窗口。方向键可跨屏选窗，工作区编号可在任一屏点击或作为拖拽目标。[双屏总览验证](docs/verification/2026-11-19-m2-dual-output-overview.md)
+
 ## 项目资料
 
 - [持续开发与交付 Handoff](HANDOFF.md)
