@@ -14,10 +14,13 @@ preload_python_gui()
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
+from application_content import FIELDS
 from appearance import Appearance
 from output_observer import OutputObserver
 from scan import display
-from tab_session import MAX_HISTORY_ENTRIES, MAX_TABS, MAX_WINDOWS, TabSession
+from tab_session import (
+    MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
+)
 from tasks import FileTasks
 from preview import Preview
 from open_content import OpenContent
@@ -45,6 +48,9 @@ class Tab:
     loading: bool = False
     read_only: bool = False
     watching: bool = False
+    saved_selection: SelectionState | None = None
+    selection_pending: bool = False
+    selection_dirty: bool = False
 
     @property
     def path(self):
@@ -67,8 +73,11 @@ class Browser(QAbstractListModel):
         saved = tab_session.windows.get(window_slot) if tab_session else None
         if saved:
             tabs, self._active = saved
-            self._tabs = [Tab(identity, list(history), position)
-                          for identity, (history, position) in enumerate(tabs, 1)]
+            self._tabs = [
+                Tab(identity, list(state.history), state.position, state.hidden, state.sort, state.descending,
+                    saved_selection=state.selection, selection_pending=state.selection is not None)
+                for identity, state in enumerate(tabs, 1)
+            ]
         else:
             self._active = 0
             self._tabs = [Tab(1, [self.initial])]
@@ -87,6 +96,8 @@ class Browser(QAbstractListModel):
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(150)
         self._refresh.timeout.connect(self.refresh)
+        self._view_checkpoint = QTimer(self, singleShot=True, interval=250)
+        self._view_checkpoint.timeout.connect(self.save_tab_state)
         self.preview = Preview(self) if tools else None
         self.tasks = FileTasks(self) if tools else None
         self.opener = OpenContent(self) if tools else None
@@ -205,7 +216,52 @@ class Browser(QAbstractListModel):
 
     def save_tab_state(self):
         if self._tab_session:
-            self._tab_session.update(self.window_slot, [(tab.history, tab.position) for tab in self._tabs], self._active)
+            self._view_checkpoint.stop()
+            for tab in self._tabs:
+                self.capture_selection(tab)
+            self._tab_session.update(self.window_slot, [
+                TabState(tuple(tab.history), tab.position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
+                for tab in self._tabs
+            ], self._active)
+
+    @staticmethod
+    def selection_entry(row):
+        if row and (identity := row.get('_identity')):
+            return row['_name'], tuple(identity[key] for key in FIELDS)
+        return None
+
+    def checkpoint_selection(self, tab):
+        if not self._tab_session or self._closing:
+            return
+        tab.selection_dirty = True
+        if not self._view_checkpoint.isActive():
+            self._view_checkpoint.start()
+
+    def capture_selection(self, tab):
+        if not tab.selection_dirty:
+            return
+        tab.selection_dirty = False
+        by_name = {row['_name']: row for row in tab.rows}
+        items = ()
+        if len(tab.selection) <= MAX_SELECTION_ITEMS:
+            entries = tuple(self.selection_entry(by_name.get(name)) for name in sorted(tab.selection))
+            if None not in entries:
+                items = entries
+        tab.saved_selection = SelectionState(items, self.selection_entry(by_name.get(tab.selected)),
+                                             self.selection_entry(by_name.get(tab.anchor))).bounded()
+
+    def restore_selection(self, tab, by_name):
+        def matches(entry):
+            return entry is not None and self.selection_entry(by_name.get(entry[0])) == entry
+
+        saved = tab.saved_selection
+        tab.selection = {entry[0] for entry in saved.items if matches(entry)}
+        if matches(saved.focus):
+            tab.selected = saved.focus[0]
+        else:
+            tab.selected = next((name for name in by_name if name in tab.selection), next(iter(by_name), None))
+        tab.anchor = saved.anchor[0] if matches(saved.anchor) else tab.selected
+        tab.selection_pending = False
 
     def cancel(self):
         self._refresh.stop()
@@ -234,6 +290,7 @@ class Browser(QAbstractListModel):
             nonlocal complete
             if not live(): return
             complete = True
+            self.capture_selection(tab)
             self.beginResetModel()
             tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
@@ -262,15 +319,23 @@ class Browser(QAbstractListModel):
                         complete = True
                         self.beginResetModel()
                         tab.rows, tab.read_only, tab.loading = pending, message['read_only'], False
-                        if tab.selected not in {row['_name'] for row in pending}:
-                            tab.selected = pending[0]['_name'] if pending else None
-                        tab.selection.intersection_update(row['_name'] for row in pending)
-                        if tab.anchor is None and tab.selected is not None:
-                            tab.selection={tab.selected};tab.anchor=tab.selected
+                        by_name = {row['_name']: row for row in pending}
+                        if tab.selection_pending:
+                            self.restore_selection(tab, by_name)
+                        else:
+                            if tab.selected not in by_name:
+                                tab.selected = next(iter(by_name), None)
+                            tab.selection.intersection_update(by_name)
+                            if (tab.saved_selection is None and not tab.selection_dirty
+                                    and tab.anchor is None and tab.selected is not None):
+                                tab.selection = {tab.selected}
+                                tab.anchor = tab.selected
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
                         self._places = message['places']
                         self.endResetModel()
                         tab.watching = message['watching']
+                        if tab.saved_selection is not None:
+                            self.checkpoint_selection(tab)
                         self.events.append(dict(event='loaded', generation=generation, count=len(pending)))
                         self.publish()
                     elif message['event'] == 'changed':
@@ -334,6 +399,8 @@ class Browser(QAbstractListModel):
         self.current.rows, self.current.selected, self.current.error = [], None, ''
         self.current.selected_row, self.current.read_only = -1, False
         self.current.selection.clear();self.current.anchor=None
+        self.current.saved_selection, self.current.selection_pending = None, False
+        self.current.selection_dirty = False
         self.current.loading = True
         self.endResetModel()
         self.publish(path=True, tabs=True)
@@ -378,7 +445,9 @@ class Browser(QAbstractListModel):
         if 0 <= index < len(self._places): self.go(self._places[index]['path'])
 
     def selection_changed(self):
+        self.current.selection_pending = False
         if self.current.rows:self.dataChanged.emit(self.index(0,0),self.index(len(self.current.rows)-1,0),[self.EntryRole])
+        self.checkpoint_selection(self.current)
         self.publish()
 
     @Slot(int)
@@ -407,7 +476,9 @@ class Browser(QAbstractListModel):
         if not self.current.rows:return
         index=max(0,min(len(self.current.rows)-1,self.selectedRow+distance))
         if modifiers & Qt.ControlModifier.value and not modifiers & Qt.ShiftModifier.value:
-            self.current.selected_row=index;self.current.selected=self.current.rows[index]['_name'];self.publish()
+            self.current.selected_row=index;self.current.selected=self.current.rows[index]['_name']
+            self.checkpoint_selection(self.current)
+            self.publish()
         else:self.pick(index,modifiers)
 
     @Slot(int)
@@ -434,17 +505,20 @@ class Browser(QAbstractListModel):
     def setHidden(self, value):
         if self.current.hidden != value:
             self.current.hidden = value
+            self.save_tab_state()
             self.refresh()
 
     @Slot(int)
     def setSort(self, index):
         if 0 <= index < 4:
             self.current.sort = index
+            self.save_tab_state()
             self.refresh()
 
     @Slot(bool)
     def setDescending(self, value):
         self.current.descending = value
+        self.save_tab_state()
         self.refresh()
 
     @Slot()
@@ -501,6 +575,7 @@ class Browser(QAbstractListModel):
     def shutdown(self):
         if self._closing: return
         self._closing = True
+        self._view_checkpoint.stop()
         if self.preview is not None:self.preview.shutdown()
         if self.opener is not None:self.opener.cancel()
         if self.tasks is not None:self.tasks.shutdown()

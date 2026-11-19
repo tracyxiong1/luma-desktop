@@ -106,7 +106,7 @@ def tab_window(slot, active, *histories, identity=''):
 
 
 def tab_record(*windows):
-    return dict(version=4, windows=list(windows))
+    return dict(version=5, windows=list(windows))
 
 
 def main():
