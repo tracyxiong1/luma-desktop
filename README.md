@@ -40,7 +40,7 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 ## 构建和运行（当前 devbox）
 
 已验证主机为 veLinux 2 / Debian 12 兼容 x86_64。需要主机已有 C/C++ 编译器、patch、
-pkg-config、Python 3.11 与 pip、Xvfb、xauth、xdotool、xwd、dbus-run-session、
+pkg-config、Python 3.11 与 pip、Xvfb、xauth、xdotool、xwd、dbus-daemon、dbus-send、setpriv、
 Mesa 软件渲染库；截图验证使用系统 Python Pillow。脚本不替换现有桌面或安装系统包。
 
 ```bash
@@ -52,6 +52,8 @@ scripts/run-session.sh --with-demo
 默认使用 debug 构建；优化构建使用 `scripts/build.sh --release`，随后运行
 `scripts/run-session.sh --profile release --with-demo`。会话清单记录所选 profile 和
 实际运行二进制的 SHA-256；启动器不会自动重建。
+
+每个 Luma 会话在自己的运行目录启动 D-Bus。服务发现使用会话的 XDG 数据目录，激活进程继承会话的 Wayland 显示。启用 XWayland 时，激活进程也可以连接本会话的 XWayland。[会话总线验证](docs/verification/2026-11-19-m0-session-dbus.md)
 
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
