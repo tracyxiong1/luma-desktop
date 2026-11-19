@@ -67,12 +67,14 @@ def saved(desk, path, predicate):
 
 
 def unmanaged_files(desk, home):
+    state = desk.run/'unmanaged-state'
+    state.mkdir(mode=0o700)
     env, _ = prepare(dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=desk.session['runtime'],
                           WAYLAND_DISPLAY=desk.session['wayland_display'], QT_QPA_PLATFORM='wayland',
                           DBUS_SESSION_BUS_ADDRESS=desk.session['dbus_address'],
                           XDG_CONFIG_HOME=str(desk.run/'unmanaged-config'),
                           XDG_DATA_HOME=str(desk.run/'unmanaged-data'),
-                          XDG_STATE_HOME=str(desk.run/'unmanaged-state'),
+                          XDG_STATE_HOME=str(state), LUMA_MANAGED_FILES_TABS='save',
                           XDG_CACHE_HOME=str(desk.run/'unmanaged-cache'),
                           QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1'),
                      desk.session['qt_wayland'])
@@ -157,7 +159,7 @@ def main():
                         unmanaged = wait(lambda: current(desk, other.pid), 'same application ID from unmanaged process')
                         assert unmanaged['workspace'] == '1' and rect(unmanaged) != rect(old)
                         assert helpers.read(path)['windows']['files'] == placement
-                        record('same app ID on an unmanaged connection does not claim the stored placement')
+                        record('an unmanaged Files window sending the standard slot hint does not claim the stored placement')
                     finally:
                         if other.poll() is None:
                             other.terminate()

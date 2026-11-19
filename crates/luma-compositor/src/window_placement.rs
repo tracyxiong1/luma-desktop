@@ -1,4 +1,4 @@
-//! Placement for a primary, explicitly managed Luma application window.
+//! Placement for approved Luma application roots and stable Files slots.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smithay::{
@@ -9,6 +9,7 @@ use smithay::{
 use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::{
+    placement_protocol::{valid_identity, FilesSlot, MAX_FILES_SLOTS},
     profile_storage::{self, Writer},
     tiling::size_refusal,
     Luma,
@@ -20,6 +21,12 @@ enum App {
     Notes,
     Files,
     Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Primary(App),
+    Files(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +54,62 @@ impl Placement {
 struct Document {
     version: u32,
     windows: BTreeMap<App, Placement>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    files_windows: BTreeMap<u32, FilesPlacement>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilesPlacement {
+    identity: String,
+    placement: Placement,
+}
+
+impl Document {
+    fn valid(&self) -> bool {
+        ((self.version == 1 && self.files_windows.is_empty()) || self.version == 2)
+            && self.windows.values().all(|placement| placement.valid())
+            && self.files_windows.iter().all(|(slot, record)| {
+                (1..=MAX_FILES_SLOTS).contains(slot)
+                    && valid_identity(&record.identity)
+                    && record.placement.valid()
+            })
+    }
+
+    fn get(&self, key: Key, identity: Option<&str>) -> Option<Placement> {
+        match (key, identity) {
+            (Key::Primary(app), _) => self.windows.get(&app).copied(),
+            (Key::Files(1), None) => self.windows.get(&App::Files).copied(),
+            (Key::Files(slot), Some(identity)) => self
+                .files_windows
+                .get(&slot)
+                .filter(|record| record.identity == identity)
+                .map(|record| record.placement),
+            (Key::Files(_), None) => None,
+        }
+    }
+
+    fn set(&mut self, key: Key, identity: Option<String>, placement: Placement) {
+        match (key, identity) {
+            (Key::Primary(app), _) => {
+                self.windows.insert(app, placement);
+            }
+            (Key::Files(1), None) => {
+                self.windows.insert(App::Files, placement);
+            }
+            (Key::Files(slot), Some(identity)) => {
+                self.version = 2;
+                self.files_windows.insert(
+                    slot,
+                    FilesPlacement {
+                        identity,
+                        placement,
+                    },
+                );
+            }
+            (Key::Files(_), None) => {}
+        }
+    }
 }
 
 impl Default for Document {
@@ -54,6 +117,7 @@ impl Default for Document {
         Self {
             version: 1,
             windows: BTreeMap::new(),
+            files_windows: BTreeMap::new(),
         }
     }
 }
@@ -63,20 +127,20 @@ pub(crate) struct WindowPlacements {
     profile_enabled: bool,
     document: Document,
     writer: Option<Writer<Document>>,
-    // A second live root of the same desktop entry cannot consume or update
-    // the primary window's placement. Keys never include titles or live IDs.
-    primary: BTreeMap<App, Window>,
-    first_map: BTreeMap<App, Placement>,
+    owners: BTreeMap<Key, Window>,
+    first_map: BTreeMap<Key, Placement>,
     revision: u64,
 }
 
 impl WindowPlacements {
+    pub(crate) fn enabled(&self) -> bool {
+        self.writer.is_some()
+    }
+
     pub(crate) fn restore(&mut self, path: PathBuf) {
         self.profile_enabled = true;
-        match profile_storage::load::<Document>(&path, 4096) {
-            Ok(Some(document))
-                if document.version == 1 && document.windows.values().all(|p| p.valid()) =>
-            {
+        match profile_storage::load::<Document>(&path, 16384) {
+            Ok(Some(document)) if document.valid() => {
                 self.document = document;
             }
             Ok(None) => {}
@@ -99,12 +163,12 @@ impl WindowPlacements {
 
     pub(crate) fn forget(&mut self, window: &Window) {
         let slot = self
-            .primary
+            .owners
             .iter()
-            .find_map(|(app, primary)| (primary == window).then_some(*app));
-        if let Some(app) = slot {
-            self.primary.remove(&app);
-            self.first_map.remove(&app);
+            .find_map(|(key, owner)| (owner == window).then_some(*key));
+        if let Some(key) = slot {
+            self.owners.remove(&key);
+            self.first_map.remove(&key);
         }
     }
 
@@ -118,12 +182,9 @@ impl WindowPlacements {
 }
 
 impl Luma {
-    fn placement_app(&self, window: &Window) -> Option<App> {
+    fn placement_key(&self, window: &Window) -> Option<(Key, Option<String>)> {
         let top = window.toplevel()?;
-        if self.window_placements.writer.is_none()
-            || top.parent().is_some()
-            || self.is_shell(window)
-        {
+        if !self.window_placements.enabled() || top.parent().is_some() || self.is_shell(window) {
             return None;
         }
         let desktop = self.trusted_root_desktop(window)?;
@@ -134,28 +195,42 @@ impl Luma {
                 .lock()
                 .ok()?;
             match (desktop, state.app_id.as_deref()?) {
-                ("org.luma.Notes.desktop", "org.luma.Probe") => Some(App::Notes),
-                ("org.luma.Files.desktop", "org.luma.Files") => Some(App::Files),
-                ("org.luma.Settings.desktop", "org.luma.Settings") => Some(App::Settings),
+                ("org.luma.Notes.desktop", "org.luma.Probe") => {
+                    Some((Key::Primary(App::Notes), None))
+                }
+                ("org.luma.Settings.desktop", "org.luma.Settings") => {
+                    Some((Key::Primary(App::Settings), None))
+                }
+                ("org.luma.Files.desktop", "org.luma.Files")
+                    if self.profiled_files_window(window) =>
+                {
+                    let slot = states.data_map.get::<FilesSlot>()?;
+                    let identity = (!slot.identity.is_empty()).then(|| slot.identity.clone());
+                    Some((Key::Files(slot.slot), identity))
+                }
                 _ => None,
             }
         })
     }
 
     pub(crate) fn prepare_window_placement(&mut self, window: &Window) {
-        let Some(app) = self.placement_app(window) else {
+        let Some((key, identity)) = self.placement_key(window) else {
             return;
         };
         let std::collections::btree_map::Entry::Vacant(owner) =
-            self.window_placements.primary.entry(app)
+            self.window_placements.owners.entry(key)
         else {
             return;
         };
         owner.insert(window.clone());
-        let Some(&placement) = self.window_placements.document.windows.get(&app) else {
+        let Some(placement) = self
+            .window_placements
+            .document
+            .get(key, identity.as_deref())
+        else {
             return;
         };
-        self.window_placements.first_map.insert(app, placement);
+        self.window_placements.first_map.insert(key, placement);
         let Some(area) = self.work_area() else { return };
         let size: Size<i32, Logical> = (
             placement.width.min(area.size.w),
@@ -175,11 +250,11 @@ impl Luma {
         &mut self,
         window: &Window,
     ) -> Option<Point<i32, Logical>> {
-        let app = self.placement_app(window)?;
-        if self.window_placements.primary.get(&app) != Some(window) {
+        let (key, _) = self.placement_key(window)?;
+        if self.window_placements.owners.get(&key) != Some(window) {
             return None;
         }
-        let placement = self.window_placements.first_map.remove(&app)?;
+        let placement = self.window_placements.first_map.remove(&key)?;
         if let Some(id) = self.window_ids.get(window) {
             self.workspaces.assign(*id, placement.workspace);
         }
@@ -187,10 +262,10 @@ impl Luma {
     }
 
     pub(crate) fn save_window_placement(&mut self, window: &Window) {
-        let Some(app) = self.placement_app(window) else {
+        let Some((key, identity)) = self.placement_key(window) else {
             return;
         };
-        if self.window_placements.primary.get(&app) != Some(window)
+        if self.window_placements.owners.get(&key) != Some(window)
             || self.window_is_constrained(window)
             || !self.window_has_buffer(window)
             || self
@@ -215,13 +290,28 @@ impl Luma {
             height: size.h,
         };
         let storage = &mut self.window_placements;
-        if !placement.valid() || storage.document.windows.get(&app) == Some(&placement) {
+        if !placement.valid() || storage.document.get(key, identity.as_deref()) == Some(placement) {
             return;
         }
-        storage.document.windows.insert(app, placement);
+        storage.document.set(key, identity, placement);
         storage.revision += 1;
         if let Some(writer) = &storage.writer {
             writer.submit(storage.revision, storage.document.clone());
+        }
+    }
+
+    pub(crate) fn remember_initial_files_placement(&mut self, window: &Window) {
+        let Some((key @ Key::Files(_), Some(identity))) = self.placement_key(window) else {
+            return;
+        };
+        // Preserve the unclamped stored rectangle when reopening on a smaller output.
+        if self
+            .window_placements
+            .document
+            .get(key, Some(&identity))
+            .is_none()
+        {
+            self.save_window_placement(window);
         }
     }
 }

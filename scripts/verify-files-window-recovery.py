@@ -51,8 +51,16 @@ def close_window(desk, window, slot):
     wait(lambda: not any(w['id'] == window['id'] for w in windows(desk.control)), 'selected Files window withdrawn')
 
 
-def tabs(slot, active, *paths):
-    return dict(slot=slot, paths=list(map(str, paths)), active=active)
+def tabs(slot, active, *paths, identity=''):
+    return dict(slot=slot, paths=list(map(str, paths)), active=active, identity=identity)
+
+
+def saved_slot(desk, path, slot, predicate):
+    def committed():
+        file = helpers.read(path).get('files_windows', {}).get(str(slot))
+        status = desk.state()['window_placement_storage']
+        return file if file and status['status'] == 'saved' and predicate(file['placement']) else None
+    return wait(committed, f'confirmed Files placement for slot {slot}')
 
 
 def main():
@@ -66,10 +74,11 @@ def main():
     record_path = profile/'state/files-tabs.json'
     intent = profile/'state/applications.json'
     placement_path = profile/'state/window-placements.json'
-    original_tabs = dict(version=2, windows=[tabs(1, 1, home, first), tabs(3, 0, third, extra)])
     references = lambda: [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
     original_references = references()
-    result = dict(passed=False, checks=[], source_sha256=sources(), core_builds=[])
+    client = ROOT/'.local/files-placement/libfiles-placement.so'
+    result = dict(passed=False, checks=[], source_sha256=sources(), core_builds=[],
+                  placement_client_sha256=hashlib.sha256(client.read_bytes()).hexdigest())
 
     def record(name):
         result['checks'].append(dict(name=name, passed=True))
@@ -111,7 +120,12 @@ def main():
 
                 activate(desk, middle)
                 close_window(desk, middle, 2)
+                identity = helpers.read(record_path)['windows'][-1]['identity']
+                assert len(identity) == 32 and set(identity) <= set('0123456789abcdef')
+                original_tabs = dict(version=3, windows=[tabs(1, 1, home, first),
+                                                         tabs(3, 0, third, extra, identity=identity)])
                 assert helpers.read(record_path) == original_tabs and record_path.stat().st_mode & 0o777 == 0o600
+                old_second = saved_slot(desk, placement_path, 2, lambda p: p['workspace'] == 1)
                 record('closing the middle window removes only its record and preserves both other tab lists')
 
                 activate(desk, primary)
@@ -123,6 +137,35 @@ def main():
                              'primary window moves while a second Files window stays mapped')
                 placement.saved(desk, placement_path, lambda p: p['x'] == moved['x'] and p['y'] == moved['y'])
                 old_rect, old_pid, first_epoch = placement.rect(moved), moved['pid'], control.epoch
+
+                activate(desk, last)
+                last = by_id(control, last['id'])
+                drag = wait(lambda: application.files_state(run, 3).get('ui', {}).get('chrome', {}).get('drag'),
+                            'third Files titlebar')
+                placement.drag(desk, drag, 27, 0, window=last)
+                moved_last = wait(lambda: w if (w := by_id(control, last['id'])) and w['x'] == last['x'] + 27 else None,
+                                  'third Files window moves independently')
+                def resize_corner():
+                    ui = application.files_state(run, 3).get('ui', {})
+                    handle = next((h for h in ui.get('resizeFrame', {}).get('handles', [])
+                                   if h['name'] == 'bottomRight'), None)
+                    return dict(x=handle['x'], y=handle['y'], width=handle['w'], height=handle['h']) if handle else None
+                placement.drag(desk, wait(resize_corner, 'third window resize handle'), -127, -76, window=moved_last)
+                resized_last = wait(lambda: w if (w := by_id(control, last['id']))
+                                    and w['width'] == moved_last['width'] - 127
+                                    and w['height'] == moved_last['height'] - 76 else None,
+                                    'third Files window commits a different size from the first')
+                application.choose_desktop(desk, 'New Desktop')
+                application.choose_desktop(desk, 'Switch to Desktop 1')
+                activate(desk, resized_last)
+                application.choose_desktop(desk, 'Send current window to Desktop 2')
+                placed_last = saved_slot(desk, placement_path, 3, lambda p: p['workspace'] == 2
+                                         and placement.rect(p) == placement.rect(resized_last))
+                assert placed_last['identity'] == identity
+                third_rect = placement.rect(placed_last['placement'])
+                assert old_rect != third_rect
+                assert by_id(control, moved['id'])['workspace'] == '1'
+                record('the two Files windows save distinct rectangles and desktop memberships')
                 wait(lambda: application.saved(intent, {FILES_ID}), 'Core confirms Files application intent')
                 application.stop_core(process, session)
         assert helpers.read(record_path) == original_tabs
@@ -142,18 +185,25 @@ def main():
             with ControlClient(session['runtime']) as control:
                 assert first_epoch != control.epoch
                 def restored_windows():
-                    items = {w['title']: w for w in windows(control)}
+                    visible = windows(control)
+                    result['last_seen_restored_windows'] = [
+                        {key: w[key] for key in ('title', 'application', 'pid', 'workspace', 'x', 'y', 'width', 'height')}
+                        for w in visible]
+                    items = {w['title']: w for w in visible}
                     if set(items) == {'Alpha — Files', 'Gamma — Files'}:
-                        return items['Alpha — Files'], items['Gamma — Files']
+                        primary, third = items['Alpha — Files'], items['Gamma — Files']
+                        if primary['application'] is not None and primary['application'] == third['application']:
+                            return primary, third
                 primary, last = wait(restored_windows, 'two reconstructed actual Files windows')
                 assert primary['application'] == last['application'] and primary['pid'] == last['pid'] != old_pid
-                assert placement.rect(primary) == old_rect
+                assert placement.rect(primary) == old_rect and primary['workspace'] == '1'
+                assert placement.rect(last) == third_rect and last['workspace'] == '2'
                 assert control.state()['state']['launch_intents']['total_accepted'] == '0'
                 for slot, active, paths, expected in ((1, 1, [home, first], 'Alpha.txt'),
                                                        (3, 0, [third, extra], 'Gamma.txt')):
                     state = application.expect_tabs(run, paths, active, slot=slot)
                     assert state['window_slot'] == slot and [r['name'] for r in state['rows']] == [expected]
-                record('authenticated session reopens both surviving Files windows and their real listings before client input')
+                record('before client input, authenticated recovery reopens both Files windows with their own rectangles, desktops and listings')
 
                 remote = RemoteInput(session, run, control)
                 try:
@@ -163,12 +213,22 @@ def main():
                     state = application.expect_tabs(run, [third, extra], 1, slot=3)
                     assert [r['name'] for r in state['rows']] == ['Extra.txt']
                     application.expect_tabs(run, [home, first], 1)
-                    assert helpers.read(record_path) == dict(version=2, windows=[tabs(1, 1, home, first), tabs(3, 1, third, extra)])
+                    assert helpers.read(record_path) == dict(version=3, windows=[tabs(1, 1, home, first),
+                                                                               tabs(3, 1, third, extra, identity=identity)])
                     record('actual remote tab switching updates only the selected window')
+
+                    reused = new_window(desk)
+                    application.expect_tabs(run, [extra], 0, slot=2)
+                    new_second = saved_slot(desk, placement_path, 2, lambda p: p['workspace'] == 2)
+                    assert reused['workspace'] == '2' and new_second['identity'] != old_second['identity']
+                    assert placement.rect(reused) == placement.rect(new_second['placement'])
+                    activate(desk, reused)
+                    close_window(desk, reused, 2)
+                    record('reusing a closed secondary slot keeps the new window on its current desktop')
 
                     activate(desk, primary)
                     close_window(desk, primary, 1)
-                    assert helpers.read(record_path) == dict(version=2, windows=[tabs(3, 1, third, extra)])
+                    assert helpers.read(record_path) == dict(version=3, windows=[tabs(3, 1, third, extra, identity=identity)])
                     assert application.saved(intent, {FILES_ID})
                     remaining_pid = last['pid']
                     remote_epoch = control.epoch
@@ -181,15 +241,20 @@ def main():
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)
-                survivor = wait(lambda: desk.window(FILES), 'single surviving recovered Files window')
+                survivor = wait(lambda: next(iter(windows(control)), None), 'single surviving recovered Files window')
                 assert control.epoch != remote_epoch and survivor['pid'] != remaining_pid
                 assert len(windows(control)) == 1 and survivor['title'] == 'Extra — Files'
+                assert survivor['workspace'] == '2' and placement.rect(survivor) == third_rect
                 application.expect_tabs(run, [third, extra], 1, slot=3)
-                record('closing the original primary leaves the remaining window and its tab record recoverable')
+                record('after closing the original primary, the remaining window retains its own rectangle and desktop')
 
                 activate(desk, survivor)
                 extra_window = new_window(desk)
                 application.expect_tabs(run, [extra], 0)
+                assert extra_window['workspace'] == '2' and placement.rect(extra_window) != old_rect
+                fresh = saved_slot(desk, placement_path, 1, lambda p: p['workspace'] == 2)
+                assert fresh['identity'] and fresh['identity'] != identity
+                record('a new Files window reusing slot 1 receives fresh geometry and keeps the current desktop')
                 activate(desk, extra_window)
                 desk.send('key', 'ctrl+q')
                 wait(lambda: not windows(control) and application.saved(intent, set()), 'Quit withdraws all Files windows')
@@ -198,6 +263,7 @@ def main():
 
         assert len(set(result['core_builds'])) == 1 and references() == original_references
         assert sources() == result['source_sha256']
+        assert hashlib.sha256(client.read_bytes()).hexdigest() == result['placement_client_sha256']
         result['reference_unchanged'] = True
         result['passed'] = True
     finally:

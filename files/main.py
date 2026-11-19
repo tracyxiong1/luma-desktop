@@ -21,6 +21,7 @@ from tab_session import MAX_TABS, MAX_WINDOWS, TabSession
 from tasks import FileTasks
 from preview import Preview
 from open_content import OpenContent
+from window_placement import WindowPlacement
 import importlib.util
 _receipt_spec=importlib.util.spec_from_file_location('luma_managed_receipts',ROOT/'shell/input_receipts.py')
 _receipt_module=importlib.util.module_from_spec(_receipt_spec);_receipt_spec.loader.exec_module(_receipt_module)
@@ -62,6 +63,7 @@ class Browser(QAbstractListModel):
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
         self._tab_session = tab_session
+        self.placement_warning = ''
         saved = tab_session.windows.get(window_slot) if tab_session else None
         paths, self._active = saved or ([self.initial], 0)
         self._diagnostic_path = None
@@ -144,7 +146,8 @@ class Browser(QAbstractListModel):
 
     @Property(str, notify=changed)
     def tabSessionError(self):
-        return self._tab_session.warning(self.window_slot) if self._tab_session else ''
+        tabs_warning = self._tab_session.warning(self.window_slot) if self._tab_session else ''
+        return '\n'.join(filter(None, (tabs_warning, self.placement_warning)))
 
     @Property(bool, notify=changed)
     def showHidden(self): return self.current.hidden
@@ -536,6 +539,12 @@ class FilesWindows(QObject):
         self.appearance = appearance
         self.outputs = outputs
         self.session = session
+        self.placement = None
+        if session is not None:
+            try:
+                self.placement = WindowPlacement()
+            except (OSError, TypeError, AttributeError) as error:
+                print(f'Could not initialize Files window placement: {error}', file=sys.stderr)
         self.opened = {}
         self.closing = set()
         self.quit_shortcut = QShortcut(QKeySequence('Ctrl+Q'), self)
@@ -543,7 +552,7 @@ class FilesWindows(QObject):
         self.quit_shortcut.setAutoRepeat(False)
         self.quit_shortcut.activated.connect(self.quit)
 
-    def open(self, initial, slot):
+    def open(self, initial, slot, *, starting=False):
         browser = Browser(initial, tab_session=self.session, window_slot=slot)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
@@ -562,6 +571,11 @@ class FilesWindows(QObject):
             return False
         browser.window = engine.rootObjects()[0]
         self.opened[slot] = (browser, engine)
+        if self.session is not None:
+            identity = self.session.identity(slot, legacy_primary=starting and slot == 1)
+            if not self.placement or not self.placement.tag(browser.window, slot, identity):
+                browser.placement_warning = 'Files window positions could not be restored.'
+        browser.window.show()
         browser.save_tab_state()
         browser.changed.emit()
         return True
@@ -605,6 +619,8 @@ class FilesWindows(QObject):
     def dispose(self):
         for slot in tuple(self.opened):
             self.release(slot)
+        if self.placement:
+            self.placement.close()
 
 
 def main():
@@ -628,7 +644,7 @@ def main():
     slots = tuple(tab_session.windows) if tab_session and tab_session.windows else (1,)
     try:
         for slot in slots:
-            if not windows.open(initial, slot):
+            if not windows.open(initial, slot, starting=True):
                 return 1
         return app.exec()
     finally:

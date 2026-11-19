@@ -16,6 +16,7 @@ mod input;
 mod launch_intents;
 mod modal;
 mod native_host_keys;
+mod placement_protocol;
 mod pointer_focus;
 mod profile_storage;
 mod remote_input;
@@ -69,6 +70,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(path) = std::env::var_os("LUMA_WINDOW_PLACEMENT_PATH") {
         data.window_placements.restore(path.into());
+        if data.window_placements.enabled() {
+            placement_protocol::init(&data.display_handle);
+        }
     }
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;

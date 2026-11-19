@@ -468,6 +468,7 @@ impl Luma {
             self.raise_window_ancestors(&active);
             self.layout_shell();
         }
+        self.remember_initial_files_placement(window);
         self.enforce_modal_focus();
     }
 

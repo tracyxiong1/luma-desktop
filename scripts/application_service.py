@@ -653,8 +653,9 @@ class ApplicationService(NativeWindowOwners):
                 'org.luma.Files.desktop': 'LUMA_MANAGED_FILES_TABS',
                 'org.luma.Notes.desktop': 'LUMA_MANAGED_NOTES',
             }.get(slot.desktop_id)
-            if (self.recovery and profile_app and slot.content is None and slot.desktop_id in self.recovery.entries
-                    and self.recovery.matches_entry(slot.desktop_id, slot.argv, slot.app_ids)):
+            profiled = (self.recovery and profile_app and slot.content is None and slot.desktop_id in self.recovery.entries
+                        and self.recovery.matches_entry(slot.desktop_id, slot.argv, slot.app_ids))
+            if profiled:
                 environment[profile_app] = 'restore' if slot.restored else 'save'
             go_read, go_write = os.pipe2(os.O_CLOEXEC)
             status_read, status_write = os.pipe2(os.O_CLOEXEC)
@@ -675,17 +676,18 @@ class ApplicationService(NativeWindowOwners):
             slot.identity = self.identity(slot.process.pid)
             process_fields = dict(pid=slot.identity.pid, start_ticks=slot.identity.start_ticks,
                                   process_handle_generation=slot.identity.generation)
+            placement_fields = {'profiled_files': True} if profiled and profile_app == 'LUMA_MANAGED_FILES_TABS' else {}
             if slot.restored:
                 self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
                 reply = self.worker_request('worker_adopt_instance', instance=slot.instance,
-                                            desktop_id=slot.desktop_id, **process_fields)
+                                            desktop_id=slot.desktop_id, **process_fields, **placement_fields)
                 if not decimal(reply.get('instance_generation')):
                     raise EntryError('Invalid restored application generation')
                 slot.instance_generation = reply['instance_generation']
             else:
                 self.journal_call('update_instance', slot.instance, 'gated', **process_fields)
                 reply = self.worker_request('worker_register_instance', launch_id=claim['launch_id'],
-                    claim_id=claim['claim_id'], instance=slot.instance, **process_fields)
+                    claim_id=claim['claim_id'], instance=slot.instance, **process_fields, **placement_fields)
             if (reply.get('registered') is not True
                     or reply.get('instance_generation') != slot.instance_generation):
                 raise EntryError('Application instance registration was not acknowledged')

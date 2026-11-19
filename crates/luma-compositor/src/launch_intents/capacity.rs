@@ -606,6 +606,7 @@ impl LaunchIntents {
                     process: None,
                     children: Vec::new(),
                     birth_floor,
+                    profiled_files: false,
                     claim: None,
                     retired: false,
                     status: "prepared".into(),

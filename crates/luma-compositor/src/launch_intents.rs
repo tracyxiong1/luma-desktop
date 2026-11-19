@@ -122,6 +122,7 @@ struct Instance {
     fingerprint: String,
     worker: u64,
     process: Option<Process>,
+    profiled_files: bool,
     children: Vec<Process>,
     birth_floor: u64,
     claim: Option<u64>,
@@ -586,6 +587,12 @@ impl Luma {
             .load(std::sync::atomic::Ordering::Relaxed);
         (i != 0).then_some(i)
     }
+
+    pub(crate) fn profiled_files_window(&self, window: &Window) -> bool {
+        self.launch_window_instance(window)
+            .and_then(|id| self.launch_intents.instances.get(&id))
+            .is_some_and(|instance| instance.profiled_files)
+    }
     /// Called before any root/transient automatic first-map activation. Unknown
     /// post-startup windows map in the background until the worker proves identity.
     /// This only withholds presentation; it never binds an instance or grants
@@ -886,8 +893,13 @@ impl Luma {
                         "pid",
                         "start_ticks",
                         "process_handle_generation",
+                        "profiled_files",
                     ],
                 )?;
+                let profiled_files = match v.get("profiled_files") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
+                };
                 let process = Process {
                     pid: v["pid"]
                         .as_i64()
@@ -950,6 +962,7 @@ impl Luma {
                                 fingerprint: String::new(),
                                 worker,
                                 process: None,
+                                profiled_files: false,
                                 children: Vec::new(),
                                 birth_floor: 0,
                                 claim: None,
@@ -985,8 +998,14 @@ impl Luma {
                 if i.retired || i.process.as_ref().is_some_and(|p| p != &process) {
                     return Err("launch_instance_conflict");
                 }
+                if (profiled_files && i.desktop != "org.luma.Files.desktop")
+                    || (i.process.is_some() && i.profiled_files != profiled_files)
+                {
+                    return Err("launch_instance_conflict");
+                }
                 if i.process.is_none() {
                     i.process = Some(process);
+                    i.profiled_files = profiled_files;
                     if !adopt {
                         i.birth_floor = self.next_client_generation;
                     }
@@ -1328,6 +1347,7 @@ mod tests {
                     start: 456,
                     handle: 1,
                 }),
+                profiled_files: false,
                 children: Vec::new(),
                 birth_floor: 10,
                 claim: None,

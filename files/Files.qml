@@ -6,7 +6,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
-    visible: true
+    visible: false
     width: 940
     height: 620
     minimumWidth: 540
@@ -30,7 +30,7 @@ ApplicationWindow {
         fileWindows.closeWindow(browser)
     }
     Connections { target: browser; function onCloseReady() { root.close(); } }
-    Component.onCompleted: fitToOutput()
+    onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
     Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
