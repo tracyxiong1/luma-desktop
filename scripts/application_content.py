@@ -14,6 +14,12 @@ from desktop_catalog import EntryError,normalize_uri
 FIELDS=('dev','ino','mode','size','mtime','ctime')
 
 
+class ContentValidationError(EntryError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def file_identity(value):
     if not isinstance(value,dict)or set(value)!=set(FIELDS):raise EntryError('Invalid content source identity')
     if any(type(value[k])is not int or not(-(2**63)if k in ('mtime','ctime')else 0)<=value[k]<2**64 for k in FIELDS):raise EntryError('Invalid content source identity value')
@@ -75,8 +81,9 @@ class ContentIntent:
             _,path=normalize_uri(source.uri)
             if path is None:continue
             if current_identity(os.lstat(path))!=source.own or current_identity(os.stat(path))!=source.target:
-                raise EntryError('The selected application content changed before execution')
-            if not os.access(path,os.R_OK,effective_ids=True):raise EntryError('The selected application content is no longer readable')
+                raise ContentValidationError('document_changed', 'The selected application content changed before execution')
+            if not os.access(path,os.R_OK,effective_ids=True):
+                raise ContentValidationError('document_unreadable', 'The selected application content is no longer readable')
 
 
 def argv_digest(command):

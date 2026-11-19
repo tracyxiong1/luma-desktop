@@ -17,7 +17,14 @@ ApplicationWindow {
     property bool allowClose: false
     onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
-    function activePage() { return section === "appearance" ? appearancePage : (section === "applications" ? defaultApplicationsPage : page) }
+    function activePage() {
+        switch (section) {
+        case "appearance": return appearancePage
+        case "applications": return defaultApplicationsPage
+        case "recovery": return recoveryPage
+        default: return page
+        }
+    }
     readonly property var displayState: displays.model
     function chooseAppearance(mode, control) {
         control.forceActiveFocus(Qt.TabFocusReason)
@@ -60,6 +67,7 @@ ApplicationWindow {
         }
     }
     function revealFocusedControl() {
+        if (section === "recovery") return
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck]
@@ -86,6 +94,7 @@ ApplicationWindow {
             accent: theme.accent, accent_choice: box(accentChoice), accent_displayed: accentChoice.currentValue,
             accent_popup: accentChoice.popup.visible,
             native_focused: displays.windowFocused(window),
+            recovery_navigation: box(recoveryNavigation), recovery: recoveryPage.diagnostics(),
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
@@ -125,6 +134,14 @@ ApplicationWindow {
                     onClicked: { window.section = "applications"; preferences.activate() }
                     background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "applications" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: applicationsNavigation.visualFocus ? 2 : 0 }
                 }
+                ToolButton {
+                    id: recoveryNavigation
+                    Layout.fillWidth: true
+                    text: "Recovery"
+                    Accessible.name: "Session Recovery"
+                    onClicked: window.section = "recovery"
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "recovery" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: recoveryNavigation.visualFocus ? 2 : 0 }
+                }
                 Item { Layout.fillHeight: true }
             }
         }
@@ -132,6 +149,12 @@ ApplicationWindow {
             id: defaultApplicationsPage
             settingsWindow: window
             visible: window.section === "applications"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        SessionRecovery {
+            id: recoveryPage
+            visible: window.section === "recovery"
             Layout.fillWidth: true
             Layout.fillHeight: true
         }

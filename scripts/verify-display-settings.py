@@ -79,7 +79,9 @@ def main():
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             def state():return control.state()['state']
             wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
-            root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+            root=wait(lambda:next((w for w in state()['windows'] if w.get('shell_panel')=='dock'
+                                    and w['mapped'] and w['visible'] and w['buffer']), None),
+                      'actual Launcher Dock buffer')
             launcher=shell()['switcher_ui']['buttons']['launcher']
             ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
             wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')

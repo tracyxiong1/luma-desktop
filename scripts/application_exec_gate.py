@@ -5,6 +5,7 @@ Two anonymous pipes and an optional sealed content descriptor cross this
 boundary. The status pipe closes on exec. No display is opened here.
 """
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -21,6 +22,7 @@ def main():
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     status = args.status_fd
+    stage = 'registration'
     try:
         if not command or args.go_fd < 3 or status < 3 or args.go_fd == status:
             raise ValueError('Invalid application exec gate arguments')
@@ -36,14 +38,27 @@ def main():
         os.close(args.go_fd)
         if args.content_fd is not None:
             from application_content import read_sealed_content
-            try:read_sealed_content(args.content_fd,command).validate_files()
-            finally:os.close(args.content_fd)
+            try:
+                content = read_sealed_content(args.content_fd, command)
+                stage = 'content'
+                content.validate_files()
+            finally:
+                os.close(args.content_fd)
+        stage = 'exec'
         os.execve(command[0], command, os.environ)
     except (OSError, ValueError, RuntimeError, TimeoutError) as error:
         message = {'status': 'exec_failed', 'error': type(error).__name__,
                    'detail': str(error)[:256], 'errno': getattr(error, 'errno', None)}
+        if stage == 'content':
+            default = {errno.ENOENT: 'document_missing', errno.ENOTDIR: 'document_missing',
+                       errno.EACCES: 'document_unreadable', errno.EPERM: 'document_unreadable'}
+            message['content_error'] = getattr(error, 'code', default.get(message['errno'], 'document_unavailable'))
         try:
-            os.write(status, (json.dumps(message) + '\n').encode()[:1024])
+            encoded = json.dumps(message).encode() + b'\n'
+            if len(encoded) > 1024:
+                message['detail'] = message['detail'][:64]
+                encoded = json.dumps(message).encode() + b'\n'
+            os.write(status, encoded)
         except OSError:
             pass
         return 125

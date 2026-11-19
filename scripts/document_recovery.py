@@ -6,10 +6,32 @@ from pathlib import Path
 import re
 
 from application_content import ContentIntent
-from desktop_catalog import identity_error
+from desktop_catalog import identity_error, normalize_uri
 from profile_record import read_private_json, write_private_json
 
 MAX_RECORDS = 16
+FAILURE_MESSAGES = {
+    'document_missing': 'A file is missing.',
+    'document_unreadable': 'A file can no longer be read.',
+    'document_changed': 'A file changed since the previous session.',
+    'document_unavailable': 'A file could not be checked.',
+    'application_changed': 'The application command changed.',
+    'application_unavailable': 'The saved application is unavailable.',
+    'application_failed': 'The application did not open a document window.',
+    'service_unavailable': 'The application service is unavailable.',
+}
+
+
+def document_label(document):
+    # Only display basenames. Diagnostics and the durable checkpoint retain
+    # the original paths; the read-only UI feed does not carry them.
+    names = []
+    for uri in document.content.uris[:3]:
+        _, path = normalize_uri(uri)
+        name = Path(path).name
+        names.append(''.join(c if c.isprintable() else '\ufffd' for c in name[:128]))
+    additional = len(document.content.uris) - len(names)
+    return ', '.join(names) + (f' and {additional} more' if additional else '')
 
 
 @dataclass(frozen=True)
@@ -47,6 +69,8 @@ class DocumentRecovery:
         self.seen = set()
         self.outcomes = {}
         self.attempted = None
+        self.requested = {}
+        self.failure_codes = {}
         self.available = True
         self.error = None
 
@@ -99,3 +123,11 @@ class DocumentRecovery:
     def snapshot(self):
         return dict(status='ready' if self.error is None else 'unavailable',
                     saved=len(self.saved), outcomes=dict(self.outcomes), error=self.error)
+
+    def report(self):
+        rows = []
+        for key, document in self.requested.items():
+            status = self.outcomes.get(key, {}).get('state', 'starting')
+            detail = FAILURE_MESSAGES[self.failure_codes.get(key, 'application_failed')] if status == 'failed' else ''
+            rows.append(dict(title=document_label(document), state=status, detail=detail))
+        return dict(enabled=True, available=self.error is None, rows=rows)

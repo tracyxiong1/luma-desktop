@@ -26,7 +26,7 @@ from application_journal import ApplicationJournal, JournalConflict, JournalErro
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
 from application_content import ContentIntent,ContentInput,create_sealed_content,entry_plan
-from document_recovery import DocumentLaunch
+from document_recovery import DocumentLaunch, FAILURE_MESSAGES
 
 MAX_MESSAGE = 16384
 MAX_OUTPUT = 1048576
@@ -122,6 +122,7 @@ class LaunchSlot:
     bound_windows: set = field(default_factory=set)
     content: ContentIntent | None = None
     document: DocumentLaunch | None = None
+    content_error: str = ''
 
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
@@ -164,6 +165,7 @@ class Peer:
     incoming: bytearray = field(default_factory=bytearray)
     outgoing: bytearray = field(default_factory=bytearray)
     authenticated: bool = False
+    scope: str = 'catalog'
     last_revision: int = -1
     deadline: float = field(default_factory=lambda: time.monotonic()+3)
 
@@ -363,14 +365,20 @@ class ApplicationService(NativeWindowOwners):
         command = request.get('command')
         if not peer.authenticated:
             token = request.get('token')
-            if command == 'hello' and request.get('version') == 1 and isinstance(token, str) and secrets.compare_digest(token.encode(), self.token.encode()):
+            scope = request.get('scope', 'catalog')
+            if (command == 'hello' and request.get('version') == 1 and scope in ('catalog', 'recovery')
+                    and isinstance(token, str) and secrets.compare_digest(token.encode(), self.token.encode())):
                 peer.authenticated = True
+                peer.scope = scope
                 self.reply(peer, request, version=1)
             else:
                 self.close_peer(peer)
             return
         if request.get('epoch') != self.epoch:
             self.reply(peer, request, False, 'Application service epoch changed'); return
+        if peer.scope == 'recovery':
+            self.reply(peer, request, False, 'This connection can only observe session recovery')
+            return
         if command == 'refresh':
             self.refresh()
             self.reply(peer, request)
@@ -771,16 +779,21 @@ class ApplicationService(NativeWindowOwners):
         if recovery is None:
             return
         recovery.load()
+        recovery.requested = dict(recovery.saved)
         for key, document in recovery.saved.items():
+            failure = 'application_unavailable'
             try:
                 if self.worker_control is None or self.worker_failed:
+                    failure = 'service_unavailable'
                     raise EntryError('The application execution worker is unavailable')
                 entry = self.plan_entry(document.desktop_id, document.content)
                 if entry is None:
                     raise EntryError('The saved document application is unavailable')
                 fingerprint, argv, cwd = self.entry_plan(entry, document.content)
                 if fingerprint != document.fingerprint:
+                    failure = 'application_changed'
                     raise EntryError('The saved document application has changed')
+                failure = 'application_failed'
                 slot = LaunchSlot(document.desktop_id, 'restore-'+secrets.token_hex(16), entry.name,
                                   fingerprint, argv, cwd, entry.app_ids, spawned=True, restored=True,
                                   content=document.content, document=document)
@@ -792,6 +805,7 @@ class ApplicationService(NativeWindowOwners):
                 recovery.outcomes[key] = {'state': 'starting'}
             except (OSError, ValueError, RuntimeError) as error:
                 recovery.outcomes[key] = {'state': 'failed', 'reason': str(error)[:256]}
+                recovery.failure_codes[key] = failure
 
     def record_recovery(self):
         builtins, documents = self.recovery, self.document_recovery
@@ -954,6 +968,9 @@ class ApplicationService(NativeWindowOwners):
             try:
                 error = json.loads(slot.status_bytes)
                 slot.detail = str(error.get('detail', 'Application exec failed'))[:256]
+                content_error = error.get('content_error')
+                if isinstance(content_error, str) and content_error in FAILURE_MESSAGES:
+                    slot.content_error = content_error
             except (ValueError, AttributeError):
                 slot.detail = 'Invalid application exec status'
             slot.state, slot.execution_state = 'failed', 'exec_failed'
@@ -1414,6 +1431,8 @@ class ApplicationService(NativeWindowOwners):
             if slot.restored and recovery.outcomes.get(key, {}).get('state') in ('starting', 'no_window'):
                 if slot.execution_state in ('exited', 'exec_failed'):
                     recovery.outcomes[key] = {'state': 'failed', 'reason': slot.detail}
+                    if slot.document is not None and slot.content_error:
+                        recovery.failure_codes[key] = slot.content_error
                 elif slot.state == 'running_no_window':
                     recovery.outcomes[key] = {'state': 'no_window'}
             self.retire_children(slot)
@@ -1472,6 +1491,23 @@ class ApplicationService(NativeWindowOwners):
             state['catalog_errors'] = errors
         return state
 
+    def recovery_report(self):
+        applications = dict(enabled=False, available=True, rows=[])
+        if self.recovery is not None:
+            applications.update(enabled=self.recovery.restore, available=self.recovery.error is None)
+            names = {
+                'org.luma.Files.desktop': 'Files',
+                'org.luma.Notes.desktop': 'Luma Notes',
+                'org.luma.Settings.desktop': 'System Settings',
+            }
+            for desktop, outcome in self.recovery.outcomes.items():
+                status = outcome['state']
+                applications['rows'].append(dict(title=names.get(desktop, desktop), state=status,
+                                                  detail='The application could not be reopened.' if status == 'failed' else ''))
+        documents = (self.document_recovery.report() if self.document_recovery is not None
+                     else dict(enabled=False, available=True, rows=[]))
+        return dict(profile=self.recovery is not None, applications=applications, documents=documents)
+
     def publish(self):
         self.lifecycle()
         state = self.snapshot()
@@ -1482,10 +1518,16 @@ class ApplicationService(NativeWindowOwners):
             temporary = path.with_suffix('.tmp')
             temporary.write_text(json.dumps(dict(epoch=self.epoch, revision=self.revision, **state), indent=2)+'\n')
             temporary.replace(path)
+        report = None
         for peer in list(self.peers.values()):
             if peer.authenticated and peer.last_revision != self.revision:
                 peer.last_revision = self.revision
-                self.enqueue(peer, dict(event='snapshot', epoch=self.epoch, revision=self.revision, state=state))
+                if peer.scope == 'recovery':
+                    if report is None:
+                        report = self.recovery_report()
+                    self.enqueue(peer, dict(event='recovery', epoch=self.epoch, revision=self.revision, report=report))
+                else:
+                    self.enqueue(peer, dict(event='snapshot', epoch=self.epoch, revision=self.revision, state=state))
 
     def serve(self, stopped):
         control = None

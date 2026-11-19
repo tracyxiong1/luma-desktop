@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 
@@ -24,6 +25,7 @@ helpers = recovery.helpers
 placement = recovery.placement
 APP = 'org.example.DocumentReader'
 DESKTOP = APP+'.desktop'
+SETTINGS = 'org.luma.Settings'
 
 
 def install_reader(base, profile):
@@ -107,6 +109,39 @@ def record_placement(path, fingerprint):
 
 def window_action(desk, window, operation='activate'):
     activate_window_menu(desk.control, desk.run, window['id'], desk.send, operation=operation)
+
+
+def open_recovery_report(desk):
+    settings = desk.open_app('System Settings', SETTINGS)
+    desk.control_click('display-settings.json', SETTINGS, 'recovery_navigation')
+    return settings
+
+
+def rendered_report(run):
+    return helpers.read(run/'display-settings.json').get('ui', {}).get('recovery', {})
+
+
+def report_rows(run):
+    return {row['title']: row for row in rendered_report(run).get('rows', [])}
+
+
+def scoped_feed(session, home):
+    runtime = Path(session['runtime'])
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        sock.connect(str(runtime/'applications.sock'))
+        with sock.makefile('rb') as wire:
+            token = (runtime/'control.token').read_text()
+            sock.sendall(json.dumps(dict(command='hello', id=1, version=1, scope='recovery', token=token)).encode()+b'\n')
+            hello = json.loads(wire.readline())
+            assert hello['status'] == 'accepted'
+            message = json.loads(wire.readline())
+            assert message['event'] == 'recovery'
+            assert str(home) not in json.dumps(message) and 'catalog' not in message
+            sock.sendall(json.dumps(dict(command='refresh', id=2, epoch=hello['epoch'])).encode()+b'\n')
+            while (reply := json.loads(wire.readline()))['event'] == 'recovery':
+                pass
+            assert reply['id'] == 2 and reply['status'] == 'rejected'
 
 
 def main():
@@ -205,8 +240,14 @@ def main():
         with helpers.launch(run, home, profile, restore_apps=True, demo=False) as (_, session):
             with ControlClient(session['runtime']) as control:
                 assert not recovery.windows(control, APP) and not restored(run)
+                desk = helpers.Desktop(run, session, control)
+                open_recovery_report(desk)
+                wait(lambda: report_rows(run).get('Documents', {}).get('detail')
+                     == 'This session started without automatic recovery for documents.',
+                     'real Settings explains when document reopening was disabled')
         assert path.read_bytes() == before
         record('built-in opt-in alone neither reopens documents nor changes their checkpoint')
+        record('real Settings shows the disabled document recovery option')
 
         run = base/'restored'
         with helpers.launch(run, home, profile, remote=True, restore_documents=True, demo=False) as (process, session):
@@ -233,16 +274,36 @@ def main():
                 assert 'No such file' in outcome('Gone.txt')['reason']
                 assert path.read_bytes() == before
                 record('deleted and replaced files never reach the reader and keep their failed records')
+                scoped_feed(session, home)
+                record('the scoped session feed omits full paths and only accepts observation')
 
                 client = RemoteInput(session, run, control)
                 try:
                     desk = helpers.Desktop(run, session, control, client)
+                    settings = open_recovery_report(desk)
+                    def visible_attempts():
+                        rows = report_rows(run)
+                        return (rows if all(rows.get(name, {}).get('status') == 'Restored' for name in names)
+                                and rows.get('Gone.txt', {}).get('detail') == 'A file is missing.'
+                                and rows.get('Replaced.txt', {}).get('detail') == 'A file changed since the previous session.'
+                                else None)
+                    rows = wait(visible_attempts, 'actual remote Recovery page identifies successes and why files were skipped')
+                    assert all(rows[name]['plain'] for name in expected)
+                    assert all(rows[name]['status'] == 'Skipped' for name in ('Gone.txt', 'Replaced.txt'))
+                    assert str(home) not in json.dumps(rendered_report(run))
+                    record('authenticated real Settings renders named missing, changed and restored documents as plain text')
+                    desk.send('key', 'Tab')
+                    wait(lambda: rendered_report(run).get('focused'), 'the report can be reached by keyboard focus')
                     activate_window_menu(control, run, alpha['id'], desk.send)
                     desk.send('key', 'ctrl+q')
                     wait(lambda: outcome(names[0]).get('state') == 'closed'
                          and {d.key for d in checkpoint(path)} == {key(n) for n in expected if n != names[0]},
                          'closing the first reader clears only its record')
                     assert [w['title'] for w in recovery.windows(control, APP)] == [expected[names[1]]]
+                    activate_window_menu(control, run, settings['id'], desk.send)
+                    wait(lambda: report_rows(run).get(names[0], {}).get('status') == 'Closed',
+                         'the Recovery page updates when a restored document closes')
+                    record('an open Recovery page updates the closed document without reloading')
                     window_action(desk, beta)
                     wait(lambda: (w := live_window(control, beta['id'])) and w['visible']
                          and not w['minimized'] and w['workspace'] == '2' and w['tile'] == 'left',
@@ -267,6 +328,10 @@ def main():
                            for v in states.values())
                 assert not recovery.windows(control, APP)
                 assert not any(slot['desktop_id'] == DESKTOP for slot in recovery.service(run)['launches'])
+                desk = helpers.Desktop(run, session, control)
+                open_recovery_report(desk)
+                wait(lambda: sum(row['detail'] == 'The application command changed.' for row in report_rows(run).values()) == 3,
+                     'Settings distinguishes an application command change from missing documents')
         record('a changed desktop command is refused before any reader launch')
 
         invalid_record = b'{"version":99,"documents":[]}\n'
@@ -276,6 +341,10 @@ def main():
             with ControlClient(session['runtime']) as control:
                 wait(lambda: restored(run).get('status') == 'unavailable', 'unknown checkpoint version diagnosed')
                 assert not recovery.windows(control, APP)
+                desk = helpers.Desktop(run, session, control)
+                open_recovery_report(desk)
+                wait(lambda: report_rows(run).get('Documents', {}).get('detail')
+                     == 'The saved recovery record is unavailable.', 'real Settings reports an unreadable saved record')
         assert path.read_bytes() == invalid_record
         record('an unknown checkpoint version is preserved and does not block session startup')
         assert len(set(result['core_builds'])) == 1
@@ -285,6 +354,9 @@ def main():
         for name in ('verify-document-recovery.py', 'document_recovery.py', 'application_content.py', 'desktop_catalog.py'):
             source = ROOT/'scripts'/name
             sources[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
+        for source in (ROOT/'settings').glob('*.*'):
+            if source.suffix in ('.py', '.qml'):
+                sources[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
         result['source_sha256'] = sources
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)
