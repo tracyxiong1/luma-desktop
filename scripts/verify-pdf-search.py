@@ -14,7 +14,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
-from file_search_worker import read_pdf
+from file_search_worker import read_structured_document
 from search_preferences import CACHE
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -77,7 +77,7 @@ make('Drawing.pdf', ('',))
     return private
 
 
-def install_reader(base, profile):
+def install_reader(base, profile, *, app_id=HANDLER, mime_types=('application/pdf',), prefix=b'%PDF-'):
     reader = base/'pdf-reader.py'
     reader.write_text(f"""import hashlib, sys
 from pathlib import Path
@@ -87,9 +87,9 @@ preload_python_gui()
 from PySide6.QtWidgets import QApplication, QLabel
 source = Path(sys.argv[1])
 data = source.read_bytes()
-assert data.startswith(b'%PDF-')
+assert data.startswith({prefix!r})
 app = QApplication([sys.argv[0]])
-app.setDesktopFileName({HANDLER!r})
+app.setDesktopFileName({app_id!r})
 window = QLabel(source.name)
 window.setWindowTitle(hashlib.sha256(data).hexdigest())
 window.resize(400, 200)
@@ -98,11 +98,12 @@ raise SystemExit(app.exec())
 """)
     files = read_entry('org.luma.Files.desktop', profile/'data/applications/org.luma.Files.desktop',
                        os.environ).argv(os.environ)
-    entry = install_fixture_entry(profile/'data', HANDLER+'.desktop', 'PDF Search Reader',
-                                  files[:-1] + [str(reader)], app_ids=[HANDLER])
+    entry = install_fixture_entry(profile/'data', app_id+'.desktop', 'Search Test Reader',
+                                  files[:-1] + [str(reader)], app_ids=[app_id])
     entry.write_text('\n'.join(line + ' %f' if line.startswith('Exec=') else line
-                               for line in entry.read_text().splitlines()) + '\nMimeType=application/pdf;\n')
-    (profile/'config/mimeapps.list').write_text(f'[Default Applications]\napplication/pdf={HANDLER}.desktop;\n')
+                               for line in entry.read_text().splitlines()) + '\nMimeType='+';'.join(mime_types)+';\n')
+    defaults = ''.join(f'{mime}={app_id}.desktop;\n' for mime in mime_types)
+    (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+defaults)
 
 
 def exercise(desk, home, profile, record):
@@ -190,7 +191,8 @@ def main():
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     sources = ('scripts/verify-pdf-search.py', 'scripts/verify-search-index.py', 'scripts/file_search_worker.py',
-               'scripts/pdf_search_extract.py', 'scripts/search_index_cache.py', 'scripts/preview_runtime.py',
+               'scripts/pdf_search_extract.py', 'scripts/document_search_extract.py',
+               'scripts/search_index_cache.py', 'scripts/preview_runtime.py',
                'dependencies/preview/source.json', 'shell/main.py', 'shell/file_search.py', 'shell/Shell.qml')
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
@@ -202,12 +204,12 @@ def main():
     try:
         documents = home/'Documents'
         for name in ('Malformed.pdf', 'Plain-disguised.pdf', 'Drawing.pdf'):
-            assert read_pdf((documents/name).read_bytes()) == ('', False), name
-        assert read_pdf((documents/'Long.pdf').read_bytes()) == ('', True)
+            assert read_structured_document((documents/name).read_bytes(), 'pdf') == ('', False), name
+        assert read_structured_document((documents/'Long.pdf').read_bytes(), 'pdf') == ('', True)
         data = (documents/PDF).read_bytes()
-        with patch('file_search_worker.PDF_TIMEOUT', 0.001):
-            assert read_pdf(data) == ('', True)
-        assert read_pdf(data) == ('cover sheet '+TERMS, False)
+        with patch('file_search_worker.DOCUMENT_TIMEOUT', 0.001):
+            assert read_structured_document(data, 'pdf') == ('', True)
+        assert read_structured_document(data, 'pdf') == ('cover sheet '+TERMS, False)
         record('the actual extractor reports the page budget and forced deadline, and a fresh child recovers')
 
         with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input) as (proc, session):

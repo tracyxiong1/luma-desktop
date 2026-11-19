@@ -15,7 +15,7 @@ import time
 
 from application_catalog_watch import ENTRY_EVENTS, EVENT, IN_IGNORED, IN_ONLYDIR, IN_Q_OVERFLOW, SELF_EVENTS
 from application_content import FIELDS, current_identity
-from pdf_search_extract import MAX_PDF_BYTES, MAX_PDF_TEXT, UNSUPPORTED
+from document_search_extract import FORMATS, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_TEXT, UNSUPPORTED
 from search_index_cache import SearchIndexCache
 from search_preferences import SearchPreferences
 
@@ -33,9 +33,9 @@ TEXT_EXTENSIONS = ('.txt', '.md', '.markdown', '.rst', '.org', '.csv', '.tsv', '
 TEXT_MAX_BYTES = 64 * 1024
 TEXT_TOTAL_BYTES = 8 * 1024 * 1024
 TEXT_MAX_FILES = 512
-PDF_MAX_FILES = 12
-PDF_TOTAL_BYTES = 16 * 1024 * 1024
-PDF_TIMEOUT = 0.8
+DOCUMENT_MAX_FILES = 12
+DOCUMENT_TOTAL_BYTES = 16 * 1024 * 1024
+DOCUMENT_TIMEOUT = 0.8
 BINARY_CONTROLS = re.compile(rb'[\x00-\x08\x0b\x0e-\x1f\x7f]')
 
 
@@ -66,21 +66,22 @@ def read_text(data):
         return ''
 
 
-def read_pdf(data):
+def read_structured_document(data, mode):
     if not data:
         return '', False
     try:
-        fd = os.memfd_create('luma-pdf-text', os.MFD_CLOEXEC)
+        fd = os.memfd_create('luma-document-text', os.MFD_CLOEXEC)
         with os.fdopen(fd, 'rb+') as result:
             child = subprocess.run(
-                [sys.executable, '-Es', str(Path(__file__).with_name('pdf_search_extract.py')), str(os.getpid())],
-                input=data, stdout=result, stderr=subprocess.DEVNULL, timeout=PDF_TIMEOUT,
+                [sys.executable, '-Es', str(Path(__file__).with_name('document_search_extract.py')),
+                 str(os.getpid()), mode],
+                input=data, stdout=result, stderr=subprocess.DEVNULL, timeout=DOCUMENT_TIMEOUT,
                 env={'LANG': 'C.UTF-8'})
             if child.returncode:
                 return '', child.returncode != UNSUPPORTED
             result.seek(0)
-            text = result.read(MAX_PDF_TEXT+1)
-            if len(text) > MAX_PDF_TEXT:
+            text = result.read(MAX_DOCUMENT_TEXT+1)
+            if len(text) > MAX_DOCUMENT_TEXT:
                 return '', True
             return search_text(text.decode('utf-8')), False
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
@@ -97,11 +98,11 @@ class Contents:
         self.cache_hits = 0
         self.dirty = cache is not None and cache.invalid
         self.limited = False
-        self.pdf_limited = set()
+        self.document_limits = set()
 
     def reconcile(self, directories):
         allowed, total = {}, 0
-        pdf_count = pdf_bytes = 0
+        document_count = document_bytes = 0
         self.limited = False
         for directory in sorted(directories):
             _, files, _ = directories[directory]
@@ -111,14 +112,15 @@ class Contents:
                     continue
                 size = identity[3]
                 lower = name.casefold()
-                if lower.endswith('.pdf'):
-                    if size > MAX_PDF_BYTES or pdf_count >= PDF_MAX_FILES or pdf_bytes + size > PDF_TOTAL_BYTES:
+                if lower.rpartition('.')[2] in FORMATS:
+                    if (size > MAX_DOCUMENT_BYTES or document_count >= DOCUMENT_MAX_FILES
+                            or document_bytes + size > DOCUMENT_TOTAL_BYTES):
                         self.limited = True
                         continue
-                    pdf_count += 1
-                    pdf_bytes += size
+                    document_count += 1
+                    document_bytes += size
                 elif lower.endswith(TEXT_EXTENSIONS):
-                    if (size > TEXT_MAX_BYTES or len(allowed) - pdf_count >= TEXT_MAX_FILES
+                    if (size > TEXT_MAX_BYTES or len(allowed) - document_count >= TEXT_MAX_FILES
                             or total + size > TEXT_TOTAL_BYTES):
                         self.limited = True
                         continue
@@ -129,7 +131,7 @@ class Contents:
         retained = {key: entry for key, entry in self.entries.items() if allowed.get(key) == entry[0]}
         self.dirty |= len(retained) != len(self.entries)
         self.entries = retained
-        self.pdf_limited.intersection_update(retained)
+        self.document_limits.intersection_update(retained)
         self.cache_hits += len(self.loaded & self.entries.keys())
         self.loaded.clear()
         self.pending = collections.deque((key, identity) for key, identity in allowed.items() if key not in self.entries)
@@ -137,20 +139,21 @@ class Contents:
 
     def step(self, directory_fd):
         (directory, name), identity = self.pending.popleft()
-        pdf = name.casefold().endswith('.pdf')
+        mode = name.casefold().rpartition('.')[2]
+        structured = mode in FORMATS
         data = b''
         try:
             fd = directory_fd(directory)
             try:
-                data = read_document(fd, name, identity, MAX_PDF_BYTES if pdf else TEXT_MAX_BYTES)
+                data = read_document(fd, name, identity, MAX_DOCUMENT_BYTES if structured else TEXT_MAX_BYTES)
             finally:
                 os.close(fd)
         except OSError:
             pass
-        if pdf:
-            body, limited = read_pdf(data)
+        if structured:
+            body, limited = read_structured_document(data, mode)
             if limited:
-                self.pdf_limited.add((directory, name))
+                self.document_limits.add((directory, name))
         else:
             body = read_text(data)
         self.entries[directory, name] = identity, body
@@ -192,7 +195,7 @@ class Index:
         self.queued = set(self.roots)
         self.limit = False
         self.rows = 0
-        cache = (SearchIndexCache(preference, home, self.roots, self.exclusions, TEXT_MAX_FILES + PDF_MAX_FILES)
+        cache = (SearchIndexCache(preference, home, self.roots, self.exclusions, TEXT_MAX_FILES + DOCUMENT_MAX_FILES)
                  if contents and preference is not None and preference.cache_token else None)
         self.contents = Contents(cache) if contents else None
 
@@ -202,7 +205,7 @@ class Index:
 
     @property
     def limited(self):
-        return self.limit or bool(self.contents and (self.contents.limited or self.contents.pdf_limited))
+        return self.limit or bool(self.contents and (self.contents.limited or self.contents.document_limits))
 
     def queue(self, path):
         if path not in self.queued:

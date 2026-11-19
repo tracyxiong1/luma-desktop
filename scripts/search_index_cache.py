@@ -30,7 +30,7 @@ class SearchIndexCache:
             pdf_runtime = load_lock()['sha256']
         except (OSError, ValueError, KeyError):
             pdf_runtime = ''
-        self.header = dict(version=2, unicode=unicodedata.unidata_version, pdf_runtime=pdf_runtime,
+        self.header = dict(version=3, unicode=unicodedata.unidata_version, pdf_runtime=pdf_runtime,
                            preference=preference.document(),
                            home=str(home), roots=sorted(map(str, roots)), excluded=sorted(map(str, exclusions)))
         self.max_files = max_files
