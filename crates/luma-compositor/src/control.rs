@@ -232,7 +232,10 @@ impl Control {
                 }
                 let output_command = matches!(
                     command,
-                    "configure_output" | "set_scale" | "configure_virtual_output_scale"
+                    "configure_output"
+                        | "set_scale"
+                        | "configure_virtual_output_scale"
+                        | "set_virtual_secondary_connected"
                 );
                 let remote_authorization = if output_command {
                     state
@@ -497,21 +500,31 @@ impl Control {
                                 reply["reason"] = json!("unsupported_scale");
                             }
                         }
-                        "configure_output" | "configure_virtual_output_scale" => {
-                            let serial = request["scale"].as_f64().and_then(|scale| {
-                                if command == "configure_virtual_output_scale" {
-                                    state.configure_virtual_output_scale(
-                                        request["output"].as_str()?,
-                                        scale,
-                                    )
-                                } else {
+                        "configure_output"
+                        | "configure_virtual_output_scale"
+                        | "set_virtual_secondary_connected" => {
+                            let serial = match command {
+                                "set_virtual_secondary_connected" => {
+                                    request["connected"].as_bool().and_then(|connected| {
+                                        state.set_virtual_secondary_connected(connected)
+                                    })
+                                }
+                                "configure_virtual_output_scale" => {
+                                    request["scale"].as_f64().and_then(|scale| {
+                                        state.configure_virtual_output_scale(
+                                            request["output"].as_str()?,
+                                            scale,
+                                        )
+                                    })
+                                }
+                                _ => request["scale"].as_f64().and_then(|scale| {
                                     state.configure_output(
                                         request["width"].as_i64()?,
                                         request["height"].as_i64()?,
                                         scale,
                                     )
-                                }
-                            });
+                                }),
+                            };
                             if let Some(serial) = serial {
                                 reply["status"] = json!("accepted");
                                 reply["configuration_id"] = json!(serial);
@@ -1001,6 +1014,7 @@ impl Luma {
         }
         let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "window_placement_storage":self.window_placements.model(), "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "output_canvas":output_canvas,
+            "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
             "launch_intents":self.launch_intents.snapshot(),
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),

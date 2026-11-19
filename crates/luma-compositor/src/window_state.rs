@@ -154,7 +154,11 @@ impl Luma {
                     top.with_pending_state(|state| {
                         state.states.unset(xdg_toplevel::State::Suspended);
                     });
-                    crate::gtk_shell::send_pending_configure(top);
+                    if self.window_layouts.contains_key(&window) {
+                        self.configure_window_layout(&window);
+                    } else {
+                        crate::gtk_shell::send_pending_configure(top);
+                    }
                 }
             }
         }

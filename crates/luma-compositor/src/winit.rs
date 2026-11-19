@@ -22,16 +22,23 @@ use smithay::{
         winit::{self, WinitEvent},
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-    reexports::calloop::{
-        timer::{TimeoutAction, Timer},
-        EventLoop,
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            EventLoop,
+        },
+        wayland_server::{backend::GlobalId, DisplayHandle},
     },
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::{window_state::fit_window_origin, Luma};
 
+mod virtual_secondary;
+pub(crate) use virtual_secondary::VirtualSecondary;
+
 pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
+const SECONDARY_NAME: &str = "winit-right";
 
 type CanvasSurface =
     RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
@@ -93,10 +100,10 @@ impl Luma {
     }
 
     pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
+        if self.virtual_secondary.is_some() {
+            return None;
+        }
         let min_width = if self.space.outputs().nth(1).is_some() {
-            if !self.remote_input.enabled() {
-                return None;
-            }
             i64::from(MIN_DUAL_CANVAS_WIDTH)
         } else {
             640
@@ -323,6 +330,27 @@ fn update_mode(output: &Output, size: Size<i32, Physical>, scale: f64, x: i32) {
     }
 }
 
+fn create_output(
+    display: &DisplayHandle,
+    name: &str,
+    size: Size<i32, Physical>,
+    scale: f64,
+    x: i32,
+) -> (Output, GlobalId) {
+    let output = Output::new(
+        name.into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Smithay".into(),
+            model: "Winit".into(),
+        },
+    );
+    update_mode(&output, size, scale, x);
+    let global = output.create_global::<Luma>(display);
+    (output, global)
+}
+
 pub fn init_winit(
     event_loop: &mut EventLoop<'static, Luma>,
     data: &mut Luma,
@@ -395,7 +423,7 @@ pub fn init_winit(
     for (name, x, width, scale) in [
         ("winit", 0, split, 1.0),
         (
-            "winit-right",
+            SECONDARY_NAME,
             split,
             size.w - split,
             secondary_scale.unwrap_or(1.0),
@@ -404,18 +432,12 @@ pub fn init_winit(
         if width == 0 {
             continue;
         }
-        let output = Output::new(
-            name.into(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Smithay".into(),
-                model: "Winit".into(),
-            },
-        );
-        output.create_global::<Luma>(&display_handle);
-        update_mode(&output, (width, size.h).into(), scale, x);
+        let (output, global) =
+            create_output(&display_handle, name, (width, size.h).into(), scale, x);
         state.space.map_output(&output, (x, 0));
+        if name == SECONDARY_NAME && !state.remote_input.enabled() {
+            state.virtual_secondary = Some(VirtualSecondary::new(global, scale));
+        }
     }
     let mut canvas = None;
 

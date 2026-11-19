@@ -74,7 +74,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
-                : [desktopWidth, desktopHeight, scaleChoice, virtualScaleChoice, resetButton, applyButton])
+                : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -93,6 +93,7 @@ ApplicationWindow {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             virtual_scale: box(virtualScaleChoice), virtual_scale_popup: virtualScaleChoice.popup.visible,
+            secondary_toggle: box(secondaryToggle),
             close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
@@ -456,7 +457,7 @@ ApplicationWindow {
                     }
                 }
                 GridLayout {
-                    visible: !window.displayState.multiple_outputs
+                    visible: !window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available
                     columns: 2
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
@@ -501,6 +502,15 @@ ApplicationWindow {
                         onActivated: displays.edit(window.displayState.draft.width, window.displayState.draft.height, window.displayState.supported_scales[index])
                     }
                 }
+                Button {
+                    id: secondaryToggle
+                    visible: window.displayState.virtual_secondary_available
+                    enabled: window.displayState.can_toggle_secondary
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: window.displayState.virtual_secondary_connected
+                        ? qsTr("Disconnect Secondary Display") : qsTr("Connect Secondary Display")
+                    onClicked: displays.toggle_secondary()
+                }
                 RowLayout {
                     visible: window.displayState.virtual_scale_supported
                     Layout.fillWidth: true
@@ -524,7 +534,7 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.tokens.font.small
                     color: theme.tokens.colors.muted
-                    visible: !window.displayState.multiple_outputs
+                    visible: !window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available
                     text: "Larger scale makes text and controls easier to read. Changes apply to this desktop session."
                 }
                 Label {
@@ -536,7 +546,8 @@ ApplicationWindow {
                     Accessible.role: Accessible.AlertMessage
                 }
                 RowLayout {
-                    visible: !window.displayState.multiple_outputs || window.displayState.virtual_scale_supported
+                    visible: window.displayState.busy || window.displayState.virtual_scale_supported
+                        || (!window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available)
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }
@@ -544,10 +555,18 @@ ApplicationWindow {
                     Button {
                         id: resetButton
                         text: "Reset"
+                        visible: !window.displayState.virtual_secondary_available || window.displayState.virtual_scale_supported
                         enabled: window.displayState.can_reset
                         onClicked: displays.reset()
                     }
-                    Button { id: applyButton; text: "Apply"; highlighted: true; enabled: window.displayState.can_apply; onClicked: displays.apply() }
+                    Button {
+                        id: applyButton
+                        text: "Apply"
+                        highlighted: true
+                        visible: !window.displayState.virtual_secondary_available || window.displayState.virtual_scale_supported
+                        enabled: window.displayState.can_apply
+                        onClicked: displays.apply()
+                    }
                 }
                 Item { Layout.preferredHeight: 8 }
             }

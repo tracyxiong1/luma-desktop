@@ -102,6 +102,7 @@ impl Luma {
     pub fn set_scale(&mut self, scale: f64) -> bool {
         if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
             || self.pending_output.is_some()
+            || self.virtual_secondary.is_some()
             || self.space.outputs().nth(1).is_some()
         {
             return false;
@@ -134,7 +135,14 @@ impl Luma {
             }
             self.update_window_scale(&window);
         }
-        let constrained: Vec<_> = self.window_layouts.keys().cloned().collect();
+        let constrained: Vec<_> = self
+            .window_layouts
+            .keys()
+            // A suspended client may acknowledge without redrawing. Reflow
+            // its layout when it is mapped again, before requiring a buffer.
+            .filter(|window| !self.minimized_windows.contains_key(*window))
+            .cloned()
+            .collect();
         for window in constrained {
             self.configure_window_layout(&window);
         }
