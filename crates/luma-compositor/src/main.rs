@@ -40,6 +40,7 @@ mod winit;
 mod workspace_storage;
 mod workspaces;
 mod x11_layout;
+mod xdg_activation;
 mod xwayland;
 
 use smithay::reexports::{

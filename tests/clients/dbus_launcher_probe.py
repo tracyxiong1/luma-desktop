@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """An activatable application with an actual editable Wayland window."""
 import asyncio
+import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,15 @@ class LauncherProbe(ServiceInterface):
         self.calls = 0
         self.opens = []
         self.actions = []
+        self.tokens = []
+        self.native = None
+        self.show_native = False
+        if mode == 'native-token':
+            self.native = ctypes.CDLL(str(output.parent/'build/token-probe.so'))
+            self.native.token_probe_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            self.native.token_probe_start.restype = None
+            self.native.token_probe_show_target.argtypes = []
+            self.native.token_probe_show_target.restype = None
         self.window = QLineEdit()
         self.window.resize(500, 140)
         self.window.setWindowTitle(name)
@@ -28,12 +39,20 @@ class LauncherProbe(ServiceInterface):
     def publish(self):
         temporary = self.output.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(pid=os.getpid(), calls=self.calls, opens=self.opens, actions=self.actions,
+                                             tokens=self.tokens,
                                              text=self.window.text())))
         temporary.replace(self.output)
 
     @method()
     async def Activate(self, platform_data: 'a{sv}'):
+        self.record_token('Activate', platform_data)
         self.calls += 1
+        if self.native is not None:
+            self.native.token_probe_start(self.window.windowTitle().encode(),
+                                          platform_data['activation-token'].value.encode())
+            self.show_native = True
+            self.publish()
+            return
         if self.mode == 'slow':
             self.publish()
             await asyncio.sleep(.9)
@@ -44,6 +63,7 @@ class LauncherProbe(ServiceInterface):
     async def Open(self, uris: 'as', platform_data: 'a{sv}'):
         if any(uri.endswith('/refuse.txt') for uri in uris):
             raise DBusError('org.luma.Probe.OpenRefused', 'The probe refused this file')
+        self.record_token('Open', platform_data)
         self.opens.append(uris)
         self.window.show()
         self.publish()
@@ -52,9 +72,17 @@ class LauncherProbe(ServiceInterface):
     async def ActivateAction(self, action_name: 's', parameter: 'av', platform_data: 'a{sv}'):
         if action_name == 'Reject':
             raise DBusError('org.luma.Probe.ActionRefused', 'The probe refused this desktop action')
+        self.record_token('ActivateAction', platform_data)
         self.actions.append(dict(name=action_name, parameters=len(parameter), platform_keys=sorted(platform_data)))
         self.window.show()
         self.publish()
+
+    def record_token(self, member, data):
+        variant = data.get('activation-token')
+        if variant is not None and variant.signature == 's':
+            token = variant.value
+            if len(token) == 32 and token.isascii() and token.isalnum():
+                self.tokens.append(dict(method=member, digest=hashlib.sha256(token.encode()).hexdigest()))
 
 
 async def main(name, output, warm):
@@ -76,6 +104,9 @@ async def main(name, output, warm):
     disconnected = asyncio.create_task(bus.wait_for_disconnect())
     while not disconnected.done():
         qt.processEvents()
+        if probe.show_native and (probe.output.parent/'show-bus-target').exists():
+            probe.native.token_probe_show_target()
+            probe.show_native = False
         await asyncio.sleep(.01)
     await disconnected
 

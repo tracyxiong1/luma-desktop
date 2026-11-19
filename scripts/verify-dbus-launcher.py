@@ -38,6 +38,12 @@ def install_service(run, base, name, mode):
     (services/(name+'.service')).write_text(f'[D-BUS Service]\nName={name}\nExec={program}\n')
 
 
+def verify_tokens(probe, members):
+    tokens = probe['tokens']
+    assert [row['method'] for row in tokens] == members
+    assert len({row['digest'] for row in tokens}) == len(members)
+
+
 def exercise(desk, base, record, owners):
     run = desk.run
     applications = run/'data/applications'
@@ -80,6 +86,7 @@ def exercise(desk, base, record, owners):
 
     def accepted(name, calls):
         record_value = wait(lambda: observation(name, calls), 'the original service received Activate')
+        verify_tokens(record_value, ['Activate']*calls)
         if record_value['pid'] not in owners:
             owners[record_value['pid']] = os.pidfd_open(record_value['pid'])
         window = wait(lambda: proved_window(name), 'the authorized launch binds and focuses the exact original window')
@@ -223,6 +230,7 @@ def exercise_open(desk, base, record, owners):
         observed = wait(lambda: state if len((state := probe()).get('opens', [])) == count
                         else None, 'application received the exact D-Bus Open call')
         assert observed['calls'] == 0
+        verify_tokens(observed, ['Open']*count)
         wait(lambda: not chooser().get('request') and not dialog() and not files()['open_message'],
              'Files receives successful completion and closes the original request')
         return observed
@@ -305,6 +313,7 @@ def exercise_open(desk, base, record, owners):
     after = wait(lambda: state if (state := probe()).get('calls') == 1 else None,
                  'ordinary Launcher Activate uses the existing Open instance')
     assert after['pid'] == original['pid'] and after['opens'] == recovered['opens']
+    verify_tokens(after, ['Open', 'Open', 'Open', 'Activate'])
     assert launch()['instance'] == original['instance']
     record('ordinary Activate after a cold Open reuses the same registered instance')
 
@@ -438,7 +447,7 @@ def exercise_actions(desk, base, record, owners):
     install_service(run, base, ACTION_APP, 'cold')
     desk.send('key', 'Return')
     activated = wait(lambda: observed if (observed := observation()).get('actions') == [
-        dict(name='First', parameters=0, platform_keys=[])] else None, 'actual cold ActivateAction delivery')
+        dict(name='First', parameters=0, platform_keys=['activation-token'])] else None, 'actual cold ActivateAction delivery')
     owner = activated['pid']
     owners[owner] = os.pidfd_open(owner)
     first = active(ACTION_APP)
@@ -456,7 +465,8 @@ def exercise_actions(desk, base, record, owners):
     desk.send('key', 'Return')
     second = wait(lambda: observed if len((observed := observation()).get('actions', [])) == 2 else None,
                   'a different action is delivered to the original owner')
-    assert second['actions'][-1] == dict(name='Second', parameters=0, platform_keys=[])
+    assert second['actions'][-1] == dict(name='Second', parameters=0, platform_keys=['activation-token'])
+    verify_tokens(second, ['ActivateAction', 'ActivateAction'])
     current = active(ACTION_APP)
     settled()
     assert (current['id'], current['pid']) == (first['id'], owner)
@@ -615,6 +625,7 @@ def exercise_dock_actions(desk, base, record, owners):
     wait(lambda: [item['name'] for item in bus_probe()['actions']] == ['First', 'Second'],
          'fresh action delivery reaches the same D-Bus owner')
     wait(lambda: menu() is None, 'fresh Dock action closes the original popup')
+    verify_tokens(bus_probe(), ['Activate', 'ActivateAction', 'ActivateAction'])
     assert active(ACTION_APP)['pid'] == observed['pid']
     record('replacing an action under a held key cancels its launch, and new input reaches the updated action only once')
 

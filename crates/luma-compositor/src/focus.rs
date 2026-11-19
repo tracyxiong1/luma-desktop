@@ -516,6 +516,7 @@ impl Luma {
             self.workspaces.forget(id);
         }
         self.unmapped_windows.remove(window);
+        self.remove_launch_activation_target(window);
     }
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.

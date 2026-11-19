@@ -173,6 +173,7 @@ struct Launch {
     execution: &'static str,
     content_source: Option<crate::content_input::ContentInput>,
     bus_invocation_pending: bool,
+    activation_window: Option<Window>,
 }
 struct WindowChallenge {
     id: u64,
@@ -317,6 +318,7 @@ impl LaunchIntents {
             Launch {
                 content_source: plan.content_source.clone(),
                 bus_invocation_pending: plan.bus_entry_fingerprint.is_some(),
+                activation_window: None,
                 workspace,
                 target,
                 instance: plan.instance_generation,
@@ -401,8 +403,10 @@ impl LaunchIntents {
             .map(|(id, _)| *id)
     }
     fn valid_foreground(l: &Launch, origin: Option<InputOrigin>, choice: u64) -> bool {
+        !l.bus_invocation_pending && Self::token_foreground(l, origin, choice)
+    }
+    fn token_foreground(l: &Launch, origin: Option<InputOrigin>, choice: u64) -> bool {
         l.foreground == "pending"
-            && !l.bus_invocation_pending
             && origin == Some(l.origin)
             && l.choice == choice
             && l.started.elapsed() < HOST_TTL
@@ -784,6 +788,12 @@ impl Luma {
         if let Some(i) = self.launch_window_instance(w) {
             self.launch_intents.windows.insert(w.clone(), i);
             let origin = self.capture_shell_input_origin();
+            if self
+                .preferred_launch_window(i)
+                .is_some_and(|target| target != *w)
+            {
+                return (false, None);
+            }
             let authority = self.launch_foreground_authority(i, origin);
             return (self.launch_intents.consume_foreground(i, origin), authority);
         }
@@ -836,19 +846,22 @@ impl Luma {
             })
     }
     fn promote_launch_instance(&mut self, instance: u64) {
-        let target = self
-            .launch_intents
-            .windows
-            .iter()
-            .filter(|(w, i)| {
-                **i == instance
-                    && self.mapped_windows.contains(*w)
-                    && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
-            })
-            .max_by_key(|(w, _)| self.window_ids.get(*w).copied().unwrap_or(0))
-            .map(|(w, _)| w.clone());
+        let target = self.preferred_launch_window(instance).or_else(|| {
+            self.launch_intents
+                .windows
+                .iter()
+                .filter(|(w, i)| {
+                    **i == instance
+                        && self.mapped_windows.contains(*w)
+                        && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
+                })
+                .max_by_key(|(w, _)| self.window_ids.get(*w).copied().unwrap_or(0))
+                .map(|(w, _)| w.clone())
+        });
         let origin = self.capture_shell_input_origin();
-        if let Some(w) = target {
+        if let Some(w) = target.filter(|w| {
+            self.mapped_windows.contains(w) && self.launch_window_instance(w) == Some(instance)
+        }) {
             let authority = self.launch_foreground_authority(instance, origin);
             if self.launch_intents.consume_foreground(instance, origin) {
                 let state = self.activate_with_authority(&w, authority.clone());
@@ -856,6 +869,157 @@ impl Luma {
                     self.finish_shell_action(&authority, state);
                 }
             }
+        }
+    }
+    fn native_app_id_matches(window: &Window, name: &str) -> bool {
+        window.toplevel().is_some_and(|top| {
+            smithay::wayland::compositor::with_states(top.wl_surface(), |states| {
+                states
+                    .data_map
+                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                    .is_some_and(|attrs| attrs.lock().unwrap().app_id.as_deref() == Some(name))
+            })
+        })
+    }
+    fn launch_token_current(&self, id: u64) -> bool {
+        self.launch_intents.launches.get(&id).is_some_and(|l| {
+            self.launch_intents
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.generation == l.target.worker)
+                && l.claim.is_some()
+                && l.order == self.focus_choice_order()
+                && LaunchIntents::token_foreground(
+                    l,
+                    self.capture_shell_input_origin(),
+                    self.launch_intents.choice,
+                )
+                && self
+                    .launch_intents
+                    .instances
+                    .get(&l.instance)
+                    .is_some_and(|i| !i.retired)
+        })
+    }
+    fn issue_launch_token(&mut self, id: u64) -> Option<String> {
+        use crate::xdg_activation::LaunchToken;
+        let stale: Vec<_> = self
+            .xdg_activation_state
+            .tokens()
+            .filter_map(|(token, data)| {
+                data.user_data
+                    .get::<LaunchToken>()
+                    .filter(|tag| !self.launch_token_current(tag.0))
+                    .map(|_| token.clone())
+            })
+            .collect();
+        for token in stale {
+            self.xdg_activation_state.remove_token(&token);
+        }
+        if !self.launch_token_current(id) {
+            return None;
+        }
+        let (token, data) = self.xdg_activation_state.create_external_token(None);
+        data.user_data
+            .insert_if_missing_threadsafe(|| LaunchToken(id));
+        Some(token.as_str().to_owned())
+    }
+    pub(crate) fn request_launch_activation(
+        &mut self,
+        id: u64,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> bool {
+        if !self.launch_token_current(id) {
+            return false;
+        }
+        let launch = &self.launch_intents.launches[&id];
+        let instance = launch.instance;
+        let Some(window) = self
+            .window_ids
+            .keys()
+            .find(|w| {
+                w.toplevel().is_some_and(|top| top.wl_surface() == surface) && !self.is_shell(w)
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        if let Some(bound) = self.launch_window_instance(&window) {
+            if bound != instance {
+                return false;
+            }
+        } else {
+            // A bus client can request activation before its method returns
+            // and before the worker binds its Wayland window. Retain only a
+            // candidate. It cannot win focus without that exact later bind.
+            let slot = &self.launch_intents.instances[&instance];
+            let Some(name) = self
+                .launch_intents
+                .plans
+                .get(&launch.target.plan)
+                .filter(|p| p.bus_entry_fingerprint.is_some())
+                .and_then(|_| launch.target.desktop.strip_suffix(".desktop"))
+            else {
+                return false;
+            };
+            if slot
+                .process
+                .as_ref()
+                .is_some_and(|p| self.window_pid(&window) != Some(p.pid))
+                || !Self::native_app_id_matches(&window, name)
+            {
+                return false;
+            }
+        }
+        self.launch_intents
+            .launches
+            .get_mut(&id)
+            .unwrap()
+            .activation_window = Some(window);
+        self.promote_launch_instance(instance);
+        true
+    }
+    fn preferred_launch_window(&self, instance: u64) -> Option<Window> {
+        let slot = self.launch_intents.instances.get(&instance)?;
+        self.launch_intents
+            .launches
+            .iter()
+            .find_map(|(id, launch)| {
+                launch
+                    .activation_window
+                    .as_ref()
+                    .filter(|w| {
+                        launch.instance == instance
+                            && !launch.bus_invocation_pending
+                            && self.launch_token_current(*id)
+                            && self.window_ids.contains_key(*w)
+                            && match self.launch_window_instance(w) {
+                                Some(bound) => bound == instance,
+                                None => slot
+                                    .bus_app_id
+                                    .as_ref()
+                                    .zip(slot.process.as_ref())
+                                    .is_some_and(|(name, p)| {
+                                        self.window_pid(w) == Some(p.pid)
+                                            && Self::native_app_id_matches(w, name)
+                                    }),
+                            }
+                    })
+                    .cloned()
+            })
+    }
+    pub(crate) fn remove_launch_activation_target(&mut self, window: &Window) {
+        let mut fallback = None;
+        for launch in self.launch_intents.launches.values_mut() {
+            if launch.activation_window.as_ref() == Some(window) {
+                launch.activation_window = None;
+                if launch.foreground == "pending" {
+                    fallback = Some(launch.instance);
+                }
+            }
+        }
+        if let Some(instance) = fallback {
+            self.promote_launch_instance(instance);
         }
     }
     pub(crate) fn promote_launch_plan(&mut self, target: &LaunchTarget) {
@@ -967,7 +1131,15 @@ impl Luma {
                 }
                 Ok(result.reply)
             }
-            "worker_claim_launch" => self.launch_intents.claim_plan(worker, v),
+            "worker_claim_launch" => {
+                let mut reply = self.launch_intents.claim_plan(worker, v)?;
+                if reply["already_claimed"] == false {
+                    if let Some(token) = self.issue_launch_token(decimal(&reply["launch_id"])?) {
+                        reply["activation_token"] = json!(token);
+                    }
+                }
+                Ok(reply)
+            }
             "worker_complete_bus_invocation" => {
                 fields(v, &["worker_generation", "launch_id", "claim_id"])?;
                 let instance = self.launch_intents.complete_bus_invocation(
@@ -1313,15 +1485,7 @@ impl Luma {
                 if let Some(app_id) = i.bus_app_id.as_ref() {
                     // A bus service may already have a Wayland connection, and
                     // one connection can present windows for distinct app IDs.
-                    let toplevel = w.toplevel().ok_or("launch_window_mismatch")?;
-                    if !smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
-                        states
-                            .data_map
-                            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                            .is_some_and(|attrs| {
-                                attrs.lock().unwrap().app_id.as_ref() == Some(app_id)
-                            })
-                    }) {
+                    if !Self::native_app_id_matches(&w, app_id) {
                         return Err("launch_window_mismatch");
                     }
                 }

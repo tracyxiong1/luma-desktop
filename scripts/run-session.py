@@ -269,6 +269,7 @@ def main():
     for name in ("GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS", "IBUS_ADDRESS"):
         env.pop(name, None)
     env.pop("WAYLAND_DISPLAY", None)
+    env.pop("XDG_ACTIVATION_TOKEN", None)
     env.pop("SESSION_MANAGER", None)
     # Native sessions must not consume F24 as a private remote control marker.
     env.pop("LUMA_REMOTE_CANCEL_KEY", None)
