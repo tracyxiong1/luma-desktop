@@ -1,0 +1,57 @@
+diff --git a/src/xwayland/xwm/fence.rs b/src/xwayland/xwm/fence.rs
+index 4dc2d9f..a12a0cf 100755
+--- a/src/xwayland/xwm/fence.rs
++++ b/src/xwayland/xwm/fence.rs
+@@ -24,8 +24,8 @@ use x11rb::{
+     connection::Connection as _,
+     errors::ReplyOrIdError,
+     protocol::{
+-        xproto::{ClientMessageEvent, ConnectionExt as _, EventMask, Window, CLIENT_MESSAGE_EVENT},
+-        Event,
++        xproto::{ClientMessageEvent, ConnectionExt as _, EventMask, Window, CLIENT_MESSAGE_EVENT, GET_GEOMETRY_REQUEST},
++        ErrorKind, Event,
+     },
+     rust_connection::RustConnection,
+ };
+@@ -524,9 +524,14 @@ impl Reader {
+             self.drain_cached_births()?;
+         }
+         if let Err(err) = &prepared {
+-            let retired_bad_window = birth.retired()
+-                && matches!(err, ReplyOrIdError::X11Error(e) if e.error_kind == x11rb::protocol::ErrorKind::Window);
+-            if identity.tracking_uncertain() && !retired_bad_window {
++            // GetGeometry accepts a drawable, so a window that was destroyed
++            // after the request was queued can return BadDrawable. Suppress
++            // poisoning only after seeing the same resource's retirement.
++            let retired_window = birth.retired()
++                && matches!(err, ReplyOrIdError::X11Error(e) if identity.window == Some(e.bad_value)
++                    && (e.error_kind == ErrorKind::Window
++                        || (e.error_kind == ErrorKind::Drawable && e.major_opcode == GET_GEOMETRY_REQUEST)));
++            if identity.tracking_uncertain() && !retired_window {
+                 self.shared.poison();
+             }
+         }
+diff --git a/src/xwayland/xwm/prepared.rs b/src/xwayland/xwm/prepared.rs
+index 5979703..5302511 100755
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -137,12 +137,17 @@ pub(super) fn prepare(
+             if attributes.class == x11rb::protocol::xproto::WindowClass::INPUT_ONLY {
+                 return Ok(PreparedEvent::empty(event));
+             }
+-            conn.change_window_attributes(
++            let subscription = conn.change_window_attributes(
+                 n.window,
+                 &ChangeWindowAttributesAux::new()
+                     .event_mask(attributes.your_event_mask | EventMask::PROPERTY_CHANGE),
+             )?;
+-            geometry = Some(conn.get_geometry(n.window)?.reply()?);
++            let geometry_reply = conn.get_geometry(n.window)?.reply();
++            // Consume the subscription error here even if the geometry query
++            // failed. Both commands can race the same window's destruction.
++            let subscription_reply = subscription.check();
++            geometry = Some(geometry_reply?);
++            subscription_reply?;
+             properties = Properties::read(conn, n.window, &metadata_atoms(atoms))?;
+         }
+         Event::MapRequest(n) => {

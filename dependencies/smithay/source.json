@@ -67,6 +67,10 @@
     {
       "path": "dependencies/smithay/0016-xwayland-file-drag-import.patch",
       "sha256": "6e9007a272ffd9863f603e5ad413a5e6bf08d88052f22b856457bb080bc4adc9"
+    },
+    {
+      "path": "dependencies/smithay/0017-xwm-retired-window-errors.patch",
+      "sha256": "fa9965be2b9ab6857c0a273e96836c6f651a92440b4229a008f6760f6584994f"
     }
   ]
 }

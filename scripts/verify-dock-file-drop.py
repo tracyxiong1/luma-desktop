@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drop real Files rows onto the Dock and confirm the bound content launch."""
+"""Drop real Wayland or XWayland file drags onto the Dock."""
 import argparse
 import hashlib
 import importlib.util
@@ -26,7 +26,7 @@ spec.loader.exec_module(documents)
 application, helpers = documents.recovery, documents.helpers
 
 
-def exercise(base, home, desk, record):
+def exercise(base, home, desk, record, x11_payload=None):
     run, control = desk.run, desk.control
 
     def shell():
@@ -50,6 +50,25 @@ def exercise(base, home, desk, record):
     application.expect_tabs(run, [home], 0)
     files_id = source['id']
     original_count = launches()
+
+    def x11_state():
+        return helpers.read(run/'x11-state.json')
+
+    def tile(window_id, slot):
+        activate_window_menu(control, run, window_id, desk.send, operation='tile_'+slot)
+        wait(lambda: any(w['id'] == window_id and w.get('tile') == slot and not w['layout_pending']
+                         for w in desk.state()['windows']), 'window occupies the '+slot+' tile')
+
+    if x11_payload is not None:
+        x11_window = wait(lambda: next((w for w in desk.state()['windows']
+                                        if w['backend'] == 'x11' and w['title'] == 'Luma X11 Probe'
+                                        and w['visible'] and w['buffer']), None), 'actual XWayland source')
+        assert x11_window['pid'] == desk.session['x11_pid']
+        x11_id = x11_window['id']
+        tile(files_id, 'left')
+        tile(x11_id, 'right')
+        x11_box = wait(lambda: (helpers.read(run/'x11-geometry.json') or {}).get('file_drag_source'),
+                       'actual XWayland drag widget')
 
     def activate_source():
         activate_window_menu(control, run, files_id, desk.send)
@@ -80,20 +99,63 @@ def exercise(base, home, desk, record):
             if area['x'] <= center < area['x']+area['width']:
                 return row
 
-    def drag(filename, desktop_id):
-        origin = activate_source()
-        row = wait(lambda: next((x for x in application.files_state(run)['ui']['visibleRows']
-                                 if x['name'] == filename), None), 'visible source file row')
+    def drag(paths, desktop_id):
+        if x11_payload is None:
+            origin = activate_source()
+            row = wait(lambda: next((x for x in application.files_state(run)['ui']['visibleRows']
+                                     if x['name'] == paths[0].name), None), 'visible source file row')
+            source_box = row['geometry']
+            previous = None
+        else:
+            x11_payload.write_text(''.join(path.as_uri()+'\r\n' for path in paths), encoding='ascii', newline='')
+            origin = next(w for w in desk.state()['windows'] if w['id'] == x11_id)
+            source_box = dict(zip(('x','y','width','height'), x11_box))
+            previous = x11_state()
         button = wait(lambda: dock_button(desktop_id), 'visible original Dock entry: '+desktop_id)
         dock = wait(lambda: next((w for w in desk.state()['windows']
                                   if w.get('shell_panel') == 'dock' and w['visible']), None), 'Dock surface')
-        sx, sy = point(origin, row['geometry'])
+        sx, sy = point(origin, source_box)
         tx, ty = point(dock, button['geometry'])
         desk.send('mousemove', sx, sy, 'mousedown', 1)
         desk.send('sleep', .08, 'mousemove', sx+24, sy)
+        if previous is not None:
+            wait(lambda: x11_state()['file_drags_started'] > previous['file_drags_started'],
+                 'the XWayland source starts before crossing to the Dock')
         desk.send('sleep', .10, 'mousemove', tx, ty)
-        desk.send('sleep', .08, 'mousemove', tx+2, ty)
-        wait(lambda: dock_button(desktop_id, active=True), 'the exact Dock target accepts the offered files')
+        if previous is None:
+            desk.send('sleep', .08, 'mousemove', tx+2, ty)
+        try:
+            wait(lambda: dock_button(desktop_id, active=True)
+                 and (previous is None or x11_state()['file_drag_accepted']), 'the exact Dock target accepts the offered files')
+        except AssertionError:
+            metrics = control.request('metrics')
+            x11_observed = None
+            if previous is not None:
+                env = os.environ | {'DISPLAY': desk.session['xwayland_display'],
+                                    'XAUTHORITY': desk.session['xwayland_authority']}
+                server = {}
+                for name, command in (('pointer', ['xdotool', 'getmouselocation']),
+                                      ('windows', ['xwininfo', '-root', '-tree', '-int'])):
+                    try:
+                        server[name] = subprocess.run(command, env=env, capture_output=True,
+                                                      text=True, timeout=5).stdout
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                x11_observed = dict(source=x11_state(), server=server)
+            (base/'dock-hover-timeout.json').write_text(json.dumps(dict(
+                desktop_id=desktop_id, dock=dock['id'], requested=(tx+2 if previous is None else tx, ty),
+                pointer=metrics['pointer_window'],
+                grabbed=metrics['pointer_grabbed'], buttons=metrics['pointer_buttons_pressed'],
+                observed=dock_button(desktop_id), x11=x11_observed,
+            ), indent=2)+'\n')
+            raise
+        return previous
+
+    def check_source(previous, delivered):
+        if previous is not None:
+            wait(lambda: x11_state()['file_drags_finished'] == previous['file_drags_finished']+1,
+                 'the original XWayland source ends its drag')
+            assert x11_state()['file_drag_reads'] == previous['file_drag_reads']+int(delivered)
 
     def visible_review(desktop_id, enabled):
         def ready():
@@ -118,25 +180,28 @@ def exercise(base, home, desk, record):
     navigate(folder)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source files selected')
-    drag(first.name, documents.DESKTOP)
+    previous = drag([first, second], documents.DESKTOP)
     assert not review().get('request') and launches() == original_count
     desk.send('key', 'Escape')
     wait(lambda: not dock_button(documents.DESKTOP, active=True), 'Escape clears the Dock highlighting')
     desk.send('mouseup', 1)
+    check_source(previous, False)
     assert not review().get('request') and launches() == original_count
     record('Escape while the Dock accepts the drag leaves no request or launch')
 
     if desk.remote:
-        drag(first.name, documents.DESKTOP)
+        previous = drag([first, second], documents.DESKTOP)
         desk.remote.close(control)
         wait(lambda: not dock_button(documents.DESKTOP, active=True), 'retiring RFB lease clears the Dock target')
         assert not review().get('request') and launches() == original_count
+        check_source(previous, False)
         desk.remote = RemoteInput(desk.session, run, control)
         record('disconnect while held withdraws the Dock offer without a review or launch')
 
-    drag(first.name, documents.DESKTOP)
+    previous = drag([first, second], documents.DESKTOP)
     desk.send('mouseup', 1)
     window, value = visible_review(documents.DESKTOP, True)
+    check_source(previous, True)
     assert launches() == original_count and copied_doc() is None
     assert [row['desktop_id'] for row in value['handlers']] == [documents.DESKTOP]
     assert value['files'].splitlines() == [str(first), str(second)]
@@ -146,18 +211,20 @@ def exercise(base, home, desk, record):
     record('multi-file drop selects only the targeted application and Cancel opens nothing')
 
     navigate(home/'Pictures')
-    drag('example.png', documents.DESKTOP)
+    previous = drag([home/'Pictures/example.png'], documents.DESKTOP)
     desk.send('mouseup', 1)
     window, value = visible_review(documents.DESKTOP, False)
+    check_source(previous, True)
     assert 'does not open image/png' in value['message']
     assert not value['handlers'] and launches() == original_count
     close_review(window, value)
     record('the targeted application receives clear feedback for an undeclared concrete file type')
 
     navigate(folder)
-    drag(first.name, documents.DESKTOP)
+    previous = drag([first], documents.DESKTOP)
     desk.send('mouseup', 1)
     window, value = visible_review(documents.DESKTOP, True)
+    check_source(previous, True)
     previous_entry = entry.read_bytes()
     fingerprint = value['dock_drop']['entry_fingerprint']
     entry.write_bytes(previous_entry.replace(b'Name=Document Reader', b'Name=Replacement Reader'))
@@ -181,9 +248,10 @@ def exercise(base, home, desk, record):
     navigate(folder)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source items selected again')
-    drag(first.name, documents.DESKTOP)
+    previous = drag([first, second], documents.DESKTOP)
     desk.send('mouseup', 1)
     window, value = visible_review(documents.DESKTOP, True)
+    check_source(previous, True)
     desk.click(window, value['ui']['open'])
     opened = wait(copied_doc, 'new managed reader opened both actual documents')
     assert opened['pid'] != reader['pid'] and launches() == original_count+1
@@ -198,30 +266,34 @@ def exercise(base, home, desk, record):
                                  if window['id'] not in initial_windows), None), 'second window of the same Files instance')
     assert sibling['pid'] == source['pid']
     application.expect_tabs(run, [home/'Folders'], 0, slot=2)
+    if x11_payload is not None:
+        tile(sibling['id'], 'left')
     activate_source()
     reply = control.request('dock_folder_reserve', action_id='f'*32,
                             application=str(activate_source()['application']))
     assert reply['status'] == 'rejected' and reply['reason'] == 'shell_not_registered'
     record('an ordinary control peer cannot reserve a direct Files drop')
 
-    drag('Open me', FOLDER_HANDLER)
+    previous = drag([home/'Folders/Open me'], FOLDER_HANDLER)
     desk.send('key', 'Escape')
     wait(lambda: not dock_button(FOLDER_HANDLER, active=True), 'Escape clears the Files Dock offer')
     desk.send('mouseup', 1)
+    check_source(previous, False)
     assert not desk.state().get('dock_folder_drop') and not review().get('request')
     application.expect_tabs(run, [home/'Folders'], 0)
     record('Escape cancels a folder drop before changing either existing Files window')
 
     if desk.remote:
-        drag('Open me', FOLDER_HANDLER)
+        previous = drag([home/'Folders/Open me'], FOLDER_HANDLER)
         desk.remote.close(control)
         wait(lambda: not dock_button(FOLDER_HANDLER, active=True), 'retiring the RFB lease clears the Files Dock offer')
         assert not desk.state().get('dock_folder_drop') and not review().get('request')
         application.expect_tabs(run, [home/'Folders'], 0)
+        check_source(previous, False)
         desk.remote = RemoteInput(desk.session, run, control)
         record('retiring a live RFB drag cannot open a folder in the existing Files window')
 
-    drag('Open me', FOLDER_HANDLER)
+    previous = drag([home/'Folders/Open me'], FOLDER_HANDLER)
     desk.send('mouseup', 1)
     def opened_folder():
         state = desk.state()
@@ -231,6 +303,7 @@ def exercise(base, home, desk, record):
         if status.get('status') == 'opened':
             return status
     assert wait(opened_folder, 'original Files window acknowledges the physical Dock drop')['window'] == files_id
+    check_source(previous, True)
     application.expect_tabs(run, [home/'Folders', home/'Folders/Open me'], 1)
     application.expect_tabs(run, [home/'Folders'], 0, slot=2)
     assert len(application.windows(control, application.FILES)) == 2 and launches() == original_count+1
@@ -239,12 +312,13 @@ def exercise(base, home, desk, record):
 
     application.navigate(desk, home/'Pictures')
     application.expect_tabs(run, [home/'Folders', home/'Pictures'], 1)
-    previous = opened_folder()
-    drag('example.png', FOLDER_HANDLER)
+    folder_receipt = opened_folder()
+    previous = drag([home/'Pictures/example.png'], FOLDER_HANDLER)
     desk.send('mouseup', 1)
     window, value = visible_review(FOLDER_HANDLER, False)
+    check_source(previous, True)
     assert 'does not open image/png' in value['message'] and not value['handlers']
-    assert desk.state()['dock_folder_drop']['action_id'] != previous['action_id']
+    assert desk.state()['dock_folder_drop']['action_id'] != folder_receipt['action_id']
     close_review(window, value)
     application.expect_tabs(run, [home/'Folders', home/'Pictures'], 1)
     assert launches() == original_count+1
@@ -276,10 +350,12 @@ def check_folder_identity(home, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--xwayland-source', action='store_true')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
+    x11_payload = base/'xdnd-uri-list' if args.xwayland_source else None
     (home/'Incoming').mkdir()
     (home/'Incoming/01-文档.txt').write_text('Dropped text one')
     (home/'Incoming/02-file.txt').write_text('Dropped text two')
@@ -289,9 +365,11 @@ def main():
     paths = ('shell/Shell.qml','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
              'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py',
-             'scripts/verify-document-recovery.py',str(Path(__file__).relative_to(ROOT)))
+             'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
+             'dependencies/smithay/0016-xwayland-file-drag-import.patch',
+             'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
-    result = dict(passed=False,checks=[],source_sha256=sources,
+    result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -302,13 +380,16 @@ def main():
     before = [path_identity(path) for path in references]
     try:
         check_folder_identity(home, record)
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False) as (_, session):
+        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                            extra_args=('--with-x11',) if x11_payload is not None else (),
+                            extra_env={'LUMA_GTK_FILE_DRAG_PATH': str(x11_payload)} if x11_payload is not None else None,
+                            ) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(base, home, desk, record)
+                    exercise(base, home, desk, record, x11_payload)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
