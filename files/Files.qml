@@ -398,6 +398,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Button { text: "Open With…"; enabled: browser.selectedCount > 0; onClicked: fileOpener.showSelected() }
             Button { id: copyFiles; text: "Copy Files"; enabled: browser.selectedCount > 0; onClicked: fileTasks.copyFiles() }
+            Button { id: cutFiles; text: "Cut Files"; enabled: browser.selectedCount > 0; onClicked: fileTasks.cutFiles() }
             Button { id: pasteFiles; text: "Paste Files"; enabled: fileClipboard.available && !browser.busy; onClicked: fileTasks.pasteFiles() }
             Label { Layout.fillWidth: true; text: fileOpener.message; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text }
         }
@@ -559,6 +560,10 @@ ApplicationWindow {
                         else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) { browser.selectAll(); event.accepted = true; }
                         else if (event.matches(StandardKey.Copy)) {
                             if (!event.isAutoRepeat) fileTasks.copyFiles()
+                            event.accepted = true
+                        }
+                        else if (event.matches(StandardKey.Cut)) {
+                            if (!event.isAutoRepeat) fileTasks.cutFiles()
                             event.accepted = true
                         }
                         else if (event.matches(StandardKey.Paste)) {
@@ -735,7 +740,7 @@ ApplicationWindow {
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
-            copyFiles: box(copyFiles), pasteFiles: box(pasteFiles),
+            copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),

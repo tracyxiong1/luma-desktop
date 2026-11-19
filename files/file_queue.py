@@ -83,14 +83,14 @@ def enqueue(request,channel,directory):
     if operation=='rename' and len(items)!=1:raise ValueError('Rename one item at a time')
     clipboard = request.get('clipboard_destination')
     if clipboard is not None:
-        if operation != 'copy':
-            raise ValueError('Clipboard files can only be copied')
+        if operation not in ('copy', 'move'):
+            raise ValueError('Clipboard files can only be copied or moved')
         folder = Path(clipboard['path']).resolve(strict=True)
         folder_identity = clipboard['identity']
         current = w.identity(folder)
         if not stat.S_ISDIR(current['mode']) or any(current[key] != folder_identity[key] for key in ('dev', 'ino')):
             raise ValueError('The paste destination folder changed; reopen it and try again')
-    rows=[];seen=set()
+    rows=[];seen=set();already_there=0
     for index,item in enumerate(items):
         channel.poll();source=os.path.abspath(item['source'])
         if source in seen:raise ValueError('The same item appears more than once')
@@ -108,7 +108,11 @@ def enqueue(request,channel,directory):
                 canonical_source = w.absolute_item(source)
                 child['source_identity'] = expected or w.identity(canonical_source)
                 if canonical_source == str(target):
-                    child['destination'] = str(target.with_name(f'{target.stem} copy{target.suffix}'))
+                    if operation == 'copy':
+                        child['destination'] = str(target.with_name(f'{target.stem} copy{target.suffix}'))
+                    else:
+                        child['preflight_error'] = 'The cut item is already in this folder'
+                        already_there += 1
             except OSError as error:
                 child['preflight_error'] = str(error)
         elif operation!='trash':
@@ -118,6 +122,8 @@ def enqueue(request,channel,directory):
             except OSError as error:
                 child['destination']=item['destination'];child['preflight_error']=str(error)
         rows.append((child['id'],batch_id,index,json.dumps(child,ensure_ascii=True),'queued'))
+    if already_there == len(items):
+        raise ValueError('The cut files are already in this folder')
     with connect(directory) as db:
         with transaction(db):
             db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',(batch_id,time.time_ns(),operation,'queued'))

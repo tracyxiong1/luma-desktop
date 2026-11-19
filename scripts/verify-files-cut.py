@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Exercise real file cutting and queued moves through the session clipboard."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+
+from control_client import ControlClient
+from selection_fixture import SelectionFixture, build_client
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('files_window', ROOT/'scripts/verify-files-window-recovery.py')
+files = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(files)
+application, helpers = files.application, files.helpers
+GNOME_FILES, URI_LIST = 'x-special/gnome-copied-files', 'text/uri-list'
+
+
+def exercise(base, home, desk, fixture, record):
+    run = desk.run
+    source, target, external, stale, conflict, pending = (
+        home/name for name in ('source', 'target', 'external', 'stale', 'conflict', 'pending')
+    )
+    initial = [source/'hello #%.txt', source/os.fsdecode(b'raw-\xff')]
+    originals = {}
+    for path in initial:
+        data = b'original bytes \0' + os.fsencode(path.name)
+        path.write_bytes(data)
+        originals[path] = (data, path.stat().st_ino)
+    received_move = external/os.fsdecode(b'external-\x80.txt')
+    received_move.write_bytes(b'external move\0')
+    received_copy = external/'文件.txt'
+    received_copy.write_bytes(b'external copy')
+    stale_file = stale/'stale.txt'
+    stale_file.write_bytes(b'original selection')
+    existing = conflict/'occupied.txt'
+    existing.write_bytes(b'original at source')
+    (target/existing.name).write_bytes(b'unchanged at destination')
+    new_clip = pending/'pending.txt'
+    new_clip.write_bytes(b'admission in progress')
+
+    def state(slot):
+        return application.files_state(run, slot)
+
+    def navigate(folder, slot):
+        application.navigate(desk, folder, slot=slot)
+        application.expect_tabs(run, [folder], 0, slot=slot)
+        wait(lambda: state(slot)['ui']['listingFocused'], 'real focused file list')
+
+    def focus_listing(slot):
+        if not state(slot)['ui']['listingFocused']:
+            desk.send('key', 'ctrl+l', 'Escape')
+        wait(lambda: state(slot)['ui']['listingFocused'], 'real focused file list')
+
+    def generation():
+        return desk.control.request('metrics')['clipboard_generation']
+
+    def cut(slot, count=1, click=None):
+        before = generation()
+        if click:
+            click()
+        else:
+            desk.send('key', 'ctrl+x')
+        message = f'Cut {count} '+('item.' if count == 1 else 'items.')
+        wait(lambda: state(slot).get('task_message') == message and generation() > before,
+             'file cut reaches the session clipboard')
+
+    def batches(slot):
+        return {b['id'] for b in state(slot)['batches']}
+
+    def batch(slot, previous, operation, terminal):
+        return wait(lambda: next((b for b in state(slot)['batches']
+                                  if b['id'] not in previous and b['operation'] == operation
+                                  and b['state'] == terminal), None),
+                    f'new {operation} batch reaches {terminal}')
+
+    first = desk.open_app('Files', files.FILES)
+    application.expect_tabs(run, [home], 0)
+    navigate(source, 1)
+    desk.send('key', 'ctrl+a')
+    cut(1, 2)
+    assert all(path.is_file() for path in initial)
+    probe = wait(lambda: desk.window('org.luma.SelectionProtocol'), 'external Wayland clipboard client')
+    activate_window_menu(desk.control, run, probe['id'], desk.send)
+    fixture.wait(lambda value: set((GNOME_FILES, URI_LIST)) <= set(value.get('mimes', [])),
+                 'the cut has both standard file offers')
+    for mime, suffix, expected in (
+        (GNOME_FILES, 'gnome', b'cut\n'+b'\n'.join(path.as_uri().encode('ascii') for path in initial)),
+        (URI_LIST, 'uri', b''.join(path.as_uri().encode('ascii')+b'\r\n' for path in initial)),
+    ):
+        destination = base/f'cut-{suffix}.bin'
+        fixture.command('receive', mime, destination, 0)
+        fixture.wait(lambda value: value['receive']['eof'], 'external reader receives all cut data')
+        assert destination.read_bytes() == expected
+    record('Ctrl+X leaves sources intact and publishes exact moving and URI list data including raw filenames')
+
+    files.activate(desk, first)
+    previous = batches(1)
+    desk.send('key', 'ctrl+v')
+    wait(lambda: 'already in this folder' in state(1).get('task_message', '')
+         and state(1)['ui']['pasteFiles']['enabled'], 'same-folder move refuses admission and keeps the cut')
+    assert batches(1) == previous and set(source.iterdir()) == set(initial)
+    record('same-folder paste makes no duplicate and the cut remains available for another folder')
+
+    second = files.new_window(desk)
+    files.activate(desk, second)
+    application.expect_tabs(run, [source], 0, slot=2)
+    navigate(target, 2)
+    previous = batches(2)
+    desk.send('key', 'ctrl+v')
+    moved = batch(2, previous, 'move', 'completed')
+    assert moved['counts'] == {'completed': 2}
+    names = {os.fsencode(path.name).decode('utf-8', 'replace') for path in initial}
+    wait(lambda: not state(2)['busy'] and not state(2)['task_busy']
+         and names <= {row['name'] for row in state(2)['rows']}
+         and not state(2)['ui']['pasteFiles']['enabled'], 'accepted cut consumed and target list refreshed')
+    for path, (data, inode) in originals.items():
+        assert not path.exists()
+        output = target/path.name
+        assert (output.read_bytes(), output.stat().st_ino) == (data, inode)
+    desk.send('key', 'ctrl+v')
+    wait(lambda: state(2)['task_message'] == 'The clipboard does not contain files.', 'repeat paste sees no file offer')
+    assert len(batches(2)-previous) == 1
+    record('cross-window paste moves both original inodes through one batch and consumes the cut')
+
+    def click_action(slot, window, name):
+        def available():
+            box = state(slot).get('ui', {}).get(name, {})
+            return box if box.get('enabled') and box.get('width', 0) > 0 else None
+        box = wait(available, 'actual available '+name)
+        desk.click(files.by_id(desk.control, window['id']), box)
+
+    click_action(2, second, 'undoTask')
+    wait(lambda: len(list(source.iterdir())) == 1 and state(2)['task'].get('state') == 'undone'
+         and not state(2)['task_busy'], 'one queued move has been undone')
+    click_action(2, second, 'undoTask')
+    wait(lambda: len(list(source.iterdir())) == 2 and not state(2)['task_busy'], 'both moves have been undone')
+    assert not any((target/path.name).exists() for path in initial)
+    for path, (data, inode) in originals.items():
+        assert (path.read_bytes(), path.stat().st_ino) == (data, inode)
+    record('existing Undo restores each moved original with its original inode')
+
+    files.activate(desk, first)
+    navigate(stale, 1)
+    cut(1)
+    stale_file.rename(home/'moved-away.txt')
+    stale_file.write_bytes(b'replacement file')
+    files.activate(desk, second)
+    focus_listing(2)
+    previous = batches(2)
+    desk.send('key', 'ctrl+v')
+    batch(2, previous, 'move', 'failed')
+    assert 'selected item changed' in state(2)['task_message'] and stale_file.read_bytes() == b'replacement file'
+    assert not (target/stale_file.name).exists()
+    record('replacing a file after cutting cannot move the replacement')
+
+    def external_offer(data):
+        payload = base/'provided-file-actions.bin'
+        payload.write_bytes(data)
+        activate_window_menu(desk.control, run, probe['id'], desk.send)
+        desk.send('key', 'a')
+        fixture.wait(lambda value: value['keyboard_focus'] and value['input_serial'], 'external input receipt')
+        before = generation()
+        fixture.command('offer', GNOME_FILES, payload)
+        wait(lambda: generation() > before, 'external provider publishes file action')
+        files.activate(desk, second)
+        focus_listing(2)
+        wait(lambda: state(2)['ui']['pasteFiles']['enabled'], 'external action enables real Paste Files')
+
+    for action, path in (('move', received_move), ('copy', received_copy)):
+        old = path.stat()
+        data = path.read_bytes()
+        marker = b'cut' if action == 'move' else b'copy'
+        external_offer(marker+b'\n'+path.as_uri().encode('ascii'))
+        previous = batches(2)
+        desk.send('key', 'ctrl+v')
+        batch(2, previous, action, 'completed')
+        output = target/path.name
+        assert output.read_bytes() == data
+        if action == 'move':
+            assert not path.exists() and output.stat().st_ino == old.st_ino
+            wait(lambda: not state(2)['ui']['pasteFiles']['enabled'], 'external cut consumed')
+        else:
+            assert path.exists() and output.stat().st_ino != old.st_ino
+    record('a real external GNOME-compatible provider can request either cut or copy with a MIME-only offer')
+
+    external_offer(b'rename\n'+received_copy.as_uri().encode('ascii'))
+    previous = batches(2)
+    desk.send('key', 'ctrl+v')
+    wait(lambda: 'file action is invalid' in state(2).get('task_message', ''), 'unknown clipboard action refused')
+    assert batches(2) == previous and received_copy.is_file()
+    record('an invalid foreign clipboard file action cannot create a mutation batch')
+
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: state(2)['ui'].get('scale') == 1.5
+             and not files.by_id(desk.control, second['id'])['layout_pending'], 'narrow Files output')
+    files.activate(desk, first)
+    navigate(conflict, 1)
+    cut(1, click=lambda: click_action(1, first, 'cutFiles'))
+    files.activate(desk, second)
+    previous = batches(2)
+    click_action(2, second, 'pasteFiles')
+    wait(lambda: state(2)['ui']['conflictVisible'], 'pasted move uses existing conflict dialog')
+    click_action(2, second, 'cancelConflict')
+    batch(2, previous, 'move', 'cancelled')
+    assert existing.read_bytes() == b'original at source'
+    assert (target/existing.name).read_bytes() == b'unchanged at destination'
+    record('Cut and Paste buttons preserve source and destination when a move conflict is cancelled')
+
+    files.activate(desk, first)
+    navigate(pending, 1)
+    cut(1)
+    files.activate(desk, second)
+    focus_listing(2)
+    previous = batches(2)
+    queue = base/'profile/state/luma/file-queue/queue.sqlite3'
+    assert queue.is_file()
+    with sqlite3.connect(queue) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        desk.send('key', 'ctrl+v')
+        wait(lambda: state(2)['ui']['listingFocused'] and not state(2)['ui']['pasteFiles']['enabled'],
+             'pending cut blocks a second submission')
+        desk.send('key', 'ctrl+v')
+        wait(lambda: 'already being queued' in state(2).get('task_message', ''),
+             'repeated Ctrl+V cannot submit the pending cut a second time')
+        assert batches(2) == previous and new_clip.exists()
+        before = generation()
+        desk.send('key', 'ctrl+l', 'ctrl+c')
+        wait(lambda: generation() > before and state(2)['ui']['address']['focused'],
+             'a newer text clipboard is published while the move admission is held')
+    batch(2, previous, 'move', 'completed')
+    assert len(batches(2) - previous) == 1
+    assert not new_clip.exists() and (target/new_clip.name).read_bytes() == b'admission in progress'
+    desk.send('type', '--clearmodifiers', '--', 'temporary')
+    wait(lambda: state(2)['ui']['addressText'] == 'temporary', 'transient address edit')
+    desk.send('key', 'ctrl+a', 'ctrl+v')
+    wait(lambda: state(2)['ui']['addressText'] == str(target), 'newer text clipboard survives queue admission')
+    desk.send('key', 'ctrl+a', 'ctrl+x')
+    wait(lambda: state(2)['ui']['addressText'] == '', 'the address still cuts text')
+    record('delayed admission blocks duplicate moves, preserves newer clipboard text, and leaves address Ctrl+X usable')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = ROOT/'.local/verification'/f'files-cut-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    home, run = base/'home', base/'session'
+    home.mkdir(parents=True, mode=0o700)
+    for name in ('source', 'target', 'external', 'stale', 'conflict', 'pending'):
+        (home/name).mkdir()
+    binary = build_client(base/'build')
+    paths = ('files/file_clipboard.py','files/file_queue.py','files/tasks.py','scripts/desktop_catalog.py',
+             'scripts/selection_fixture.py','scripts/validation_dock.py','tests/clients/selection_protocol.c',
+             str(Path(__file__).relative_to(ROOT)))
+    sources = files.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
+    result = dict(passed=False, checks=[], source_sha256=sources,
+                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+
+    def record(name):
+        result['checks'].append(dict(name=name, passed=True))
+        print(name, flush=True)
+
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    reference_before = [path_identity(path) for path in references]
+    try:
+        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False) as (_, session):
+            result['running_core_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    with SelectionFixture(binary, session, run) as fixture:
+                        exercise(base, home, helpers.Desktop(run, session, control, remote), fixture, record)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert [path_identity(path) for path in references] == reference_before
+        record('isolated session stops and leaves the reference display intact')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -124,24 +124,32 @@ class FileTasks(QObject):
 
     @Slot()
     def copyFiles(self):
+        self.publishFiles('copy')
+
+    @Slot()
+    def cutFiles(self):
+        self.publishFiles('move')
+
+    def publishFiles(self, operation):
         if self.closing or not self.clipboard:
             return
         items = self.selected_items()
         if not items:
             return
         try:
-            self.clipboard.copy(items)
+            self.clipboard.publish_files(items, operation)
         except ValueError as error:
             self._message = str(error)
         else:
-            self._message = 'Copied 1 item.' if len(items) == 1 else f'Copied {len(items)} items.'
+            action = 'Cut' if operation == 'move' else 'Copied'
+            self._message = f'{action} 1 item.' if len(items) == 1 else f'{action} {len(items)} items.'
         self.changed.emit()
 
     @Slot()
     def pasteFiles(self):
         if self.closing or not self.clipboard:
             return
-        self.copy_into_folder(self.clipboard.items)
+        self.transfer_into_folder(self.clipboard.read)
 
     @Property(int, constant=True)
     def dragDistance(self):
@@ -179,9 +187,9 @@ class FileTasks(QObject):
     def dropFiles(self, payload):
         if not self.canDropFiles():
             return False
-        return self.copy_into_folder(lambda: self.clipboard.drop_items(bytes(payload)))
+        return self.transfer_into_folder(lambda: ('copy', self.clipboard.drop_items(bytes(payload)), None))
 
-    def copy_into_folder(self, receive):
+    def transfer_into_folder(self, receive):
         tab = self.browser.current
         if tab.loading or not tab.directory_identity or tab.read_only:
             self._message = 'Open a writable folder before pasting.'
@@ -189,15 +197,20 @@ class FileTasks(QObject):
             return False
         folder = dict(path=tab.path, identity=tab.directory_identity)
         try:
-            items = receive()
+            operation, items, offer = receive()
             if (self.closing or tab is not self.browser.current or tab.path != folder['path']
                     or tab.directory_identity != folder['identity']):
                 raise ValueError('The paste destination changed.')
+            pending_cut = self.clipboard.reserve_move(offer, items) if operation == 'move' else None
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()
             return False
-        self.enqueue('copy', items, clipboard_destination=folder)
+        def admitted(accepted):
+            if pending_cut is not None:
+                self.clipboard.finish_move_admission(pending_cut, accepted)
+
+        self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=folder)
         return True
 
     @Slot(str)
@@ -216,7 +229,7 @@ class FileTasks(QObject):
         self._draft={}
         self.enqueue(operation,items)
 
-    def enqueue(self,operation,items,**options):
+    def enqueue(self,operation,items,*,on_admitted=None,**options):
         batch_id=str(uuid.uuid4());self._pending.append(batch_id)
         request=dict(operation='enqueue_batch',id=batch_id,file_operation=operation,items=items,**options)
         def admitted(events):
@@ -224,6 +237,7 @@ class FileTasks(QObject):
             if accepted:self._accepted.add(batch_id)
             else:
                 if batch_id in self._pending:self._pending.remove(batch_id)
+            if on_admitted is not None:on_admitted(accepted)
             if accepted and (self.closing or batch_id in self._cancel_after_accept):self.cancelBatch(batch_id)
             self._pump()
         self.sidecar(request,admitted)
