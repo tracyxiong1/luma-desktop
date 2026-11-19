@@ -75,6 +75,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 原生验证需要较大画布时，可添加 `--max-output-size 3200x2400`；默认仍为1280×800。
 该选项与 `--with-remote` 互斥，远程会话自行预留3200×2400并要求建立真实远程输入租约。
 
+原生隔离会话可用 `--with-virtual-dual-output` 在一个宿主窗口中运行左右两个 Wayland 输出。两个输出共享工作区，窗口可横跨输出拖动，并在所在输出填满、全屏或平铺。**System Settings → Displays** 显示两个输出的尺寸。改变宿主窗口大小会重新划分输出。[双输出验证](docs/verification/2026-11-19-m1-virtual-dual-output.md)
+
 GTK 3、Chromium 和 X11 兼容样例可按以下方式启动。GTK 和 Chromium 使用原生
 Wayland；X11 样例连接项目内构建的 XWayland 24.1.14，使用单独的 `:200`—`:299`
 显示与认证 cookie。Chromium 使用新的测试配置目录，保留沙箱。
