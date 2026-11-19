@@ -148,6 +148,9 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 勾选“桌面随窗口调整”会改变远端逻辑与物理输出；“适应窗口”只缩放显示比例。
 当前最小逻辑尺寸为 640×480，最大物理尺寸为 3200×2400。实际支持范围与证据见
 [DPR 和动态输出验证](docs/verification/2026-11-06-m0-remote-display.md)。
+
+启动时合用 `--with-remote --with-virtual-dual-output` 可在同一个浏览器画布中使用并排的两个 Wayland 输出。浏览器 DPR 默认应用到两屏，`--virtual-secondary-scale 2` 可把副屏固定在 2×。双屏的最小画布为 1280×480 逻辑像素。窄窗口可勾选“适应窗口”查看整个画布。[远程虚拟双屏验证](docs/verification/2026-11-19-m1-remote-virtual-dual-output.md)
+
 启用 `--with-ime` 后，在远端文本框内点击“中 / 英”，键入拼音并用空格提交。
 快速重新聚焦后立即切换已通过 40 轮及 9 项故障检查；实现与范围见
 [输入法焦点修复](docs/verification/2026-11-06-m0-ime-focus.md)。
