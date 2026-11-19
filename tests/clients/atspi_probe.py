@@ -139,12 +139,13 @@ class Probe:
             return self.snapshot()
         if command == 'events':
             return [e for e in self.events if e['sequence'] > request.get('after', 0)]
-        if command == 'press':
+        if command in ('press', 'action'):
             path = request['path']
+            name = 'press' if command == 'press' else request['name'].casefold()
             actions = self.call(self.service, path, 'org.a11y.atspi.Action', 'GetActions')[0]
-            index = next((i for i, action in enumerate(actions) if action[0].casefold() == 'press'), None)
+            index = next((i for i, action in enumerate(actions) if action[0].casefold() == name), None)
             if index is None:
-                raise ValueError('Accessible object exposes no Press action')
+                raise ValueError(f'Accessible object exposes no {name} action')
             return self.call(self.service, path, 'org.a11y.atspi.Action', 'DoAction', '(i)', [index])[0]
         if command == 'set_value':
             return self.call(self.service, request['path'], 'org.freedesktop.DBus.Properties',

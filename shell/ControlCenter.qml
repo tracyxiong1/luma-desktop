@@ -9,6 +9,7 @@ Popup {
     required property point parentPosition
     readonly property bool explicitPosition: true
     readonly property var sound: audio.view
+    property bool devicesExpanded: false
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
@@ -29,40 +30,134 @@ Popup {
         contentItem.forceActiveFocus()
         audio.watch(true)
     }
-    onClosed: audio.watch(false)
+    onClosed: {
+        devicesExpanded = false
+        audio.watch(false)
+    }
 
     component SoundButton: Button {
         id: button
         required property string operation
+        property string deviceIndex: ""
         property string revision: ""
         property string opening: ""
+        readonly property string targetRevision: operation === "select" ? controls.sound.selectionRevision : controls.sound.revision
         Accessible.pressed: opening.length > 0
         onPressed: {
             opening = controls.bridge.captureInput() ? controls.bridge.windowMenuOpening(controls) : ""
-            revision = controls.sound.revision
+            revision = targetRevision
         }
         onCanceled: opening = ""
+        function submit(accessible) {
+            if (operation === "devices") controls.devicesExpanded = !controls.devicesExpanded
+            else if (operation === "select") controls.audio.selectOutput(controls, deviceIndex, accessible)
+            else controls.audio.request(controls, operation, accessible)
+        }
         onClicked: {
             const original = opening
             opening = ""
             if (original.length && original === controls.bridge.windowMenuOpening(controls)
-                    && revision === controls.sound.revision)
-                controls.audio.request(controls, operation, false)
+                    && (operation === "devices" || revision === targetRevision))
+                submit(false)
         }
         Accessible.onPressAction: {
-            if (enabled) controls.audio.request(controls, operation, true)
+            if (enabled) submit(true)
         }
         background: Rectangle {
             radius: theme.tokens.radius.small
-            color: button.down || button.visualFocus || button.hovered
+            color: button.down || button.visualFocus || button.hovered || button.checked
                 ? theme.tokens.colors.selection : theme.tokens.colors.header
             border.color: button.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
         contentItem: Label {
             text: button.text
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             color: button.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+        }
+    }
+
+    component AudioSlider: Control {
+        id: slider
+        Layout.fillWidth: true
+        Layout.minimumWidth: 80
+        implicitHeight: 32
+        focusPolicy: Qt.StrongFocus
+        readonly property real minimumValue: 0
+        readonly property real maximumValue: 100
+        readonly property real stepSize: 5
+        readonly property real value: Math.max(minimumValue, Math.min(maximumValue, controls.sound.volume))
+        readonly property real position: (drag.opening.length ? drag.preview : value) / maximumValue
+        readonly property int radius: 9
+        Accessible.role: Accessible.Slider
+        Accessible.name: qsTr("Output volume")
+        Accessible.focusable: true
+        Accessible.pressed: drag.opening.length > 0
+        Accessible.onIncreaseAction: controls.audio.request(controls, "up", true)
+        Accessible.onDecreaseAction: controls.audio.request(controls, "down", true)
+        Keys.onLeftPressed: controls.audio.request(controls, "down", false)
+        Keys.onDownPressed: controls.audio.request(controls, "down", false)
+        Keys.onRightPressed: controls.audio.request(controls, "up", false)
+        Keys.onUpPressed: controls.audio.request(controls, "up", false)
+        Keys.onPressed: event => {
+            if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return
+            event.accepted = true
+            controls.audio.setVolume(controls, event.key === Qt.Key_Home ? 0 : 100, false)
+        }
+
+        background: Rectangle {
+            radius: theme.tokens.radius.small
+            color: theme.tokens.colors.transparent
+            border.color: slider.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.transparent
+        }
+        Rectangle {
+            x: slider.radius
+            y: (slider.height - height) / 2
+            width: slider.width - 2 * slider.radius
+            height: 4
+            radius: height / 2
+            color: theme.tokens.colors.border
+            Rectangle {
+                width: parent.width * slider.position
+                height: parent.height
+                radius: height / 2
+                color: theme.tokens.colors.accent
+            }
+        }
+        Rectangle {
+            x: (slider.width - width) * slider.position
+            y: (slider.height - height) / 2
+            width: 2 * slider.radius
+            height: width
+            radius: slider.radius
+            color: theme.tokens.colors.accent
+        }
+        MouseArea {
+            id: drag
+            anchors.fill: parent
+            property string revision: ""
+            property string opening: ""
+            property int preview: 0
+            function percent(x) {
+                return Math.round(100 * Math.max(0, Math.min(1, (x - slider.radius) / (width - 2 * slider.radius))))
+            }
+            onPressed: mouse => {
+                opening = controls.bridge.captureInput() ? controls.bridge.windowMenuOpening(controls) : ""
+                revision = controls.sound.revision
+                preview = percent(mouse.x)
+                slider.forceActiveFocus(Qt.MouseFocusReason)
+            }
+            onPositionChanged: mouse => { if (opening.length) preview = percent(mouse.x) }
+            onCanceled: opening = ""
+            onReleased: mouse => {
+                const original = opening
+                opening = ""
+                if (original.length && original === controls.bridge.windowMenuOpening(controls)
+                        && revision === controls.sound.revision)
+                    controls.audio.setVolume(controls, percent(mouse.x), false)
+            }
         }
     }
 
@@ -100,12 +195,15 @@ Popup {
             Layout.fillWidth: true
             SoundButton {
                 text: "−"
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 operation: "down"
                 Accessible.name: qsTr("Decrease volume")
                 enabled: controls.sound.volume > 0
             }
+            AudioSlider { }
             Label {
-                Layout.fillWidth: true
+                Layout.preferredWidth: 42
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("%1%").arg(controls.sound.volume)
                 Accessible.name: qsTr("Output volume %1 percent").arg(controls.sound.volume)
@@ -113,6 +211,8 @@ Popup {
             }
             SoundButton {
                 text: "+"
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 operation: "up"
                 Accessible.name: qsTr("Increase volume")
                 enabled: controls.sound.volume < 100
@@ -122,14 +222,58 @@ Popup {
                 operation: "mute"
             }
         }
+        SoundButton {
+            visible: controls.sound.count > 0
+            text: controls.devicesExpanded ? qsTr("Hide output devices") : qsTr("Show output devices")
+            operation: "devices"
+        }
+        ScrollView {
+            id: deviceScroll
+            visible: controls.devicesExpanded && controls.sound.count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(128, deviceRows.implicitHeight)
+            contentWidth: availableWidth
+            clip: true
+            focusPolicy: Qt.NoFocus
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                id: deviceRows
+                width: deviceScroll.availableWidth
+                spacing: theme.tokens.space.xs
+                Repeater {
+                    model: controls.audio.outputs
+                    SoundButton {
+                        id: device
+                        required property var audioDevice
+                        width: deviceRows.width
+                        operation: "select"
+                        deviceIndex: audioDevice.target
+                        readonly property bool current: controls.sound.selected === deviceIndex
+                        text: current ? qsTr("%1 · Default").arg(audioDevice.name) : audioDevice.name
+                        checked: current
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: audioDevice.name
+                        Accessible.checkable: true
+                        onActiveFocusChanged: if (activeFocus && deviceScroll.visible) {
+                            const flick = deviceScroll.contentItem
+                            if (y < flick.contentY) flick.contentY = y
+                            else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
+                        }
+                    }
+                }
+            }
+        }
         Label {
+            id: audioStatus
             Layout.fillWidth: true
             visible: text.length > 0
-            text: controls.sound.error === "changed" ? qsTr("Audio output changed. Check its state and try again.")
+            text: controls.sound.changing ? qsTr("Updating audio…")
+                : controls.sound.error === "changed" ? qsTr("Audio output changed. Check its state and try again.")
                 : controls.sound.error === "write_failed" ? qsTr("Could not change audio. Try again.") : ""
-            color: theme.tokens.colors.errorStrong
+            color: controls.sound.changing ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
             wrapMode: Text.WordWrap
-            onTextChanged: if (text.length && controls.opened) Accessible.announce(text, Accessible.Polite)
+            onTextChanged: if (audioStatus.text.length && controls.opened && !controls.sound.changing)
+                Accessible.announce(audioStatus.text, Accessible.Polite)
         }
         Rectangle {
             Layout.fillWidth: true

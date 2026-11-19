@@ -153,6 +153,11 @@ class NotificationHistoryModel(WindowModel):
         return {self.WindowRole: b"notificationInfo"}
 
 
+class AudioDeviceModel(WindowModel):
+    def roleNames(self):
+        return {self.WindowRole: b"audioDevice"}
+
+
 class ApplicationDirectory(QObject):
     changed = Signal()
     requestFinished = Signal(str, str, object, object)
@@ -1840,7 +1845,7 @@ def main():
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
-        engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop))
+        engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop, AudioDeviceModel(desktop)))
         engine.rootContext().setContextProperty("notifications", notifications)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):

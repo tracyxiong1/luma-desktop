@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 
+from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -71,6 +72,9 @@ class PulseFixture:
     def volumes(self, name):
         return tuple(round(v['value']*100/65536, 2) for v in self.sink(name)['volume'].values())
 
+    def default(self):
+        return json.loads(self.call('info'))['default_sink_name']
+
 
 def exercise(desk, a11y, audio, record, configured):
     run, state, send = desk.run, desk.state, desk.send
@@ -85,16 +89,27 @@ def exercise(desk, a11y, audio, record, configured):
         o = state()['outputs'][0]
         return f'Display 1 · {o["width"]} × {o["height"]} · {o["scale"]:g}×'
 
-    def point(name):
-        x, y, w, h = a11y.node(name, 'push button')['rect']
+    def point(name, role='push button', fraction=.5):
+        x, y, w, h = a11y.node(name, role)['rect']
         scale = state()['outputs'][0]['scale']
-        return round((x+w/2)*scale), round((y+h/2)*scale)
+        at = w * fraction if role != 'slider' else 9 + (w-18)*fraction
+        return round((x+at)*scale), round((y+h/2)*scale)
 
     def focus(name):
         a11y.node(name, 'push button', focused=True)
 
-    def click(name):
-        send('mousemove', *point(name), 'click', 1)
+    def click(name, role='push button'):
+        send('mousemove', *point(name, role), 'click', 1)
+
+    def pressed(name, role):
+        node = a11y.find(name, role)
+        return node and 'pressed' in node['states']
+
+    def default_device(name, label):
+        node = a11y.node(label, 'radio button')
+        wait(lambda: (node := a11y.find(label, 'radio button')) and 'checked' in node['states'],
+             'selected output is checked')
+        assert audio.default() == name and node
 
     def volume(value):
         return a11y.node(f'Output volume {value} percent', 'label')
@@ -125,11 +140,29 @@ def exercise(desk, a11y, audio, record, configured):
     send('key', 'Tab')
     focus('Decrease volume')
     send('key', 'Tab')
-    focus('Increase volume')
-    send('key', 'space')
+    a11y.node('Output volume', 'slider', focused=True)
+    send('key', 'Right')
     volume(45)
     assert audio.volumes('luma_a') == (45, 22.5)
     record('keyboard volume changes the actual default sink and preserves its channel balance')
+
+    send('mousemove', *point('Output volume', 'slider', .45), 'mousedown', 1)
+    wait(lambda: pressed('Output volume', 'slider'), 'the actual slider captures the held pointer')
+    send('mousemove', *point('Output volume', 'slider', .70))
+    assert audio.volumes('luma_a') == (45, 22.5)
+    send('mouseup', 1)
+    volume(70)
+    assert audio.volumes('luma_a') == (70, 35)
+    slider = a11y.node('Output volume', 'slider', focused=True)
+    assert a11y.request('action', name='increase', path=slider['path'])
+    if desk.remote:
+        time.sleep(.2)
+        volume(70)
+        assert audio.volumes('luma_a') == (70, 35)
+    else:
+        volume(75)
+        assert audio.volumes('luma_a') == (75, 37.5)
+    record('pointer drag writes just the released position and the slider supports native AT-SPI steps')
 
     audio.call('set-sink-volume', 'luma_a', '63%')
     volume(63)
@@ -160,6 +193,75 @@ def exercise(desk, a11y, audio, record, configured):
     volume(35)
     assert audio.volumes('luma_b') == (35, 35) and audio.volumes('luma_a') == (63, 63)
     record('changing the default device invalidates its held operation and a fresh click targets the new device')
+
+    click('Show output devices')
+    default_device('luma_b', 'Luma_Headphones')
+    capture(desk.session['display'], desk.session['xauthority'], run/'output-devices.png',
+            desk.session['host_window'])
+    if desk.remote:
+        send('key', 'Tab')
+        a11y.node('Luma_Speakers', 'radio button', focused=True)
+        send('key', 'space')
+    else:
+        a11y.press('Luma_Speakers', 'radio button')
+    default_device('luma_a', 'Luma_Speakers')
+    volume(63)
+    assert audio.volumes('luma_a') == (63, 63) and audio.volumes('luma_b') == (35, 35)
+    tabs = ('Tab',) if desk.remote else ('Tab', 'Tab')
+    send('key', *tabs)
+    a11y.node('Luma_Headphones', 'radio button', focused=True)
+    send('key', 'space')
+    default_device('luma_b', 'Luma_Headphones')
+    volume(35)
+    record('selecting a real output changes the daemon default and reads back that device’s own volume')
+
+    temporary = json.loads(audio.call('load-module', 'module-null-sink', 'sink_name=luma_disposable',
+                                      'sink_properties=device.description=Luma_Disposable'))['index']
+    send('mousemove', *point('Luma_Disposable', 'radio button'), 'mousedown', 1)
+    wait(lambda: pressed('Luma_Disposable', 'radio button'), 'the original device selection is physically held')
+    audio.call('unload-module', str(temporary))
+    wait(lambda: not a11y.find('Luma_Disposable', 'radio button'), 'the withdrawn device leaves the live list')
+    send('mouseup', 1)
+    default_device('luma_b', 'Luma_Headphones')
+    send('mousemove', *point('Output volume', 'slider', .35), 'mousedown', 1)
+    wait(lambda: pressed('Output volume', 'slider'), 'an absolute volume press is captured for the unchanged output')
+    send('mousemove', *point('Output volume', 'slider', .45))
+    temporary = json.loads(audio.call('load-module', 'module-null-sink', 'sink_name=luma_new',
+                                      'sink_properties=device.description=Luma_New'))['index']
+    a11y.node('Luma_New', 'radio button')
+    send('mouseup', 1)
+    volume(45)
+    assert audio.volumes('luma_b') == (45, 45)
+    audio.call('unload-module', str(temporary))
+    click('Decrease volume')
+    volume(40)
+    click('Decrease volume')
+    volume(35)
+    click('Hide output devices')
+    record('device hotplug invalidates a withdrawn selection while an unchanged default keeps its slider gesture')
+
+    send('mousemove', *point('Output volume', 'slider', .35), 'mousedown', 1)
+    wait(lambda: pressed('Output volume', 'slider'), 'slider holds the current device and revision')
+    send('mousemove', *point('Output volume', 'slider', .85))
+    audio.call('set-default-sink', 'luma_a')
+    volume(63)
+    send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'slider release drains')
+    assert audio.volumes('luma_a') == (63, 63) and audio.volumes('luma_b') == (35, 35)
+    audio.call('set-default-sink', 'luma_b')
+    volume(35)
+    record('a default-output change invalidates the old slider drag at release')
+
+    a11y.node('Output volume', 'slider', focused=True)
+    send('key', 'Home')
+    volume(0)
+    assert audio.volumes('luma_b') == (0, 0)
+    send('key', 'End')
+    volume(100)
+    assert audio.volumes('luma_b') == (100, 100)
+    send('mousemove', *point('Output volume', 'slider', .35), 'click', 1)
+    volume(35)
+    record('Home and End select real range endpoints and a track click picks an absolute volume')
 
     audio.process.send_signal(signal.SIGSTOP)
     try:
@@ -200,6 +302,8 @@ def exercise(desk, a11y, audio, record, configured):
     activate_controls()
     a11y.node(display(), 'label')
     assert panel()['control_button']['x'] + panel()['control_button']['width'] < panel()['clock_geometry']['x']
+    click('Show output devices')
+    default_device('luma_a', 'Luma_Speakers')
     record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
 
 
@@ -214,7 +318,7 @@ def main():
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
-                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py')],
+                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
