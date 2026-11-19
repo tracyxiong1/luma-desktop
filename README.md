@@ -26,6 +26,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 在虚拟双屏会话中，两屏各自显示所属窗口。方向键可跨屏选窗，工作区编号可在任一屏点击或作为拖拽目标。[双屏总览验证](docs/verification/2026-11-19-m2-dual-output-overview.md)
 
+总览底部显示选中的窗口标题。Orca 可以读出标题、位置和最小化状态。按 Esc 返回原应用。[Orca 总览验证](docs/verification/2026-11-19-m2-overview-orca.md)
+
 ## 项目资料
 
 - [持续开发与交付 Handoff](HANDOFF.md)
