@@ -2,6 +2,8 @@
 
 Files 使用 pypdfium2 5.15.2 和其 wheel 内的 PDFium 159.0.8149.0@sourcebuild-toolchained，在独立只读预览进程渲染 PDF。当前项目锁定的 Qt Essentials 不包含 QtPdf；该运行时独立于 Qt 和主 Python 环境。
 
+启动器正文搜索也使用该锁定运行时。独立解析进程从标准输入接收有限大小的 PDF，读取文本层并返回 UTF-8。解析路径使用 `PdfTextPage.get_text_bounded()` 提取 Unicode 字符。[pypdfium2 文本 API](https://pypdfium2.readthedocs.io/en/stable/python_api.html)
+
 ## 准备与校验
 
 ```bash

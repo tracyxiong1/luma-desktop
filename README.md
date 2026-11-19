@@ -28,7 +28,7 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 在启动器输入 `? 报告` 可查找同名或部分匹配的文件和文件夹。结果显示所在目录。选中结果后，在 **Open With** 确认打开。[文件名搜索验证](docs/verification/2026-11-20-m3-file-search.md)
 
-输入 `?? 会议纪要` 可在同一范围内搜索 UTF-8 纯文本正文，例如 TXT、Markdown 和 CSV。正文搜索支持 64 KiB 以内的单份文件。默认只在搜索期间使用内存索引。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md)
+输入 `?? 会议纪要` 可搜索 UTF-8 纯文本正文及 PDF 中可选中的文字。纯文本单份上限为 64 KiB。PDF 单份上限为 2 MiB、24 页和 64 KiB 提取文本。默认只在搜索期间使用内存索引。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md) · [PDF 搜索验证](docs/verification/2026-11-20-m3-pdf-search.md)
 
 在 **System Settings → Search** 可以分别开关桌面、文档和下载目录。默认开启三处，设置即时保存并应用到文件名和正文搜索。[搜索范围验证](docs/verification/2026-11-20-m3-search-locations.md)
 
