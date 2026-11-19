@@ -28,9 +28,11 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 在启动器输入 `? 报告` 可查找同名或部分匹配的文件和文件夹。结果显示所在目录。选中结果后，在 **Open With** 确认打开。[文件名搜索验证](docs/verification/2026-11-20-m3-file-search.md)
 
-输入 `?? 会议纪要` 可在同一范围内搜索 UTF-8 纯文本正文，例如 TXT、Markdown 和 CSV。正文搜索支持 64 KiB 以内的单份文件。关闭启动器或切回其他搜索模式后，正文索引会清空。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md)
+输入 `?? 会议纪要` 可在同一范围内搜索 UTF-8 纯文本正文，例如 TXT、Markdown 和 CSV。正文搜索支持 64 KiB 以内的单份文件。默认只在搜索期间使用内存索引。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md)
 
 在 **System Settings → Search** 可以分别开关桌面、文档和下载目录。默认开启三处，设置即时保存并应用到文件名和正文搜索。[搜索范围验证](docs/verification/2026-11-20-m3-search-locations.md)
+
+可在同一页面开启 **Keep a document index between searches**，将可检索的正文缓存到私有会话配置。重用同一会话配置时，后续查询可复用未变化的条目。关闭开关会移除已保存的缓存。[正文索引验证](docs/verification/2026-11-20-m3-search-index.md)
 
 按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。点击实时缩略图，或用 Tab、方向键和 Enter 选窗。按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
