@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Exercise GAction selection state and AT-SPI output in the real GTK 4 menu bridge."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+APP = 'org.luma.Gtk4MenuProbe'
+COMPAT = ROOT/'.local/compat/usr/lib'
+
+
+def exercise(desk, a11y, record):
+    def menu():
+        return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {}).get('application_menu', {})
+
+    def checked(name, value):
+        role = 'check box' if name == 'Show grid' else 'radio button'
+        node = a11y.find(name, role)
+        if node and ('checked' in node['states']) == value:
+            return node
+
+    def open_view():
+        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        desk.click(bar, menu()['button'])
+        wait(lambda: menu().get('opened') and menu().get('focused'), 'the application menu receives native focus')
+        desk.send('key', 'Right')
+        wait(lambda: menu().get('title') == 'View', 'View submenu is open')
+
+    def title():
+        return desk.window(APP)['title']
+
+    window = wait(lambda: desk.window(APP), 'mapped GTK 4 application')
+    assert window['backend'] == 'wayland' and window['pid'] == desk.session['gtk4_pid']
+    if not window['active']:
+        activate_window(desk.control, desk.run, window['id'], desk.send)
+    endpoint = wait(lambda: desk.window(APP).get('gtk_menu'), 'Wayland provides the original menu and action paths')
+    assert endpoint['application_actions'] and endpoint['window_actions']
+    wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
+    open_view()
+    initial = {name: wait(lambda: checked(name, state), name+' reports its original AT-SPI check state')
+               for name, state in (('Show grid', False), ('Wide layout', True), ('Compact layout', False))}
+    record('GTK 4 window check and application radio rows expose their initial state', atspi=initial)
+
+    desk.send('key', 'Down', 'Down')
+    wait(lambda: menu().get('selection') == 2, 'Compact layout is selected')
+    env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=desk.session['dbus_address'],
+               PYTHONPATH=str(COMPAT/'python3/dist-packages'),
+               GI_TYPELIB_PATH=str(COMPAT/'x86_64-linux-gnu/girepository-1.0'),
+               LD_LIBRARY_PATH=str(COMPAT/'x86_64-linux-gnu'))
+    desk.send('keydown', 'Return')
+    try:
+        subprocess.run(['/usr/bin/python3', '-c', """
+import sys
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'SetState',
+              GLib.Variant('(sva{sv})', ('grid', GLib.Variant('b', True), {})),
+              GLib.VariantType.new('()'), Gio.DBusCallFlags.NONE, 1000, None)
+""", endpoint['bus'], endpoint['window_actions']], env=env, check=True, timeout=5)
+        updated = wait(lambda: checked('Show grid', True), 'the open submenu exposes the external app state change')
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'held Enter has released')
+    assert menu()['opened'] and menu()['depth'] == 1 and menu()['selection'] == 2
+    assert title() == 'GTK 4 menu · grid on · wide'
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'gtk4-menu.png', desk.session['host_window'])
+    record('a live state update retains the selected row and cancels the held activation', atspi=updated)
+
+    desk.send('key', 'Return')
+    wait(lambda: not menu().get('opened') and title() == 'GTK 4 menu · grid on · compact',
+         'the exact typed app action changes GTK 4 layout')
+    open_view()
+    compact = wait(lambda: checked('Compact layout', True), 'Compact layout is now checked')
+    wide = wait(lambda: checked('Wide layout', False), 'Wide layout is now unchecked')
+    record('Enter calls the typed radio action and the updated selection comes from GTK', atspi=[compact, wide])
+
+    grid = wait(lambda: checked('Show grid', True), 'the original window action is checked')
+    x, y, width, height = grid['rect']
+    scale = desk.state()['outputs'][0]['scale']
+    desk.send('mousemove', round((x+width/2)*scale), round((y+height/2)*scale), 'click', 1)
+    wait(lambda: not menu().get('opened') and title() == 'GTK 4 menu · grid off · compact',
+         'click calls the real GTK 4 window toggle')
+    open_view()
+    grid = wait(lambda: checked('Show grid', False), 'Show grid returns unchecked after GTK toggles it')
+    record('a pointer click toggles the original window action and reports the resulting unchecked state', atspi=grid)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
+    run, home = base/'session', base/'home'
+    home.mkdir(mode=0o700)
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    original = [path_identity(path) for path in references]
+    sources = ('scripts/verify-gtk4-application-menu.py', 'scripts/gtk_menu_worker.py', 'scripts/run-session.py',
+               'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py', 'tests/clients/gtk4_menu_probe.py',
+               'shell/gtk_menu.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
+               'dependencies/compat-packages.txt', 'dependencies/compat-packages.sha256',
+               'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs')
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+        path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
+        print(name, flush=True)
+
+    try:
+        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=('--with-gtk4',),
+                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
+            result['compositor_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                a11y = Accessibility(session, run)
+                try:
+                    wait(lambda: a11y.request('locate'), 'real AT-SPI server')
+                    exercise(SESSION['Desktop'](run, session, control, remote), a11y, record)
+                finally:
+                    a11y.close()
+                    if remote:
+                        remote.close(control)
+        assert proc.returncode == 0 and [path_identity(path) for path in references] == original
+        record('the private session shuts down with the reference display untouched')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

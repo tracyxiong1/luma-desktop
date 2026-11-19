@@ -101,7 +101,8 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: menu.page.rows
+            // Keep delegates and the focused row when only action state changes.
+            model: menu.page.rows.length
             keyNavigationEnabled: true
             Accessible.name: menu.depth ? menu.page.title : qsTr("Application actions")
             Accessible.role: Accessible.List
@@ -110,18 +111,26 @@ Popup {
             }
             delegate: ItemDelegate {
                 id: row
-                required property var modelData
                 required property int index
-                readonly property bool submenu: modelData.kind === "submenu"
-                readonly property bool heading: modelData.kind === "heading"
+                readonly property var entry: menu.page.rows[index] ?? {}
+                readonly property bool submenu: entry.kind === "submenu"
+                readonly property bool heading: entry.kind === "heading"
+                readonly property bool radio: entry.indicator === "radio"
+                readonly property bool hasIndicator: radio || entry.indicator === "check"
                 width: ListView.view.width
                 height: 32
-                text: modelData.label
-                enabled: submenu || modelData.enabled === true
+                text: entry.label ?? ""
+                enabled: submenu || entry.enabled === true
+                checked: entry.checked === true
                 highlighted: ListView.isCurrentItem && !heading
                 Accessible.name: submenu ? qsTr("%1, submenu").arg(text) : text
-                Accessible.role: heading ? Accessible.Heading : Accessible.MenuItem
+                Accessible.role: {
+                    if (heading) return Accessible.Heading
+                    if (radio) return Accessible.RadioButton
+                    return hasIndicator ? Accessible.CheckBox : Accessible.MenuItem
+                }
                 Accessible.focusable: !heading
+                Accessible.checkable: hasIndicator
                 property string opening: ""
                 property string revision: ""
                 property int activationKey: 0
@@ -136,7 +145,7 @@ Popup {
                 function submit() {
                     if (!enabled || !menu.bridge.windowMenuFocused(menu)) return
                     if (submenu) menu.openSubmenu(index)
-                    else if (menu.source.activate(menu.originalWindow, menu.source.generation, modelData.action))
+                    else if (menu.source.activate(menu.originalWindow, menu.source.generation, entry.action))
                         menu.close()
                 }
                 function finish() {
@@ -147,6 +156,13 @@ Popup {
                         submit()
                 }
                 contentItem: RowLayout {
+                    Label {
+                        visible: row.hasIndicator
+                        Layout.preferredWidth: 16
+                        horizontalAlignment: Text.AlignHCenter
+                        text: row.radio ? (row.checked ? "●" : "○") : (row.checked ? "✓" : "□")
+                        Accessible.ignored: true
+                    }
                     Label {
                         Layout.fillWidth: true
                         text: row.text
@@ -164,6 +180,7 @@ Popup {
                 onPressed: arm()
                 onCanceled: cancel()
                 onClicked: finish()
+                onEntryChanged: cancel()
                 onActiveFocusChanged: if (!activeFocus) cancel()
                 Keys.onPressed: function(event) {
                     if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Right)

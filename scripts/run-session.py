@@ -178,6 +178,7 @@ def main():
                         help="remember and reopen local documents opened through Files in the session profile")
     parser.add_argument("--with-demo", action="store_true")
     parser.add_argument("--with-gtk", action="store_true")
+    parser.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-ime", action="store_true")
@@ -633,8 +634,8 @@ def main():
         app_env = dict(env)
         app_env.pop("LUMA_CONTROL_TOKEN", None)
         app_env.pop("DISPLAY", None)
-        gtk = chromium = x11 = None
-        if args.with_gtk or args.with_x11:
+        gtk = gtk4 = chromium = x11 = None
+        if args.with_gtk or args.with_x11 or args.with_gtk4:
             compat = ROOT / ".local/compat/usr"
             gtk_env = dict(app_env, GDK_BACKEND="wayland", GTK_CSD="1",
                            WAYLAND_DEBUG=os.environ.get("LUMA_CLIENT_WAYLAND_DEBUG", "0"),
@@ -643,12 +644,19 @@ def main():
                            LD_LIBRARY_PATH=str(compat / "lib/x86_64-linux-gnu") + ":" + app_env.get("LD_LIBRARY_PATH", ""),
                            LUMA_GTK_STATE_LOG=str(run / "gtk-state.json"),
                            LUMA_GTK_GEOMETRY_LOG=str(run / "gtk-geometry.json"))
-            install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.GtkProbe.desktop', 'GTK Probe',
-                                  ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_probe.py')])
+            if args.with_gtk or args.with_x11:
+                install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.GtkProbe.desktop', 'GTK Probe',
+                                      ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_probe.py')])
             if args.with_gtk:
                 gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env,
                              hold_application=True)
                 application_model.track(gtk, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['gtk_probe.py'])
+            if args.with_gtk4:
+                command = ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk4_menu_probe.py')]
+                install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Gtk4MenuProbe.desktop', 'GTK 4 Menu Probe', command)
+                gtk4 = launch(command, 'gtk4', dict(gtk_env, GSK_RENDERER='cairo'), hold_application=True)
+                application_model.track(gtk4, 'org.luma.Gtk4MenuProbe.desktop', 'validation', 'GTK 4 Menu Probe',
+                                        ['org.luma.Gtk4MenuProbe'])
             if args.with_x11:
                 x11_env = dict(gtk_env, DISPLAY=f":{xdisplay}", XAUTHORITY=env["LUMA_XWAYLAND_AUTH"],
                                GDK_BACKEND="x11", LUMA_GTK_TITLE="Luma X11 Probe",
@@ -682,7 +690,7 @@ def main():
         application_service = ApplicationService(application_model, runtime, run, app_env,
             bootstrap_capability=worker_capability, recovery=recovery,
             document_recovery=documents,
-            owned_processes=[process for process in (demo, gtk, x11) if process is not None])
+            owned_processes=[process for process in (demo, gtk, gtk4, x11) if process is not None])
         worker_capability = None
         application_model_worker = threading.Thread(target=application_service.serve,
             args=(application_model_stop,), daemon=True, name='luma-applications')
@@ -840,6 +848,7 @@ def main():
                     "font_profile": env['LUMA_FONT_PROFILE'],
                     "shell_qt_build": shell_qt_build,
                     "gtk_pid": gtk.pid if gtk else None, "chromium_pid": chromium.pid if chromium else None,
+                    "gtk4_pid": gtk4.pid if gtk4 else None,
                     "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     "xwayland_pid": xwayland_pid,

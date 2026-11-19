@@ -71,18 +71,23 @@ class Menu:
             if group is None or not name:
                 continue
             target = model.get_item_attribute_value(index, 'target', None)
-            enabled = self.available(group, name, target)
-            rows.append(dict(kind='action', label=label, enabled=enabled, action=len(actions)))
+            info = group.query_action(name)
+            valid = self.matches_target(info, target)
+            row = dict(kind='action', label=label, enabled=valid and info.enabled, action=len(actions))
+            if valid and info.state is not None:
+                if target is not None:
+                    row.update(indicator='radio', checked=info.state.equal(target))
+                elif info.state.get_type_string() == 'b':
+                    row.update(indicator='check', checked=info.state.get_boolean())
+            rows.append(row)
             actions.append((group, name, target))
         return rows
 
     @staticmethod
-    def available(group, name, target):
-        if not group.has_action(name) or not group.get_action_enabled(name):
-            return False
-        expected = group.get_action_parameter_type(name)
-        return (expected is None and target is None
-                or expected is not None and target is not None and target.is_of_type(expected))
+    def matches_target(info, target):
+        found, _, expected, _, _, _ = info
+        return found and (expected is None and target is None
+                          or expected is not None and target is not None and target.is_of_type(expected))
 
     def refresh(self):
         self.update = 0
@@ -108,7 +113,8 @@ class Menu:
         if (not self.update and request['revision'] == str(self.revision)
                 and type(index) is int and 0 <= index < len(self.actions)):
             group, name, target = self.actions[index]
-            if self.available(group, name, target):
+            info = group.query_action(name)
+            if info.enabled and self.matches_target(info, target):
                 group.activate_action(name, target)
         return GLib.SOURCE_CONTINUE
 
