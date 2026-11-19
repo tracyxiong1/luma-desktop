@@ -28,8 +28,8 @@ def extract(data, max_text, *, detect_scans=False, recognize=None):
             pages = len(document)
             if pages > MAX_PDF_PAGES:
                 return b'', True, False
-            body = bytearray()
-            scanned = 0
+            blocks, scans, mixed = [], [], []
+            size = 0
             inspect_images = detect_scans or recognize is not None
             for index in range(pages):
                 with closing(document[index]) as page:
@@ -38,20 +38,30 @@ def extract(data, max_text, *, detect_scans=False, recognize=None):
                             return b'', True, False
                         selectable = text.get_text_bounded()
                     block = selectable.encode('utf-8', 'replace')
-                    if (inspect_images and scanned <= MAX_SCAN_PAGES
-                            and not selectable.strip() and has_image(pdfium, page)):
-                        scanned += 1
-                        if recognize is not None:
-                            if scanned > MAX_SCAN_PAGES:
-                                return b'', True, False
-                            block = recognize(pdfium, page)
-                    if len(body) + len(block) + 1 > max_text:
+                    size += len(block) + 1
+                    if size > max_text:
                         return b'', True, False
-                    body.extend(block)
-                    body.extend(b'\n')
+                    blocks.append(block + b'\n')
+                    if inspect_images and has_image(pdfium, page):
+                        (mixed if selectable.strip() else scans).append(index)
+            if len(scans) > MAX_SCAN_PAGES:
+                return b''.join(blocks), True, False
+            # Spend the page allowance on textless scans before augmenting pages with usable text.
+            candidates = scans + mixed
+            if recognize is None:
+                return b''.join(blocks), False, detect_scans and bool(candidates)
+            for index in sorted(candidates[:MAX_SCAN_PAGES]):
+                with closing(document[index]) as page:
+                    block = recognize(pdfium, page, index in mixed).strip()
+                    if not block:
+                        continue
+                    size += len(block) + 1
+                    if size > max_text:
+                        return b'', True, False
+                    blocks[index] += block + b'\n'
+            return b''.join(blocks), len(candidates) > MAX_SCAN_PAGES, False
     except pdfium.PdfiumError:
         return b'', False, False
-    return body, scanned > MAX_SCAN_PAGES, detect_scans and 0 < scanned <= MAX_SCAN_PAGES
 
 
 def has_image(pdfium, page):

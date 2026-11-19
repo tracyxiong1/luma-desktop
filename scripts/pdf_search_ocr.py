@@ -1,4 +1,4 @@
-"""Recognize image-only PDF pages in the resource-limited extraction process."""
+"""Recognize PDF image text in the resource-limited extraction process."""
 from contextlib import closing
 import ctypes as C
 from functools import partial
@@ -34,12 +34,36 @@ def tesseract(directory):
     return api
 
 
-def recognize(api, engine, pdfium, page):
+def mask_text(pdfium, page, bitmap):
+    """Keep displayed occlusion intact while masking searchable glyphs."""
+    device = bitmap.get_posconv(page)
+    with closing(page.get_textpage()) as text:
+        for index in range(text.count_chars()):
+            codepoint = pdfium.raw.FPDFText_GetUnicode(text, index)
+            if not 0 < codepoint <= 0x10ffff or chr(codepoint).isspace():
+                continue
+            try:
+                left, bottom, right, top = text.get_charbox(index)
+            except pdfium.PdfiumError:
+                continue
+            if not all(math.isfinite(value) for value in (left, bottom, right, top)):
+                continue
+            x0, y0 = device.to_bitmap(left, bottom)
+            x1, y1 = device.to_bitmap(right, top)
+            xmin, xmax = max(0, min(x0, x1)-2), min(bitmap.width, max(x0, x1)+2)
+            ymin, ymax = max(0, min(y0, y1)-2), min(bitmap.height, max(y0, y1)+2)
+            if xmin < xmax and ymin < ymax:
+                bitmap.fill_rect((255, 255, 255, 255), xmin, ymin, xmax-xmin, ymax-ymin)
+
+
+def recognize(api, engine, pdfium, page, mixed):
     width, height = page.get_size()
     if any(not math.isfinite(edge) or edge <= 0 for edge in (width, height)):
         raise ValueError('Invalid PDF page size')
     scale = min(2.5, MAX_EDGE/max(width, height))
     with closing(page.render(scale=scale, force_bitmap_format=pdfium.raw.FPDFBitmap_Gray)) as bitmap:
+        if mixed:
+            mask_text(pdfium, page, bitmap)
         api.TessBaseAPISetImage(engine, C.cast(bitmap.buffer, GRAY_PIXELS), bitmap.width, bitmap.height,
                                 1, bitmap.stride)
         api.TessBaseAPISetSourceResolution(engine, max(70, round(72*scale)))

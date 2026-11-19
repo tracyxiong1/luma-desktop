@@ -49,6 +49,9 @@ for filename, pages in (
     ('Chinese.pdf', (('', '北方仓库收货记录'),)),
     ('Four pages.pdf', tuple(('', text) for text in raster_pages)),
     ('Long mixed.pdf', tuple(('', text) for text in raster_pages) + (('Harbor appendix', ''),)),
+    ('Priority mixed.pdf',
+     (('Catalog alpha', 'AMBER WHARF TRAIL'), ('Catalog beta', 'COPPER HARVEST LIST'),
+      ('Catalog gamma', 'FIFTH BERTH NOTE'), ('', 'PRIORITY SCAN PAGE'))),
     ('Replacement.pdf', (('', 'FRESH COASTAL SURVEY'),)),
     *batch,
 ):
@@ -76,6 +79,28 @@ for filename, pages in (
         assert painter.end()
         pdf.drawImage(QRect(20, 120, 520, 170), image)
     assert pdf.end()
+
+writer = QPdfWriter(str(home/'Invisible overlay.pdf'))
+writer.setResolution(72)
+pdf = QPainter(writer)
+image = QImage(1040, 360, QImage.Format.Format_RGB32)
+image.fill(Qt.GlobalColor.white)
+painter = QPainter(image)
+font = QFont('DejaVu Sans')
+font.setBold(True)
+font.setPixelSize(40)
+painter.setFont(font)
+painter.drawText(40, 100, 'HARBOR NOTE')
+painter.drawText(40, 190, 'REDACTED LEDGER')
+painter.drawText(40, 300, 'SILVER QUAY')
+assert painter.end()
+pdf.drawImage(QRect(20, 22, 520, 180), image)
+pdf.fillRect(QRect(24, 96, 504, 34), Qt.GlobalColor.black)
+font.setPixelSize(20)
+pdf.setFont(font)
+pdf.setOpacity(0.003)
+pdf.drawText(40, 72, 'HARBOR NOTE')
+assert pdf.end()
 """
 
 
@@ -100,8 +125,18 @@ def verify_limits(home, record):
     native = 'waterfront manifest nearshore map index public edition'
     assert read_structured_document(mixed, 'pdf') == (native, False)
     assert read_structured_document(mixed, 'pdf', OcrBudget()) == (
-        'waterfront manifest winter map reference nearshore map index public edition', False)
-    record('the page budget counts only image-only pages and preserves selectable text and source page order')
+        'waterfront manifest winter map reference nearshore map index illustration only public edition', False)
+    record('OCR joins same-page image text with selectable text and preserves page order')
+
+    overlay = (home/'Invisible overlay.pdf').read_bytes()
+    assert read_structured_document(overlay, 'pdf') == ('harbor note', False)
+    assert read_structured_document(overlay, 'pdf', OcrBudget()) == ('harbor note silver quay', False)
+    record('searchable overlay text appears once and raster text behind an opaque cover stays hidden')
+
+    priority = (home/'Priority mixed.pdf').read_bytes()
+    assert read_structured_document(priority, 'pdf', OcrBudget()) == (
+        'catalog alpha amber wharf trail catalog beta copper harvest list catalog gamma priority scan page', True)
+    record('scan-only pages have priority when mixed pages fill the budget, and usable partial OCR remains searchable')
 
     with patch('file_search_worker.OCR_TIMEOUT', 0.001):
         assert read_structured_document(mixed, 'pdf', OcrBudget()) == (native, True)
@@ -193,7 +228,7 @@ def exercise(desk, home, profile, signature, record):
     assert state['cache_saved'] and state['limited']
     with cache.open() as stored:
         header = json.loads(stored.readline())
-        assert header['ocr_runtime'] == signature and header['version'] == 6
+        assert header['ocr_runtime'] == signature and header['version'] == 7
     assert INDEX['cache_names'](cache) == complete
     record('the actual Launcher blends scan OCR with UTF-8 text and saves a private runtime-bound index',
            recognized=len(complete)-1, settled_ms=round((time.monotonic()-started)*1000))
@@ -214,7 +249,7 @@ def exercise(desk, home, profile, signature, record):
         return update
 
     change_body('waterfront manifest winter map reference', [MIXED])
-    change_body('illustration only', [])
+    change_body('nearshore map index illustration only', [MIXED])
     change_body('amber shipping ledger', BATCH)
     state = change_body('coastal register', [DEFERRED])
     assert state['limited']
@@ -229,20 +264,29 @@ def exercise(desk, home, profile, signature, record):
     assert INDEX['cache_names'](cache) == complete | {DEFERRED}
     record('a fresh worker reuses complete OCR text and retries the document skipped by the earlier worker')
 
+    priority = home/'Documents/Priority mixed.pdf'
+    (home/priority.name).replace(priority)
+    query(desk, '?? priority scan page')
+    state = results(desk, ALL, [priority.name])
+    assert state['limited'] and priority.name not in INDEX['cache_names'](cache)
+    priority.unlink()
+    results(desk, ALL, [])
+    record('the Launcher keeps useful OCR from an over-budget mixed PDF without caching an incomplete body')
+
     INDEX['close_launcher'](desk, clear=False)
     with cache.open() as stored:
         header, *entries = map(json.loads, stored)
-    header['version'] = 5
+    header['version'] = 6
     for entry in entries:
         if entry[1] == MIXED:
-            entry[3] = 'waterfront manifest nearshore map index public edition'
+            entry[3] = 'waterfront manifest winter map reference nearshore map index public edition'
         elif entry[1] == DEFERRED:
             entry[3] = 'coastal register'
     cache.write_text(''.join(json.dumps(row, ensure_ascii=True)+'\n' for row in (header, *entries)))
-    query(desk, '?? winter map reference')
+    query(desk, '?? illustration only')
     state = results(desk, ALL, [MIXED])
     assert state['cache_hits'] == 0 and state['cache_saved']
-    record('a prior cache containing only selectable text for a mixed PDF is rebuilt automatically')
+    record('the previous cache format is rebuilt to recover same-page image text')
 
     mixed = home/'Documents'/MIXED
     desk.send('key', 'Return')

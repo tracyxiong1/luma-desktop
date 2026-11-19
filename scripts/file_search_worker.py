@@ -132,7 +132,7 @@ def read_structured_document(data, mode, ocr=None):
     body, status = extract_selectable(data, mode, ocr is not None)
     if status == NEEDS_OCR:
         recognized, status = ocr.extract(data)
-        return (recognized, False) if status == 0 else (body, True)
+        return (recognized if status in (0, PARTIAL) else body), status != 0
     return body, status not in (0, UNSUPPORTED)
 
 
@@ -235,10 +235,10 @@ class Contents:
         key, identity = self.pending_ocr.popleft()
         data = self.read(directory_fd, key, identity, MAX_DOCUMENT_BYTES)
         body, status = self.ocr.extract(data) if data else ('', LIMITED)
-        if status:
-            self.document_limits.add(key)
+        if status in (0, PARTIAL):
+            self.store(key, identity, body, limited=status == PARTIAL)
         else:
-            self.store(key, identity, body)
+            self.document_limits.add(key)
 
     def store(self, key, identity, body, *, limited=False, cacheable=True):
         _, previous = self.entries.get(key, (identity, ''))
