@@ -472,7 +472,7 @@ impl Luma {
             self.raise_window_ancestors(&active);
             self.layout_shell();
         }
-        self.remember_initial_slotted_placement(window);
+        self.remember_initial_profile_placement(window);
         self.enforce_modal_focus();
     }
 

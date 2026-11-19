@@ -683,10 +683,13 @@ class ApplicationService(NativeWindowOwners):
             process_fields = dict(pid=slot.identity.pid, start_ticks=slot.identity.start_ticks,
                                   process_handle_generation=slot.identity.generation)
             placement_fields = {'profile_window_slots': True} if profiled else {}
+            if (slot.document is not None and self.document_recovery.available and 1 <= len(slot.app_ids) <= 8):
+                placement_fields['document_placement'] = dict(fingerprint=slot.fingerprint, app_ids=slot.app_ids)
             if slot.restored:
                 self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
                 reply = self.worker_request('worker_adopt_instance', instance=slot.instance,
-                                            desktop_id=slot.desktop_id, restore_layout=slot.document is None,
+                                            desktop_id=slot.desktop_id,
+                                            restore_layout=slot.document is None or 'document_placement' in placement_fields,
                                             **process_fields, **placement_fields)
                 if not decimal(reply.get('instance_generation')):
                     raise EntryError('Invalid restored application generation')

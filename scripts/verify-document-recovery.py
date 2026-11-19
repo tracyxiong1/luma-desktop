@@ -21,6 +21,7 @@ spec = importlib.util.spec_from_file_location('app_recovery', ROOT/'scripts/veri
 recovery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(recovery)
 helpers = recovery.helpers
+placement = recovery.placement
 APP = 'org.example.DocumentReader'
 DESKTOP = APP+'.desktop'
 
@@ -36,10 +37,22 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QShortcut, QKeySequence
 from PySide6.QtWidgets import QApplication, QLabel
 
+class DocumentWindow(QLabel):
+    def mousePressEvent(self, event):
+        point = event.position()
+        if event.button() == Qt.MouseButton.LeftButton:
+            if point.x() > self.width()-24 and point.y() > self.height()-24:
+                self.windowHandle().startSystemResize(Qt.Edge.RightEdge | Qt.Edge.BottomEdge)
+                return
+            if point.y() < 32:
+                self.windowHandle().startSystemMove()
+                return
+        super().mousePressEvent(event)
+
 app = QApplication([sys.argv[0]])
 app.setDesktopFileName(APP_ID)
 contents = [Path(path).read_text(encoding='utf-8').strip() for path in sys.argv[1:]]
-window = QLabel('\\n'.join(contents))
+window = DocumentWindow('\\n'.join(contents))
 window.setTextFormat(Qt.TextFormat.PlainText)
 window.resize(420, 230)
 window.setWindowTitle(' / '.join(contents))
@@ -79,6 +92,19 @@ def open_document(desk, files, path):
                               if window['title'] == title), None), 'mapped reader for '+path.name)
 
 
+def live_window(control, window_id):
+    return next((window for window in recovery.windows(control, APP) if window['id'] == window_id), None)
+
+
+def record_placement(path, fingerprint):
+    return next((item['placement'] for item in helpers.read(path).get('document_windows', [])
+                 if item['fingerprint'] == fingerprint), None)
+
+
+def window_action(desk, window, operation='activate'):
+    activate_window_menu(desk.control, desk.run, window['id'], desk.send, operation=operation)
+
+
 def main():
     base = ROOT/'.local/verification'/f'document-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(parents=True, mode=0o700)
@@ -89,6 +115,8 @@ def main():
     for name, text in expected.items():
         (home/name).write_text(text+'\n', encoding='utf-8')
     path = profile/'state/document-recovery.json'
+    placement_path = profile/'state/window-placements.json'
+    names = ('Alpha 中文.txt', 'Beta.txt')
     result = dict(passed=False, checks=[], core_builds=[])
 
     def record(name, **details):
@@ -122,6 +150,46 @@ def main():
                 assert 'input' not in path.read_text() and 'argv' not in path.read_text()
                 assert len({window['pid'] for window in original.values()}) == len(expected)
                 record('real Files Return launches four managed reader windows and records private local-file checkpoints')
+                fingerprints = {item.content.uris[0]: item.fingerprint for item in prior}
+                alpha_key, beta_key = (fingerprints[(home/name).as_uri()] for name in names)
+                alpha, beta = (original[name] for name in names)
+                window_action(desk, alpha)
+                alpha = live_window(control, alpha['id'])
+                placement.drag(desk, dict(x=85, y=10, width=70, height=16), 43, 19, window=alpha)
+                moved = wait(lambda: w if (w := live_window(control, alpha['id']))
+                             and w['x'] == alpha['x']+43 and w['y'] == alpha['y']+19 else None,
+                             'reader accepts native pointer move')
+                corner = dict(x=moved['width']-16, y=moved['height']-16, width=8, height=8)
+                placement.drag(desk, corner, 62, 37, window=moved)
+                resized = wait(lambda: w if (w := live_window(control, alpha['id']))
+                               and w['width'] == moved['width']+62 and w['height'] == moved['height']+37 else None,
+                               'reader accepts native pointer resize')
+                alpha_rect = placement.rect(resized)
+                beta_rect = placement.rect(live_window(control, beta['id']))
+                assert alpha_rect != beta_rect
+
+                recovery.choose_desktop(desk, 'New Desktop')
+                recovery.choose_desktop(desk, 'Switch to Desktop 1')
+                window_action(desk, beta, 'tile_left')
+                wait(lambda: (w := live_window(control, beta['id'])) and w['tile'] == 'left'
+                     and not w['layout_pending'], 'second reader commits native tile')
+                window_action(desk, beta)
+                recovery.choose_desktop(desk, 'Send current window to Desktop 2')
+                recovery.choose_desktop(desk, 'Switch to Desktop 2')
+                window_action(desk, beta, 'minimize')
+                recovery.choose_desktop(desk, 'Switch to Desktop 1')
+                def committed():
+                    first, second = (record_placement(placement_path, fingerprint)
+                                     for fingerprint in (alpha_key, beta_key))
+                    return (first and second and placement.rect(first) == alpha_rect
+                            and placement.rect(second) == beta_rect
+                            and first['workspace'] == 1 and second['workspace'] == 2
+                            and second.get('layout') == dict(base={'tiled': 'left'}, fullscreen=False)
+                            and second.get('minimized') is True
+                            and desk.state()['window_placement_storage']['status'] == 'saved')
+                wait(committed, 'durable independent document placements')
+                assert helpers.read(placement_path)['version'] == 5
+                record('confirmed independent reader geometry, workspace, committed tile and minimization are written')
                 recovery.stop_core(process, session)
                 before = path.read_bytes()
         (home/'Gone.txt').unlink()
@@ -142,7 +210,6 @@ def main():
             with ControlClient(session['runtime']) as control:
                 assert control.epoch != epoch
                 outcome = lambda name: restored(run).get('outcomes', {}).get(key(name), {})
-                names = ('Alpha 中文.txt', 'Beta.txt')
                 stable = wait(lambda: ws if len(ws := recovery.windows(control, APP)) == 2
                               and all(outcome(name).get('state') == 'running' for name in names) else None,
                               'unchanged documents are reopened in registered reader windows')
@@ -150,7 +217,12 @@ def main():
                 assert all(w['pid'] not in {old['pid'] for old in original.values()} for w in stable)
                 assert control.state()['state']['launch_intents']['total_accepted'] == '0'
                 assert not recovery.windows(control, recovery.FILES)
-                record('new RFB session displays the original bytes of both documents before any input')
+                alpha, beta = (next(w for w in stable if w['title'] == expected[name]) for name in names)
+                assert placement.rect(alpha) == alpha_rect and alpha['workspace'] == '1'
+                assert beta['workspace'] == '2' and beta['tile'] == 'left' and not beta['layout_pending']
+                assert beta['minimized'] and not beta['visible']
+                record('both readers load the original document bytes before any RFB input')
+                record('independent document geometry and tiled, minimized workspace state restore before input')
                 for name in ('Gone.txt', 'Replaced.txt'):
                     wait(lambda: outcome(name).get('state') == 'failed', 'sealed gate refuses '+name)
                 assert 'changed before execution' in outcome('Replaced.txt')['reason']
@@ -161,13 +233,21 @@ def main():
                 client = RemoteInput(session, run, control)
                 try:
                     desk = helpers.Desktop(run, session, control, client)
-                    alpha = next(window for window in stable if window['title'] == expected[names[0]])
                     activate_window_menu(control, run, alpha['id'], desk.send)
                     desk.send('key', 'ctrl+q')
                     wait(lambda: outcome(names[0]).get('state') == 'closed'
                          and {d.key for d in checkpoint(path)} == {key(n) for n in expected if n != names[0]},
                          'closing the first reader clears only its record')
                     assert [w['title'] for w in recovery.windows(control, APP)] == [expected[names[1]]]
+                    window_action(desk, beta)
+                    wait(lambda: (w := live_window(control, beta['id'])) and w['visible']
+                         and not w['minimized'] and w['workspace'] == '2' and w['tile'] == 'left',
+                         'real Dock activation restores the second document')
+                    window_action(desk, beta, 'untile')
+                    wait(lambda: (w := live_window(control, beta['id'])) and not w['layout_pending']
+                         and w['tile'] is None and placement.rect(w) == beta_rect,
+                         'the restored reader untile returns to its own floating rectangle')
+                    record('real RFB activation and untile preserve the document floating placement')
                 finally:
                     client.close(control)
                 recovery.stop_core(process, session)

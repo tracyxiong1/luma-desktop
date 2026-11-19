@@ -607,6 +607,7 @@ impl LaunchIntents {
                     children: Vec::new(),
                     birth_floor,
                     profile_window_slots: false,
+                    document_window_profile: None,
                     restore_layout: false,
                     claim: None,
                     retired: false,

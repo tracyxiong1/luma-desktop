@@ -115,6 +115,32 @@ struct Process {
     start: u64,
     handle: u64,
 }
+#[derive(PartialEq, Eq)]
+struct DocumentWindowProfile {
+    fingerprint: String,
+    app_ids: Vec<String>,
+}
+
+impl DocumentWindowProfile {
+    fn parse(value: &Value) -> Result<Self, &'static str> {
+        if value.as_object().is_none_or(|object| object.len() != 2) {
+            return Err("invalid_document_placement");
+        }
+        let fingerprint = hex(&value["fingerprint"], 64)?;
+        let app_ids = value["app_ids"]
+            .as_array()
+            .filter(|ids| (1..=8).contains(&ids.len()))
+            .ok_or("invalid_document_placement")?
+            .iter()
+            .map(|id| text(id, 512))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            fingerprint,
+            app_ids,
+        })
+    }
+}
+
 struct Instance {
     workspace: Option<u64>,
     name: String,
@@ -123,6 +149,7 @@ struct Instance {
     worker: u64,
     process: Option<Process>,
     profile_window_slots: bool,
+    document_window_profile: Option<DocumentWindowProfile>,
     restore_layout: bool,
     children: Vec<Process>,
     birth_floor: u64,
@@ -477,14 +504,29 @@ impl LaunchIntents {
 }
 
 impl Luma {
-    pub(crate) fn trusted_root_desktop(&self, window: &Window) -> Option<&str> {
+    fn trusted_root_instance(&self, window: &Window) -> Option<&Instance> {
         let instance = self.launch_window_instance(window)?;
         let instance = self.launch_intents.instances.get(&instance)?;
         let worker = self.launch_intents.worker.as_ref()?;
         (!instance.retired
             && instance.worker == worker.generation
             && self.window_pid(window) == Some(instance.process.as_ref()?.pid))
-        .then_some(instance.desktop.as_str())
+        .then_some(instance)
+    }
+
+    pub(crate) fn trusted_root_desktop(&self, window: &Window) -> Option<&str> {
+        Some(self.trusted_root_instance(window)?.desktop.as_str())
+    }
+
+    pub(crate) fn document_window_key(&self, window: &Window, app_id: &str) -> Option<[u8; 64]> {
+        let profile = self
+            .trusted_root_instance(window)?
+            .document_window_profile
+            .as_ref()?;
+        if !profile.app_ids.iter().any(|id| id == app_id) {
+            return None;
+        }
+        profile.fingerprint.as_bytes().try_into().ok()
     }
 
     pub(crate) fn content_input_window(
@@ -902,6 +944,7 @@ impl Luma {
                         "process_handle_generation",
                         "profile_window_slots",
                         "restore_layout",
+                        "document_placement",
                     ],
                 )?;
                 let profile_window_slots = match v.get("profile_window_slots") {
@@ -912,6 +955,13 @@ impl Luma {
                     None => false,
                     Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
                 };
+                let document_window_profile = v
+                    .get("document_placement")
+                    .map(DocumentWindowProfile::parse)
+                    .transpose()?;
+                if profile_window_slots && document_window_profile.is_some() {
+                    return Err("invalid_document_placement");
+                }
                 if restore_layout && !adopt {
                     return Err("invalid_launch_request");
                 }
@@ -978,6 +1028,7 @@ impl Luma {
                                 worker,
                                 process: None,
                                 profile_window_slots: false,
+                                document_window_profile: None,
                                 restore_layout: false,
                                 children: Vec::new(),
                                 birth_floor: 0,
@@ -1014,13 +1065,18 @@ impl Luma {
                 if i.retired || i.process.as_ref().is_some_and(|p| p != &process) {
                     return Err("launch_instance_conflict");
                 }
-                if (profile_window_slots
-                    && !matches!(
-                        i.desktop.as_str(),
-                        "org.luma.Files.desktop" | "org.luma.Notes.desktop"
-                    ))
+                if (!adopt
+                    && document_window_profile
+                        .as_ref()
+                        .is_some_and(|profile| profile.fingerprint != i.fingerprint))
+                    || (profile_window_slots
+                        && !matches!(
+                            i.desktop.as_str(),
+                            "org.luma.Files.desktop" | "org.luma.Notes.desktop"
+                        ))
                     || (i.process.is_some()
                         && (i.profile_window_slots != profile_window_slots
+                            || i.document_window_profile != document_window_profile
                             || i.restore_layout != restore_layout))
                 {
                     return Err("launch_instance_conflict");
@@ -1028,6 +1084,7 @@ impl Luma {
                 if i.process.is_none() {
                     i.process = Some(process);
                     i.profile_window_slots = profile_window_slots;
+                    i.document_window_profile = document_window_profile;
                     i.restore_layout = restore_layout;
                     if !adopt {
                         i.birth_floor = self.next_client_generation;
@@ -1371,6 +1428,7 @@ mod tests {
                     handle: 1,
                 }),
                 profile_window_slots: false,
+                document_window_profile: None,
                 restore_layout: false,
                 children: Vec::new(),
                 birth_floor: 10,

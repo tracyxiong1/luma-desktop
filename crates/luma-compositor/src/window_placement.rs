@@ -1,4 +1,4 @@
-//! Placement for approved Luma application roots and stable window slots.
+//! Placement for managed application roots, window slots and document launches.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smithay::{
@@ -16,6 +16,8 @@ use crate::{
     Luma,
 };
 
+const MAX_DOCUMENT_WINDOWS: usize = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum App {
@@ -28,6 +30,7 @@ enum App {
 enum Key {
     Primary(App),
     Slot(SlottedApp, u32),
+    Document([u8; 64]),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,6 +114,8 @@ struct Document {
     files_windows: BTreeMap<u32, SlotPlacement>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     notes_windows: BTreeMap<u32, SlotPlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    document_windows: Vec<DocumentPlacement>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -120,10 +125,19 @@ struct SlotPlacement {
     placement: Placement,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentPlacement {
+    fingerprint: String,
+    placement: Placement,
+}
+
 impl Document {
     fn valid(&self) -> bool {
-        ((self.version == 1 && self.files_windows.is_empty()) || matches!(self.version, 2..=4))
-            && (self.version == 4 || self.notes_windows.is_empty())
+        matches!(self.version, 1..=5)
+            && (self.version >= 2 || self.files_windows.is_empty())
+            && (self.version >= 4 || self.notes_windows.is_empty())
+            && (self.version >= 5 || self.document_windows.is_empty())
             && self.windows.values().all(|placement| placement.valid())
             && (self.version >= 3
                 || self
@@ -140,6 +154,22 @@ impl Document {
                         && valid_identity(&record.identity)
                         && record.placement.valid()
                 })
+            && self.document_windows.len() <= MAX_DOCUMENT_WINDOWS
+            && self
+                .document_windows
+                .iter()
+                .enumerate()
+                .all(|(index, record)| {
+                    let bytes = record.fingerprint.as_bytes();
+                    bytes.len() == 64
+                        && bytes
+                            .iter()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                        && record.placement.valid()
+                        && !self.document_windows[..index]
+                            .iter()
+                            .any(|other| other.fingerprint == record.fingerprint)
+                })
     }
 
     fn get(&self, key: Key, identity: Option<&str>) -> Option<Placement> {
@@ -154,6 +184,11 @@ impl Document {
             .filter(|record| record.identity == identity)
             .map(|record| record.placement),
             (Key::Slot(_, _), None) => None,
+            (Key::Document(fingerprint), _) => self
+                .document_windows
+                .iter()
+                .find(|record| record.fingerprint.as_bytes() == fingerprint)
+                .map(|record| record.placement),
         }
     }
 
@@ -183,6 +218,21 @@ impl Document {
                 );
             }
             (Key::Slot(_, _), None) => {}
+            (Key::Document(fingerprint), _) => {
+                // Keep the most recently changed placements, including across restarts.
+                let records = &mut self.document_windows;
+                records.retain(|record| record.fingerprint.as_bytes() != fingerprint);
+                if records.len() >= MAX_DOCUMENT_WINDOWS {
+                    records.remove(0);
+                }
+                records.push(DocumentPlacement {
+                    fingerprint: std::str::from_utf8(&fingerprint)
+                        .expect("validated document fingerprint")
+                        .into(),
+                    placement,
+                });
+                self.version = 5;
+            }
         }
     }
 }
@@ -194,6 +244,7 @@ impl Default for Document {
             windows: BTreeMap::new(),
             files_windows: BTreeMap::new(),
             notes_windows: BTreeMap::new(),
+            document_windows: Vec::new(),
         }
     }
 }
@@ -281,7 +332,11 @@ impl Luma {
                 .get::<XdgToplevelSurfaceData>()?
                 .lock()
                 .ok()?;
-            let app = match (desktop, state.app_id.as_deref()?) {
+            let app_id = state.app_id.as_deref()?;
+            if let Some(key) = self.document_window_key(window, app_id) {
+                return Some((Key::Document(key), None));
+            }
+            let app = match (desktop, app_id) {
                 ("org.luma.Notes.desktop", "org.luma.Probe") => SlottedApp::Notes,
                 ("org.luma.Files.desktop", "org.luma.Files") => SlottedApp::Files,
                 ("org.luma.Settings.desktop", "org.luma.Settings") => {
@@ -308,6 +363,9 @@ impl Luma {
             return;
         };
         owner.insert(window.clone());
+        if matches!(key, Key::Document(_)) && !self.restores_window_layout(window) {
+            return;
+        }
         let Some(placement) = self
             .window_placements
             .document
@@ -489,18 +547,67 @@ impl Luma {
         self.window_placements.store(key, identity, placement);
     }
 
-    pub(crate) fn remember_initial_slotted_placement(&mut self, window: &Window) {
-        let Some((key @ Key::Slot(_, _), Some(identity))) = self.placement_key(window) else {
+    pub(crate) fn remember_initial_profile_placement(&mut self, window: &Window) {
+        let Some((key, identity)) = self.placement_key(window) else {
             return;
         };
+        let fresh_document =
+            matches!(key, Key::Document(_)) && !self.restores_window_layout(window);
+        let tracks_initial = matches!(key, Key::Document(_))
+            || matches!((&key, &identity), (Key::Slot(_, _), Some(_)));
         // Preserve the unclamped stored rectangle when reopening on a smaller output.
-        if self
-            .window_placements
-            .document
-            .get(key, Some(&identity))
-            .is_none()
+        if tracks_initial
+            && (fresh_document
+                || self
+                    .window_placements
+                    .document
+                    .get(key, identity.as_deref())
+                    .is_none())
         {
             self.save_window_placement(window);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_placements_keep_recent_keys_and_preserve_builtin_geometry() {
+        let placement = Placement {
+            workspace: 1,
+            x: 3,
+            y: 4,
+            width: 300,
+            height: 220,
+            layout: SavedLayout::default(),
+            minimized: false,
+        };
+        let mut document = Document::default();
+        let primary = Key::Primary(App::Files);
+        document.set(primary, None, placement);
+        let keys: Vec<_> = (0..=MAX_DOCUMENT_WINDOWS)
+            .map(|index| Key::Document(format!("{index:064x}").as_bytes().try_into().unwrap()))
+            .collect();
+        for &key in &keys[..MAX_DOCUMENT_WINDOWS] {
+            document.set(key, None, placement);
+        }
+        let updated = Placement {
+            workspace: 2,
+            ..placement
+        };
+        document.set(keys[0], None, updated);
+        document.set(keys[MAX_DOCUMENT_WINDOWS], None, placement);
+        let bytes = serde_json::to_vec(&document).unwrap();
+        assert!(bytes.len() < 16384);
+        let mut reloaded: Document = serde_json::from_slice(&bytes).unwrap();
+        assert!(reloaded.valid());
+        assert_eq!(reloaded.version, 5);
+        assert!(reloaded.get(primary, None) == Some(placement));
+        assert!(reloaded.get(keys[0], None) == Some(updated));
+        assert!(reloaded.get(keys[1], None).is_none());
+        reloaded.document_windows[1] = reloaded.document_windows[0].clone();
+        assert!(!reloaded.valid());
     }
 }
