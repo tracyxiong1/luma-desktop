@@ -459,6 +459,8 @@ Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` �
 
 如需恢复由 Files 打开的本地文档，在原会话和重开会话都添加 `--restore-documents`。它会记录受支持应用中仍打开的文件，重开时需通过原文件和桌面条目校验。受支持的 Wayland 文档窗口也会恢复各自的布局和工作区。已实测独立 Qt 阅读器和使用独立临时配置的系统 Chromium。它可与 `--restore-apps` 同用。[文档窗口布局恢复](docs/verification/2026-11-19-m3-document-window-layout.md) · [Chromium 文档恢复](docs/verification/2026-11-19-m3-chromium-document-recovery.md)
 
+新版首次使用包含 v5 窗口布局的 profile 时会自动迁移，将独立文档的布局写入 `state/window-document-placements.json`，并把普通窗口布局写成旧版可读的格式。回退到支持 v4 的旧版后仍可恢复普通窗口。再次升级时，新版会读回旧版最后保存的普通窗口布局以及迁移保留的独立文档布局。[布局迁移和回退验证](docs/verification/2026-11-20-m3-window-placement-migration.md)
+
 打开 **System Settings → Recovery** 查看本次会话的重开结果、跳过原因和恢复记录状态。[恢复结果页面](docs/verification/2026-11-19-m3-recovery-results.md)
 
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
