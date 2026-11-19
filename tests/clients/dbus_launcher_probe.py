@@ -23,6 +23,7 @@ class LauncherProbe(ServiceInterface):
         self.opens = []
         self.actions = []
         self.tokens = []
+        self.startup_ids = []
         self.native = None
         self.show_native = False
         if mode == 'native-token':
@@ -40,6 +41,7 @@ class LauncherProbe(ServiceInterface):
         temporary = self.output.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(pid=os.getpid(), calls=self.calls, opens=self.opens, actions=self.actions,
                                              tokens=self.tokens,
+                                             startup_ids=self.startup_ids,
                                              text=self.window.text())))
         temporary.replace(self.output)
 
@@ -47,6 +49,9 @@ class LauncherProbe(ServiceInterface):
     async def Activate(self, platform_data: 'a{sv}'):
         self.record_token('Activate', platform_data)
         self.calls += 1
+        if self.mode == 'startup' and (self.output.parent/'reject-bus').exists():
+            self.publish()
+            raise DBusError('org.luma.Probe.StartupRefused', 'The probe refused activation')
         if self.native is not None:
             self.native.token_probe_start(self.window.windowTitle().encode(),
                                           platform_data['activation-token'].value.encode())
@@ -78,6 +83,9 @@ class LauncherProbe(ServiceInterface):
         self.publish()
 
     def record_token(self, member, data):
+        startup = data.get('desktop-startup-id')
+        if startup is not None and startup.signature == 's':
+            self.startup_ids.append(dict(method=member, digest=hashlib.sha256(startup.value.encode()).hexdigest()))
         variant = data.get('activation-token')
         if variant is not None and variant.signature == 's':
             token = variant.value

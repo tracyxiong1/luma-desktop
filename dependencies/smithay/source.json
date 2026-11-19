@@ -75,6 +75,10 @@
     {
       "path": "dependencies/smithay/0018-xwm-lifecycle-worker-shutdown-log.patch",
       "sha256": "6a28f54eebdd041c6d36e3796e31e5e1396d12b96e21b4771a048aefe1cfdbad"
+    },
+    {
+      "path": "dependencies/smithay/0019-x11-startup-notification.patch",
+      "sha256": "fd6001c6951448276e0a2156db25d674aa97b02c97d6ef034e4576ac926345f1"
     }
   ]
 }

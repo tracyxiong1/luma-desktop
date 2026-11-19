@@ -169,11 +169,13 @@ mod tests {
         assert!(!l.consume_foreground(1, Some(origin())));
         assert_eq!(l.launches[&second_id].foreground, "pending");
         assert_eq!(
-            l.complete_bus_invocation(1, second_id, id).unwrap_err(),
+            l.complete_bus_invocation(1, second_id, id, true)
+                .unwrap_err(),
             "launch_claim_mismatch"
         );
         assert_eq!(
-            l.complete_bus_invocation(1, second_id, second_id).unwrap(),
+            l.complete_bus_invocation(1, second_id, second_id, true)
+                .unwrap(),
             1
         );
         assert!(l.consume_foreground(1, Some(origin())));
@@ -567,6 +569,7 @@ impl LaunchIntents {
                 "desktop_id",
                 "entry_fingerprint",
                 "bus_entry_fingerprint",
+                "x11_startup_name",
                 "mode",
                 "trusted_existing_instance_generation",
                 "content_source",
@@ -585,6 +588,16 @@ impl LaunchIntents {
         let bus_entry_fingerprint = v
             .get("bus_entry_fingerprint")
             .map(|value| hex(value, 64))
+            .transpose()?;
+        let x11_startup_name = v
+            .get("x11_startup_name")
+            .map(|value| {
+                let name = text(value, 256)?;
+                if name.chars().any(char::is_control) {
+                    return Err("invalid_launch_identity");
+                }
+                Ok(name)
+            })
             .transpose()?;
         let instance_fingerprint = bus_entry_fingerprint.as_ref().unwrap_or(&fingerprint);
         let mode = text(&v["mode"], 16)?;
@@ -615,6 +628,7 @@ impl LaunchIntents {
                 || p.action != action
                 || p.fingerprint != fingerprint
                 || p.bus_entry_fingerprint != bus_entry_fingerprint
+                || p.x11_startup_name != x11_startup_name
                 || p.mode != mode
                 || p.content_source != content_source
                 || trusted.is_some_and(|id| id != p.instance_generation)
@@ -711,6 +725,7 @@ impl LaunchIntents {
                 target: target.clone(),
                 fingerprint,
                 bus_entry_fingerprint,
+                x11_startup_name,
                 mode,
                 instance_generation,
                 prepared: Instant::now(),

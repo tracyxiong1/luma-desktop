@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import selectors
@@ -311,7 +312,7 @@ class ApplicationService(NativeWindowOwners):
         except (OSError, RuntimeError, ValueError, AttributeError, TypeError) as error:
             self.fail_worker(error)
             raise EntryError('The application execution worker connection was lost') from error
-        diagnostic = {key: value for key, value in reply.items() if key != 'activation_token'}
+        diagnostic = {key: value for key, value in reply.items() if key not in ('activation_token', 'x11_startup_id')}
         self.audit(command, request=values, reply=diagnostic)
         if reply.get('status') != 'accepted':
             raise EntryError(str(reply.get('reason', 'Application execution request rejected'))[:256])
@@ -609,6 +610,8 @@ class ApplicationService(NativeWindowOwners):
             fields['trusted_existing_instance_generation'] = slot.instance_generation
         if bus_entry_fingerprint is not None:
             fields['bus_entry_fingerprint'] = bus_entry_fingerprint
+        if entry.startup_notify and not entry.terminal:
+            fields['x11_startup_name'] = entry.name
         if content_source is not None:fields['content_source']=content_source.public()
         try:
             reply = self.worker_request('worker_prepare_plan', **fields)
@@ -662,10 +665,14 @@ class ApplicationService(NativeWindowOwners):
             raise
         slot = self.slots[plan.instance]
         token = claim.get('activation_token')
+        startup_id = claim.get('x11_startup_id')
+        startup_suffix = f"-{plan.request_id}-{claim.get('launch_id')}_TIME0"
         if (not decimal(claim.get('launch_id')) or claim.get('instance') != plan.instance
                 or claim.get('instance_generation') != slot.instance_generation
                 or (token is not None and (not isinstance(token, str) or len(token) != 32
                                            or not token.isascii() or not token.isalnum()))
+                or (startup_id is not None and (not isinstance(startup_id, str) or not re.fullmatch(
+                    r'luma-[1-9][0-9]{0,9}'+re.escape(startup_suffix), startup_id)))
                 or not decimal(claim.get('claim_id')) or claim.get('execution_mode') not in ('spawn_once','reuse','existing')):
             self.fail_worker('Invalid compositor launch claim acknowledgement')
             raise EntryError('Compositor claim does not match the prepared application')
@@ -702,6 +709,12 @@ class ApplicationService(NativeWindowOwners):
 
     def bus_failure(self, slot, plan, claim, error):
         self.commits[plan.plan_id]['activation_error'] = str(error)[:256]
+        try:
+            self.worker_request('worker_complete_bus_invocation', launch_id=claim['launch_id'],
+                                claim_id=claim['claim_id'], succeeded=False)
+        except EntryError:
+            # The real D-Bus failure remains the result even if the worker was retired.
+            pass
         if slot.process is None and claim['execution_mode'] == 'spawn_once':
             slot.state, slot.detail, slot.execution_state = 'failed', str(error)[:256], 'exec_failed'
             self.report_status(slot, 'exec_failed')
@@ -722,7 +735,8 @@ class ApplicationService(NativeWindowOwners):
             if slot.process is None:
                 slot.state, slot.detail, slot.execution_state = 'starting', 'Starting…', 'exec_pending'
             future = self.bus_jobs.submit(activate, bus_command(self.environment), slot.dbus_name, owner,
-                                          plan.content, plan.desktop_action, claim.get('activation_token'))
+                                          plan.content, plan.desktop_action, claim.get('activation_token'),
+                                          claim.get('x11_startup_id'))
             self.bus_pending[plan.plan_id] = (future, {}, claim)
         except (EntryError, OSError, RuntimeError) as error:
             self.bus_failure(slot, plan, claim, error)
@@ -795,8 +809,11 @@ class ApplicationService(NativeWindowOwners):
                 LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
             environment.pop('XDG_ACTIVATION_TOKEN', None)
+            environment.pop('DESKTOP_STARTUP_ID', None)
             if plan is not None and (token := claim.get('activation_token')):
                 environment['XDG_ACTIVATION_TOKEN'] = token
+            if plan is not None and (startup_id := claim.get('x11_startup_id')):
+                environment['DESKTOP_STARTUP_ID'] = startup_id
             profile_app = {
                 'org.luma.Files.desktop': 'LUMA_MANAGED_FILES_TABS',
                 'org.luma.Notes.desktop': 'LUMA_MANAGED_NOTES',

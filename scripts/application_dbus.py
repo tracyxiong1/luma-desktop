@@ -43,7 +43,8 @@ class BusProcess:
         return None if not self.disconnected and self.identity.live() else 0
 
 
-def activate(command, name, expected_owner=None, content=None, desktop_action='', activation_token=None):
+def activate(command, name, expected_owner=None, content=None, desktop_action='', activation_token=None,
+             x11_startup_id=None):
     executable, address = command
     deadline = time.monotonic()+CALL_TIMEOUT
 
@@ -94,7 +95,9 @@ def activate(command, name, expected_owner=None, content=None, desktop_action=''
     target = (owner, '/'+name.replace('.', '/').replace('-', '_'), 'org.freedesktop.Application')
     if call(DAEMON, 'GetNameOwner', 's', name) != ['s', owner]:
         raise BusOwnerChanged('The D-Bus application changed owners. Choose it again.')
-    platform = ('1', 'activation-token', 's', activation_token) if activation_token else ('0',)
+    strings = [(key, value) for key, value in (('activation-token', activation_token),
+                                              ('desktop-startup-id', x11_startup_id)) if value]
+    platform = (str(len(strings)), *(part for key, value in strings for part in (key, 's', value)))
     if content is not None:
         check_files()
         uris = content.uris

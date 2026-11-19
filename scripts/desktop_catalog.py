@@ -312,6 +312,7 @@ class DesktopEntry:
     terminal: bool = False
     dbus_name: str = ''
     actions: tuple[DesktopAction, ...] = ()
+    startup_notify: bool = False
 
     def action(self, identifier):
         action = next((item for item in self.actions if item.id == identifier), None)
@@ -363,7 +364,7 @@ def read_entry(identity, path, environment, *, for_handlers=False):
     if (values.get('Type') != 'Application' or values.get('Hidden')=='true'
             or(not for_handlers and values.get('NoDisplay')=='true')):
         return None
-    for key in ('Hidden', 'NoDisplay', 'DBusActivatable', 'Terminal'):
+    for key in ('Hidden', 'NoDisplay', 'DBusActivatable', 'Terminal', 'StartupNotify'):
         if key in values and values[key] not in ('true', 'false'):
             raise EntryError('Invalid boolean value for '+key)
     desktops = environment.get('XDG_CURRENT_DESKTOP', '').split(':')
@@ -415,7 +416,8 @@ def read_entry(identity, path, environment, *, for_handlers=False):
                         tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)),
                         generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name),
                         terminal=values.get('Terminal') == 'true', dbus_name=dbus_name,
-                        actions=read_actions(parser, values, environment, dbus_name))
+                        actions=read_actions(parser, values, environment, dbus_name),
+                        startup_notify=values.get('StartupNotify') == 'true')
 
 
 def scan_catalog(environment, *, for_handlers=False, observe_directory=None):

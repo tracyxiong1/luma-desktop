@@ -1,0 +1,60 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -200,6 +200,8 @@
+             _NET_WM_STATE_MODAL,
+             _MOTIF_WM_HINTS,
+             _NET_STARTUP_ID,
++            _NET_STARTUP_INFO_BEGIN,
++            _NET_STARTUP_INFO,
+ 
+             // server -> client
+             WM_S0,
+@@ -1103,6 +1105,48 @@
+         deadline: Instant,
+     ) -> Result<LifecycleFenceCancel, LifecycleFenceEnqueueError> {
+         self.lifecycle_fences.try_enqueue(id, deadline)
++    }
++
++    /// Broadcast a startup notification on this X screen.
++    pub fn send_startup_notification(&self, message: &std::ffi::CStr) -> Result<(), ReplyOrIdError> {
++        use x11rb::protocol::xproto::ClientMessageEvent;
++
++        let sender = self.conn.generate_id()?;
++        self.conn.create_window(
++            COPY_DEPTH_FROM_PARENT,
++            sender,
++            self.wm_window,
++            0,
++            0,
++            1,
++            1,
++            0,
++            WindowClass::INPUT_ONLY,
++            x11rb::COPY_FROM_PARENT,
++            &CreateWindowAux::new().override_redirect(1),
++        )?;
++        let result = (|| -> Result<(), ConnectionError> {
++            for (index, part) in message.to_bytes_with_nul().chunks(20).enumerate() {
++                let mut data = [0; 20];
++                data[..part.len()].copy_from_slice(part);
++                let atom = if index == 0 {
++                    self.atoms._NET_STARTUP_INFO_BEGIN
++                } else {
++                    self.atoms._NET_STARTUP_INFO
++                };
++                self.conn.send_event(
++                    false,
++                    self.screen.root,
++                    EventMask::PROPERTY_CHANGE,
++                    ClientMessageEvent::new(8, sender, atom, data),
++                )?;
++            }
++            Ok(())
++        })();
++        self.conn.destroy_window(sender)?;
++        self.conn.flush()?;
++        result?;
++        Ok(())
+     }
+ 
+     /// Whether this dedicated source is currently open and lifecycle tracking

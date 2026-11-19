@@ -116,6 +116,7 @@ def entry_plan(entry,environment,content=None,*,desktop_action=''):
     value=dict(desktop_id=entry.desktop_id,path=str(entry.path),name=entry.name,
         command=entry.command,icon=entry.icon,app_ids=entry.app_ids,argv=argv,cwd=cwd)
     if entry.dbus_name:value['dbus_name']=entry.dbus_name
+    if entry.startup_notify:value['startup_notify']=True
     if content is not None:value.update(schema='luma.application-content-plan.v1',content=content.public())
     if action is not None:value['desktop_action'] = dict(id=action.id, name=action.name, command=action.command)
     encoded=json.dumps(value,sort_keys=True,ensure_ascii=content is not None).encode()

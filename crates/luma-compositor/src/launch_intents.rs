@@ -6,6 +6,7 @@ use std::{
 };
 
 mod capacity;
+mod x11_startup;
 
 use serde_json::{json, Value};
 use smithay::{
@@ -101,6 +102,7 @@ struct Plan {
     target: LaunchTarget,
     fingerprint: String,
     bus_entry_fingerprint: Option<String>,
+    x11_startup_name: Option<String>,
     mode: String,
     instance_generation: u64,
     prepared: Instant,
@@ -193,6 +195,7 @@ pub struct LaunchIntents {
     plans: HashMap<String, Plan>,
     instances: HashMap<u64, Instance>,
     launches: HashMap<u64, Launch>,
+    x11_startups: HashMap<u64, x11_startup::Sequence>,
     windows: HashMap<Window, u64>,
     challenges: HashMap<Window, WindowChallenge>,
     next_challenge: u64,
@@ -214,6 +217,7 @@ impl Default for LaunchIntents {
             plans: HashMap::new(),
             instances: HashMap::new(),
             launches: HashMap::new(),
+            x11_startups: HashMap::new(),
             windows: HashMap::new(),
             challenges: HashMap::new(),
             next_challenge: 1,
@@ -446,6 +450,7 @@ impl LaunchIntents {
         worker: u64,
         launch: u64,
         claim: u64,
+        succeeded: bool,
     ) -> Result<u64, &'static str> {
         let l = self
             .launches
@@ -456,12 +461,21 @@ impl LaunchIntents {
             .plans
             .get(&l.target.plan)
             .is_some_and(|p| p.bus_entry_fingerprint.is_some())
-            || !self
-                .instances
-                .get(&l.instance)
-                .is_some_and(|i| !i.retired && i.process.is_some() && i.bus_app_id.is_some())
+            || succeeded
+                && !self
+                    .instances
+                    .get(&l.instance)
+                    .is_some_and(|i| !i.retired && i.process.is_some() && i.bus_app_id.is_some())
         {
             return Err("invalid_launch_request");
+        }
+        if !succeeded {
+            if !l.bus_invocation_pending {
+                return Err("bus_invocation_finished");
+            }
+            if l.foreground == "pending" {
+                l.foreground = "revoked";
+            }
         }
         l.bus_invocation_pending = false;
         Ok(l.instance)
@@ -791,6 +805,7 @@ impl Luma {
             if self
                 .preferred_launch_window(i)
                 .is_some_and(|target| target != *w)
+                || self.select_x11_startup_window(i, w.clone()).as_ref() != Some(w)
             {
                 return (false, None);
             }
@@ -862,6 +877,9 @@ impl Luma {
         if let Some(w) = target.filter(|w| {
             self.mapped_windows.contains(w) && self.launch_window_instance(w) == Some(instance)
         }) {
+            let Some(w) = self.select_x11_startup_window(instance, w) else {
+                return;
+            };
             let authority = self.launch_foreground_authority(instance, origin);
             if self.launch_intents.consume_foreground(instance, origin) {
                 let state = self.activate_with_authority(&w, authority.clone());
@@ -1134,20 +1152,37 @@ impl Luma {
             "worker_claim_launch" => {
                 let mut reply = self.launch_intents.claim_plan(worker, v)?;
                 if reply["already_claimed"] == false {
-                    if let Some(token) = self.issue_launch_token(decimal(&reply["launch_id"])?) {
+                    let id = decimal(&reply["launch_id"])?;
+                    if let Some(token) = self.issue_launch_token(id) {
                         reply["activation_token"] = json!(token);
+                    }
+                    if let Some(startup_id) = self.begin_x11_startup(id) {
+                        reply["x11_startup_id"] = json!(startup_id);
                     }
                 }
                 Ok(reply)
             }
             "worker_complete_bus_invocation" => {
-                fields(v, &["worker_generation", "launch_id", "claim_id"])?;
+                fields(
+                    v,
+                    &["worker_generation", "launch_id", "claim_id", "succeeded"],
+                )?;
+                let succeeded = match v.get("succeeded") {
+                    Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
+                    None => true,
+                };
+                let id = decimal(&v["launch_id"])?;
                 let instance = self.launch_intents.complete_bus_invocation(
                     worker,
-                    decimal(&v["launch_id"])?,
+                    id,
                     decimal(&v["claim_id"])?,
+                    succeeded,
                 )?;
-                self.promote_launch_instance(instance);
+                if succeeded {
+                    self.promote_launch_instance(instance);
+                } else {
+                    self.end_x11_startup(id);
+                }
                 Ok(json!({"completed":true}))
             }
             "worker_register_instance" | "worker_adopt_instance" => {
@@ -1703,6 +1738,7 @@ mod tests {
                 fingerprint: "b".repeat(64),
                 mode: "new".into(),
                 bus_entry_fingerprint: None,
+                x11_startup_name: None,
                 instance_generation: 1,
                 prepared: Instant::now(),
                 accepted: None,
