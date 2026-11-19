@@ -2,6 +2,10 @@
 
 从 Launcher 搜索 **System Settings**。Displays 调整当前独立会话的输出，Appearance 选择 Luma 的明暗外观，Default Apps 管理文件类型的默认应用。
 
+## Recovery
+
+查看当前会话尝试重开的应用和文档。页面在打开时持续更新，显示恢复中、已恢复、已关闭或跳过，并区分文件缺失、文件已修改和应用命令变化。没有启用自动恢复或读不到保存记录时，页面也会说明状态。[恢复结果页面](../docs/verification/2026-11-19-m3-recovery-results.md)
+
 ## Default Apps
 
 搜索文件类型名称（如 PDF）或 MIME 名称（如 `text/plain`），选择类型后，在应用下拉框中选择处理器，再点击 **Set as Default**。方向键/Home/End 可选择文件类型，Tab 在控件间移动；窄屏会将焦点控件和保存／错误反馈滚入可视区。名称按 PlainText 显示。
