@@ -321,7 +321,8 @@ runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
             result.setdefault('window_menu_input', []).append(activate_window_menu(control, run, note['id'], ev))
             ev('mousemove', (note['x'] + 100) * 2, (note['y'] + 180) * 2, 'click', 1)
             ev('type', '--clearmodifiers', 'survived')
-            wait(lambda: (run / 'input.txt').read_text() == 'survived', 'surviving app input')
+            input_text = run / 'input.txt'
+            wait(lambda: input_text.is_file() and input_text.read_text() == 'survived', 'surviving app input')
             record('modal client crash removes its relations and another application accepts real input')
             result['final_windows'] = windows()
         result['passed'] = True
