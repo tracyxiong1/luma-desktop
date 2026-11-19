@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify bounded OCR in the real Launcher and its private document index."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -14,7 +15,8 @@ from unittest.mock import patch
 from capture import capture
 from control_client import ControlClient
 from file_search_worker import Index, OCR_MAX_FILES, OcrBudget, read_structured_document
-from ocr_runtime import verify
+from ocr_runtime import has_orientation, verify
+from pdf_search_extract import load_pdfium
 from search_preferences import CACHE
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -34,7 +36,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QFont, QGuiApplication, QImage, QPainter, QPdfWriter
+from PySide6.QtGui import QFont, QGuiApplication, QImage, QPainter, QPdfWriter, QTransform
 
 app = QGuiApplication(['render-scans', '-platform', 'offscreen'])
 home = Path(sys.argv[1])
@@ -101,7 +103,65 @@ pdf.setFont(font)
 pdf.setOpacity(0.003)
 pdf.drawText(40, 72, 'HARBOR NOTE')
 assert pdf.end()
+
+sample = QImage(1100, 950, QImage.Format.Format_RGB32)
+sample.fill(Qt.GlobalColor.white)
+painter = QPainter(sample)
+font = QFont('DejaVu Sans')
+font.setPixelSize(38)
+painter.setFont(font)
+for index, line in enumerate((
+    'Cobalt harbor dispatch', 'Bring the blue crates to the harbor.',
+    'Several workers unload the freight.', 'Keep each carton close to the dock.',
+    'Take the receipt to the station.', 'The autumn weather remains clear.',
+    'Leave the packages near the gate.', 'The vessel departs before sunset.',
+    'The quartermaster logs each package.', 'Water and supplies arrive on time.',
+    'Report issues to the shift manager.', 'The crew checks the second manifest.',
+    'Every carton has a matching label.', 'Bring the form to the office.',
+)):
+    painter.drawText(44, 80+index*56, line)
+assert painter.end()
+for rotation in (0, 90, 180, 270):
+    writer = QPdfWriter(str(home/f'Raster {rotation}.pdf'))
+    writer.setResolution(72)
+    pdf = QPainter(writer)
+    rotated = sample.transformed(QTransform().rotate(rotation))
+    pdf.drawImage(QRect(24, 90, rotated.width()//2, rotated.height()//2), rotated)
+    assert pdf.end()
 """
+
+
+def prepare_rotations(home):
+    pdfium = load_pdfium()
+
+    def rotate(source, target, index, angle):
+        with pdfium.PdfDocument(source) as document, closing(document[index]) as page:
+            page.set_rotation(angle)
+            document.save(target)
+
+    mixed = home/'Documents'/MIXED
+    rotate(mixed.read_bytes(), mixed, 3, 90)
+    scan = (home/'Replacement.pdf').read_bytes()
+    for angle in (90, 180, 270):
+        rotate(scan, home/f'Tagged {angle}.pdf', 0, angle)
+    rotate(home/'Chinese.pdf', home/'Tagged Chinese.pdf', 0, 180)
+    rotate(home/'Raster 270.pdf', home/'Corrected.pdf', 0, 90)
+
+
+def verify_rotation(home, record):
+    accept = lambda name: read_structured_document((home/name).read_bytes(), 'pdf', OcrBudget())
+    assert all(accept(f'Tagged {angle}.pdf') == ('fresh coastal survey', False) for angle in (90, 180, 270))
+    assert accept('Tagged Chinese.pdf') == ('北方仓库收货记录', False)
+    record('all right-angle PDF page tags preserve searchable text in sparse scans')
+
+    baseline, limited = accept('Raster 0.pdf')
+    assert 'cobalt harbor dispatch' in baseline and not limited
+    for angle in (90, 180, 270):
+        body, limited = accept(f'Raster {angle}.pdf')
+        assert 'cobalt harbor dispatch' in body and 'the crew checks the second manifest' in body and not limited, angle
+    corrected, limited = accept('Corrected.pdf')
+    assert corrected == baseline and not limited
+    record('rotated raster text is recovered and an already-correct display rotation stays upright')
 
 
 def verify_limits(home, record):
@@ -228,7 +288,7 @@ def exercise(desk, home, profile, signature, record):
     assert state['cache_saved'] and state['limited']
     with cache.open() as stored:
         header = json.loads(stored.readline())
-        assert header['ocr_runtime'] == signature and header['version'] == 7
+        assert header['ocr_runtime'] == signature and header['version'] == 8
     assert INDEX['cache_names'](cache) == complete
     record('the actual Launcher blends scan OCR with UTF-8 text and saves a private runtime-bound index',
            recognized=len(complete)-1, settled_ms=round((time.monotonic()-started)*1000))
@@ -272,6 +332,15 @@ def exercise(desk, home, profile, signature, record):
     priority.unlink()
     results(desk, ALL, [])
     record('the Launcher keeps useful OCR from an over-budget mixed PDF without caching an incomplete body')
+
+    rotated = home/'Downloads/Raster 90.pdf'
+    (home/rotated.name).replace(rotated)
+    query(desk, '?? cobalt harbor dispatch')
+    state = results(desk, ALL, [rotated.name])
+    assert not state['limited'] and rotated.name in INDEX['cache_names'](cache)
+    rotated.unlink()
+    results(desk, ALL, [])
+    record('the real Launcher searches and caches an untagged rotated raster and withdraws the hit after deletion')
 
     INDEX['close_launcher'](desk, clear=False)
     with cache.open() as stored:
@@ -329,7 +398,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
-    _, signature = verify()
+    runtime, signature = verify()
+    assert has_orientation(runtime), 'Run scripts/bootstrap-ocr.sh to prepare the orientation model'
     base = Path(tempfile.mkdtemp(prefix='pdf-ocr-search-', dir=ROOT/'.local/verification'))
     home, profile, run = (base/key for key in ('home', 'profile', 'session'))
     for location in ('Desktop', 'Documents', 'Downloads'):
@@ -337,6 +407,7 @@ def main():
     (home/'Documents'/PLAIN).write_text('The glacier receipt atlas is filed under G.\n')
     subprocess.run([str(ROOT/'.local/venv/bin/python'), '-c', RENDER, str(home), *sorted(BATCH)],
                    check=True, capture_output=True, timeout=10)
+    prepare_rotations(home)
     lease = SessionProfile(profile)
     try:
         (profile/'config/user-dirs.dirs').write_text(
@@ -350,7 +421,8 @@ def main():
                'scripts/bootstrap-ocr.sh', 'scripts/file_search_worker.py', 'scripts/document_search_extract.py',
                'scripts/pdf_search_extract.py', 'scripts/search_index_cache.py', 'shell/file_search.py',
                'dependencies/ocr/packages.txt', 'dependencies/ocr/packages.sha256',
-               'dependencies/ocr/runtime.sha256', 'dependencies/preview/source.json')
+               'dependencies/ocr/runtime.sha256', 'dependencies/ocr/orientation.sha256',
+               'dependencies/preview/source.json')
     result = dict(passed=False, remote=args.remote_input, ocr_runtime=signature, checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -360,6 +432,7 @@ def main():
 
     try:
         verify_limits(home, record)
+        verify_rotation(home, record)
         verify_queue(base, home, record)
         with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']

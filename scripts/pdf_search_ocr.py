@@ -1,16 +1,18 @@
 """Recognize PDF image text in the resource-limited extraction process."""
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 import ctypes as C
 from functools import partial
 import math
 import os
 import re
 
-from ocr_runtime import LIBRARIES, MODELS, verify
+from ocr_runtime import LIBRARIES, MODELS, has_orientation, verify
 from pdf_search_extract import extract as extract_pdf
 
 
 MAX_EDGE = 1680
+TEXT_CONFIDENCE = 80
+ORIENTATION_CONFIDENCE = 15.0
 GRAY_PIXELS = C.POINTER(C.c_ubyte)
 HAN_SPACES = re.compile(r'(?<=[\u3400-\u4dbf\u4e00-\u9fff])[ \t]+(?=[\u3400-\u4dbf\u4e00-\u9fff])')
 
@@ -26,6 +28,9 @@ def tesseract(directory):
         ('TessBaseAPISetImage', None, (C.c_void_p, GRAY_PIXELS, C.c_int, C.c_int, C.c_int, C.c_int)),
         ('TessBaseAPISetSourceResolution', None, (C.c_void_p, C.c_int)),
         ('TessBaseAPIGetUTF8Text', C.c_void_p, (C.c_void_p,)),
+        ('TessBaseAPIMeanTextConf', C.c_int, (C.c_void_p,)),
+        ('TessBaseAPIDetectOrientationScript', C.c_int,
+         (C.c_void_p, C.POINTER(C.c_int), C.POINTER(C.c_float), C.POINTER(C.c_char_p), C.POINTER(C.c_float))),
         ('TessDeleteText', None, (C.c_void_p,)),
         ('TessBaseAPIDelete', None, (C.c_void_p,)),
     ):
@@ -56,36 +61,83 @@ def mask_text(pdfium, page, bitmap):
                 bitmap.fill_rect((255, 255, 255, 255), xmin, ymin, xmax-xmin, ymax-ymin)
 
 
-def recognize(api, engine, pdfium, page, mixed):
+@contextmanager
+def image(page, pdfium, mixed, scale, rotation=0):
+    with closing(page.render(scale=scale, rotation=rotation, force_bitmap_format=pdfium.raw.FPDFBitmap_Gray)) as bitmap:
+        if mixed:
+            mask_text(pdfium, page, bitmap)
+        yield bitmap
+
+
+def set_image(api, engine, bitmap, dpi):
+    api.TessBaseAPISetImage(engine, C.cast(bitmap.buffer, GRAY_PIXELS), bitmap.width, bitmap.height, 1, bitmap.stride)
+    api.TessBaseAPISetSourceResolution(engine, dpi)
+
+
+def read_image(api, engine, bitmap, dpi):
+    set_image(api, engine, bitmap, dpi)
+    text = api.TessBaseAPIGetUTF8Text(engine)
+    if not text:
+        raise RuntimeError('OCR recognition failed')
+    try:
+        body = HAN_SPACES.sub('', C.string_at(text).decode('utf-8')).encode('utf-8')
+        return body, api.TessBaseAPIMeanTextConf(engine)
+    finally:
+        api.TessDeleteText(text)
+
+
+@contextmanager
+def open_engine(api, directory, language):
+    engine = api.TessBaseAPICreate()
+    if not engine:
+        raise RuntimeError('OCR engine could not be created')
+    try:
+        if api.TessBaseAPIInit3(engine, os.fsencode(directory/MODELS), language):
+            raise RuntimeError('OCR language data could not be loaded')
+        yield engine
+    finally:
+        api.TessBaseAPIDelete(engine)
+
+
+def detect_correction(api, detector, bitmap, dpi):
+    set_image(api, detector, bitmap, dpi)
+    rotation, confidence = C.c_int(), C.c_float()
+    script, script_confidence = C.c_char_p(), C.c_float()
+    if (api.TessBaseAPIDetectOrientationScript(
+            detector, C.byref(rotation), C.byref(confidence), C.byref(script), C.byref(script_confidence))
+            and confidence.value >= ORIENTATION_CONFIDENCE and rotation.value in (0, 90, 180, 270)):
+        return (-rotation.value) % 360
+    return None
+
+
+def recognize(api, engine, detector, pdfium, page, mixed):
     width, height = page.get_size()
     if any(not math.isfinite(edge) or edge <= 0 for edge in (width, height)):
         raise ValueError('Invalid PDF page size')
     scale = min(2.5, MAX_EDGE/max(width, height))
-    with closing(page.render(scale=scale, force_bitmap_format=pdfium.raw.FPDFBitmap_Gray)) as bitmap:
-        if mixed:
-            mask_text(pdfium, page, bitmap)
-        api.TessBaseAPISetImage(engine, C.cast(bitmap.buffer, GRAY_PIXELS), bitmap.width, bitmap.height,
-                                1, bitmap.stride)
-        api.TessBaseAPISetSourceResolution(engine, max(70, round(72*scale)))
-        text = api.TessBaseAPIGetUTF8Text(engine)
-        if not text:
-            raise RuntimeError('OCR recognition failed')
-        try:
-            return HAN_SPACES.sub('', C.string_at(text).decode('utf-8')).encode('utf-8')
-        finally:
-            api.TessDeleteText(text)
+    dpi = max(70, round(72*scale))
+    with image(page, pdfium, mixed, scale) as bitmap:
+        detected = detect_correction(api, detector, bitmap, dpi) if detector else None
+        if not detected:
+            body, confidence = read_image(api, engine, bitmap, dpi)
+            if detected == 0 or (body.strip() and confidence >= TEXT_CONFIDENCE):
+                return body
+    if detected:
+        with image(page, pdfium, mixed, scale, detected) as bitmap:
+            return read_image(api, engine, bitmap, dpi)[0]
+    correction = (-page.get_rotation()) % 360
+    if not correction:
+        return body
+    with image(page, pdfium, mixed, scale, correction) as bitmap:
+        alternate, score = read_image(api, engine, bitmap, dpi)
+    return alternate if alternate.strip() and (not body.strip() or score > confidence) else body
 
 
 def extract(data, max_text):
     directory, _ = verify()
     api = tesseract(directory)
-    engine = api.TessBaseAPICreate()
-    if not engine:
-        return b'', True
-    try:
-        if api.TessBaseAPIInit3(engine, os.fsencode(directory/MODELS), b'eng+chi_sim'):
-            return b'', True
-        body, limited, _ = extract_pdf(data, max_text, recognize=partial(recognize, api, engine))
+    with ExitStack() as engines:
+        engine = engines.enter_context(open_engine(api, directory, b'eng+chi_sim'))
+        detector = engines.enter_context(open_engine(api, directory, b'osd')) if has_orientation(directory) else None
+        body, limited, _ = extract_pdf(data, max_text, recognize=partial(recognize, api, engine, detector))
         return body, limited
-    finally:
-        api.TessBaseAPIDelete(engine)

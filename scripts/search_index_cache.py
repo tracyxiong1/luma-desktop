@@ -32,7 +32,7 @@ class SearchIndexCache:
             pdf_runtime = load_lock()['sha256']
         except (OSError, ValueError, KeyError):
             pdf_runtime = ''
-        self.header = dict(version=7, unicode=unicodedata.unidata_version, pdf_runtime=pdf_runtime,
+        self.header = dict(version=8, unicode=unicodedata.unidata_version, pdf_runtime=pdf_runtime,
                            ocr_runtime=ocr_runtime,
                            preference=preference.document(),
                            home=str(home), roots=sorted(map(str, roots)), excluded=sorted(map(str, exclusions)))
