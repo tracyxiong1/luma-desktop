@@ -243,6 +243,10 @@ class ApplicationDirectory(QObject):
     def fileFeedback(self):
         return self.parent()._file_search.message
 
+    @Property(bool, notify=changed)
+    def fileBusy(self):
+        return self.parent()._file_search.busy
+
     @Property(str, notify=changed)
     def actionDesktop(self):
         return self.action_desktop_id

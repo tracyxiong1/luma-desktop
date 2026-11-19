@@ -55,6 +55,8 @@ class ContentOpen(QObject):
     def opened(self):return bool(self.identity)and not self.direct and not self.folder_stage
     @Property(bool,notify=changed)
     def desktopItem(self):return self.item_origin=='desktop'
+    @Property(bool,notify=changed)
+    def searchResult(self):return self.item_origin=='launcher'
     @Property(str,notify=changed)
     def dockAppName(self):return self.dock_drop['name'] if self.dock_drop is not None else ''
     @Property(bool,notify=changed)

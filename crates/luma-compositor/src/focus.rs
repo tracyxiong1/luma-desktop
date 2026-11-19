@@ -415,7 +415,10 @@ impl Luma {
         self.send_scale(&surface);
         if self.is_shell(window) {
             self.layout_shell();
-            if self.is_desktop_content_dialog(window) && !self.enter_desktop_items_dialog(window) {
+            if self.is_search_content_dialog(window)
+                || (self.is_desktop_content_dialog(window)
+                    && !self.enter_desktop_items_dialog(window))
+            {
                 self.activate(window);
             }
             return;

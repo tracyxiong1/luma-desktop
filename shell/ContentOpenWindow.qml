@@ -6,7 +6,8 @@ import QtQuick.Layouts
 Window {
     id: root
     required property var controller
-    title: controller.desktopItem ? "Luma Desktop Open With" : "Luma Open With"
+    title: controller.desktopItem ? "Luma Desktop Open With"
+        : controller.searchResult ? "Luma Search Open With" : "Luma Open With"
     visible: controller.opened
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint
@@ -14,6 +15,7 @@ Window {
     height: 500
     color: theme.tokens.colors.panel
     Component.onCompleted: controller.bindWindow(root)
+    onVisibleChanged: if (visible && controller.searchResult) applications.forceActiveFocus()
     onClosing: function(event) { event.accepted = false; controller.cancel(); }
     Shortcut { sequence: "Escape"; onActivated: controller.cancel() }
     Timer {
@@ -42,7 +44,14 @@ Window {
             Layout.fillWidth: true
             Layout.preferredHeight: 84
             clip: true
-            TextArea { text: root.controller.files; readOnly: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere; selectByMouse: true }
+            TextArea {
+                text: root.controller.files
+                readOnly: true
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.WrapAnywhere
+                selectByMouse: true
+                Accessible.name: root.controller.folder ? "Selected folder" : "Selected files"
+            }
         }
         ListView {
             id: applications
@@ -53,7 +62,11 @@ Window {
             currentIndex: root.controller.selected
             keyNavigationEnabled: true
             activeFocusOnTab: true
+            Accessible.role: Accessible.List
+            Accessible.name: "Applications that can open the selection"
+            Accessible.description: "Press Enter to focus Open, then press Enter again to confirm."
             Keys.onReturnPressed: if (openButton.enabled) openButton.forceActiveFocus()
+            Keys.onEnterPressed: if (openButton.enabled) openButton.forceActiveFocus()
             delegate: ItemDelegate {
                 required property var modelData
                 required property int index
@@ -62,8 +75,13 @@ Window {
                 text: modelData.name + (modelData.default && !root.controller.folder ? " (Default)" : "")
                 highlighted: root.controller.selected === index
                 enabled: !root.controller.busy
+                Accessible.role: Accessible.ListItem
+                Accessible.name: text
+                Accessible.selectable: true
+                Accessible.selected: highlighted
+                Accessible.onPressAction: if (enabled) root.controller.choose(index)
                 onClicked: root.controller.choose(index)
-                contentItem: Label { text: parent.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }
+                contentItem: Label { text: parent.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight; Accessible.ignored: true }
             }
             onCurrentIndexChanged: if (currentIndex !== root.controller.selected && activeFocus) root.controller.choose(currentIndex)
             ScrollBar.vertical: ScrollBar {}

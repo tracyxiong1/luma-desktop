@@ -122,7 +122,7 @@ def exercise(desk, home, profile, record):
             return content['ui']['open']
     action = wait(prepared, 'original document and registered ODT handler')
     dialog = wait(lambda: next((w for w in desk.state()['windows']
-                                if w['title'] == 'Luma Open With' and w['visible'] and w['buffer']), None),
+                                if w['title'] == 'Luma Search Open With' and w['visible'] and w['buffer']), None),
                   'actual OpenDocument confirmation window')
     assert not desk.window(APP)
     desk.click(dialog, action)

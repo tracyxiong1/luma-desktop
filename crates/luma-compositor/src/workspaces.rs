@@ -271,7 +271,7 @@ impl Luma {
         self.on_current_workspace(window)
             && (!self.workspaces.desktop_shown
                 || (self.is_shell(window)
-                    && (!self.is_content_dialog(window) || self.is_desktop_content_dialog(window))))
+                    && (!self.is_content_dialog(window) || self.content_dialog_on_desktop(window))))
     }
     fn active_client_workspace(&self, window: &Window) -> Option<u64> {
         self.active_window

@@ -342,6 +342,21 @@ ApplicationWindow {
                     property string keyboardHandle: ""
                     property int keyboardKey: 0
                     readonly property string searchMode: desktop.directory.fileMode ? "file" : desktop.directory.systemMode ? "system" : "app"
+                    readonly property string fileSearchName: desktop.directory.contentSearch ? "Search document text" : "Search filenames"
+                    readonly property string fileAnnouncement: opened && desktop.directory.fileMode && !desktop.directory.fileBusy
+                        ? fileSearchName + ". " + desktop.directory.fileFeedback : ""
+                    property string fileNotice: ""
+                    onFileAnnouncementChanged: scheduleFileNotice()
+                    function scheduleFileNotice() {
+                        fileNoticeDelay.stop()
+                        fileNotice = ""
+                        if (fileAnnouncement.length) fileNoticeDelay.start()
+                    }
+                    Timer {
+                        id: fileNoticeDelay
+                        interval: 400
+                        onTriggered: applicationDirectory.fileNotice = applicationDirectory.fileAnnouncement
+                    }
                     readonly property bool showingActions: desktop.directory.actionDesktop.length > 0
                     readonly property bool canShowActions: !showingActions && applicationList.currentItem !== null
                         && applicationList.currentItem.hasActions
@@ -506,7 +521,7 @@ ApplicationWindow {
                                 id: directoryClose
                                 text: "×"
                                 font.pixelSize: theme.tokens.font.title
-                                Accessible.name: "Close applications"
+                                Accessible.name: desktop.directory.fileMode ? "Close file search" : "Close applications"
                                 Accessible.description: "Return to the previous application"
                                 onClicked: applicationDirectory.close()
                                 Keys.onTabPressed: {
@@ -521,7 +536,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             visible: !applicationDirectory.showingActions
                             placeholderText: "Search apps, > actions, ? files, ?? text"
-                            Accessible.name: "Search applications"
+                            Accessible.name: desktop.directory.fileMode ? applicationDirectory.fileSearchName : "Search applications"
                             Accessible.description: "Type greater-than for desktop actions, one question mark for filenames, or two for document text."
                             readonly property var unavailableItem: {
                                 const item = applicationList.currentItem
@@ -557,6 +572,7 @@ ApplicationWindow {
                                 desktop.directory.search(text)
                                 applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
                                 updateEmptyFeedback()
+                                if (desktop.directory.fileMode) applicationDirectory.scheduleFileNotice()
                             }
                             onActiveFocusChanged: {
                                 Qt.callLater(shellWindow.recordSwitcherUi)
@@ -597,14 +613,19 @@ ApplicationWindow {
                             spacing: theme.tokens.space.xs
                             currentIndex: -1
                             onCountChanged: {
-                                if (count === 0) currentIndex = -1
+                                if (count === 0) {
+                                    const returnToSearch = activeFocus && desktop.directory.fileMode && applicationDirectory.opened
+                                    currentIndex = -1
+                                    if (returnToSearch) applicationSearch.forceActiveFocus()
+                                }
                                 else if (currentIndex < 0) currentIndex = 0
                             }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
-                            Accessible.name: desktop.directory.fileMode ? "File results"
+                            Accessible.name: desktop.directory.contentSearch ? "Document text results"
+                                : desktop.directory.fileMode ? "Filename results"
                                 : applicationDirectory.showingActions ? "Application actions" : "Application results"
-                            Accessible.description: catalogStatus.text
+                            Accessible.description: desktop.directory.fileMode ? applicationDirectory.fileNotice : catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
                             function focusResult(index) {
                                 applicationDirectory.cancelAttempt()
@@ -675,8 +696,8 @@ ApplicationWindow {
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus
                                 Accessible.role: Accessible.ListItem
-                                Accessible.name: catalogInfo.name
-                                Accessible.description: actionDescription
+                                Accessible.name: fileResult && detailText ? catalogInfo.name + ", in " + detailText : catalogInfo.name
+                                Accessible.description: fileResult ? "Open With" : actionDescription
                                 Accessible.focusable: enabled
                                 Accessible.focused: activeFocus
                                 Accessible.selectable: true
@@ -835,8 +856,10 @@ ApplicationWindow {
                                     color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
                                     font.pixelSize: theme.tokens.font.small
                                     Accessible.focusable: false
+                                    Accessible.name: desktop.directory.fileMode ? "File search status" : text
+                                    Accessible.ignored: desktop.directory.fileMode
                                     onTextChanged: {
-                                        if (applicationDirectory.visible && text && text !== applicationDirectory.emptyMessage)
+                                        if (!desktop.directory.fileMode && applicationDirectory.visible && text && text !== applicationDirectory.emptyMessage)
                                             Accessible.announce(text, Accessible.Polite)
                                     }
                                 }
@@ -845,6 +868,7 @@ ApplicationWindow {
                                     width: parent.width
                                     visible: text.length > 0
                                     text: applicationDirectory.actionError || (applicationSearch.unavailableItem ? applicationSearch.unavailableItem.launchErrorMessage
+                                        : applicationDirectory.fileNotice.length ? desktop.directory.fileFeedback
                                         : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : "")
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
@@ -852,6 +876,7 @@ ApplicationWindow {
                                         ? theme.tokens.colors.error : theme.tokens.colors.muted
                                     font.pixelSize: theme.tokens.font.small
                                     Accessible.role: Accessible.Notification
+                                    Accessible.name: applicationDirectory.actionError || applicationDirectory.fileNotice || text
                                     Accessible.focusable: false
                                 }
                             }

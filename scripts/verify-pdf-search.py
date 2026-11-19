@@ -151,7 +151,7 @@ def exercise(desk, home, profile, record):
             return content['ui']['open']
     action = wait(prepared, 'original PDF and its actual default MIME handler')
     dialog = wait(lambda: next((w for w in desk.state()['windows']
-                                if w['title'] == 'Luma Open With' and w['visible'] and w['buffer']), None),
+                                if w['title'] == 'Luma Search Open With' and w['visible'] and w['buffer']), None),
                   'real PDF confirmation window')
     assert not desk.window(HANDLER)
     desk.click(dialog, action)

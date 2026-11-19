@@ -737,11 +737,19 @@ impl Luma {
     }
 
     pub(crate) fn is_content_dialog(&self, window: &Window) -> bool {
-        self.shell_title_matches(window, "Luma Open With") || self.is_desktop_content_dialog(window)
+        self.shell_title_matches(window, "Luma Open With") || self.content_dialog_on_desktop(window)
     }
 
     pub(crate) fn is_desktop_content_dialog(&self, window: &Window) -> bool {
         self.shell_title_matches(window, "Luma Desktop Open With")
+    }
+
+    pub(crate) fn is_search_content_dialog(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Search Open With")
+    }
+
+    pub(crate) fn content_dialog_on_desktop(&self, window: &Window) -> bool {
+        self.is_desktop_content_dialog(window) || self.is_search_content_dialog(window)
     }
 
     pub fn activate(&mut self, window: &Window) {
@@ -775,7 +783,7 @@ impl Luma {
         if (reveal_desktop_windows && authority.is_none())
             || (self.workspaces.desktop_shown
                 && self.is_content_dialog(window)
-                && !self.is_desktop_content_dialog(window))
+                && !self.content_dialog_on_desktop(window))
         {
             return ActionState::Failed;
         }

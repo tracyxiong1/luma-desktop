@@ -63,7 +63,7 @@ def exercise(desk, home, document, restricted, record):
                 return item['ui']
         ui = wait(prepared, 'chooser ready for '+path.name)
         window = wait(lambda: next((w for w in desk.state()['windows']
-                                    if w['title'] == 'Luma Open With' and w['visible'] and w['buffer']), None),
+                                    if w['title'] == 'Luma Search Open With' and w['visible'] and w['buffer']), None),
                       'actual chooser window')
         wait(lambda: not shell()['catalog_popup_visible'], 'original Launcher closed')
         return window, ui
