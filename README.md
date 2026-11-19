@@ -435,6 +435,8 @@ read -r bundle_sha256
 /usr/bin/python3 scripts/releasectl.py --store "$PWD/.local/received-releases" install desktop-1.tar.gz --sha256 "$bundle_sha256"
 ```
 
+Debian 主机也可安装共享启动器与独立版本包。用 `deb-launcher` 生成共享包，用 `deb <名称> <文件.deb>` 生成各版本包，安装后用 `luma-desktop activate` 选择输出中的 `system:` 标识，再运行 `luma-desktop launch`。不同版本可以并存并回退。[Debian 安装与回退验证](docs/verification/2026-11-20-m3-debian-release-packages.md)
+
 使用持久配置时，从启动器手动重开受支持的 Luma 应用，可恢复主窗口已保存的浮动位置、大小和所属桌面。恢复时会按当前输出约束尺寸和位置。[窗口位置恢复](docs/verification/2026-11-19-m3-window-placement.md)
 
 如需自动重开已保存的 Notes、Files 或 System Settings，在同一配置路径上添加 `--restore-apps`。
