@@ -18,7 +18,7 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开。交互、冲突和范围见[设置说明](settings/README.md)及[实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md)。
 
-按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，输入 `biji`、`shezhi` 或 `wenjian` 可查找内置应用。安装、修改或删除 `.desktop` 条目后，当前查询会自动更新。[搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md) · [实时更新验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md)
+按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，中文应用名称及译名可以用全拼或首字母查询。安装、修改或删除 `.desktop` 条目后，当前查询会自动更新。[搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md) · [拼音验证](docs/verification/2026-11-19-m1-launcher-pinyin.md) · [实时更新验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md)
 
 ## 项目资料
 
@@ -55,6 +55,13 @@ scripts/run-session.sh --with-demo
 
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
+
+已有本地虚拟环境可单独安装启动器词库，再运行构建。
+
+```bash
+/usr/bin/python3 -m pip --python .local/venv/bin/python install --require-hashes \
+  --only-binary=:all: --no-deps --requirement shell/search-requirements.txt
+```
 
 Smithay 0.7.0 带窗口状态、焦点、XWM 元数据/选择传输隔离及虚拟键交付补丁，来源与摘要在 `dependencies/smithay/source.json`。
 `build.sh` 自动准备并校验 `.local/smithay-patched`；独立运行 Cargo 前先执行
