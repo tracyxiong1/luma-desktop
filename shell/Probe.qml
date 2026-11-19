@@ -16,6 +16,8 @@ ApplicationWindow {
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     readonly property bool documentMode: noteDocument !== null
+    readonly property bool draftPending: documentMode && noteDocument.pendingDraft
+    readonly property bool canEditDocument: documentMode && !draftPending
     property string discardAction: ""
     property bool approvedClose: false
 
@@ -33,7 +35,9 @@ ApplicationWindow {
             noteDocument.newNote()
         } else if (action === "open") {
             openDialog.open()
-        } else if (action === "close") {
+        } else if (action === "discard-pending") {
+            noteDocument.discardPendingDraft()
+        } else if (action === "close" && noteDocument.discardForClose()) {
             approvedClose = true
             root.close()
         }
@@ -53,10 +57,10 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { enabled: root.documentMode; sequences: [StandardKey.New]; onActivated: root.requestDocumentAction("new") }
-    Shortcut { enabled: root.documentMode; sequences: [StandardKey.Open]; onActivated: root.requestDocumentAction("open") }
-    Shortcut { enabled: root.documentMode; sequences: [StandardKey.Save]; onActivated: root.saveNote() }
-    Shortcut { enabled: root.documentMode; sequences: [StandardKey.SaveAs]; onActivated: saveDialog.open() }
+    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.New]; onActivated: root.requestDocumentAction("new") }
+    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Open]; onActivated: root.requestDocumentAction("open") }
+    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Save]; onActivated: root.saveNote() }
+    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.SaveAs]; onActivated: saveDialog.open() }
 
     Dialogs.FileDialog {
         id: openDialog
@@ -71,7 +75,10 @@ ApplicationWindow {
         fileMode: Dialogs.FileDialog.SaveFile
         currentFolder: root.documentMode ? noteDocument.folder : ""
         defaultSuffix: "txt"
-        onAccepted: noteDocument.save(editor.text, selectedFile)
+        onAccepted: {
+            noteDocument.save(editor.text, selectedFile)
+            Qt.callLater(() => editor.forceActiveFocus())
+        }
     }
 
     Dialog {
@@ -95,10 +102,26 @@ ApplicationWindow {
         function onReplaceText(text) { editor.text = text; editor.forceActiveFocus() }
     }
 
+    function buttonGeometry(button) {
+        const point = button.mapToItem(null, 0, 0)
+        return {x: point.x, y: point.y, width: button.width, height: button.height}
+    }
+
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme }
     onFrameSwapped: {
-        if (probe.diagnostics)
-            probe.recordChrome({chrome: chrome.diagnostics(), resizeFrame: chrome.resizeFrame.diagnostics()})
+        if (probe.diagnostics) {
+            const state = {chrome: chrome.diagnostics(), resizeFrame: chrome.resizeFrame.diagnostics()}
+            if (documentMode && discardDialog.visible) {
+                const button = discardDialog.standardButton(Dialog.Discard)
+                if (button)
+                    state.discardNote = buttonGeometry(button)
+            }
+            if (draftPending)
+                state.recoverNote = buttonGeometry(recoverNote)
+            if (canEditDocument)
+                state.saveAsNote = buttonGeometry(saveAsNote)
+            probe.recordChrome(state)
+        }
     }
     ColumnLayout {
         anchors.fill: parent
@@ -114,11 +137,19 @@ ApplicationWindow {
         }
         Label { visible: !root.documentMode; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
         RowLayout {
-            visible: root.documentMode
+            visible: root.canEditDocument
             Button { text: "New"; onClicked: root.requestDocumentAction("new") }
             Button { text: "Open…"; onClicked: root.requestDocumentAction("open") }
             Button { text: "Save"; onClicked: root.saveNote() }
-            Button { text: "Save As…"; onClicked: saveDialog.open() }
+            Button { id: saveAsNote; text: "Save As…"; onClicked: saveDialog.open() }
+        }
+        RowLayout {
+            visible: root.draftPending
+            Button { id: recoverNote; text: "Recover Draft"; onClicked: noteDocument.recoverDraft() }
+            Button {
+                text: "Discard Draft…"
+                onClicked: { root.discardAction = "discard-pending"; discardDialog.open() }
+            }
         }
         Label {
             Layout.fillWidth: true
@@ -137,6 +168,7 @@ ApplicationWindow {
                 id: editor
                 objectName: "editor"
                 focus: true
+                readOnly: root.draftPending
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
                 font: theme.editorFont

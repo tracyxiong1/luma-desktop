@@ -1,14 +1,57 @@
-"""Explicit UTF-8 note saves and opt-in reopening from a session profile."""
+"""Explicit UTF-8 note saves and recovery from a session profile."""
+import hashlib
 import os
 from pathlib import Path
 import stat
 
-from PySide6.QtCore import QObject, Property, QIODevice, QSaveFile, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QIODevice, QSaveFile, QTimer, QUrl, Signal, Slot
 
 from profile_record import read_private_json, write_private_json
 
 
 MAX_DOCUMENT_BYTES = 1024 * 1024
+MAX_RECORD_BYTES = 6 * MAX_DOCUMENT_BYTES + 32 * 1024
+
+
+def document_state(path):
+    return dict(version=1, document=os.fspath(path) if path is not None else None)
+
+
+def text_digest(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def plain_text_bytes(text):
+    if len(text) <= MAX_DOCUMENT_BYTES:
+        data = text.encode('utf-8')
+        if len(data) <= MAX_DOCUMENT_BYTES and b'\0' not in data:
+            return data
+    raise ValueError('A note must be plain UTF-8 text up to 1 MiB.')
+
+
+def read_note_state(path):
+    try:
+        value = read_private_json(path, MAX_RECORD_BYTES)
+    except FileNotFoundError:
+        return document_state(None)
+    version = value.get('version') if isinstance(value, dict) else None
+    fields = {'version', 'document'}
+    if type(version) is not int or version not in (1, 2) or set(value) != (fields | {'draft'} if version == 2 else fields):
+        raise ValueError('Invalid Notes record')
+    document = value['document']
+    if document is not None:
+        if not isinstance(document, str) or not document.startswith('/') or '\0' in document:
+            raise ValueError('Invalid saved document')
+        os.fsencode(document)
+    if version == 2:
+        draft = value['draft']
+        if not isinstance(draft, dict) or set(draft) != {'text', 'base_sha256'} or not isinstance(draft['text'], str):
+            raise ValueError('Invalid Notes draft')
+        base = draft['base_sha256']
+        if not isinstance(base, str) or len(base) != 64 or any(c not in '0123456789abcdef' for c in base):
+            raise ValueError('Invalid Notes draft version')
+        plain_text_bytes(draft['text'])
+    return value
 
 
 def revision(info):
@@ -54,40 +97,51 @@ class NoteDocument(QObject):
     def __init__(self, record, *, restore):
         super().__init__()
         self.record = record
-        self.path = self.version = self.saved_path = None
-        self.original = ''
-        self.modified = False
-        self.error = self.record_error = ''
+        self.path = self.version = None
+        self.original = self.editor_text = ''
+        self.base_sha256 = text_digest('')
+        self.modified = self.conflict = self.reopened = self.ready = False
+        self.error = self.record_error = self.recovery_notice = ''
+        self.saved_state = document_state(None)
         self.writable = True
-        self.reopened = False
         self.restore = restore
+        self.checkpoint = QTimer(self, singleShot=True, interval=250)
+        self.checkpoint.timeout.connect(self.write_checkpoint)
         try:
-            value = read_private_json(record, 32 * 1024)
-            if (not isinstance(value, dict) or set(value) != {'version', 'document'}
-                    or type(value['version']) is not int or value['version'] != 1):
-                raise ValueError('Invalid Notes record')
-            saved = value['document']
-            if saved is not None:
-                if not isinstance(saved, str) or not saved.startswith('/') or '\0' in saved:
-                    raise ValueError('Invalid saved document')
-                os.fsencode(saved)
-                self.saved_path = Path(saved)
-        except FileNotFoundError:
-            pass
+            self.saved_state = read_note_state(record)
         except (OSError, ValueError, RecursionError):
             self.writable = False
             self.record_error = 'The saved Notes session could not be read. The original record was kept.'
-        if restore and self.saved_path is not None:
+        self.pending = not restore and bool(self.saved_state.get('draft'))
+        if restore:
+            self.restore_checkpoint()
+
+    def restore_checkpoint(self):
+        saved = self.saved_state['document']
+        draft = self.saved_state.get('draft')
+        if saved is not None:
             try:
-                self.original, self.version = read_document(self.saved_path)
-                self.path = self.saved_path
+                self.original, self.version = read_document(Path(saved))
+                self.path = Path(saved)
                 self.reopened = True
             except (OSError, ValueError):
-                self.error = 'The previous note could not be reopened.'
+                if not draft:
+                    self.error = 'The previous note could not be reopened.'
+        self.editor_text = self.original
+        self.base_sha256 = text_digest(self.original)
+        if (not draft or ((saved is None or self.version is not None) and draft['text'] == self.original)):
+            return
+        self.path = Path(saved) if saved is not None else None
+        self.editor_text = draft['text']
+        self.conflict = saved is not None and (self.version is None or self.base_sha256 != draft['base_sha256'])
+        self.base_sha256 = draft['base_sha256']
+        self.modified = self.reopened = True
+        self.recovery_notice = ('Recovered unsaved changes. The original file changed or is unavailable. Save a copy.'
+                                if self.conflict else 'Recovered unsaved changes.')
 
     @Property(str, constant=True)
     def initialText(self):
-        return self.original
+        return self.editor_text
 
     @Property(str, notify=changed)
     def name(self):
@@ -101,35 +155,91 @@ class NoteDocument(QObject):
     def dirty(self):
         return self.modified
 
+    @Property(bool, notify=changed)
+    def pendingDraft(self):
+        return self.pending
+
     @Property(str, notify=changed)
     def message(self):
-        return '\n'.join(filter(None, (self.error, self.record_error)))
+        if self.pending:
+            return '\n'.join(filter(None, ('A draft from the previous session is available.', self.record_error)))
+        return '\n'.join(filter(None, (self.error, self.record_error, self.recovery_notice)))
 
     @Property(QUrl, notify=changed)
     def folder(self):
         return QUrl.fromLocalFile(str(self.path.parent if self.path else Path.home()))
 
-    def remember(self, path):
-        if not self.writable or path == self.saved_path:
-            return
-        try:
-            write_private_json(self.record, dict(version=1, document=str(path) if path else None))
-        except OSError:
-            self.record_error = 'The Notes session location could not be saved.'
-        else:
-            self.saved_path = path
+    def remember(self, state):
+        if not self.writable:
+            return False
+        if state == self.saved_state:
             self.record_error = ''
+            return True
+        try:
+            write_private_json(self.record, state)
+        except OSError:
+            self.record_error = 'The Notes recovery state could not be saved.'
+            return False
+        self.saved_state = state
+        self.record_error = ''
+        return True
 
     def start(self):
-        if not self.restore:
-            self.remember(None)
+        self.ready = True
+        if self.restore and not self.modified and self.saved_state.get('draft'):
+            self.remember(document_state(self.path))
+        elif not self.restore and not self.saved_state.get('draft'):
+            self.remember(document_state(None))
+        self.changed.emit()
+
+    def write_checkpoint(self):
+        state = document_state(self.path)
+        if self.modified:
+            try:
+                plain_text_bytes(self.editor_text)
+            except ValueError:
+                self.record_error = 'These changes exceed the Notes recovery limit. Earlier recovery data was kept.'
+                self.changed.emit()
+                return
+            state.update(version=2, draft=dict(text=self.editor_text, base_sha256=self.base_sha256))
+        self.remember(state)
+        self.changed.emit()
+
+    def remove_checkpoint(self, path):
+        if not self.remember(document_state(path)) and self.saved_state.get('draft'):
+            self.changed.emit()
+            return False
+        self.checkpoint.stop()
+        return True
+
+    @Slot(result=bool)
+    def discardForClose(self):
+        return self.remove_checkpoint(self.path)
+
+    @Slot()
+    def recoverDraft(self):
+        if self.pending:
+            self.pending = False
+            self.restore_checkpoint()
+            if not self.modified:
+                self.remember(document_state(self.path))
+            self.replaceText.emit(self.editor_text)
+            self.changed.emit()
+
+    @Slot()
+    def discardPendingDraft(self):
+        if self.pending and self.remove_checkpoint(None):
+            self.pending = False
             self.changed.emit()
 
     def select(self, path, text, version):
-        self.path, self.original, self.version = path, text, version
-        self.modified = False
-        self.error = ''
-        self.remember(path)
+        if not self.remove_checkpoint(path):
+            return
+        self.path, self.version = path, version
+        self.original = self.editor_text = text
+        self.base_sha256 = text_digest(text)
+        self.modified = self.conflict = False
+        self.error = self.recovery_notice = ''
         self.replaceText.emit(text)
         self.changed.emit()
 
@@ -153,18 +263,31 @@ class NoteDocument(QObject):
 
     @Slot(str)
     def edit(self, text):
-        dirty = text != self.original
-        if dirty != self.modified:
-            self.modified = dirty
+        if not self.ready or self.pending or text == self.editor_text:
+            return
+        previously_dirty = self.modified
+        self.editor_text = text
+        self.modified = text != self.original or (self.conflict and self.version is None)
+        if not self.modified:
+            self.conflict = False
+            self.base_sha256 = text_digest(self.original)
+            self.recovery_notice = ''
+            self.checkpoint.stop()
+            self.write_checkpoint()
+            return
+        if not self.checkpoint.isActive():
+            self.checkpoint.start()
+        if self.modified != previously_dirty:
             self.changed.emit()
 
     def save_to(self, path, text):
-        data = text.encode('utf-8')
-        if len(data) > MAX_DOCUMENT_BYTES or b'\0' in data:
-            raise ValueError('A note must be plain UTF-8 text up to 1 MiB.')
+        data = plain_text_bytes(text)
         before = disk_revision(path)
-        if path == self.path and before != self.version:
+        if path == self.path and (self.conflict or before != self.version):
             raise ValueError('The note changed on disk. Reopen it or save a copy.')
+        if self.checkpoint.isActive():
+            self.checkpoint.stop()
+            self.write_checkpoint()
         target = QSaveFile(str(path))
         if not target.open(QIODevice.OpenModeFlag.WriteOnly):
             raise OSError(target.errorString())
@@ -173,10 +296,13 @@ class NoteDocument(QObject):
             raise OSError('The destination changed or the write failed.')
         if not target.commit():
             raise OSError(target.errorString())
-        self.path, self.version, self.original = path, disk_revision(path), text
-        self.modified = False
-        self.remember(path)
-        self.error = ''
+        self.path, self.version = path, disk_revision(path)
+        self.original = self.editor_text = text
+        self.base_sha256 = text_digest(text)
+        self.modified = self.conflict = False
+        self.error = self.recovery_notice = ''
+        self.checkpoint.stop()
+        self.remember(document_state(path))
 
     @Slot(str)
     @Slot(str, QUrl)

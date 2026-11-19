@@ -1557,7 +1557,8 @@ class Probe(QObject):
                 snapshot.update(text=self.text, preedit=self.preedit_text)
             else:
                 snapshot['note'] = dict(name=self.notes.name, dirty=self.notes.dirty,
-                                        reopened=self.notes.reopened, message=self.notes.message)
+                                        reopened=self.notes.reopened, pending=self.notes.pendingDraft,
+                                        message=self.notes.message)
                 if os.environ.get('LUMA_VERIFY_NOTE_DIGEST') == '1':
                     snapshot['note']['text_sha256'] = hashlib.sha256(self.text.encode('utf-8')).hexdigest()
             temporary.write_text(json.dumps(snapshot, ensure_ascii=False))
