@@ -49,6 +49,15 @@ def wallpaper_pixels(desk, width, height, rotation, label):
     return mixed.sample(desk, label, points, expected)
 
 
+def quadrant_wallpaper(path):
+    pattern = Image.new('RGB', (128, 128))
+    for index, color in enumerate(QUADRANTS):
+        x, y = (index % 2) * 64, (index // 2) * 64
+        pattern.paste(color, (x, y, x + 64, y + 64))
+    pattern.save(path)
+    path.chmod(0o600)
+
+
 def choose(desk, rotation):
     wait(lambda: live.settings(desk).get('model', {}).get('can_edit_virtual_scale'),
          'actual rotation control is available')
@@ -193,14 +202,8 @@ def main():
     lease = SessionProfile(profile)
     config = Path(lease.environment()['XDG_CONFIG_HOME'])
     mixed.wallpaper.write_image(config/'wallpaper.png', mixed.LEFT)
-    pattern = Image.new('RGB', (128, 128))
-    for index, color in enumerate(QUADRANTS):
-        x, y = (index % 2) * 64, (index // 2) * 64
-        pattern.paste(color, (x, y, x + 64, y + 64))
     digest = hashlib.sha256(mixed.SECONDARY.encode()).hexdigest()
-    secondary = config/f'wallpaper-output-{digest}.png'
-    pattern.save(secondary)
-    secondary.chmod(0o600)
+    quadrant_wallpaper(config/f'wallpaper-output-{digest}.png')
     lease.close()
 
     sources = dual.workspace.sources()

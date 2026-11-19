@@ -75,6 +75,8 @@ const ime = document.querySelector('#ime');
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
 const secondaryDisplay = document.querySelector('#secondary-display');
+const secondaryOrientation = document.querySelector('#secondary-orientation');
+const secondaryRotation = document.querySelector('#secondary-rotation');
 const desktop = document.querySelector('#desktop');
 let rfb = null;
 let lease = null;
@@ -94,6 +96,7 @@ function state(name, text) {
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
+  secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
 }
@@ -241,12 +244,11 @@ async function connect(token = null) {
   }
 }
 
-async function updateOutput(client, connectionLease, secondaryConnected = null) {
+async function updateOutput(client, connectionLease, secondaryChange = null) {
   if (rfb !== client || !client.transportConnected) return;
-  const topologyChange = secondaryConnected !== null;
-  if (topologyChange) {
-    client.changingTopology = true;
-    client.resizeAfterTopology = outputTimer !== null;
+  if (secondaryChange) {
+    client.changingSecondary = true;
+    client.resizeAfterSecondary = outputTimer !== null;
     clearTimeout(outputTimer);
     outputTimer = null;
   }
@@ -271,38 +273,41 @@ async function updateOutput(client, connectionLease, secondaryConnected = null) 
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
     const target = capabilities.canvas ?? capabilities.output;
-    const scale = topologyChange ? target.scale
+    const scale = secondaryChange ? target.scale
       : (capabilities.scales.find(value => value >= devicePixelRatio) ?? capabilities.scales.at(-1));
     const maximum = target.max_physical_size;
     const bounds = desktop.getBoundingClientRect();
-    const width = topologyChange ? target.width
+    const width = secondaryChange ? target.width
       : Math.min(Math.max(target.min_width ?? 640, Math.floor((resizeDesktop.checked ? bounds.width : 1280) / 4) * 4),
           Math.floor(maximum[0] / scale / 4) * 4);
-    const height = topologyChange ? target.height
+    const height = secondaryChange ? target.height
       : Math.min(Math.max(480, Math.floor((resizeDesktop.checked ? bounds.height : 800) / 4) * 4),
           Math.floor(maximum[1] / scale / 4) * 4);
     client.framebufferScale = scale;
     client._updateScale();
-    const change = topologyChange ? { connected: secondaryConnected } : { width, height, scale };
-    const applied = await request(topologyChange ? '/output/secondary' : '/output', {
+    const rotating = secondaryChange && 'rotation' in secondaryChange;
+    const endpoint = rotating ? '/output/secondary/rotation' : secondaryChange ? '/output/secondary' : '/output';
+    const change = secondaryChange ?? { width, height, scale };
+    const applied = await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
     });
     const deadline = performance.now() + 6000;
     let framesBeforeRefresh = null;
     while (current()) {
-      const { canvas, output: primary, secondary_connected: secondary } = await request(path);
+      const { canvas, output: primary, outputs, secondary_connected: secondary } = await request(path);
       const output = canvas ?? primary;
+      const right = outputs.find(candidate => !candidate.primary);
       const hasExpectedGeometry = output.configuration_id === applied.configuration_id && output.scale === scale &&
           output.width === width && output.height === height &&
           client._fbWidth === output.physical_width && client._fbHeight === output.physical_height;
-      const topologyPresented = topologyChange && secondary === secondaryConnected &&
-        canvas?.presented_configuration_id === applied.configuration_id;
-      if (hasExpectedGeometry && topologyPresented && framesBeforeRefresh === null) {
+      const secondaryPresented = secondaryChange && canvas?.presented_configuration_id === applied.configuration_id &&
+        (rotating ? right?.rotation === secondaryChange.rotation : secondary === secondaryChange.connected);
+      if (hasExpectedGeometry && secondaryPresented && framesBeforeRefresh === null) {
         framesBeforeRefresh = client.decodedFrames ?? 0;
         client.requestOutputFrame();
       }
-      if (hasExpectedGeometry && (!topologyChange || (topologyPresented &&
+      if (hasExpectedGeometry && (!secondaryChange || (secondaryPresented &&
           client.decodedFrames > framesBeforeRefresh && !client._display.pending()))) {
         client.framebufferScale = scale;
         client._updateScale();
@@ -311,6 +316,8 @@ async function updateOutput(client, connectionLease, secondaryConnected = null) 
         client.secondaryConnected = secondary;
         secondaryDisplay.hidden = typeof secondary !== 'boolean';
         secondaryDisplay.textContent = secondary ? '断开副屏' : '连接副屏';
+        secondaryOrientation.hidden = !secondary || !right;
+        if (right) secondaryRotation.value = String(right.rotation);
         state('connected', '已连接');
         reconnect.disabled = false;
         client.focus();
@@ -327,9 +334,9 @@ async function updateOutput(client, connectionLease, secondaryConnected = null) 
     state('failed', '无法调整桌面，请重新连接。');
     reconnect.disabled = false;
   } finally {
-    if (topologyChange) {
-      client.changingTopology = false;
-      if (current() && connected && client.resizeAfterTopology) scheduleOutput(true);
+    if (secondaryChange) {
+      client.changingSecondary = false;
+      if (current() && connected && client.resizeAfterSecondary) scheduleOutput(true);
     }
   }
 }
@@ -339,8 +346,8 @@ function scheduleOutput(force = false) {
   const client = rfb;
   const connectionLease = lease;
   if (!client?.transportConnected) return;
-  if (client.changingTopology) {
-    client.resizeAfterTopology = true;
+  if (client.changingSecondary) {
+    client.resizeAfterSecondary = true;
     return;
   }
   clearTimeout(outputTimer);
@@ -382,7 +389,13 @@ resizeDesktop.addEventListener('change', () => scheduleOutput(true));
 secondaryDisplay.addEventListener('click', () => {
   const client = rfb;
   if (connected && typeof client?.secondaryConnected === 'boolean') {
-    updateOutput(client, lease, !client.secondaryConnected);
+    updateOutput(client, lease, { connected: !client.secondaryConnected });
+  }
+});
+secondaryRotation.addEventListener('change', () => {
+  const client = rfb;
+  if (connected && client?.secondaryConnected) {
+    updateOutput(client, lease, { rotation: Number(secondaryRotation.value) });
   }
 });
 ime.addEventListener('click', () => {

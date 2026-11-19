@@ -348,6 +348,11 @@ class InputOwner:
             raise OwnerError('unsupported_output_configuration', 400)
         return self._change_output(lease, sequence, 'set_virtual_secondary_connected', connected=connected)
 
+    def set_virtual_secondary_rotation(self, lease, sequence, rotation):
+        if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+            raise OwnerError('unsupported_output_configuration', 400)
+        return self._change_output(lease, sequence, 'set_virtual_secondary_rotation', rotation=rotation)
+
     def _change_output(self, lease, sequence, command, **configuration):
         if type(sequence) is not int or not 0 < sequence < 2**53:
             raise OwnerError('sequence', 400)

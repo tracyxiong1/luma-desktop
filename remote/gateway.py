@@ -157,13 +157,16 @@ class Handler(ProxyRequestHandler):
             # This is an intent ACK. The pump alone retires and closes target;
             # /session distinguishes browser closure from a completed fence.
             return self.json_response(202, {'disconnecting': True, **self.server.input_owner.status()})
-        if self.path in ('/output', '/output/secondary') and self.authenticated():
+        if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.authenticated():
             try:
                 connection = self.lease_connection(data.get('lease'))
                 owner = self.server.input_owner
                 if self.path == '/output/secondary':
                     reply = owner.set_virtual_secondary_connected(connection.lease, data.get('sequence'),
                                                                  data.get('connected'))
+                elif self.path == '/output/secondary/rotation':
+                    reply = owner.set_virtual_secondary_rotation(connection.lease, data.get('sequence'),
+                                                                data.get('rotation'))
                 else:
                     reply = owner.configure_output(connection.lease, data.get('sequence'),
                                                    data.get('width'), data.get('height'), data.get('scale'))

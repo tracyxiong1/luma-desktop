@@ -41,10 +41,12 @@ class Viewer(helpers.Desktop):
     def window_point(self, window, output, x, y):
         origin = 0 if output['primary'] else self.state()['outputs'][0]['physical_width']
         offset = window['geometry_offset']
-        return self.point(
-            origin + (window['x'] - output['x'] - offset['x'] + x) * output['scale'],
-            (window['y'] - output['y'] - offset['y'] + y) * output['scale'],
-        )
+        dx = (window['x'] - output['x'] - offset['x'] + x) * output['scale']
+        dy = (window['y'] - output['y'] - offset['y'] + y) * output['scale']
+        width, height = output['physical_width'], output['physical_height']
+        px, py = {0: (dx, dy), 90: (width - dy, dx),
+                  180: (width - dx, height - dy), 270: (dy, height - dx)}[output['rotation']]
+        return self.point(origin + px, py)
 
     def click(self, window, box):
         primary = self.state()['outputs'][0]
@@ -67,11 +69,13 @@ class Viewer(helpers.Desktop):
         )
 
 
-def wait_mode(desk, width, height, primary_scale, secondary_scale):
+def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0):
     extent = [round(width * primary_scale), round(height * primary_scale)]
 
     def matched():
         state = desk.state()
+        if len(state['outputs']) != 2:
+            return None
         left, right = state['outputs']
         canvas = state['output_canvas']
         view = desk.page.evaluate('''() => {
@@ -83,6 +87,7 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale):
                 or [canvas['width'], canvas['height'], canvas['scale']] != [width, height, primary_scale]
                 or [canvas['physical_width'], canvas['physical_height']] != extent
                 or [left['scale'], right['scale']] != [primary_scale, secondary_scale]
+                or [left['rotation'], right['rotation']] != [0, rotation]
                 or left['pending_configuration_id'] is not None
                 or left['configuration_id'] != right['configuration_id']
                 or left['configuration_id'] != canvas['configuration_id']
@@ -91,8 +96,8 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale):
         left_px = extent[0] // 2
         right_px = extent[0] - left_px
         assert dual.rect(left) == [0, 0, math.ceil(left_px / primary_scale), height]
-        assert dual.rect(right) == [left['width'], 0, math.ceil(right_px / secondary_scale),
-                                    math.ceil(extent[1] / secondary_scale)]
+        right_shape = (extent[1], right_px) if rotation in (90, 270) else (right_px, extent[1])
+        assert dual.rect(right) == [left['width'], 0, *(math.ceil(side / secondary_scale) for side in right_shape)]
         assert [(o['physical_width'], o['physical_height']) for o in (left, right)] == [
             (left_px, extent[1]), (right_px, extent[1])]
         assert not any(output['virtual_scale_editable'] for output in (left, right))

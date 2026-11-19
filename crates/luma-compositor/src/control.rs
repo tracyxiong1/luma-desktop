@@ -237,6 +237,7 @@ impl Control {
                         | "configure_virtual_output_scale"
                         | "configure_virtual_output"
                         | "set_virtual_secondary_connected"
+                        | "set_virtual_secondary_rotation"
                 );
                 let remote_authorization = if output_command {
                     state
@@ -504,11 +505,17 @@ impl Control {
                         "configure_output"
                         | "configure_virtual_output_scale"
                         | "configure_virtual_output"
+                        | "set_virtual_secondary_rotation"
                         | "set_virtual_secondary_connected" => {
                             let serial = match command {
                                 "set_virtual_secondary_connected" => {
                                     request["connected"].as_bool().and_then(|connected| {
                                         state.set_virtual_secondary_connected(connected)
+                                    })
+                                }
+                                "set_virtual_secondary_rotation" => {
+                                    request["rotation"].as_u64().and_then(|rotation| {
+                                        state.set_virtual_secondary_rotation(rotation)
                                     })
                                 }
                                 "configure_virtual_output_scale" => {

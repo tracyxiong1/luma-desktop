@@ -211,12 +211,32 @@ impl Luma {
         scale: f64,
         rotation: Option<u64>,
     ) -> Option<u64> {
-        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
-            return None;
-        }
-        let left = self.space.outputs().next()?.clone();
         let right = self.space.outputs().nth(1)?.clone();
         if name != right.name() || !self.can_configure_virtual_scale(&right) {
+            return None;
+        }
+        self.apply_secondary_mode(&right, scale, rotation)
+    }
+
+    pub(crate) fn set_virtual_secondary_rotation(&mut self, rotation: u64) -> Option<u64> {
+        if !self.remote_input.enabled() || self.virtual_secondary.is_none() {
+            return None;
+        }
+        let right = self.space.outputs().nth(1)?.clone();
+        self.apply_secondary_mode(
+            &right,
+            right.current_scale().fractional_scale(),
+            Some(rotation),
+        )
+    }
+
+    fn apply_secondary_mode(
+        &mut self,
+        right: &Output,
+        scale: f64,
+        rotation: Option<u64>,
+    ) -> Option<u64> {
+        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
             return None;
         }
         // The Wayland transform maps the physical output into logical space.
@@ -229,6 +249,7 @@ impl Luma {
             Some(270) => Transform::_90,
             _ => return None,
         };
+        let left = self.space.outputs().next()?.clone();
         let mut size = left.current_mode()?.size;
         size.w += right.current_mode()?.size.w;
         let serial = self.output_request_serial.checked_add(1)?;
@@ -236,12 +257,20 @@ impl Luma {
             || right.current_transform() != transform
         {
             let position = self.pointer_host_position();
-            self.apply_virtual_modes(&left, &right, size, 1.0, scale, transform);
+            self.apply_virtual_modes(
+                &left,
+                right,
+                size,
+                left.current_scale().fractional_scale(),
+                scale,
+                transform,
+            );
             self.refresh_output_surfaces();
             self.restore_pointer_at_host_position(position);
         }
         self.output_request_serial = serial;
         self.output_applied_serial = serial;
+        self.needs_redraw = true;
         Some(serial)
     }
 
@@ -260,12 +289,16 @@ impl Luma {
         let old_x = self.space.output_geometry(right).unwrap().loc.x;
         let shift = new_x - old_x;
         let left_scale_changed = left.current_scale().fractional_scale() != left_scale;
+        let left_changed = left_scale_changed
+            || left
+                .current_mode()
+                .is_some_and(|mode| mode.size != left_size);
         let right_changed = right.current_scale().fractional_scale() != right_scale
             || right.current_transform() != right_transform;
         let remote = self.remote_input.enabled();
         let track_output = |output: Option<&Output>| match output {
             Some(output) if output == right => Some(true),
-            Some(output) if output == left && remote => Some(false),
+            Some(output) if output == left && remote && left_changed => Some(false),
             _ => None,
         };
         let relocate = self
