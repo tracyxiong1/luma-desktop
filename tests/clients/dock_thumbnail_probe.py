@@ -17,8 +17,8 @@ PALETTES = (('#d52c4a', '#e87d38'), ('#2e73c5', '#209f7f'), ('#7f3ac2', '#d6b43e
 
 
 class Tile(QWidget):
-    def __init__(self, index):
-        super().__init__(None, Qt.Window | Qt.FramelessWindowHint)
+    def __init__(self, index, parent=None):
+        super().__init__(parent, (Qt.Dialog if parent else Qt.Window) | Qt.FramelessWindowHint)
         self.setWindowTitle(f'Thumbnail probe {index}')
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.resize(420-62*index, 246-36*index)
@@ -45,6 +45,7 @@ windows = [Tile(0), Tile(1)]
 for window in windows:
     window.show()
 seen = 0
+children = {}
 
 
 def update():
@@ -62,6 +63,18 @@ def update():
         window.update()
     elif command['operation'] == 'close':
         window.close()
+    elif command['operation'] == 'show':
+        window.show()
+    elif command['operation'] == 'open-child':
+        child = Tile(2, window)
+        child.setWindowTitle('Overview modal child')
+        child.setWindowModality(Qt.WindowModal)
+        child.winId()  # Create the platform window before publishing the relationship.
+        child.windowHandle().setTransientParent(window.windowHandle())
+        children[command['window']] = child
+        child.show()
+    elif command['operation'] == 'close-child':
+        children.pop(command['window']).close()
     elif command['operation'] == 'quit':
         app.quit()
     (directory/'processed').write_text(str(seen))

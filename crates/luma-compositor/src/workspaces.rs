@@ -102,6 +102,9 @@ impl Workspaces {
     pub fn contains(&self, id: u64) -> bool {
         self.ids.contains(&id)
     }
+    pub(crate) fn ids(&self) -> &[u64] {
+        &self.ids
+    }
     pub fn window(&self, id: u64) -> Option<u64> {
         self.members.get(&id).copied()
     }
@@ -431,8 +434,11 @@ impl Luma {
         self.needs_redraw = true;
     }
     pub(crate) fn workspace_scene_boundary(&mut self) {
-        self.cancel_pending_activation();
         self.cancel_overview();
+        self.workspace_input_boundary();
+    }
+    pub(crate) fn workspace_input_boundary(&mut self) {
+        self.cancel_pending_activation();
         self.cancel_switcher_input();
         self.cancel_dock_keyboard();
         self.shell_popup_focus = None;
@@ -490,6 +496,14 @@ impl Luma {
         true
     }
     pub(crate) fn move_window_workspace(&mut self, window: &Window, id: u64) -> bool {
+        if !self.relocate_window_group(window, id) {
+            return false;
+        }
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus();
+        true
+    }
+    pub(crate) fn relocate_window_group(&mut self, window: &Window, id: u64) -> bool {
         if !self.workspaces.contains(id)
             || self.is_shell(window)
             || !self.mapped_windows.contains(window)
@@ -507,8 +521,6 @@ impl Luma {
             }
         }
         self.save_window_workspace(&self.window_group_root(window));
-        self.workspace_scene_boundary();
-        self.restore_workspace_focus();
         true
     }
     pub(crate) fn close_workspace(&mut self, id: u64) -> bool {

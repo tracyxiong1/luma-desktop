@@ -165,7 +165,9 @@ impl Luma {
         }
         if self.overview.scene.is_some() {
             if pressed {
-                if matches!(event.code.raw(), 36 | 104) {
+                if matches!(event.code.raw(), 36 | 104)
+                    || (logo_down && reverse && matches!(event.code.raw(), 113 | 114))
+                {
                     self.note_input_focus_choice(event.gesture);
                 }
                 self.overview_key(event.code.raw(), logo_down, reverse);

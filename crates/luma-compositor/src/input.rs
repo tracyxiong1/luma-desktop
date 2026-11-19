@@ -80,9 +80,10 @@ impl Luma {
                 let Some(size) = self.host_canvas_size() else {
                     return;
                 };
-                let Some(pos) =
-                    self.host_to_logical(event.position_transformed(size).to_physical(1.0))
-                else {
+                let position =
+                    self.host_to_logical(event.position_transformed(size).to_physical(1.0));
+                self.overview_motion(position);
+                let Some(pos) = position else {
                     return;
                 };
 

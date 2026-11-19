@@ -245,23 +245,74 @@ fn overview_elements(
             clip,
         ));
     };
+    let physical = |mut rect: Rectangle<i32, Logical>| {
+        rect.loc -= logical.loc;
+        let mut pixels = rect.to_physical_precise_round(scale);
+        pixels.loc += clip.loc;
+        pixels
+    };
+    let inset = |rect: Rectangle<i32, Physical>, pixels: i32| {
+        Rectangle::new(
+            rect.loc + Point::from((pixels, pixels)),
+            (rect.size.w - 2 * pixels, rect.size.h - 2 * pixels).into(),
+        )
+    };
+    let drag = scene.drag_preview(logical, state.workspaces.active);
+    if let Some((slot, rect, _)) = drag {
+        if let Some(card) = scene.slots[slot].as_ref() {
+            let rect = physical(rect);
+            let inner = inset(rect, (3.0 * scale).round() as i32);
+            append_thumbnail(state, renderer, &card.window, inner, clip, elements);
+            fill(
+                elements,
+                &scene.ghost_backdrop,
+                inner,
+                [0.10, 0.12, 0.16, 1.0],
+            );
+            fill(elements, &scene.ghost_border, rect, [0.45, 0.73, 1.0, 1.0]);
+        }
+    }
+    for (index, target) in scene.targets.iter().enumerate() {
+        let logical_rect = scene.workspace_rect(index, logical);
+        let pixels = physical(logical_rect);
+        let hovered = drag.and_then(|(_, _, destination)| destination) == Some(target.workspace);
+        let current = target.workspace == state.workspaces.active;
+        let (id, color) = if hovered {
+            (&target.highlighted, [0.38, 0.92, 0.72, 1.0])
+        } else if current {
+            (&target.active, [0.45, 0.73, 1.0, 1.0])
+        } else {
+            (&target.border, [0.26, 0.30, 0.37, 1.0])
+        };
+        overview_label(&target.digits, logical_rect, |segment| {
+            fill(
+                elements,
+                &target.label,
+                physical(segment),
+                [0.87, 0.91, 0.96, 1.0],
+            );
+        });
+        fill(
+            elements,
+            &target.backdrop,
+            inset(pixels, (2.0 * scale).round() as i32),
+            [0.10, 0.12, 0.16, 1.0],
+        );
+        fill(elements, id, pixels, color);
+    }
     for (slot, card) in scene.slots.iter().enumerate() {
         let Some(card) = card else {
             continue;
         };
-        let mut rect = scene.rect(slot, logical);
+        let rect = scene.rect(slot, logical);
         if rect.size.w < 8 || rect.size.h < 8 {
             continue;
         }
-        rect.loc -= logical.loc;
-        let mut pixels = rect.to_physical_precise_round(scale);
-        pixels.loc += clip.loc;
-        let inset = (3.0 * scale).round() as i32;
-        let inner = Rectangle::new(
-            pixels.loc + Point::from((inset, inset)),
-            (pixels.size.w - 2 * inset, pixels.size.h - 2 * inset).into(),
-        );
-        append_thumbnail(state, renderer, &card.window, inner, clip, elements);
+        let pixels = physical(rect);
+        let inner = inset(pixels, (3.0 * scale).round() as i32);
+        if !drag.is_some_and(|(source, _, _)| source == slot) {
+            append_thumbnail(state, renderer, &card.window, inner, clip, elements);
+        }
         fill(elements, &card.backdrop, inner, [0.10, 0.12, 0.16, 1.0]);
         let (id, border) = if slot == scene.selected {
             (&card.selected_border, [0.45, 0.73, 1.0, 1.0])
@@ -276,6 +327,47 @@ fn overview_elements(
         clip,
         [0.035, 0.044, 0.066, 1.0],
     );
+}
+
+/// Workspace numbers fit into the compositor's compact drop targets. Each
+/// matrix row uses three low bits and is drawn at the output's logical scale.
+fn overview_label(
+    digits: &[usize],
+    area: Rectangle<i32, Logical>,
+    mut draw: impl FnMut(Rectangle<i32, Logical>),
+) {
+    const GLYPHS: [[u8; 5]; 10] = [
+        [7, 5, 5, 5, 7],
+        [2, 6, 2, 2, 7],
+        [7, 1, 7, 4, 7],
+        [7, 1, 7, 1, 7],
+        [5, 5, 7, 1, 1],
+        [7, 4, 7, 1, 7],
+        [7, 4, 7, 5, 7],
+        [7, 1, 1, 1, 1],
+        [7, 5, 7, 5, 7],
+        [7, 5, 7, 1, 7],
+    ];
+    let width = digits.len() as i32 * 4 - 1;
+    let unit = ((area.size.w - 8) / width).clamp(1, 3);
+    let origin = area.loc
+        + Point::from((
+            (area.size.w - width * unit) / 2,
+            (area.size.h - 5 * unit) / 2,
+        ));
+    for (index, digit) in digits.iter().enumerate() {
+        for (row, bits) in GLYPHS[*digit].iter().enumerate() {
+            for column in 0..3 {
+                if bits & (4 >> column) != 0 {
+                    let offset = ((index as i32 * 4 + column) * unit, row as i32 * unit);
+                    let cell = Rectangle::new(origin + Point::from(offset), (unit, unit).into());
+                    if let Some(cell) = cell.intersection(area) {
+                        draw(cell);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn append_thumbnail(

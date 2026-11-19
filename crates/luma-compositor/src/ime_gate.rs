@@ -375,7 +375,7 @@ impl Luma {
     }
 
     pub fn release_host_keys(&mut self) {
-        self.reset_overview_input();
+        self.overview_host_focus_lost();
         self.launch_intents.revoke_foreground();
         let dock_return = self.dock_return_on_host_loss();
         self.cancel_dock_keyboard();

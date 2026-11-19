@@ -14,6 +14,7 @@ from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from x11_test_client import X11Windows
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -215,23 +216,169 @@ def exercise(desk, backend, record):
              label+' takes effect')
 
     workspace_action('New Desktop', '2')
+    empty = open_overview('workspace')
+    assert not empty['slots'] and empty['selected_slot'] is None
+    assert [row['workspace'] for row in empty['workspace_targets']] == [1, 2]
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None, 'empty workspace overview can be dismissed')
     desk.send('key', 'Super_L+Left')
     wait(lambda: desk.state()['workspaces']['active'] == '1', 'real shortcut returns to Desktop 1')
     wait(lambda: active() == second, 'returning to Desktop 1 restores the surviving window')
-    desk.send('key', 'Super_L+shift+Right')
-    wait(lambda: window(second)['workspace'] == '2', 'existing cross-workspace shortcut moves the exact client')
+
+    def workspace():
+        return desk.state()['workspaces']['active']
+
+    def target(model, destination):
+        return next(row for row in model['workspace_targets'] if row['workspace'] == destination)
+
+    def start_drag(model, source, destination):
+        desk.send('mousemove', *point(slot(model, source)), 'mousedown', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'physical drag press')
+        desk.send('mousemove', *point(target(model, destination)))
+        return wait(lambda: preview if (view := overview()) and (preview := view['drag'])
+                    and preview['window'] == source and preview['target'] == destination else None,
+                    'the exact dragged window reaches its workspace target')
+
+    def release():
+        desk.send('mouseup', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'physical drag release')
+
+    def click_workspace(model, destination):
+        desk.send('mousemove', *point(target(model, destination)), 'click', 1)
+        wait(lambda: overview() is None and workspace() == str(destination),
+             'the actual workspace tile selects its desktop')
+
+    assert window(second)['workspace'] == '1'
     model = open_overview('workspace')
-    assert {row['window'] for row in model['slots']} == desktop_windows
+    preview = start_drag(model, second, 2)
+    assert workspace() == '1' and window(second)['workspace'] == '1'
+    paint = pixel_check('dragged-window', [('ghost', preview, 1)])
+    box = target(model, 2)
+    tx, ty = point(box)
+    def highlighted():
+        image = capture(desk.session['display'], desk.session['xauthority'], run/'workspace-drop-target.png',
+                        desk.session['host_window'])
+        edge = image.getpixel((round((box['x']+1)*scale), ty))
+        label = image.getpixel((tx, ty-round(6*scale)))
+        return (edge, label) if edge[0] < 130 and edge[1] > 220 and label[0] > 205 else None
+    indicator = wait(highlighted, 'the numbered workspace tile is visibly highlighted')
     desk.send('key', 'Escape')
-    wait(lambda: overview() is None, 'Desktop 1 overview closes')
-    desk.send('key', 'Super_L+Right')
-    wait(lambda: desk.state()['workspaces']['active'] == '2', 'real shortcut opens Desktop 2')
+    wait(lambda: overview() is None, 'Escape cancels the lifted card')
+    release()
+    assert workspace() == '1' and window(second)['workspace'] == '1'
+    record('the lifted card and labeled drop target render while held, and Escape cancels the move',
+           pixels=paint, indicator=indicator)
+
+    model = open_overview('workspace')
+    start_drag(model, second, 2)
+    desk.send('mousemove', *point(slot(model, second)))
+    release()
+    assert overview() is not None and window(second)['workspace'] == '1'
+    record('a drag that returns to its source card does not activate or relocate it')
+
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None, 'scene closed before reopening the first test window')
+    command('show', 0)
+    replacement = wait(lambda: next((w['id'] for w in desk.state()['windows']
+                                    if w['title'] == 'Thumbnail probe 0' and w['visible']), None),
+                       'the test application shows a first window again')
+    model = open_overview('workspace')
+    original = slot(model, second)
+    start_drag(model, replacement, 2)
+    command('close', 0)
+    wait(lambda: (view := overview()) and view['drag'] is None
+         and any(row['window'] is None for row in view['slots']), 'closing the lifted window retires its gesture')
+    release()
+    assert workspace() == '1' and window(second)['workspace'] == '1' and slot(overview(), second) == original
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None, 'scene closed before opening the modal')
+    record('closing a lifted window over another desktop leaves adjacent cards and both desktops intact')
+
+    if desk.remote:
+        model = open_overview('workspace')
+        start_drag(model, second, 2)
+        desk.remote.configure_output(880, 560, scale)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 880 and overview().get('drag') is None,
+             'a changed viewport retires the old coordinate frame')
+        desk.send('mousemove', *point(target(overview(), 2)))
+        release()
+        assert workspace() == '1' and window(second)['workspace'] == '1'
+        desk.send('key', 'Escape')
+        wait(lambda: overview() is None, 'resized scene closes')
+
+        model = open_overview('workspace')
+        start_drag(model, second, 2)
+        terminal = desk.remote.close(desk.control)
+        assert overview() is None and window(second)['workspace'] == '1'
+        desk.remote = RemoteInput(desk.session, run, desk.control)
+        record('resize and remote lease retirement each cancel a hovered drop before it can move a window',
+               terminal_count=terminal['terminal_count'])
+    else:
+        peer = X11Windows(desk.session['display'], desk.session['xauthority'])
+        other = peer.create('Luma isolated overview focus target')
+        peer.map(other)
+        try:
+            model = open_overview('workspace')
+            start_drag(model, second, 2)
+            desk.send('windowfocus', '--sync', other)
+            wait(lambda: overview() is None and desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+                 'native host focus change dismisses the held drag')
+            desk.send('windowfocus', '--sync', desk.session['host_window'])
+            release()
+            assert workspace() == '1' and window(second)['workspace'] == '1'
+        finally:
+            peer.destroy(other)
+            peer.close()
+        record('native host focus loss retires the hovered drop and permits a fresh input sequence')
+
+    command('open-child', 1)
+    def modal_pair():
+        windows = desk.state()['windows']
+        parent = next(w for w in windows if w['id'] == second)
+        child = next((w for w in windows if w['title'] == 'Overview modal child' and w['visible']), None)
+        return child if child and child['parent'] == second and child['application'] == parent['application'] else None
+
+    try:
+        modal = wait(modal_pair, 'the real dialog is linked to its mapped parent')['id']
+    except AssertionError:
+        for row in desk.state()['windows']:
+            if row['title'] in ('Overview modal child', 'Thumbnail probe 1'):
+                print({key: row[key] for key in ('id', 'title', 'backend', 'application', 'parent',
+                      'x11_id', 'x11_owner', 'modal_hint', 'visible', 'workspace')}, flush=True)
+        raise
+    model = open_overview('workspace')
+    assert {row['window'] for row in model['slots']} == desktop_windows | {second}
+    survivors = [slot(model, identity) for identity in desktop_windows]
+    start_drag(model, second, 2)
+    release()
+    wait(lambda: window(second)['workspace'] == window(modal)['workspace'] == '2', 'both original roles move together')
+    remaining = overview()
+    assert workspace() == '1' and [slot(remaining, row['window']) for row in survivors] == survivors
+    assert not window(second)['visible'] and not window(modal)['visible'] and active() != modal
+    click_workspace(remaining, 2)
+    wait(lambda: active() == modal and window(second)['visible'], 'the destination restores the modal group')
+    command('close-child', 1)
+    wait(lambda: active() == second, 'closing the destination dialog returns focus to its parent')
+    record('dropping the exact root moves its real modal group and leaves the source overview open')
+
     model = open_overview('workspace')
     assert [row['window'] for row in model['slots']] == [second]
     pixels = pixel_check('desktop-two', [('second', slot(model, second), 1)])
     desk.send('key', 'Escape')
     wait(lambda: overview() is None and active() == second, 'Desktop 2 retains its real window focus')
     record('the two desktops expose disjoint window sets in their actual overview frames', pixels=pixels)
+
+    activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+    wait(lambda: window(second)['minimized'], 'second window is minimized on Desktop 2')
+    model = open_overview('workspace')
+    assert model['slots'][model['selected_slot']]['window'] == second
+    desk.send('key', 'Super_L+shift+Left')
+    wait(lambda: window(second)['workspace'] == '1' and overview()['selected_slot'] is None,
+         'the selected window moves by keyboard and its former scene remains open')
+    assert workspace() == '2' and window(second)['minimized']
+    click_workspace(overview(), 1)
+    assert window(second)['minimized']
+    record('keyboard relocation preserves minimization, and the empty workspace strip remains usable')
 
 
 def main():
@@ -244,7 +391,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'shell/Shell.qml',
                *[ROOT/'scripts'/name for name in ('validation_remote.py', 'validation_dock.py',
-                  'verify-session-profile.py', 'run-session.py', 'capture.py')],
+                  'verify-session-profile.py', 'run-session.py', 'capture.py', 'x11_test_client.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], gpu_validation=False,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
