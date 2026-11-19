@@ -4,6 +4,8 @@ from unicodedata import category, name as character_name, normalize
 
 
 def search_text(value):
+    if value.isascii():
+        return ' '.join(value.lower().split())
     value = normalize('NFKD', normalize('NFKC', value).casefold())
     folded = []
     latin = False

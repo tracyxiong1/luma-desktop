@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import unicodedata
 
 from preview_runtime import load_lock
@@ -12,6 +13,7 @@ from search_preferences import (CACHE, STAGING, cache_directory, preference_lock
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_LINE = 1024 * 1024
+MAX_BODY_MEMORY = 24 * 1024 * 1024
 
 
 def identity(metadata):
@@ -67,6 +69,7 @@ class SearchIndexCache:
             raise ValueError('Stale search cache')
         entries = {}
         size = len(header)
+        text_bytes = 0
         for _ in range(self.max_files+1):
             line = source.readline(MAX_LINE+1)
             if not line:
@@ -86,6 +89,9 @@ class SearchIndexCache:
             key = Path(directory), name
             if key in entries:
                 raise ValueError('Duplicate cached document')
+            text_bytes += sys.getsizeof(body)
+            if text_bytes > MAX_BODY_MEMORY:
+                raise ValueError('Cached document text exceeds its memory budget')
             entries[key] = tuple(metadata), body
         return entries
 

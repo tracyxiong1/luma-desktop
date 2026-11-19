@@ -158,7 +158,9 @@ class FileSearch(QObject):
                 self.busy, self.limited = value['busy'], value['limited']
                 self.cache_hits = value.get('cache_hits', 0)
                 self.cache_saved = value.get('cache_saved', False)
-                if not self.busy:
+                if self.busy and self.query:
+                    self.deadline.start()
+                else:
                     self.deadline.stop()
                 self.changed.emit()
             except (KeyError, TypeError, ValueError):

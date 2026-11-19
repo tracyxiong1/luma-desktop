@@ -19,7 +19,7 @@ from application_content import FIELDS, current_identity
 from document_search_extract import (DOCUMENT_MEMORY, FORMATS, LIMITED, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_TEXT,
                                      NEEDS_OCR, OCR_MEMORY, PARTIAL, UNSUPPORTED)
 from ocr_runtime import verify as verify_ocr
-from search_index_cache import SearchIndexCache
+from search_index_cache import MAX_BODY_MEMORY, SearchIndexCache
 from search_preferences import SearchPreferences
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,12 +35,13 @@ LIMIT_NAME_BYTES = 48 * 1024 * 1024
 LIMIT_RESULTS = 64
 SCAN_BATCH = 512
 ROOT_RECONCILE_SECONDS = 60
+BODY_PROGRESS_INTERVAL = 0.25
 TEXT_EXTENSIONS = ('.txt', '.md', '.markdown', '.rst', '.org', '.csv', '.tsv', '.log')
 TEXT_MAX_BYTES = 64 * 1024
-TEXT_TOTAL_BYTES = 8 * 1024 * 1024
-TEXT_MAX_FILES = 512
-DOCUMENT_MAX_FILES = 12
-DOCUMENT_TOTAL_BYTES = 16 * 1024 * 1024
+TEXT_TOTAL_BYTES = 24 * 1024 * 1024
+TEXT_MAX_FILES = 4096
+DOCUMENT_MAX_FILES = 48
+DOCUMENT_TOTAL_BYTES = 32 * 1024 * 1024
 DOCUMENT_TIMEOUT = 0.8
 OCR_TIMEOUT = 3.5
 OCR_MAX_FILES = 2
@@ -128,6 +129,8 @@ class Contents:
         self.dirty = cache is not None and cache.invalid
         self.limited = False
         self.document_limits = set()
+        self.memory_skips = set()
+        self.body_bytes = sum(sys.getsizeof(body) for _, body in self.entries.values() if body)
 
     def reconcile(self, directories):
         allowed, total = {}, 0
@@ -158,9 +161,15 @@ class Contents:
                     continue
                 allowed[directory, name] = identity
         retained = {key: entry for key, entry in self.entries.items() if allowed.get(key) == entry[0]}
+        body_bytes = sum(sys.getsizeof(body) for _, body in retained.values() if body)
+        if body_bytes < self.body_bytes:
+            for key in self.memory_skips:
+                retained.pop(key, None)
+        self.body_bytes = body_bytes
         self.dirty |= len(retained) != len(self.entries)
         self.entries = retained
         self.document_limits.intersection_update(retained)
+        self.memory_skips.intersection_update(retained)
         self.cache_hits += len(self.loaded & self.entries.keys())
         self.loaded.clear()
         self.pending = collections.deque((key, identity) for key, identity in allowed.items() if key not in self.entries)
@@ -184,10 +193,16 @@ class Contents:
             body, limited = read_structured_document(data, mode, self.ocr)
         else:
             body, limited = read_text(data), False
+        size = sys.getsizeof(body) if body else 0
+        if self.body_bytes + size > MAX_BODY_MEMORY:
+            body, limited, size = '', True, 0
+            self.memory_skips.add(key)
+        self.body_bytes += size
         if limited:
             self.document_limits.add(key)
         self.entries[key] = identity, body
         self.dirty |= bool(body) and not limited
+        return structured
 
     def flush(self):
         if self.cache is not None and self.dirty and not self.pending:
@@ -195,17 +210,13 @@ class Contents:
             self.cache.save({key: entry for key, entry in self.entries.items() if key not in self.document_limits})
             self.dirty = False
 
-    def rank(self, key, identity, terms, exact):
-        entry = self.entries.get(key)
-        if entry is None or entry[0] != identity:
-            return None
-        body = entry[1]
-        offset = body.find(exact)
-        if offset != -1:
-            return False, offset
-        if all(term in body for term in terms):
-            return True, body.find(terms[0])
-        return None
+    def matches(self, terms, exact):
+        for (directory, name), (identity, body) in self.entries.items():
+            offset = body.find(exact)
+            if offset != -1:
+                yield (False, offset), directory, name, identity
+            elif all(term in body for term in terms):
+                yield (True, body.find(terms[0])), directory, name, identity
 
 
 class Index:
@@ -446,30 +457,35 @@ class Index:
         if self.contents.refresh:
             self.contents.reconcile(self.directories)
         for _ in range(min(8, len(self.contents.pending))):
-            self.contents.step(self.directory_fd)
+            if self.contents.step(self.directory_fd):
+                break
         self.contents.flush()
+
+    def content_candidates(self, terms, exact):
+        for rank, directory, name, identity in self.contents.matches(terms, exact):
+            snapshot = self.directories.get(directory)
+            entry = snapshot[1].get(name) if snapshot is not None else None
+            if entry is not None and entry[1] == identity:
+                normalized, _, folder = entry
+                yield (rank + (normalized, str(directory), name), directory, name, identity, folder)
+
+    def name_candidates(self, terms, exact):
+        for directory, (_, files, *_) in self.directories.items():
+            relative = str(directory)
+            parent = search_text(display(relative))
+            for name, (normalized, identity, folder) in files.items():
+                if all(term in normalized or term in parent for term in terms):
+                    rank = (normalized != exact, not all(term in normalized for term in terms),
+                            not normalized.startswith(terms[0]), normalized, relative, name)
+                    yield rank, directory, name, identity, folder
 
     def find(self, query):
         terms = search_text(query).split()
         if not terms:
             return [], False
         exact = ' '.join(terms)
-        candidates = []
-        for directory, (_, files, *_) in self.directories.items():
-            relative = str(directory)
-            parent = search_text(display(relative)) if self.contents is None else ''
-            for name, (normalized, identity, folder) in files.items():
-                if self.contents:
-                    rank = self.contents.rank((directory, name), identity, terms, exact)
-                    if rank is None:
-                        continue
-                elif all(term in normalized or term in parent for term in terms):
-                    rank = (normalized != exact, not all(term in normalized for term in terms),
-                            not normalized.startswith(terms[0]))
-                else:
-                    continue
-                rank += normalized, relative, name
-                candidates.append((rank, directory, name, identity, folder))
+        candidates = list(self.content_candidates(terms, exact) if self.contents
+                          else self.name_candidates(terms, exact))
         results = []
         heapq.heapify(candidates)
         while candidates:
@@ -512,6 +528,7 @@ def main():
     reads = [0] if index.fd < 0 else [0, index.fd]
     incoming = b''
     request, query, sent = 0, '', None
+    next_progress = 0
     next_scan = time.monotonic() + 5
     next_root_reconcile = time.monotonic() + ROOT_RECONCILE_SECONDS
     while True:
@@ -538,12 +555,18 @@ def main():
             if refresh_roots:
                 next_root_reconcile = now + ROOT_RECONCILE_SECONDS
         index.advance()
-        if request and (not index.busy or sent is None or request != sent['id'] or not sent['busy']):
+        now = time.monotonic()
+        busy = index.busy
+        if request and (not busy or sent is None or request != sent['id'] or not sent['busy']
+                        or index.contents is not None and now >= next_progress):
             rows, truncated = index.find(query)
-            result = dict(id=request, rows=rows, busy=index.busy, limited=index.limited or truncated,
+            result = dict(id=request, rows=rows, busy=busy, limited=index.limited or truncated,
                           directories=len(index.directories))
-            if index.contents and index.contents.cache:
-                result.update(cache_hits=index.contents.cache_hits, cache_saved=index.contents.cache.saved)
+            if index.contents is not None:
+                result['indexed_files'] = len(index.contents.entries)
+                if index.contents.cache:
+                    result.update(cache_hits=index.contents.cache_hits, cache_saved=index.contents.cache.saved)
+                next_progress = now + BODY_PROGRESS_INTERVAL
             if result != sent:
                 print(json.dumps(result, ensure_ascii=True), flush=True)
                 sent = result
