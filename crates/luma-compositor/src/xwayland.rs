@@ -1,5 +1,6 @@
 //! Rootless X11 compatibility in this session only. The launcher supplies a private cookie.
 use crate::{
+    focus::KeyboardFocus,
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
     tiling::TileDrag,
     Luma,
@@ -10,7 +11,10 @@ use smithay::{
     input::pointer::{Focus, GrabStartData},
     reexports::{calloop::EventLoop, wayland_server::protocol::wl_surface::WlSurface},
     utils::{Logical, Rectangle, SERIAL_COUNTER},
-    wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    wayland::{
+        selection::{data_device, primary_selection, SelectionTarget},
+        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    },
     xwayland::{
         xwm::{Reorder, ResizeEdge as X11ResizeEdge, XwmId},
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
@@ -139,64 +143,81 @@ impl XwmHandler for Luma {
     ) {
         self.complete_window_owner_fence(xwm, id, outcome);
     }
-    fn allow_selection_access(
-        &mut self,
-        xwm: XwmId,
-        target: smithay::wayland::selection::SelectionTarget,
-    ) -> bool {
-        target == smithay::wayland::selection::SelectionTarget::Clipboard
-            && self
+    fn allow_selection_access(&mut self, xwm: XwmId, target: SelectionTarget) -> bool {
+        match target {
+            SelectionTarget::Clipboard => self
                 .active_window
                 .as_ref()
                 .and_then(|w| w.x11_surface())
-                .is_some_and(|x| x.xwm_id() == Some(xwm))
+                .is_some_and(|x| x.xwm_id() == Some(xwm)),
+            SelectionTarget::Primary => matches!(
+                self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus()),
+                Some(KeyboardFocus::X11(_, window)) if window.xwm_id() == Some(xwm)
+            ),
+        }
     }
     fn send_selection(
         &mut self,
         _: XwmId,
-        target: smithay::wayland::selection::SelectionTarget,
+        target: SelectionTarget,
         mime_type: String,
         fd: std::os::fd::OwnedFd,
     ) {
-        if target == smithay::wayland::selection::SelectionTarget::Clipboard {
-            if let Err(error) =
-                smithay::wayland::selection::data_device::request_data_device_client_selection(
-                    &self.seat, mime_type, fd,
-                )
-            {
-                tracing::warn!(%error, "Wayland clipboard transfer to X11 failed");
+        let result = match target {
+            SelectionTarget::Clipboard => {
+                data_device::request_data_device_client_selection(&self.seat, mime_type, fd)
+                    .map_err(|error| error.to_string())
+            }
+            SelectionTarget::Primary => {
+                primary_selection::request_primary_client_selection(&self.seat, mime_type, fd)
+                    .map_err(|error| error.to_string())
+            }
+        };
+        if let Err(error) = result {
+            tracing::warn!(?target, %error, "Wayland selection transfer to X11 failed");
+        }
+    }
+    fn new_selection(&mut self, xwm: XwmId, target: SelectionTarget, mime_types: Vec<String>) {
+        if self.allow_selection_access(xwm, target) {
+            match target {
+                SelectionTarget::Clipboard => {
+                    self.clipboard_generation += 1;
+                    data_device::set_data_device_selection(
+                        &self.display_handle,
+                        &self.seat,
+                        mime_types,
+                        xwm,
+                    );
+                }
+                SelectionTarget::Primary => {
+                    self.primary_generation += 1;
+                    primary_selection::set_primary_selection(
+                        &self.display_handle,
+                        &self.seat,
+                        mime_types,
+                        xwm,
+                    );
+                }
             }
         }
     }
-    fn new_selection(
-        &mut self,
-        xwm: XwmId,
-        target: smithay::wayland::selection::SelectionTarget,
-        mime_types: Vec<String>,
-    ) {
-        if self.allow_selection_access(xwm, target) {
-            self.clipboard_generation += 1;
-            smithay::wayland::selection::data_device::set_data_device_selection(
-                &self.display_handle,
-                &self.seat,
-                mime_types,
-                xwm,
-            );
-        }
-    }
-    fn cleared_selection(
-        &mut self,
-        xwm: XwmId,
-        target: smithay::wayland::selection::SelectionTarget,
-    ) {
-        use smithay::wayland::selection::{
-            data_device::{clear_data_device_selection, current_data_device_selection_userdata},
-            SelectionTarget,
-        };
-        if target == SelectionTarget::Clipboard
-            && current_data_device_selection_userdata(&self.seat).is_some_and(|owner| *owner == xwm)
-        {
-            clear_data_device_selection(&self.display_handle, &self.seat);
+    fn cleared_selection(&mut self, xwm: XwmId, target: SelectionTarget) {
+        match target {
+            SelectionTarget::Clipboard => {
+                if data_device::current_data_device_selection_userdata(&self.seat)
+                    .is_some_and(|owner| *owner == xwm)
+                {
+                    data_device::clear_data_device_selection(&self.display_handle, &self.seat);
+                }
+            }
+            SelectionTarget::Primary => {
+                if primary_selection::current_primary_selection_userdata(&self.seat)
+                    .is_some_and(|owner| *owner == xwm)
+                {
+                    primary_selection::clear_primary_selection(&self.display_handle, &self.seat);
+                    self.primary_generation += 1;
+                }
+            }
         }
     }
     fn xwm_state(&mut self, _: XwmId) -> &mut X11Wm {
@@ -426,7 +447,8 @@ impl XwmHandler for Luma {
             self.remove_window(&window);
         }
         self.xdisplay = None;
-        self.cleared_selection(xwm, smithay::wayland::selection::SelectionTarget::Clipboard);
+        self.cleared_selection(xwm, SelectionTarget::Clipboard);
+        self.cleared_selection(xwm, SelectionTarget::Primary);
         self.xwm = None;
         tracing::warn!("XWayland disconnected; native Wayland clients remain running");
     }

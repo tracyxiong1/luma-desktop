@@ -20,7 +20,7 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
-        selection::data_device::DataDeviceState,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::XdgShellState,
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -78,6 +78,7 @@ pub struct Luma {
     pub render_backend: serde_json::Value,
     pub frame_trace: crate::frame_trace::FrameTrace,
     pub clipboard_generation: u64,
+    pub primary_generation: u64,
     pub presented_windows: Vec<u64>,
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
@@ -97,6 +98,7 @@ pub struct Luma {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Luma>,
     pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
     pub popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     pub shell_popup_focus: Option<crate::focus::ShellPopupFocus>,
@@ -130,6 +132,7 @@ impl Luma {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let popups = PopupManager::default();
         let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
 
@@ -203,6 +206,7 @@ impl Luma {
             render_backend: serde_json::Value::Null,
             frame_trace: Default::default(),
             clipboard_generation: 0,
+            primary_generation: 0,
             presented_windows: Vec::new(),
             start_time,
             display_handle: dh,
@@ -221,6 +225,7 @@ impl Luma {
             output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
             popups,
             popup_grab: None,
             shell_popup_focus: None,

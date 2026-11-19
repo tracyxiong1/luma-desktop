@@ -73,11 +73,11 @@ class X11Selection(X11Windows):
     def sync(self):
         self.x.XSync(self.display, 0)
 
-    def own(self, window):
-        self.x.XSetSelectionOwner(self.display, self.atom('CLIPBOARD'), window, 0); self.sync()
+    def own(self, window, selection='CLIPBOARD'):
+        self.x.XSetSelectionOwner(self.display, self.atom(selection), window, 0); self.sync()
 
-    def owner(self):
-        return self.x.XGetSelectionOwner(self.display, self.atom('CLIPBOARD'))
+    def owner(self, selection='CLIPBOARD'):
+        return self.x.XGetSelectionOwner(self.display, self.atom(selection))
 
     def collect(self):
         while self.x.XPending(self.display):
@@ -120,9 +120,9 @@ class X11Selection(X11Windows):
     def deleted(self, request):
         return self.take(28, lambda e: e.window == request.requestor and e.atom == request.property and e.state == 1)
 
-    def convert(self, window, target):
+    def convert(self, window, target, selection='CLIPBOARD'):
         self.x.XSelectInput(self.display, window, 1 << 22)
-        self.x.XConvertSelection(self.display, self.atom('CLIPBOARD'), self.atom(target),
+        self.x.XConvertSelection(self.display, self.atom(selection), self.atom(target),
             self.atom('_LUMA_TEST_SELECTION'), window, 0); self.sync()
 
     def delete(self, window, prop):

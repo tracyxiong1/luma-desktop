@@ -460,6 +460,7 @@ impl Control {
                             reply["rendered_frames"] = json!(state.rendered_frames);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
+                            reply["primary_generation"] = json!(state.primary_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
                             reply["frame_trace"] = state.frame_trace.snapshot();
                             reply["ime_gate"] = state.ime_gate.snapshot();
