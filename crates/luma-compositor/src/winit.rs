@@ -708,6 +708,14 @@ pub fn init_winit(
                         });
                     };
                     state.presented_windows = if let Some(scene) = state.overview.scene.as_ref() {
+                        if let Some(primary) = scene.boards.first() {
+                            for status in presented
+                                .iter()
+                                .filter(|window| state.is_overview_status(window))
+                            {
+                                send_frame(status, &primary.output);
+                            }
+                        }
                         scene
                             .boards
                             .iter()

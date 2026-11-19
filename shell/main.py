@@ -710,6 +710,10 @@ class Desktop(QObject):
         return dict(active=False, generation=0, mode='applications', keyboard=False,
                     selected=None, entries=[], truncated=False)
 
+    @Property('QVariantMap', notify=changed)
+    def overview(self):
+        return self.last_snapshot['state'].get('overview', {}) if self.last_snapshot else {}
+
     @Property(int, notify=changed)
     def outputWidth(self):
         outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []

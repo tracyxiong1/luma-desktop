@@ -150,6 +150,14 @@ fn output_elements(
     let scale = output.current_scale().fractional_scale();
     if let Some(scene) = state.overview.scene.as_ref() {
         if let Some(board) = scene.boards.iter().find(|board| &board.output == output) {
+            if state.space.outputs().next() == Some(output) {
+                for status in presented
+                    .iter()
+                    .filter(|window| state.is_overview_status(window))
+                {
+                    append_window(state, status, logical, scale, clip, renderer, elements);
+                }
+            }
             overview_elements(state, scene, board, scale, clip, renderer, elements);
         }
         return;
@@ -189,24 +197,7 @@ fn output_elements(
             pixels.loc += clip.loc;
             append_thumbnail(state, renderer, target, pixels, clip, elements);
         }
-        let location =
-            state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
-        elements.extend(
-            window
-                .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    location.to_physical(1),
-                    1.0.into(),
-                    1.0,
-                )
-                .into_iter()
-                .filter_map(|surface| {
-                    let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
-                    let translated =
-                        RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
-                    CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
-                }),
-        );
+        append_window(state, window, logical, scale, clip, renderer, elements);
     }
     if fullscreen.is_some() {
         elements.extend(CropRenderElement::from_element(
@@ -221,6 +212,35 @@ fn output_elements(
             clip,
         ));
     }
+}
+
+fn append_window(
+    state: &Luma,
+    window: &Window,
+    logical: Rectangle<i32, Logical>,
+    scale: f64,
+    clip: Rectangle<i32, Physical>,
+    renderer: &mut GlesRenderer,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
+    let location =
+        state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
+    elements.extend(
+        window
+            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                location.to_physical(1),
+                1.0.into(),
+                1.0,
+            )
+            .into_iter()
+            .filter_map(|surface| {
+                let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
+                let translated =
+                    RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
+                CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
+            }),
+    );
 }
 
 fn overview_elements(

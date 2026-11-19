@@ -16,6 +16,7 @@ ApplicationWindow {
     }
     DesktopItemsWindow { bridge: desktop }
     TopPanel { bridge: desktop }
+    OverviewStatus { model: desktop.overview }
     ContentOpenWindow { controller: desktop.contentOpen }
     visible: desktop.ready
     width: 520

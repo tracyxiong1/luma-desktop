@@ -14,6 +14,7 @@ use crate::Luma;
 
 const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
+pub(crate) const STATUS_HEIGHT: i32 = 62;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -48,15 +49,17 @@ enum PressTarget {
 #[derive(Clone, Copy, PartialEq)]
 struct Viewport {
     area: Rectangle<i32, Logical>,
+    primary: bool,
     physical_size: Size<i32, Physical>,
     scale: f64,
     transform: Transform,
 }
 
 impl Viewport {
-    fn new(output: &Output, area: Rectangle<i32, Logical>) -> Option<Self> {
+    fn new(output: &Output, area: Rectangle<i32, Logical>, primary: bool) -> Option<Self> {
         Some(Self {
             area,
+            primary,
             physical_size: output.current_mode()?.size,
             scale: output.current_scale().fractional_scale(),
             transform: output.current_transform(),
@@ -140,8 +143,13 @@ impl Board {
 
     fn grid_area(&self, mut area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         let strip = self.strip_height(area);
+        let status = if self.viewport.primary {
+            STATUS_HEIGHT + crate::window_layout::DOCK_MARGIN
+        } else {
+            0
+        };
         area.loc.y += strip;
-        area.size.h -= strip;
+        area.size.h = (area.size.h - strip - status).max(1);
         area
     }
 
@@ -241,15 +249,13 @@ impl Scene {
         }
         let card = self.card_rect(slot)?;
         let width = (card.size.w / 3).clamp(24, 168).min(area.size.w);
-        let top = area.loc.y + board.strip_height(area);
-        let height = (card.size.h / 3)
-            .clamp(16, 105)
-            .min((area.size.h - board.strip_height(area)).max(1));
+        let grid = board.grid_area(area);
+        let height = (card.size.h / 3).clamp(16, 105).min(grid.size.h);
         // Offset the lifted card from the cursor and keep the drop strip readable.
         let x =
             (position.x.round() as i32 + 14).clamp(area.loc.x, area.loc.x + area.size.w - width);
-        let y = (position.y.round() as i32 + 16)
-            .clamp(top, (area.loc.y + area.size.h - height).max(top));
+        let y =
+            (position.y.round() as i32 + 16).clamp(grid.loc.y, grid.loc.y + grid.size.h - height);
         let target = board
             .workspace_at(position)
             .filter(|target| *target != active_workspace);
@@ -360,12 +366,15 @@ pub(crate) struct Overview {
 
 impl Luma {
     fn overview_viewports(&self) -> impl Iterator<Item = (&Output, Viewport)> {
-        self.space.outputs().filter_map(|output| {
-            Some((
-                output,
-                Viewport::new(output, self.space.output_geometry(output)?)?,
-            ))
-        })
+        self.space
+            .outputs()
+            .enumerate()
+            .filter_map(|(index, output)| {
+                Some((
+                    output,
+                    Viewport::new(output, self.space.output_geometry(output)?, index == 0)?,
+                ))
+            })
     }
 
     fn overview_output_index(&self, boards: &[Board], window: &Window) -> usize {
@@ -757,5 +766,44 @@ impl Luma {
         json!({"scope": if scene.scope == Scope::Workspace { "workspace" } else { "application" },
             "outputs":outputs, "selected_slot":selected, "slots":slots,
             "workspace_targets":targets,"drag":drag})
+    }
+
+    pub(crate) fn overview_summary(&self, windows: &[Value]) -> Option<Value> {
+        let scene = self.overview.scene.as_ref()?;
+        let live = scene.slots.iter().flatten();
+        let count = live.clone().count();
+        let selection = scene
+            .slots
+            .get(scene.selected)
+            .and_then(Option::as_ref)
+            .and_then(|card| {
+                let identity = self.window_ids.get(&card.window)?;
+                let window = windows
+                    .iter()
+                    .find(|row| row["id"] == *identity && row["mapped"] == true)?;
+                let app_name = self
+                    .applications
+                    .application_for(*identity)
+                    .and_then(|id| self.applications.model.iter().find(|app| app.id == id))
+                    .map(|app| app.name.as_str());
+                let name = window["title"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                    .or(app_name)
+                    .unwrap_or_default();
+                let position = live.clone().position(|item| item.window == card.window)? + 1;
+                let display = scene
+                    .boards
+                    .iter()
+                    .position(|board| board.slots.contains(&scene.selected))?
+                    + 1;
+                Some(json!({"name": name.chars().take(160).collect::<String>(),
+                "minimized":window["minimized"] == true, "position":position,"display":display}))
+            });
+        Some(
+            json!({"scope":if scene.scope == Scope::Workspace {"workspace"} else {"application"},
+            "windows":count, "displays":scene.boards.len(), "selection":selection}),
+        )
     }
 }

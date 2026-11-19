@@ -723,8 +723,13 @@ impl Luma {
     pub(crate) fn is_dock(&self, window: &Window) -> bool {
         self.is_shell(window)
             && !self.is_menu_bar(window)
+            && !self.is_overview_status(window)
             && !self.is_content_dialog(window)
             && !self.is_desktop_background(window)
+    }
+
+    pub(crate) fn is_overview_status(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Overview")
     }
 
     pub(crate) fn is_content_dialog(&self, window: &Window) -> bool {
@@ -851,6 +856,7 @@ impl Luma {
         for window in shells {
             let bar = self.is_menu_bar(&window);
             let content = self.is_content_dialog(&window);
+            let overview = self.is_overview_status(&window);
             let background = self.is_desktop_background(&window);
             let geometry = if self.is_wallpaper(&window) {
                 let Some(geometry) = self
@@ -874,6 +880,11 @@ impl Luma {
                 (
                     (geometry.size.w - 32).clamp(1, 600),
                     (geometry.size.h - 64).clamp(1, 500),
+                )
+            } else if overview {
+                (
+                    (geometry.size.w - 32).clamp(1, 560),
+                    crate::overview::STATUS_HEIGHT,
                 )
             } else {
                 (
@@ -910,6 +921,7 @@ impl Luma {
     }
 
     pub(crate) fn control_model(&mut self) -> Value {
+        self.refresh_overview();
         let mut windows: Vec<_> = self
             .space
             .elements()
@@ -963,7 +975,7 @@ impl Luma {
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
-                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_dock(window) {Some("dock")} else {None},
+                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),
@@ -1071,6 +1083,9 @@ impl Luma {
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});
+        if let Some(overview) = self.overview_summary(model["windows"].as_array().unwrap()) {
+            model["overview"] = overview;
+        }
         while self.switcher.active
             && serde_json::to_vec(&model)
                 .expect("JSON value is serializable")

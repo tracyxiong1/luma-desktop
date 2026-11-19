@@ -606,6 +606,13 @@ impl Luma {
         output: &Output,
         fullscreen: Option<&Window>,
     ) -> bool {
+        if self.is_overview_status(window) {
+            return self.overview.scene.is_some()
+                && self.space.outputs().next() == Some(output)
+                && self.space.element_location(window).is_some()
+                && self.mapped_windows.contains(window)
+                && self.window_has_buffer(window);
+        }
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
             && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
