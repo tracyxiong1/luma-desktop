@@ -1,4 +1,4 @@
-"""Per-session desktop item visibility shared by Settings and Shell."""
+"""Per-session visibility settings shared by Settings and Shell."""
 import os
 from pathlib import Path
 import stat
@@ -6,12 +6,13 @@ import stat
 from PySide6.QtCore import QFileSystemWatcher, QIODevice, QObject, Property, QSaveFile, Signal, Slot
 
 
-class DesktopItemsPreference(QObject):
+class DesktopVisibilityPreference(QObject):
     changed = Signal()
 
-    def __init__(self, parent, *, editable=False):
+    def __init__(self, parent, kind, *, editable=False):
         super().__init__(parent)
-        self.path = Path(os.environ['XDG_CONFIG_HOME'])/'show-desktop-items'
+        self.path = Path(os.environ['XDG_CONFIG_HOME'])/f'show-desktop-{kind}'
+        self.label = {'items': 'desktop items', 'calendar': 'calendar widget'}[kind]
         self.editable = editable
         self.enabled = False
         self.error = ''
@@ -40,7 +41,7 @@ class DesktopItemsPreference(QObject):
         except FileNotFoundError:
             enabled = False
         except (OSError, ValueError):
-            self.set_state(self.enabled, 'Could not read the desktop items setting.')
+            self.set_state(self.enabled, f'Could not read the {self.label} setting.')
             return
         self.set_state(enabled)
 
@@ -57,6 +58,6 @@ class DesktopItemsPreference(QObject):
         data = b'1\n' if enabled else b'0\n'
         if (not output.open(QIODevice.WriteOnly) or output.write(data) != len(data)
                 or not output.commit()):
-            self.set_state(self.enabled, 'Could not save the desktop items setting.')
+            self.set_state(self.enabled, f'Could not save the {self.label} setting.')
             return
         self.set_state(enabled)

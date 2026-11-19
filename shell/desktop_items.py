@@ -7,7 +7,7 @@ import sys
 from PySide6.QtCore import QCoreApplication, QObject, Property, QProcess, QRect, QStandardPaths, QTimer, Signal, Slot
 from PySide6.QtGui import QRegion, QWindow
 
-from desktop_items_preference import DesktopItemsPreference
+from desktop_preferences import DesktopVisibilityPreference
 
 
 class DesktopItems(QObject):
@@ -16,7 +16,7 @@ class DesktopItems(QObject):
     def __init__(self, desktop):
         super().__init__(desktop)
         self.desktop = desktop
-        self.preference = DesktopItemsPreference(self)
+        self.preference = DesktopVisibilityPreference(self, 'items')
         self.preference.changed.connect(self.preference_changed)
         self.path = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
         self.items = {}

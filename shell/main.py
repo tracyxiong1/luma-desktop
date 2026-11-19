@@ -415,6 +415,7 @@ class Desktop(QObject):
         self._menu_window = None
         self._top_panel_ui = {}
         self._desktop_items_ui = {}
+        self._desktop_calendar_ui = {}
         self._panel_root_identities = set()
         self._panel_entry_receivers = {}
         self._pointer_arms = {}
@@ -890,7 +891,8 @@ class Desktop(QObject):
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui,
-                content_open=self._content_open.snapshot(), desktop_items_ui=self._desktop_items_ui)
+                content_open=self._content_open.snapshot(), desktop_items_ui=self._desktop_items_ui,
+                desktop_calendar_ui=self._desktop_calendar_ui)
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)
 
@@ -898,6 +900,12 @@ class Desktop(QObject):
     def recordDesktopItemsUi(self, value):
         if value != self._desktop_items_ui:
             self._desktop_items_ui = value
+            self.record_state()
+
+    @Slot('QVariantMap')
+    def recordDesktopCalendarUi(self, value):
+        if value != self._desktop_calendar_ui:
+            self._desktop_calendar_ui = value
             self.record_state()
 
     def disconnected(self):
@@ -1646,9 +1654,12 @@ def main():
     if desktop:
         from wallpaper import Wallpaper
         from desktop_items import DesktopItems
+        from desktop_calendar import DesktopCalendar
         wallpaper = Wallpaper(app)
         desktop_items = DesktopItems(desktop)
+        desktop_calendar = DesktopCalendar(desktop)
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
+        engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
         engine.rootContext().setContextProperty('wallpaper', wallpaper)
         engine.rootContext().setContextProperty("desktop", desktop)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))

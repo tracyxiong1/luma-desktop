@@ -104,7 +104,7 @@ def main():
     sources = workspace.sources()
     paths = list((ROOT/'shell').glob('*.py')) + list((ROOT/'shell').glob('*.qml'))
     paths += [ROOT/'scripts'/name for name in ('application_content.py', 'application_model.py',
-              'application_service.py', 'content_open_worker.py', 'desktop_items_preference.py',
+              'application_service.py', 'content_open_worker.py', 'desktop_preferences.py',
               'desktop_items_scan.py', 'document_recovery.py', 'verify-wallpaper.py',
               'verify-document-recovery.py', 'verify-desktop-items.py', 'capture.py')]
     paths += [ROOT/'files/scan.py', ROOT/'files/main.py', ROOT/'settings/Wallpaper.qml', ROOT/'settings/main.py']

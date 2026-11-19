@@ -1,0 +1,55 @@
+"""A month view that follows the session's local date and locale."""
+from calendar import Calendar
+
+from PySide6.QtCore import QDateTime, QLocale, QObject, Property, QTimer, Qt, Signal
+
+from desktop_preferences import DesktopVisibilityPreference
+
+
+def month_view(today, locale):
+    first = locale.firstDayOfWeek().value - 1
+    weekdays = [locale.standaloneDayName((first + index) % 7 + 1, QLocale.ShortFormat)
+                for index in range(7)]
+    weeks = Calendar(first).monthdayscalendar(today.year(), today.month())
+    days = [day for week in weeks for day in week]
+    days.extend([0] * (42 - len(days)))
+    return dict(month=locale.standaloneMonthName(today.month(), QLocale.LongFormat),
+                year=locale.toString(today, 'yyyy'), day=today.day(),
+                today=locale.toString(today, QLocale.LongFormat),
+                iso=today.toString('yyyy-MM-dd'), weekdays=weekdays, days=days,
+                dayLabels=[locale.toString(day) if day else '' for day in days])
+
+
+class DesktopCalendar(QObject):
+    changed = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.preference = DesktopVisibilityPreference(self, 'calendar')
+        self.preference.changed.connect(self.refresh)
+        self.view = {}
+        self.clock = QTimer(self, singleShot=True)
+        self.clock.setTimerType(Qt.PreciseTimer)
+        self.clock.timeout.connect(self.refresh)
+        self.refresh()
+
+    @Property(bool, notify=changed)
+    def shown(self):
+        return bool(self.view)
+
+    @Property('QVariantMap', notify=changed)
+    def page(self):
+        return self.view
+
+    def refresh(self):
+        view = {}
+        if self.preference.shown:
+            now = QDateTime.currentDateTime()
+            view = month_view(now.date(), QLocale.system())
+            time = now.time()
+            self.clock.start((60 - time.second()) * 1000 - time.msec())
+        else:
+            self.clock.stop()
+        if view != self.view:
+            self.view = view
+            self.changed.emit()

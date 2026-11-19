@@ -75,7 +75,7 @@ def main():
     files += [Path(__file__), ROOT/'tests/clients/atspi_probe.py']
     files += [ROOT/'scripts'/name for name in ('verify-desktop-items.py', 'verify-shell-accessibility.py',
               'verify-document-recovery.py', 'verify-wallpaper.py', 'validation_orca.py', 'desktop_items_scan.py',
-              'desktop_items_preference.py', 'application_content.py', 'content_open_worker.py')]
+              'desktop_preferences.py', 'application_content.py', 'content_open_worker.py')]
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=sources)
 

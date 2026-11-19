@@ -6,7 +6,7 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [chooseButton, clearButton, showItems]
+    readonly property var focusControls: [chooseButton, clearButton, showItems, showCalendar]
     clip: true
     contentWidth: availableWidth
 
@@ -14,7 +14,8 @@ ScrollView {
         return {choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
                 busy: wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
                 chooser_visible: chooser.visible, desktop_items: settingsWindow.box(showItems),
-                items_shown: desktopItemsPreference.shown}
+                items_shown: desktopItemsPreference.shown, desktop_calendar: settingsWindow.box(showCalendar),
+                calendar_shown: desktopCalendarPreference.shown}
     }
 
     Dialogs.FileDialog {
@@ -101,6 +102,27 @@ ScrollView {
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
             text: desktopItemsPreference.message
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            color: theme.tokens.colors.errorStrong
+            Accessible.role: Accessible.AlertMessage
+        }
+        CheckBox {
+            id: showCalendar
+            Layout.leftMargin: theme.tokens.space.page
+            text: "Show Calendar Widget"
+            checked: desktopCalendarPreference.shown
+            nextCheckState: function() {
+                desktopCalendarPreference.setShown(!desktopCalendarPreference.shown)
+                return desktopCalendarPreference.shown ? Qt.Checked : Qt.Unchecked
+            }
+        }
+        Label {
+            visible: text.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            text: desktopCalendarPreference.message
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.errorStrong
