@@ -18,17 +18,19 @@ def check_directory(fd):
 
 
 class SessionProfile:
-    def __init__(self, path):
+    def __init__(self, path, *, existing=False):
         path = path.expanduser().absolute()
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not existing:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory = os.open(path, DIRECTORY_FLAGS)
         lease = None
         try:
             check_directory(directory)
             entries = os.listdir(directory)
-            if entries and PROFILE_LOCK not in entries:
+            if (existing or entries) and PROFILE_LOCK not in entries:
                 raise RuntimeError('Use an empty directory or an existing Luma session profile')
-            lease = os.open(PROFILE_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+            lease = os.open(PROFILE_LOCK, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
+                            | (0 if existing else os.O_CREAT),
                             0o600, dir_fd=directory)
             info = os.fstat(lease)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -39,7 +41,7 @@ class SessionProfile:
             except BlockingIOError:
                 raise RuntimeError('Session profile is already in use') from None
             version = os.read(lease, len(PROFILE_VERSION) + 1)
-            if not version and set(os.listdir(directory)) == {PROFILE_LOCK}:
+            if not existing and not version and set(os.listdir(directory)) == {PROFILE_LOCK}:
                 if os.write(lease, PROFILE_VERSION) != len(PROFILE_VERSION):
                     raise RuntimeError('Could not initialize the session profile version')
                 os.fsync(lease)
@@ -47,10 +49,11 @@ class SessionProfile:
             elif version != PROFILE_VERSION:
                 raise RuntimeError('Unsupported session profile version')
             for name in PROFILE_DIRS.values():
-                try:
-                    os.mkdir(name, 0o700, dir_fd=directory)
-                except FileExistsError:
-                    pass
+                if not existing:
+                    try:
+                        os.mkdir(name, 0o700, dir_fd=directory)
+                    except FileExistsError:
+                        pass
                 child = os.open(name, DIRECTORY_FLAGS, dir_fd=directory)
                 try:
                     check_directory(child)
@@ -58,11 +61,14 @@ class SessionProfile:
                     os.close(child)
             self.path = Path(f'/proc/self/fd/{directory}').resolve(strict=True)
             self.fd = lease
+            self.directory = directory
             lease = None
+            directory = None
         finally:
             if lease is not None:
                 os.close(lease)
-            os.close(directory)
+            if directory is not None:
+                os.close(directory)
 
     def environment(self):
         return {variable: str(self.path / name) for variable, name in PROFILE_DIRS.items()}
@@ -70,3 +76,4 @@ class SessionProfile:
     def close(self):
         # The original display server may still hold the same open description.
         os.close(self.fd)
+        os.close(self.directory)
