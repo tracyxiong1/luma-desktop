@@ -11,6 +11,8 @@ Window {
     readonly property var notice: controller.banner
     readonly property string ticket: notice.ticket || ""
     property string presentedTicket: ""
+    property string announcedTicket: ""
+    property string announcement: ""
     title: "Luma Notification"
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -18,11 +20,32 @@ Window {
     width: 380
     height: 156
     color: theme.tokens.colors.transparent
+    function publishAnnouncement() {
+        if (!visible || ticket !== presentedTicket || ticket === announcedTicket) return
+        const parts = [notice.application, notice.title, notice.body].filter(part => part && part.trim().length)
+        announcement = parts.length ? parts.join(". ") : qsTr("Notification")
+        announcedTicket = ticket
+        spokenNotice.visible = true
+    }
+    onVisibleChanged: if (!visible) spokenNotice.visible = false
     onFrameSwapped: {
         if (visible && presentedTicket !== ticket) {
             presentedTicket = ticket
             controller.presented(ticket)
+            // Orca versions that consume showing events need the final name
+            // before this non-focusable notification becomes visible.
+            spokenNotice.visible = false
+            Qt.callLater(publishAnnouncement)
         }
+    }
+
+    Item {
+        id: spokenNotice
+        anchors.fill: parent
+        visible: false
+        Accessible.role: Accessible.Notification
+        Accessible.focusable: false
+        Accessible.name: bannerWindow.announcement
     }
 
     component NotificationAction: Button {
@@ -103,7 +126,6 @@ Window {
                 elide: Text.ElideRight
                 color: theme.tokens.colors.text
                 font.pixelSize: theme.tokens.font.body
-                Accessible.role: Accessible.Notification
             }
             RowLayout {
                 Layout.fillWidth: true

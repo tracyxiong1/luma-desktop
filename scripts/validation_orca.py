@@ -82,6 +82,18 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
         return (self.speech_log.stat().st_size if self.speech_log.exists() else 0,
                 self.pcm.stat().st_size if self.pcm.exists() else 0)
 
+    def utterances_since(self, checkpoint):
+        with self.speech_log.open('rb') as log:
+            log.seek(checkpoint[0])
+            data = log.read().decode('utf-8', errors='replace')
+        for match in re.finditer(r'Incoming text: \|(<speak>.*?</speak>)\|\n(.*?)(?=Incoming text:|\Z)',
+                                 data, re.DOTALL):
+            try:
+                speech = ''.join(ElementTree.fromstring(match[1]).itertext())
+            except ElementTree.ParseError:
+                continue
+            yield speech, 'Event from output module while speaking: |702 END' in match[2]
+
     def hear(self, checkpoint, phrase, timeout=8):
         """Require the spoken text, its synthesis END and PCM in the same observation."""
         log_start, pcm_start = checkpoint
@@ -90,16 +102,8 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             for child in self.children:
                 if child.poll() is not None:
                     raise RuntimeError(f'{Path(child.args[0]).name} exited with status {child.returncode}')
-            with self.speech_log.open('rb') as log:
-                log.seek(log_start)
-                data = log.read().decode('utf-8', errors='replace')
-            for match in re.finditer(r'Incoming text: \|(<speak>.*?</speak>)\|\n(.*?)(?=Incoming text:|\Z)',
-                                     data, re.DOTALL):
-                try:
-                    speech = ''.join(ElementTree.fromstring(match[1]).itertext())
-                except ElementTree.ParseError:
-                    continue
-                if phrase not in speech or 'Event from output module while speaking: |702 END' not in match[2]:
+            for speech, completed in self.utterances_since(checkpoint):
+                if phrase not in speech or not completed:
                     continue
                 if not self.pcm.exists():
                     return None

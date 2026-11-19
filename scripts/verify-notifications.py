@@ -17,6 +17,7 @@ from control_client import ControlClient
 from portal_runtime import verify
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 
@@ -37,7 +38,7 @@ def captured_press(a11y, name):
     return node and 'pressed' in node['states']
 
 
-async def exercise(desk, a11y, record, center=False, recovery=None, preference=None):
+async def exercise(desk, a11y, record, center=False, recovery=None, preference=None, orca=None):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -118,11 +119,13 @@ async def exercise(desk, a11y, record, center=False, recovery=None, preference=N
                      'test Notes application is mapped')
         activate_window_menu(desk.control, run, notes['id'], send)
         wait(lambda: note() and helpers.read(run/'qt-ime.json').get('focused'), 'Notes owns real keyboard focus')
-        if center or recovery:
+        if center or recovery or orca:
             async def close(identity):
                 await call(owner, 'CloseNotification', 'u', [identity])
 
-            if center:
+            if orca:
+                await exercise_orca(desk, a11y, orca, record, notify, close, event, banner, shown, note)
+            elif center:
                 await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
             else:
                 async def bus_owner():
@@ -138,7 +141,7 @@ async def exercise(desk, a11y, record, center=False, recovery=None, preference=N
             return
         pin = await notify('Notification alpha')
         panel = shown('Notification alpha')
-        a11y.node('Literal <b>body</b>', 'notification')
+        a11y.node('Luma fixture. Notification alpha. Literal <b>body</b>', 'notification')
         send('key', 'a')
         wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'a', 'real keystroke reaches original Notes')
         assert note() and not panel['active']
@@ -424,8 +427,13 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Do Not Disturb', 'check box', focused=True)
     send('key', 'Tab')
     a11y.node('Clear history', 'push button', focused=True)
+    send('key', 'Tab')
+    a11y.node('Luma fixture. Archive sample 65. Archive witness', focused=True)
     for index in range(65, 55, -1):
-        send('key', 'Tab')
+        if index == 65:
+            send('key', 'Tab')
+        else:
+            send('key', 'Tab', 'Tab')
         item = a11y.node(f'Remove Archive sample {index}', 'push button', focused=True)
     output = state()['outputs'][0]
     _, y, _, h = item['rect']
@@ -588,14 +596,158 @@ async def exercise_recovery(desk, a11y, record, notify, close, event, banner, sh
     record('orderly restart resumes the live banner and queued timeout under the original D-Bus owner')
 
 
+async def exercise_orca(desk, a11y, orca, record, notify, close, event, banner, shown, note):
+    run, send = desk.run, desk.send
+
+    def panel():
+        return helpers.read(run/'shell-state.json').get('top_panel', {})
+
+    def center():
+        return panel().get('notification_center', {})
+
+    def open_center():
+        send('key', 'Super_L+F2')
+        wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'keyboard enters menu bar')
+        send('key', 'Left')
+        wait(lambda: panel().get('notification_button', {}).get('focused'), 'keyboard focuses Notifications')
+        send('key', 'Down')
+        wait(lambda: center().get('native_focused') and center().get('opening'), 'native popup is focused')
+        a11y.node('Do Not Disturb', 'check box', focused=True)
+
+    def leave_center():
+        send('key', 'Escape')
+        wait(lambda: not center().get('visible') and panel().get('native_focused'), 'popup returns focus to the bar')
+        send('key', 'Escape')
+        wait(lambda: note() and helpers.read(run/'qt-ime.json').get('focused'), 'origin editor receives focus')
+
+    def say_since(checkpoint, text):
+        return [speech for speech, _ in orca.utterances_since(checkpoint) if text in speech]
+
+    outputs = desk.state()['outputs']
+    if len(outputs) > 1:
+        send('windowsize', '--sync', desk.session['host_window'], 1600, 900)
+        wait(lambda: desk.state()['outputs'][0]['physical_width'] == 800, 'private host reaches 800 pixels per output')
+        outputs = desk.state()['outputs']
+        assert outputs[0]['scale'] == 1 and outputs[1]['scale'] == 1.5
+        window = wait(note, 'original active Notes')
+        x, y = window['x'] + window['width']//2, window['y']+15
+        send('mousemove', x, y, 'mousedown', 1, 'sleep', '.1',
+             'mousemove', x+30, y, 'sleep', '.12', 'mousemove', 1260, 215, 'mouseup', 1)
+        wait(lambda: (active := note()) and active['x'] >= outputs[1]['x'], 'real editor moves to scaled secondary')
+
+    record('Orca starts real Speech Dispatcher synthesis', speech=orca.start())
+    application = 'Harbor calendar'
+    first_title, first_body = 'Blue lantern appointment', 'Meet by the northern gate'
+    first = '. '.join((application, first_title, first_body))
+    checkpoint = orca.checkpoint()
+    identity = await notify(first_title, app=application, body=first_body)
+    surface = shown(first_title)
+    assert not surface['active'] and surface['x'] + surface['width'] <= outputs[0]['x'] + outputs[0]['width']
+    speech = orca.hear(checkpoint, first)
+    assert note()
+    send('key', 'a')
+    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'a', 'editor receives input after speech')
+    record('a primary banner speaks application, title and body without taking editor focus', speech=speech,
+           output_scales=[output['scale'] for output in outputs], editor_x=note()['x'])
+
+    next_title, next_body = 'Updated harbor appointment', 'Use the western entrance'
+    updated = '. '.join((application, next_title, next_body))
+    checkpoint = orca.checkpoint()
+    assert await notify(next_title, replaces=identity, app=application, body=next_body) == identity
+    shown(next_title)
+    speech = orca.hear(checkpoint, updated)
+    assert len(say_since(checkpoint, updated)) == 1 and not say_since(checkpoint, first_title) and note()
+    record('replacement speaks the updated snapshot once on the same notification ID', speech=speech)
+
+    checkpoint = orca.checkpoint()
+    open_center()
+    entry = orca.hear(checkpoint, 'Do Not Disturb')
+    checkpoint = orca.checkpoint()
+    leave_center()
+    shown(next_title)
+    await asyncio.sleep(1)
+    assert not say_since(checkpoint, next_title), 'restoring the same banner repeats its announcement'
+    record('opening the center speaks the focused control and reopening the same banner stays silent', speech=entry)
+
+    checkpoint = orca.checkpoint()
+    open_center()
+    orca.hear(checkpoint, 'Do Not Disturb')
+    checkpoint = orca.checkpoint()
+    send('key', 'space')
+    wait(lambda: center().get('quiet'), 'keyboard enables Do Not Disturb')
+    assert 'checked' in a11y.node('Do Not Disturb', 'check box', focused=True)['states']
+    checked = orca.hear(checkpoint, 'Do Not Disturb is on')
+    await close(identity)
+    await event(('NotificationClosed', identity, 3))
+    leave_center()
+    quiet_title, quiet_body = 'Green envelope dispatch', 'The trail report is ready'
+    quiet_app = 'Park dispatch'
+    quiet = '. '.join((quiet_app, quiet_title, quiet_body))
+    checkpoint = orca.checkpoint()
+    held = await notify(quiet_title, app=quiet_app, body=quiet_body, actions=['show', 'Open trail report'])
+    await asyncio.sleep(1)
+    assert not banner() and note() and not say_since(checkpoint, quiet_title) and not say_since(checkpoint, quiet_body)
+    record('Orca reads the enabled checkbox while Quiet suppresses unsolicited notification speech', speech=checked)
+
+    open_center()
+    send('key', 'Tab')
+    a11y.node('Clear history', 'push button', focused=True)
+    checkpoint = orca.checkpoint()
+    send('key', 'Tab')
+    summary = a11y.node(quiet, focused=True)
+    speech = orca.hear(checkpoint, quiet)
+    assert not banner()
+    record('a keyboard user can read application, title and body of a suppressed row in the center',
+           speech=speech, node=summary)
+    send('key', 'Tab')
+    a11y.node('Remove '+quiet_title, 'push button', focused=True)
+    checkpoint = orca.checkpoint()
+    send('key', 'Tab')
+    a11y.node('Open trail report', 'push button', focused=True)
+    action_speech = orca.hear(checkpoint, 'Open trail report')
+    send('key', 'space')
+    await event(('ActionInvoked', held, 'show'))
+    await event(('NotificationClosed', held, 2))
+    wait(lambda: not a11y.find('Open trail report', 'push button'), 'completed action is gone')
+    leave_center()
+    send('key', 'b')
+    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'ab', 'original editor receives text after Escape')
+    record('Orca speaks the keyboard action which reaches the original sender and preserves editing',
+           speech=action_speech)
+
+    open_center()
+    checkpoint = orca.checkpoint()
+    send('key', 'space')
+    wait(lambda: not center().get('quiet'), 'keyboard disables Do Not Disturb')
+    assert 'checked' not in a11y.node('Do Not Disturb', 'check box', focused=True)['states']
+    cleared = orca.hear(checkpoint, 'Do Not Disturb is off')
+    leave_center()
+    checkpoint = orca.checkpoint()
+    resumed_title = 'Fresh weather report'
+    fresh = await notify(resumed_title, app=application, body='Clear weather ahead')
+    shown(resumed_title)
+    resumed = orca.hear(checkpoint, 'Harbor calendar. Fresh weather report. Clear weather ahead')
+    assert not say_since(checkpoint, quiet_title) and note()
+    await close(fresh)
+    await event(('NotificationClosed', fresh, 3))
+    record('Orca confirms Quiet is off and speaks only the newly arriving banner', state=cleared, banner=resumed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
     mode.add_argument('--recovery', action='store_true', help='test supervised Shell replacement and profile recovery')
+    mode.add_argument('--orca-runtime', type=Path, help='test actual Orca speech with the private runtime')
+    parser.add_argument('--dual-output', action='store_true', help='run Orca with a focused editor on a scaled secondary')
     args = parser.parse_args()
-    feature = 'notification-recovery' if args.recovery else 'notification-center' if args.center else 'notifications'
+    if args.orca_runtime and args.remote_input:
+        parser.error('Orca uses the isolated native input session')
+    if args.dual_output and not args.orca_runtime:
+        parser.error('--dual-output requires --orca-runtime')
+    feature = ('notification-orca' if args.orca_runtime else 'notification-recovery' if args.recovery
+               else 'notification-center' if args.center else 'notifications')
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -603,9 +755,9 @@ def main():
               'notifications.py', 'TopPanel.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
               ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
               ('notification_service.py', 'run-session.py', 'verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
-               'portal_runtime.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
+               'portal_runtime.py', 'validation_dock.py', 'validation_orca.py', 'validation_remote.py', 'capture.py')],
               *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], remote=args.remote_input, feature=feature, source_sha256={
+    result = dict(passed=False, checks=[], remote=args.remote_input, feature=feature, dual_output=args.dual_output, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -617,12 +769,15 @@ def main():
     profile = base/'profile'
     preference = profile/'config/luma/notification-quiet'
     phases = ('replace-shell', 'reuse-profile', 'bad-preference') if args.recovery else (None,)
+    output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5',
+                   '--max-output-size', '3200x2400') if args.dual_output else ()
     try:
         for index, phase in enumerate(phases):
             phase_run = run if not index else base/phase
             if phase == 'bad-preference':
                 preference.write_bytes(b'invalid\n')
             with helpers.launch(phase_run, home, profile, remote=args.remote_input,
+                                extra_args=output_args,
                                 extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
                 verify_session(session, phase_run, args, result, record, phase, preference)
             assert process.returncode == 0 and [path_identity(path) for path in references] == original
@@ -640,13 +795,17 @@ def verify_session(session, run, args, result, record, phase, preference):
         remote = RemoteInput(session, run, control) if args.remote_input else None
         desk = helpers.Desktop(run, session, control, remote)
         a11y = Accessibility(session, run)
+        orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
         try:
             wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-            asyncio.run(exercise(desk, a11y, record, center=args.center, recovery=phase, preference=preference))
+            asyncio.run(exercise(desk, a11y, record, center=args.center, recovery=phase, preference=preference, orca=orca))
         finally:
+            if orca:
+                result['orca_cleanup'] = orca.close()
             a11y.close()
             if remote:
                 remote.close(control)
+        assert not orca or result['orca_cleanup']
 
 
 if __name__ == '__main__':

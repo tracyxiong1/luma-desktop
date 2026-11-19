@@ -12,6 +12,8 @@ Popup {
     readonly property var nativeMenuWindow: centerContent.Window.window
     readonly property int recentCount: history.count
     property bool historyMounted: false
+    property bool previousQuiet: controller.doNotDisturb
+    property string quietAnnouncement: ""
     signal diagnosticsChanged()
     popupType: Popup.Window
     focus: true
@@ -36,17 +38,34 @@ Popup {
         historyMounted = true
         if (scroll.contentItem) scroll.contentItem.contentY = scroll.contentItem.originY
     }
+    function publishQuietChange() {
+        if (!opened || !bridge.windowMenuFocused(center)) return
+        quietAnnouncement = previousQuiet ? qsTr("Do Not Disturb is on") : qsTr("Do Not Disturb is off")
+        quietStatus.visible = true
+    }
     Connections {
         target: center.bridge
         function onNativeFocusChanged() { Qt.callLater(center.mountHistory) }
     }
+    Connections {
+        target: center.controller
+        function onCenterChanged() {
+            if (center.previousQuiet === center.controller.doNotDisturb) return
+            center.previousQuiet = center.controller.doNotDisturb
+            if (!center.opened) return
+            quietStatus.visible = false
+            Qt.callLater(center.publishQuietChange)
+        }
+    }
     onOpened: {
+        previousQuiet = controller.doNotDisturb
         if (quietButton.enabled) quietButton.forceActiveFocus(Qt.TabFocusReason)
         else centerContent.forceActiveFocus()
         Qt.callLater(mountHistory)
         diagnosticsChanged()
     }
     onClosed: {
+        quietStatus.visible = false
         historyMounted = false
         diagnosticsChanged()
     }
@@ -143,6 +162,14 @@ Popup {
                 Accessible.checkable: true
                 Accessible.checked: center.controller.doNotDisturb
                 operation: center.controller.doNotDisturb ? "resume" : "quiet"
+                Item {
+                    id: quietStatus
+                    anchors.fill: parent
+                    visible: false
+                    Accessible.name: center.quietAnnouncement
+                    Accessible.role: Accessible.Notification
+                    Accessible.focusable: false
+                }
             }
             Item { Layout.fillWidth: true }
             CenterButton {
@@ -217,13 +244,35 @@ Popup {
                                 spacing: theme.tokens.space.xs
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Label {
+                                    Item {
+                                        id: summary
                                         Layout.fillWidth: true
-                                        text: row.title
-                                        textFormat: Text.PlainText
-                                        elide: Text.ElideRight
-                                        font.bold: true
-                                        color: theme.tokens.colors.text
+                                        implicitHeight: summaryTitle.implicitHeight
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.StaticText
+                                        Accessible.focusable: true
+                                        Accessible.name: [row.notificationInfo.application, row.title, row.notificationInfo.body]
+                                            .filter(part => part && part.trim().length).join(". ")
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) Qt.callLater(center.reveal, summary)
+                                            else Qt.callLater(center.restoreFocus)
+                                        }
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            visible: summary.activeFocus
+                                            radius: theme.tokens.radius.small
+                                            color: theme.tokens.colors.selection
+                                            border.color: theme.tokens.colors.focus
+                                        }
+                                        Label {
+                                            id: summaryTitle
+                                            anchors.fill: parent
+                                            text: row.title
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            font.bold: true
+                                            color: theme.tokens.colors.text
+                                        }
                                     }
                                     CenterButton {
                                         text: "×"
