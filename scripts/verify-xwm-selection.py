@@ -13,6 +13,7 @@ import traceback
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
+from validation_dock import activate_window
 from x11_selection_client import X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ def main():
     build = ROOT/'.local'/('build-'+run.name); build.mkdir()
     result = {'scope': 'private XWayland/Wayland clipboard, real protocol bytes and paused peer isolation', 'checks': []}
     paths = [Path(__file__), ROOT/'scripts/x11_selection_client.py', ROOT/'scripts/x11_test_client.py',
-        ROOT/'scripts/selection_fixture.py', ROOT/'tests/clients/selection_protocol.c',
+        ROOT/'scripts/selection_fixture.py', ROOT/'scripts/validation_dock.py', ROOT/'tests/clients/selection_protocol.c',
         ROOT/'scripts/run-session.py', ROOT/'scripts/application_service.py', ROOT/'scripts/application_process.py', ROOT/'scripts/application_model.py',
         ROOT/'scripts/desktop_catalog.py', ROOT/'shell/main.py', ROOT/'shell/Shell.qml',
         ROOT/'dependencies/smithay/source.json', *sorted((ROOT/'dependencies/smithay').glob('*.patch')),
@@ -56,12 +57,14 @@ def main():
             owner = raw.create('Selection owner A'); owner2 = raw.create('Selection owner B')
             fixture = SelectionFixture(binary, session, run)
             native = wait(lambda: window('Luma Selection Probe'), 'native clipboard receiver')
+            wait(lambda: (run/'shell-state.json').is_file(), 'Shell has published its Dock state')
             def activate(w):
-                assert control.request('activate', window=w['id'])['status']=='accepted'
-                wait(lambda: any(v['id']==w['id'] and v['active'] for v in windows()), 'actual keyboard focus')
+                activate_window(control, run, w['id'], ev)
             def request(target, owner_id=None):
-                return wait(lambda: raw.take(30, lambda e: e.target==raw.atom(target) and
-                    (owner_id is None or e.owner==owner_id)), 'XWM selection request '+target)
+                owner_id = raw.owner() if owner_id is None else owner_id
+                return wait(lambda: raw.take(30, lambda e: e.target==raw.atom(target)
+                    and e.selection==raw.atom('CLIPBOARD') and e.property==raw.atom('_WL_SELECTION')
+                    and e.owner==owner_id), 'XWM selection request '+target)
             def announce(mime, owner_id=owner):
                 activate(x11)
                 generation = control.request('metrics')['clipboard_generation']
@@ -70,6 +73,13 @@ def main():
                 activate(native)
                 expected_mime = 'text/plain;charset=utf-8' if mime=='UTF8_STRING' else mime
                 wait(lambda: expected_mime in fixture.state()['mimes'], 'native MIME offer')
+                # A toolkit can probe a text offer before the byte fixture
+                # issues its own receive. Finish those earlier conversions.
+                fixture.command('sync')
+                raw.sync()
+                while older := raw.take(30, lambda e: e.owner==owner_id
+                        and e.selection==raw.atom('CLIPBOARD') and e.target!=raw.atom('TARGETS')):
+                    raw.notify(older, success=False)
                 return req
             expected_notes = ''
             def isolated(label, queue):

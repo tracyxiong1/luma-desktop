@@ -22,6 +22,7 @@ import traceback
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
+from validation_dock import activate_window_menu
 from x11_selection_client import X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,8 +107,7 @@ def case_main(args):
             subprocess.run(['xdotool', *map(str, values)], env=dict(os.environ, DISPLAY=session['display'],
                 XAUTHORITY=session['xauthority']), check=True, capture_output=True, timeout=5)
         def activate(value):
-            assert control.request('activate', window=value['id'])['status']=='accepted'
-            wait(lambda:any(w['id']==value['id'] and w['active'] for w in windows()), 'native focus')
+            activate_window_menu(control, run, value['id'], ev)
         def requested(target):
             atom = raw.atom(target)
             return wait(lambda:raw.take(30, lambda value:value.target==atom), 'selection request '+target)
@@ -118,6 +118,7 @@ def case_main(args):
         fixture = SelectionFixture(args.binary, session, run)
         result['fixture_pid'] = fixture.process.pid
         native = wait(lambda:window('Luma Selection Probe'), 'mapped native clipboard fixture')
+        wait(lambda: (run/'shell-state.json').is_file(), 'Shell has published its Dock state')
         mime = 'application/x-luma-selection-crash'
 
         if args.case == 'incoming':
@@ -296,7 +297,7 @@ def main():
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     build = run/'client-build'
     paths = [Path(__file__), ROOT/'scripts/x11_selection_client.py', ROOT/'scripts/x11_test_client.py',
-             ROOT/'scripts/selection_fixture.py', ROOT/'tests/clients/selection_protocol.c',
+             ROOT/'scripts/selection_fixture.py', ROOT/'scripts/validation_dock.py', ROOT/'tests/clients/selection_protocol.c',
              ROOT/'scripts/run-session.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/application_model.py',
              ROOT/'scripts/desktop_catalog.py', ROOT/'shell/main.py', ROOT/'shell/Shell.qml',
