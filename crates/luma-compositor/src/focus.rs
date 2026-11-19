@@ -531,6 +531,9 @@ impl Luma {
         self.space.unmap_elem(window);
         self.mapped_windows.remove(window);
         self.minimized_windows.remove(window);
+        if let Some(cache) = self.dock_thumbnail_cache.as_mut() {
+            cache.forget(window);
+        }
         self.window_layouts.remove(window);
         self.restoring_windows.remove(window);
         if self

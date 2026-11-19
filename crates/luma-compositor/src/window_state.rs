@@ -90,9 +90,18 @@ impl Luma {
                 .or_else(|| self.restoring_windows.get(window).copied())
             {
                 if let Some(x11) = window.x11_surface() {
+                    let thumbnail = self
+                        .dock_thumbnail_cache
+                        .as_ref()
+                        .and_then(|cache| cache.capture(window));
                     if let Err(error) = self.xwm.as_mut().unwrap().set_minimized(x11, true) {
                         tracing::warn!(%error, "X11 minimize failed");
                         continue;
+                    }
+                    if let (Some(cache), Some(texture)) =
+                        (&mut self.dock_thumbnail_cache, thumbnail)
+                    {
+                        cache.remember(window, texture);
                     }
                 }
                 self.restoring_windows.remove(window);
@@ -171,6 +180,9 @@ impl Luma {
     /// its actual buffer before presenting or sending keyboard enter.
     pub fn finish_window_restore(&mut self, window: &Window) {
         if let Some(location) = self.restoring_windows.remove(window) {
+            if let Some(cache) = self.dock_thumbnail_cache.as_mut() {
+                cache.forget(window);
+            }
             self.space.map_element(window.clone(), location, false);
             if let Some(surface) = window.wl_surface() {
                 self.send_scale(&surface);

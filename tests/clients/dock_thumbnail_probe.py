@@ -1,4 +1,4 @@
-"""Two ordinary Wayland windows with distinct, mutable content buffers."""
+"""Two Qt windows with distinct, mutable content buffers."""
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,7 @@ class Tile(QWidget):
             left, right = PALETTES[self.palette_index]
             painter.fillRect(0, 0, center, self.height(), QColor(left))
             painter.fillRect(center, 0, self.width()-center, self.height(), QColor(right))
+            painter.fillRect(0, 0, center, self.height()//4, QColor('#2c2b24'))
 
 
 app = QApplication(sys.argv)

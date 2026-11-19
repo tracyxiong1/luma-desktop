@@ -17,11 +17,13 @@ use smithay::{
     },
     desktop::Window,
     output::Output,
-    utils::{Physical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::seat::WaylandFocus,
 };
 
 use crate::Luma;
+
+use super::RetainedDockThumbnail;
 
 type CanvasSurface =
     RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
@@ -179,7 +181,25 @@ fn output_elements(
             let mut pixels = viewport.to_physical_precise_round(scale);
             pixels.loc += clip.loc;
             if let Some(destination) = pixels.intersection(clip) {
-                render_thumbnail(renderer, target, pixels, destination, elements);
+                if let Some(snapshot) = state.retained_dock_thumbnail(target) {
+                    let source = snapshot.size.to_logical(1);
+                    let (fitted, _) = thumbnail_fit(source, pixels);
+                    let image = TextureRenderElement::from_texture_buffer(
+                        fitted.loc.to_f64(),
+                        &snapshot.texture,
+                        None,
+                        Some(Rectangle::from_size(source.to_f64())),
+                        Some(fitted.size.to_logical(1)),
+                        Kind::Unspecified,
+                    );
+                    elements.extend(CropRenderElement::from_element(
+                        DesktopElement::Output(image),
+                        1.0,
+                        destination,
+                    ));
+                } else {
+                    render_thumbnail(renderer, target, pixels, destination, elements);
+                }
             }
         }
         let location =
@@ -227,14 +247,7 @@ fn render_thumbnail(
         return;
     };
     let geometry = window.geometry();
-    let ratio = (f64::from(viewport.size.w) / f64::from(geometry.size.w))
-        .min(f64::from(viewport.size.h) / f64::from(geometry.size.h));
-    if ratio <= 0.0 {
-        return;
-    }
-    let fit = geometry.size.to_physical_precise_round(ratio);
-    let margin = Point::from(((viewport.size.w - fit.w) / 2, (viewport.size.h - fit.h) / 2));
-    let fitted = Rectangle::new(viewport.loc + margin, fit);
+    let (fitted, ratio) = thumbnail_fit(geometry.size, viewport);
     let Some(clip) = clip.intersection(fitted) else {
         return;
     };
@@ -246,4 +259,51 @@ fn render_thumbnail(
         let placed = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
         CropRenderElement::from_element(DesktopElement::Surface(placed), 1.0, clip)
     }));
+}
+
+fn thumbnail_fit(
+    size: Size<i32, Logical>,
+    viewport: Rectangle<i32, Physical>,
+) -> (Rectangle<i32, Physical>, f64) {
+    let ratio = (f64::from(viewport.size.w) / f64::from(size.w))
+        .min(f64::from(viewport.size.h) / f64::from(size.h));
+    let fit = size.to_physical_precise_round(ratio);
+    let margin = Point::from(((viewport.size.w - fit.w) / 2, (viewport.size.h - fit.h) / 2));
+    (Rectangle::new(viewport.loc + margin, fit), ratio)
+}
+
+pub(super) fn capture_thumbnail(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+) -> Option<RetainedDockThumbnail> {
+    let size = window.geometry().size;
+    if size.is_empty() {
+        return None;
+    }
+    let limit = Rectangle::from_size((640, 320).into());
+    let (fitted, ratio) = thumbnail_fit(size, limit);
+    let size = if ratio < 1.0 {
+        fitted.size
+    } else {
+        size.to_physical(1)
+    };
+    let extent = Rectangle::from_size(size);
+    let mut elements = Vec::new();
+    render_thumbnail(renderer, window, extent, extent, &mut elements);
+    if elements.is_empty() {
+        return None;
+    }
+    let mut texture = renderer
+        .create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())
+        .ok()?;
+    {
+        let mut framebuffer = renderer.bind(&mut texture).ok()?;
+        OutputDamageTracker::new(size, 1.0, Transform::Normal)
+            .render_output(renderer, &mut framebuffer, 0, &elements, [0.0; 4])
+            .ok()?;
+    }
+    Some(RetainedDockThumbnail {
+        size,
+        texture: TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None),
+    })
 }

@@ -1,16 +1,20 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use smithay::{
     backend::{
-        renderer::gles::GlesRenderer,
+        renderer::{
+            element::texture::TextureBuffer,
+            gles::{GlesRenderer, GlesTexture},
+        },
         winit::{self, WinitEvent},
     },
+    desktop::Window,
     input::pointer::MotionEvent,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
@@ -31,6 +35,43 @@ pub(crate) use virtual_secondary::VirtualSecondary;
 
 pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
 const SECONDARY_NAME: &str = "winit-right";
+const MAX_RETAINED_THUMBNAILS: usize = 32;
+
+/// XWayland may destroy a window's wl_surface when the XWM iconifies it.
+/// Copy the last available frame before that request can retire the buffer.
+pub(crate) struct DockThumbnailCache {
+    backend: Rc<RefCell<winit::WinitGraphicsBackend<GlesRenderer>>>,
+    images: VecDeque<(Window, RetainedDockThumbnail)>,
+}
+
+pub(crate) struct RetainedDockThumbnail {
+    size: Size<i32, Physical>,
+    texture: TextureBuffer<GlesTexture>,
+}
+
+impl DockThumbnailCache {
+    pub(crate) fn capture(&self, window: &Window) -> Option<RetainedDockThumbnail> {
+        render::capture_thumbnail(self.backend.borrow_mut().renderer(), window)
+    }
+
+    pub(crate) fn remember(&mut self, window: &Window, image: RetainedDockThumbnail) {
+        self.forget(window);
+        if self.images.len() == MAX_RETAINED_THUMBNAILS {
+            self.images.pop_front();
+        }
+        self.images.push_back((window.clone(), image));
+    }
+
+    pub(crate) fn forget(&mut self, window: &Window) {
+        self.images.retain(|(owner, _)| owner != window);
+    }
+
+    fn get(&self, window: &Window) -> Option<&RetainedDockThumbnail> {
+        self.images
+            .iter()
+            .find_map(|(owner, image)| (owner == window).then_some(image))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct OutputRequest {
@@ -41,6 +82,16 @@ pub struct OutputRequest {
 }
 
 impl Luma {
+    pub(crate) fn retained_dock_thumbnail(
+        &self,
+        window: &Window,
+    ) -> Option<&RetainedDockThumbnail> {
+        if !self.minimized_windows.contains_key(window) {
+            return None;
+        }
+        self.dock_thumbnail_cache.as_ref()?.get(window)
+    }
+
     /// The host framebuffer is in pixels. Its seam can differ from the
     /// Wayland logical seams when the two outputs have different scales.
     fn host_output_regions(&self) -> impl Iterator<Item = (&Output, Rectangle<i32, Physical>)> {
@@ -542,6 +593,10 @@ pub fn init_winit(
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
     let backend = Rc::new(RefCell::new(backend));
+    state.dock_thumbnail_cache = Some(DockThumbnailCache {
+        backend: backend.clone(),
+        images: VecDeque::new(),
+    });
     let frame_backend = backend.clone();
     event_loop.handle().insert_source(
         Timer::from_duration(Duration::from_millis(16)),

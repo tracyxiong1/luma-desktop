@@ -96,8 +96,8 @@ impl Luma {
             (*id == thumbnail.window
                 && !self.is_shell(window)
                 && self.mapped_windows.contains(window)
-                && self.window_has_buffer(window)
-                && !window.geometry().size.is_empty()
+                && ((self.window_has_buffer(window) && !window.geometry().size.is_empty())
+                    || self.retained_dock_thumbnail(window).is_some())
                 && !window
                     .x11_surface()
                     .is_some_and(|x11| x11.is_override_redirect()))
