@@ -17,7 +17,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from appearance import Appearance
 from output_observer import OutputObserver
 from scan import display
-from tab_session import MAX_TABS, MAX_WINDOWS, TabSession
+from tab_session import MAX_HISTORY_ENTRIES, MAX_TABS, MAX_WINDOWS, TabSession
 from tasks import FileTasks
 from preview import Preview
 from open_content import OpenContent
@@ -65,14 +65,19 @@ class Browser(QAbstractListModel):
         self._tab_session = tab_session
         self.placement_warning = ''
         saved = tab_session.windows.get(window_slot) if tab_session else None
-        paths, self._active = saved or ([self.initial], 0)
+        if saved:
+            tabs, self._active = saved
+            self._tabs = [Tab(identity, list(history), position)
+                          for identity, (history, position) in enumerate(tabs, 1)]
+        else:
+            self._active = 0
+            self._tabs = [Tab(1, [self.initial])]
         self._diagnostic_path = None
         destination = os.environ.get('LUMA_FILES_STATE_LOG')
         if tools and destination:
             path = Path(destination)
             self._diagnostic_path = (path if window_slot == 1 else
                                      path.with_stem(f'{path.stem}-{window_slot}'))
-        self._tabs = [Tab(identity, [path]) for identity, path in enumerate(paths, 1)]
         self.current.loading = True
         self._next_id, self._generation = len(self._tabs) + 1, 0
         self._process = None
@@ -200,7 +205,7 @@ class Browser(QAbstractListModel):
 
     def save_tab_state(self):
         if self._tab_session:
-            self._tab_session.update(self.window_slot, [tab.path for tab in self._tabs], self._active)
+            self._tab_session.update(self.window_slot, [(tab.history, tab.position) for tab in self._tabs], self._active)
 
     def cancel(self):
         self._refresh.stop()
@@ -323,7 +328,7 @@ class Browser(QAbstractListModel):
         self.cancel()
         if history:
             self.current.history = self.current.history[:self.current.position+1]+[path]
-            self.current.history = self.current.history[-512:]
+            self.current.history = self.current.history[-MAX_HISTORY_ENTRIES:]
             self.current.position = len(self.current.history)-1
         self.beginResetModel()
         self.current.rows, self.current.selected, self.current.error = [], None, ''
@@ -350,13 +355,13 @@ class Browser(QAbstractListModel):
 
     @Slot()
     def back(self):
-        if self.canBack:
+        if not self._closing and self.canBack:
             self.current.position -= 1
             self.navigate(self.current.path, history=False)
 
     @Slot()
     def forward(self):
-        if self.canForward:
+        if not self._closing and self.canForward:
             self.current.position += 1
             self.navigate(self.current.path, history=False)
 

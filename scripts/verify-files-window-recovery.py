@@ -51,10 +51,6 @@ def close_window(desk, window, slot):
     wait(lambda: not any(w['id'] == window['id'] for w in windows(desk.control)), 'selected Files window withdrawn')
 
 
-def tabs(slot, active, *paths, identity=''):
-    return dict(slot=slot, paths=list(map(str, paths)), active=active, identity=identity)
-
-
 def saved_slot(desk, path, slot, predicate):
     def committed():
         file = helpers.read(path).get('files_windows', {}).get(str(slot))
@@ -122,8 +118,10 @@ def main():
                 close_window(desk, middle, 2)
                 identity = helpers.read(record_path)['windows'][-1]['identity']
                 assert len(identity) == 32 and set(identity) <= set('0123456789abcdef')
-                original_tabs = dict(version=3, windows=[tabs(1, 1, home, first),
-                                                         tabs(3, 0, third, extra, identity=identity)])
+                history = application.tab_history
+                primary_tabs = application.tab_window(1, 1, history(home), history(home, first))
+                third_tabs = application.tab_window(3, 0, history(second, third), history(third, extra), identity=identity)
+                original_tabs = application.tab_record(primary_tabs, third_tabs)
                 assert helpers.read(record_path) == original_tabs and record_path.stat().st_mode & 0o777 == 0o600
                 old_second = saved_slot(desk, placement_path, 2, lambda p: p['workspace'] == 1)
                 record('closing the middle window removes only its record and preserves both other tab lists')
@@ -212,10 +210,14 @@ def main():
                     desk.send('key', 'ctrl+Tab')
                     state = application.expect_tabs(run, [third, extra], 1, slot=3)
                     assert [r['name'] for r in state['rows']] == ['Extra.txt']
+                    desk.send('key', 'alt+Left')
+                    assert [r['name'] for r in application.expect_tabs(run, [third, third], 1, slot=3)['rows']] == ['Gamma.txt']
+                    desk.send('key', 'alt+Right')
+                    application.expect_tabs(run, [third, extra], 1, slot=3)
                     application.expect_tabs(run, [home, first], 1)
-                    assert helpers.read(record_path) == dict(version=3, windows=[tabs(1, 1, home, first),
-                                                                               tabs(3, 1, third, extra, identity=identity)])
-                    record('actual remote tab switching updates only the selected window')
+                    third_tabs['active'] = 1
+                    assert helpers.read(record_path) == application.tab_record(primary_tabs, third_tabs)
+                    record('remote tab switching and history traversal leave the other window and tab histories intact')
 
                     reused = new_window(desk)
                     application.expect_tabs(run, [extra], 0, slot=2)
@@ -228,7 +230,7 @@ def main():
 
                     activate(desk, primary)
                     close_window(desk, primary, 1)
-                    assert helpers.read(record_path) == dict(version=3, windows=[tabs(3, 1, third, extra, identity=identity)])
+                    assert helpers.read(record_path) == application.tab_record(third_tabs)
                     assert application.saved(intent, {FILES_ID})
                     remaining_pid = last['pid']
                     remote_epoch = control.epoch
@@ -246,6 +248,7 @@ def main():
                 assert len(windows(control)) == 1 and survivor['title'] == 'Extra — Files'
                 assert survivor['workspace'] == '2' and placement.rect(survivor) == third_rect
                 application.expect_tabs(run, [third, extra], 1, slot=3)
+                assert helpers.read(record_path) == application.tab_record(third_tabs)
                 record('after closing the original primary, the remaining window retains its own rectangle and desktop')
 
                 activate(desk, survivor)
@@ -258,7 +261,7 @@ def main():
                 activate(desk, extra_window)
                 desk.send('key', 'ctrl+q')
                 wait(lambda: not windows(control) and application.saved(intent, set()), 'Quit withdraws all Files windows')
-                assert helpers.read(record_path) == dict(version=2, windows=[])
+                assert helpers.read(record_path) == application.tab_record()
                 record('real Quit closes the two remaining windows and clears their recovery state')
 
         assert len(set(result['core_builds'])) == 1 and references() == original_references

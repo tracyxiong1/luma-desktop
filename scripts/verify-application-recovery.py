@@ -97,15 +97,29 @@ def navigate(desk, path, *, slot=1):
     desk.send('key', 'Return')
 
 
+def tab_history(*paths, position=None):
+    return dict(history=list(map(str, paths)), position=len(paths)-1 if position is None else position)
+
+
+def tab_window(slot, active, *histories, identity=''):
+    return dict(slot=slot, active=active, identity=identity, tabs=list(histories))
+
+
+def tab_record(*windows):
+    return dict(version=4, windows=list(windows))
+
+
 def main():
     base = ROOT/'.local/verification'/f'application-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(parents=True, mode=0o700)
     home, profile = base/'home', base/'profile'
     home.mkdir(mode=0o700)
     (home/'saved.txt').write_text('actual existing file\n')
-    archive, missing = home/'Archive', home/'Gone'
-    archive.mkdir(); missing.mkdir()
+    archive, missing, branch = (home/name for name in ('Archive', 'Gone', 'Branch'))
+    for folder in (archive, missing, branch):
+        folder.mkdir()
     (archive/'archived.txt').write_text('second folder listing\n')
+    (branch/'branch.txt').write_text('forward history folder listing\n')
     intent = profile/'state/applications.json'
     geometry = profile/'state/window-placements.json'
     tabs = profile/'state/files-tabs.json'
@@ -145,15 +159,22 @@ def main():
                 expect_tabs(run, [home, home], 1)
                 navigate(desk, archive)
                 assert [row['name'] for row in expect_tabs(run, [home, archive], 1)['rows']] == ['archived.txt']
+                navigate(desk, branch)
+                expect_tabs(run, [home, branch], 1)
+                desk.send('key', 'alt+Left')
+                expect_tabs(run, [home, archive], 1)
                 desk.send('key', 'ctrl+t')
                 expect_tabs(run, [home, archive, archive], 2)
                 navigate(desk, missing)
                 expect_tabs(run, [home, archive, missing], 2)
                 desk.send('key', 'ctrl+shift+Tab')
                 expect_tabs(run, [home, archive, missing], 1)
-                saved_tabs = dict(version=1, paths=list(map(str, (home, archive, missing))), active=1)
+                home_tab = tab_history(home)
+                archive_tab = tab_history(home, archive, branch, position=1)
+                missing_tab = tab_history(archive, missing)
+                saved_tabs = tab_record(tab_window(1, 1, home_tab, archive_tab, missing_tab))
                 assert helpers.read(tabs) == saved_tabs and tabs.stat().st_mode & 0o777 == 0o600
-                record('real keyboard navigation preserves tabs in order with the middle tab active')
+                record('real navigation saves independent tab histories and a cursor with both directions available')
 
                 drag = wait(lambda: placement.diagnostic(desk).get('chrome', {}).get('drag'), 'real Files title')
                 placement.drag(desk, drag, 61, -19)
@@ -216,6 +237,8 @@ def main():
                 assert [row['name'] for row in model['rows']] == ['archived.txt']
                 assert not model['task'] and not model['task_busy']
                 assert helpers.read(tabs) == saved_tabs
+                wait(lambda: (ui := files_state(run).get('ui', {})).get('back', {}).get('enabled')
+                     and ui.get('forward', {}).get('enabled'), 'both recovered navigation buttons are enabled')
                 record('new Files restores all tabs and reads the selected folder before the first client input')
 
                 client = RemoteInput(session, run, control)
@@ -223,15 +246,33 @@ def main():
                     desk = helpers.Desktop(run, session, control, client)
                     repeated = desk.open_app('Files', FILES)
                     assert repeated['pid'] == files['pid'] and len(windows(control, FILES)) == 1
+                    desk.send('key', 'alt+Right')
+                    assert [r['name'] for r in expect_tabs(run, [home, branch, missing], 1)['rows']] == ['branch.txt']
+                    desk.send('key', 'alt+Left')
+                    expect_tabs(run, [home, archive, missing], 1)
+                    desk.send('key', 'alt+Left')
+                    expect_tabs(run, [home, home, missing], 1)
+                    navigate(desk, archive)
+                    expect_tabs(run, [home, archive, missing], 1)
+                    archive_tab = tab_history(home, archive)
+                    assert helpers.read(tabs) == tab_record(tab_window(1, 1, home_tab, archive_tab, missing_tab))
+                    wait(lambda: files_state(run).get('ui', {}).get('forward', {}).get('enabled') is False,
+                         'forward history is cut at the new branch')
+                    record('authenticated RFB traverses both saved directions and cuts the previous branch on new navigation')
+
                     desk.send('key', 'ctrl+Tab')
                     unavailable = expect_tabs(run, [home, archive, missing], 2)
                     assert unavailable['error'] and not unavailable['rows']
+                    desk.send('key', 'alt+Left')
+                    assert [r['name'] for r in expect_tabs(run, [home, archive, archive], 2)['rows']] == ['archived.txt']
+                    desk.send('key', 'alt+Right')
+                    assert expect_tabs(run, [home, archive, missing], 2)['error']
                     desk.send('key', 'ctrl+w')
                     expect_tabs(run, [home, archive], 1)
-                    assert helpers.read(tabs) == dict(version=1, paths=list(map(str, (home, archive))), active=1)
+                    assert helpers.read(tabs) == tab_record(tab_window(1, 1, home_tab, archive_tab))
                     desk.send('key', 'ctrl+Tab')
                     assert any(row['name'] == 'saved.txt' for row in expect_tabs(run, [home, archive], 0)['rows'])
-                    record('the missing folder keeps its tab and shows the read error while the other tabs work')
+                    record('the missing directory stays in its history and a real Back still returns to a readable folder')
                     chrome = wait(lambda: placement.diagnostic(desk).get('chrome', {}).get('close'), 'actual Files close')
                     desk.click(repeated, chrome)
                     wait(lambda: not windows(control, FILES) and saved(intent, set()), 'real Files close clears the saved record')
@@ -239,9 +280,27 @@ def main():
                 finally:
                     client.close(control)
 
+        intent.write_text(json.dumps(dict(version=1, applications=[FILES_ID])))
+        legacy = json.dumps(dict(version=1, paths=[str(home), str(archive)], active=1)).encode()
+        tabs.write_bytes(legacy)
+        run = base/'legacy-tabs'
+        with helpers.launch(run, home, profile, restore_apps=True) as (_, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            with ControlClient(session['runtime']) as control:
+                desk = helpers.Desktop(run, session, control)
+                files = wait(lambda: desk.window(FILES), 'Files opens the legacy tabs')
+                assert expect_tabs(run, [home, archive], 1)['tab_session_error'] == ''
+                assert tabs.read_bytes() == legacy
+                wait(lambda: files_state(run).get('ui', {}).get('back', {}).get('enabled') is False,
+                     'legacy paths do not invent previous history')
+                activate_window_menu(control, run, files['id'], desk.send)
+                navigate(desk, branch)
+                expect_tabs(run, [home, branch], 1)
+                assert helpers.read(tabs) == tab_record(tab_window(1, 1, home_tab, tab_history(archive, branch)))
+        record('a legacy single-window record preserves its current paths and adds history at the next real navigation')
+
         invalid_tabs = b'{"version":99,"paths":["/"],"active":0}'
         tabs.write_bytes(invalid_tabs)
-        intent.write_text(json.dumps(dict(version=1, applications=[FILES_ID])))
         run = base/'invalid-tabs'
         with helpers.launch(run, home, profile, restore_apps=True) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
