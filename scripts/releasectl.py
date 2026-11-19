@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Build and select versioned, user-local Luma desktop bundles."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLE_SCHEMA = 'luma.desktop-bundle.v1'
+SELECTION_SCHEMA = 'luma.desktop-selection.v1'
+REQUIRED_RUNTIME = ('venv', 'sysroot', 'qt-wayland', 'preview-runtimes',
+                    'portal-runtimes', 'portal-builds', 'portal-sandboxes')
+OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'terminal-ime',
+                    'document-ocr', 'document-ocr-runtimes')
+BUILD_CACHE = ('cargo', 'rustup', 'downloads')
+MANIFEST = 'bundle.json'
+
+
+def version_name(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}', value):
+        raise ValueError(f'Invalid bundle name: {value!r}')
+    return value
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def archive_revision(revision, destination):
+    commit = subprocess.check_output(
+        ['git', 'rev-parse', '--verify', '--end-of-options', f'{revision}^{{commit}}'],
+        cwd=ROOT, text=True).strip()
+    with subprocess.Popen(['git', 'archive', '--format=tar', commit], cwd=ROOT,
+                          stdout=subprocess.PIPE) as git:
+        with tarfile.open(fileobj=git.stdout, mode='r|') as archive:
+            for member in archive:
+                path = Path(member.name)
+                if path.is_absolute() or '..' in path.parts or path.parts[0] in ('.local', 'target', MANIFEST):
+                    raise ValueError(f'Unexpected path in the Git archive: {member.name}')
+                if not (member.isdir() or member.isfile()):
+                    raise ValueError(f'Unsupported Git archive member: {member.name}')
+                archive.extract(member, destination, set_attrs=False)
+                (destination/path).chmod(0o755 if member.mode & 0o111 else 0o644)
+        if git.wait() != 0:
+            raise RuntimeError('Could not archive the selected revision')
+    return commit
+
+
+def prepare_runtime(candidate):
+    local = candidate/'.local'
+    local.mkdir()
+    runtime = ROOT/'.local'
+    python_cache = shutil.ignore_patterns('__pycache__', '*.pyc')
+    for name in REQUIRED_RUNTIME + OPTIONAL_RUNTIME:
+        directory = runtime/name
+        if name in REQUIRED_RUNTIME or directory.is_dir():
+            shutil.copytree(directory.resolve(strict=True), local/name, symlinks=True, ignore=python_cache)
+    font = (runtime/'fonts-current').resolve(strict=True)
+    shutil.copytree(font, local/'font-builds'/font.name)
+    for name in BUILD_CACHE:
+        (local/name).symlink_to((runtime/name).resolve(strict=True), target_is_directory=True)
+
+
+def build(candidate, profile):
+    env = dict(os.environ, CARGO_TARGET_DIR=str(candidate/'target'), PYTHONDONTWRITEBYTECODE='1')
+    for name in ('LUMA_ENV_ROOT', 'CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
+        env.pop(name, None)
+    args = ['--release'] if profile == 'release' else []
+    subprocess.run(['bash', 'scripts/build.sh', *args], cwd=candidate, env=env, check=True, stdout=sys.stderr)
+    target = candidate/'target'
+    binary = target/profile/'luma-compositor'
+    binary.rename(candidate/'luma-compositor')
+    shutil.rmtree(target)
+    binary.parent.mkdir(parents=True)
+    (candidate/'luma-compositor').rename(binary)
+    local = candidate/'.local'
+    for name in BUILD_CACHE:
+        (local/name).unlink()
+    for name in ('smithay', 'winit'):
+        shutil.rmtree(local/f'{name}-patched')
+        (local/f'bootstrap-{name}.lock').unlink()
+    font_link = local/'fonts-current'
+    selected_font = font_link.resolve(strict=True).relative_to(local)
+    font_link.unlink()
+    font_link.symlink_to(selected_font, target_is_directory=True)
+    for cache in candidate.rglob('__pycache__'):
+        if cache.is_dir() and not cache.is_symlink():
+            shutil.rmtree(cache)
+
+
+def fingerprint(directory, *, seal=False):
+    digest = hashlib.sha256()
+    count = 0
+    dirs = []
+    for path in sorted(directory.rglob('*')):
+        relative = str(path.relative_to(directory))
+        if relative == MANIFEST:
+            continue
+        info = path.lstat()
+        mode = stat.S_IMODE(info.st_mode)
+        if stat.S_ISLNK(info.st_mode):
+            entry = ['link', os.readlink(path)]
+        elif stat.S_ISDIR(info.st_mode):
+            dirs.append(path)
+            entry = ['directory', mode & ~0o222 if seal else mode]
+        elif stat.S_ISREG(info.st_mode):
+            if seal:
+                mode &= ~0o222
+                path.chmod(mode)
+            with path.open('rb') as file:
+                entry = ['file', mode, info.st_size, hashlib.file_digest(file, 'sha256').hexdigest()]
+                if seal:
+                    os.fsync(file.fileno())
+        else:
+            raise ValueError(f'Unsupported bundle file: {relative}')
+        digest.update(json.dumps([relative, entry], ensure_ascii=True).encode() + b'\n')
+        count += 1
+    if seal:
+        for path in reversed(dirs):
+            path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+            sync_directory(path)
+    return dict(entries=count, sha256=digest.hexdigest())
+
+
+class Releases:
+    def __init__(self, store):
+        store = store.expanduser().absolute()
+        store.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for directory in (store, store/'versions'):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError('Use a user-owned bundle store without group or public write access')
+        self.store = store.resolve(strict=True)
+        self.versions = self.store/'versions'
+        self.selection = self.store/'selection.json'
+
+    @contextmanager
+    def locked(self):
+        fd = os.open(self.store/'.lock', os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'wb') as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            yield
+
+    def state(self):
+        try:
+            value = json.loads(self.selection.read_text())
+        except FileNotFoundError:
+            return dict(schema=SELECTION_SCHEMA, active=None, previous=None)
+        if not isinstance(value, dict) or set(value) != {'schema', 'active', 'previous'} or value['schema'] != SELECTION_SCHEMA:
+            raise ValueError('Invalid bundle selection record')
+        for name in ('active', 'previous'):
+            if value[name] is not None:
+                version_name(value[name])
+        return value
+
+    def stage(self, name, revision, profile):
+        target = self.versions/name
+        if os.path.lexists(target):
+            raise FileExistsError(f'Bundle already exists: {name}')
+        with tempfile.TemporaryDirectory(prefix='.build-', dir=self.versions) as temporary:
+            candidate = Path(temporary)
+            commit = archive_revision(revision, candidate)
+            prepare_runtime(candidate)
+            build(candidate, profile)
+            payload = fingerprint(candidate, seal=True)
+            manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
+            with (candidate/MANIFEST).open('x') as file:
+                json.dump(manifest, file, indent=2)
+                file.write('\n')
+                file.flush()
+                os.fchmod(file.fileno(), 0o444)
+                os.fsync(file.fileno())
+            candidate.chmod(0o555)
+            sync_directory(candidate)
+            with self.locked():
+                if os.path.lexists(target):
+                    raise FileExistsError(f'Bundle already exists: {name}')
+                candidate.rename(target)
+                sync_directory(self.versions)
+        return manifest
+
+    def validate(self, name):
+        directory = self.versions/version_name(name)
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError(f'Bundle directory is missing or invalid: {name}')
+        path = directory/MANIFEST
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'Invalid bundle manifest: {name}')
+        manifest = json.loads(path.read_text())
+        if (not isinstance(manifest, dict) or manifest.get('schema') != BUNDLE_SCHEMA
+                or manifest.get('name') != name or manifest.get('profile') not in ('debug', 'release')
+                or not isinstance(manifest.get('commit'), str)
+                or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', manifest['commit'])
+                or manifest.get('payload') != fingerprint(directory)):
+            raise ValueError(f'Bundle files or manifest changed: {name}')
+        executable = directory/'target'/manifest['profile']/'luma-compositor'
+        if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError(f'Bundle is missing its selected compositor: {name}')
+        return directory, manifest
+
+    def select(self, name):
+        with self.locked():
+            state = self.state()
+            if name is None:
+                name = state['previous']
+                if name is None:
+                    raise ValueError('No previous desktop bundle is selected')
+            self.validate(name)
+            if name == state['active']:
+                return state
+            state.update(active=name, previous=state['active'])
+            fd, temporary = tempfile.mkstemp(prefix='.selection-', dir=self.store)
+            try:
+                with os.fdopen(fd, 'w') as output:
+                    json.dump(state, output)
+                    output.write('\n')
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, self.selection)
+                sync_directory(self.store)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+            return state
+
+    def launch(self, selected, arguments):
+        name = selected or self.state()['active']
+        if name is None:
+            raise ValueError('Activate a desktop bundle or select one with --bundle')
+        directory, manifest = self.validate(name)
+        run = self.store/'runs'/f'{name}-{os.getpid()}-{os.urandom(4).hex()}'
+        launch = directory/'scripts/run-session.sh'
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+        env.pop('LUMA_ENV_ROOT', None)
+        # Resolve the selected release once. All children and restarts use
+        # the same physical path even when a new release becomes active.
+        os.execve('/usr/bin/bash', ['bash', str(launch), '--output-dir', str(run), *arguments,
+                                   '--profile', manifest['profile']], env)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--store', type=Path, default=ROOT/'.local/releases')
+    commands = parser.add_subparsers(dest='command', required=True)
+    stage = commands.add_parser('stage', help='build a sealed bundle for the requested Git revision')
+    stage.add_argument('name', type=version_name)
+    stage.add_argument('--revision', default='HEAD')
+    stage.add_argument('--profile', choices=('release', 'debug'), default='release')
+    activate = commands.add_parser('activate', help='select the bundle for the next desktop launch')
+    activate.add_argument('name', type=version_name)
+    commands.add_parser('rollback', help='select the previous complete bundle')
+    commands.add_parser('status', help='show the active and previous selections')
+    launch = commands.add_parser('launch', help='launch a bundle with normal session options')
+    launch.add_argument('--bundle', type=version_name)
+    launch.add_argument('options', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    try:
+        releases = Releases(args.store)
+        if args.command == 'stage':
+            result = releases.stage(args.name, args.revision, args.profile)
+        elif args.command == 'status':
+            result = releases.state()
+        elif args.command == 'launch':
+            options = args.options[1:] if args.options[:1] == ['--'] else args.options
+            releases.launch(args.bundle, options)
+        else:
+            result = releases.select(args.name if args.command == 'activate' else None)
+        print(json.dumps(result, sort_keys=True))
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'{error}\n')
+
+
+if __name__ == '__main__':
+    main()

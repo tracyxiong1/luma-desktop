@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Activate and roll back staged bundles using real desktop sessions."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import stat
+import subprocess
+import tempfile
+
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+REGISTRAR = runpy.run_path(str(ROOT/'scripts/verify-registrar-application-menu.py'))
+
+
+def cli(store, *args, failure=''):
+    result = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store),
+                             *args], capture_output=True, text=True, timeout=20)
+    if failure:
+        assert result.returncode == 1 and failure in result.stderr, result
+        return {}
+    assert result.returncode == 0, result
+    return json.loads(result.stdout)
+
+
+@contextmanager
+def launch(store, run, home, profile, *, with_registrar=False, bundle=None):
+    flags = ['--with-x11', '--with-qt-appmenu'] if with_registrar else []
+    environment = dict(os.environ, HOME=str(home))
+    command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store), 'launch']
+    if bundle:
+        command += ['--bundle', bundle]
+    command += ['--', '--output-dir', str(run), '--session-profile', str(profile), *flags]
+    log = run.with_suffix('.log')
+    session = None
+    with log.open('wb') as stream:
+        process = subprocess.Popen(command, env=environment, stdout=stream, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        try:
+            def ready():
+                if process.poll() is not None:
+                    raise RuntimeError(log.read_text())
+                selected = SESSION['read'](run/'session.json')
+                return selected if selected.get('shell_status') == 'running' else None
+            session = wait(ready, 'bundle Shell is ready', 35)
+            yield session
+        finally:
+            if process.poll() is None:
+                stopped = SESSION['command'](run, 'stop') if session else None
+                if not stopped or stopped.returncode != 0:
+                    os.killpg(process.pid, signal.SIGTERM)
+            exit_code = process.wait(timeout=20)
+            if session:
+                assert exit_code == 0 and not Path(session['runtime']).exists(), log.read_text()
+
+
+def executable_digest(path):
+    with path.open('rb') as data:
+        return hashlib.file_digest(data, 'sha256').hexdigest()
+
+
+def verify_compositor(session, root, manifest):
+    exe = Path('/proc', str(session['compositor_pid']), 'exe')
+    compositor = root/'target'/manifest['profile']/'luma-compositor'
+    assert exe.resolve() == compositor
+    assert executable_digest(exe) == session['compositor_build']['sha256'] == executable_digest(compositor)
+
+
+def verify_qt(pid, root, command):
+    directory = Path('/proc', str(pid))
+    args = (directory/'cmdline').read_bytes().split(b'\0')
+    assert args[0] == os.fsencode(root/'.local/venv/bin/python'), args[:2]
+    assert (directory/'cwd').resolve() == root or Path(os.fsdecode(args[1])).is_absolute()
+    assert (root/Path(os.fsdecode(args[1]))).resolve() == root/command
+    maps = (directory/'maps').read_text()
+    assert any(str(root/'.local/qt-wayland/lib/libQt6Gui.so') in row for row in maps.splitlines())
+    assert any(str(root/'.local/qt-wayland/plugins/wayland-shell-integration/libxdg-shell.so') in row
+               for row in maps.splitlines())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--store', required=True, type=Path)
+    parser.add_argument('--before', default='before')
+    parser.add_argument('--after', default='after')
+    args = parser.parse_args()
+    store = args.store.resolve(strict=True)
+    selection = cli(store, 'status')
+    assert selection['active'] is None and selection['previous'] is None, 'Use an unselected test store'
+    roots = {name: store/'versions'/name for name in (args.before, args.after)}
+    manifests = {name: SESSION['read'](root/'bundle.json') for name, root in roots.items()}
+    assert manifests[args.before]['commit'] != manifests[args.after]['commit']
+    files = ['scripts/releasectl.py', 'scripts/verify-release-bundle.py', 'scripts/verify-session-profile.py',
+             'scripts/verify-registrar-application-menu.py', 'tests/clients/registrar_menu_probe.py',
+             'tests/clients/x11_startup_probe.py', 'scripts/validation.py', 'scripts/validation_dock.py',
+             'scripts/sessionctl.py']
+    base = Path(tempfile.mkdtemp(prefix='release-bundle-', dir=ROOT/'.local/verification'))
+    home, profile = base/'home', base/'profile'
+    home.mkdir(mode=0o700)
+    references = Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')
+    before = [path_identity(path) for path in references]
+    result = dict(passed=False, checks=[], bundles=manifests,
+                  source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in files})
+
+    def record(name, **details):
+        print(name, flush=True)
+        result['checks'].append(dict(name=name, passed=True, **details))
+
+    def settings(desk, root):
+        window = desk.open_app('System Settings', 'org.luma.Settings')
+        verify_qt(window['pid'], root, 'settings/main.py')
+        desk.control_click('display-settings.json', 'org.luma.Settings', 'appearance')
+        wait(lambda: SESSION['read'](desk.run/'display-settings.json').get('ui', {}).get('section') == 'appearance',
+             'settings page from the selected bundle')
+        return window
+
+    try:
+        first = cli(store, 'activate', args.before)
+        assert first['active'] == args.before and first['previous'] is None
+        cli(store, 'stage', 'invalid-revision', '--revision', 'no-such-luma-release',
+            failure='returned non-zero exit status')
+        cli(store, 'stage', args.before, failure='Bundle already exists')
+        assert not (store/'versions/invalid-revision').exists() and cli(store, 'status') == first
+        record('a build that fails before publication leaves the active selection intact')
+
+        future = roots[args.after]/'shell/TopPanel.qml'
+        pristine, mode = future.read_bytes(), stat.S_IMODE(future.stat().st_mode)
+        future.chmod(mode | 0o200)
+        try:
+            future.write_bytes(pristine + b'\n')
+            future.chmod(mode)
+            cli(store, 'activate', args.after, failure='Bundle files or manifest changed')
+            assert cli(store, 'status') == first
+        finally:
+            future.chmod(mode | 0o200)
+            future.write_bytes(pristine)
+            future.chmod(mode)
+        record('an altered candidate is refused without moving the active pointer')
+
+        newer = roots[args.after]
+        with launch(store, base/'preview-session', home, base/'preview-profile', bundle=args.after) as preview:
+            verify_compositor(preview, newer, manifests[args.after])
+            verify_qt(preview['shell_pid'], newer, 'shell/main.py')
+        assert cli(store, 'status') == first
+        record('a named preview starts the candidate without changing the next default launch')
+
+        older = roots[args.before]
+        run = base/'first-session'
+        with launch(store, run, home, profile) as session:
+            verify_compositor(session, older, manifests[args.before])
+            verify_qt(session['shell_pid'], older, 'shell/main.py')
+            switched = cli(store, 'activate', args.after)
+            assert switched['active'] == args.after and switched['previous'] == args.before
+            record('activation selects the whole next bundle while the existing compositor and Shell remain on the old one')
+
+            assert SESSION['command'](run, 'restart-shell').returncode == 0
+            def restarted():
+                live = SESSION['read'](run/'session.json')
+                return live if live.get('shell_status') == 'running' and live.get('shell_pid') != session['shell_pid'] else None
+            running = wait(restarted, 'the previous bundle replaces its own Shell')
+            verify_qt(running['shell_pid'], older, 'shell/main.py')
+            verify_compositor(running, older, manifests[args.before])
+            with ControlClient(session['runtime']) as control:
+                desk = SESSION['Desktop'](run, running, control)
+                settings(desk, older)
+                files = desk.open_app('Files', 'org.luma.Files')
+                verify_qt(files['pid'], older, 'files/main.py')
+            record('a Shell restart and newly launched Settings and Files in the old session use the old bundle')
+
+        run = base/'updated-session'
+        with launch(store, run, home, profile, with_registrar=True) as session:
+            verify_compositor(session, newer, manifests[args.after])
+            verify_qt(session['shell_pid'], newer, 'shell/main.py')
+            with ControlClient(session['runtime']) as control:
+                desk = SESSION['Desktop'](run, session, control)
+                settings_window = settings(desk, newer)
+                desk.control_click('display-settings.json', 'org.luma.Settings', 'dark')
+                wait(lambda: SESSION['read'](profile/'config/luma/appearance.json').get('scheme') == 'dark',
+                     'real Settings writes the persistent profile')
+                files = desk.open_app('Files', 'org.luma.Files')
+                verify_qt(files['pid'], newer, 'files/main.py')
+                # The raw X11 sample opens behind these desktop apps. Move
+                # both out of the way through the real window menu.
+                for window in (files, settings_window):
+                    activate_window_menu(control, run, window['id'], desk.send, operation='minimize')
+                    wait(lambda: any(w['id'] == window['id'] and w['minimized'] for w in desk.state()['windows']),
+                         'the previously checked application is minimized')
+                probe = base/'registrar-probe'
+                probe.mkdir(mode=0o700)
+                library = newer/'.local/compat/usr/lib'
+                environment = dict(os.environ, HOME=str(home), DISPLAY=session['xwayland_display'],
+                                   XAUTHORITY=session['xwayland_authority'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+                                   PYTHONPATH=str(library/'python3/dist-packages'),
+                                   GI_TYPELIB_PATH=str(library/'x86_64-linux-gnu/girepository-1.0'),
+                                   LD_LIBRARY_PATH=str(library/'x86_64-linux-gnu'))
+                REGISTRAR['exercise'](desk, probe, environment, record)
+            record('a fresh session loads the new compositor, Shell, Qt, Settings and Files and exercises its Registrar menu')
+
+        rolled = cli(store, 'rollback')
+        assert rolled['active'] == args.before and rolled['previous'] == args.after
+        run = base/'rolled-back-session'
+        with launch(store, run, home, profile) as session:
+            verify_compositor(session, older, manifests[args.before])
+            verify_qt(session['shell_pid'], older, 'shell/main.py')
+            with ControlClient(session['runtime']) as control:
+                settings(SESSION['Desktop'](run, session, control), older)
+                assert SESSION['read'](run/'display-settings.json')['ui']['scheme'] == 'dark'
+        assert before == [path_identity(path) for path in references]
+        assert cli(store, 'status') == rolled
+        record('rollback restores the old bundle with the same v1 profile and leaves the reference display intact')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()
