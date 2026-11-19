@@ -1,10 +1,20 @@
 """Small real Xlib window fixture for controlled server-lifecycle checks."""
 import ctypes as C
+import json
 import os
+from pathlib import Path
+
+
+class KeyEvent(C.Structure):
+    _fields_ = [('type', C.c_int), ('serial', C.c_ulong), ('send_event', C.c_int),
+                ('display', C.c_void_p), ('window', C.c_ulong), ('root', C.c_ulong),
+                ('subwindow', C.c_ulong), ('time', C.c_ulong), ('x', C.c_int), ('y', C.c_int),
+                ('x_root', C.c_int), ('y_root', C.c_int), ('state', C.c_uint),
+                ('keycode', C.c_uint), ('same_screen', C.c_int)]
 
 
 class Event(C.Union):
-    _fields_ = [('type', C.c_int), ('padding', C.c_long * 24)]
+    _fields_ = [('type', C.c_int), ('key', KeyEvent), ('padding', C.c_long * 24)]
 
 
 class X11Windows:
@@ -22,6 +32,7 @@ class X11Windows:
             'XSync': ([C.c_void_p, C.c_int], C.c_int),
             'XPending': ([C.c_void_p], C.c_int),
             'XNextEvent': ([C.c_void_p, C.POINTER(Event)], C.c_int),
+            'XKeysymToKeycode': ([C.c_void_p, C.c_ulong], C.c_uint8),
             'XCloseDisplay': ([C.c_void_p], C.c_int),
         }
         for name, (args, result) in signatures.items():
@@ -48,13 +59,62 @@ class X11Windows:
     def destroy(self, window):
         self.x.XDestroyWindow(self.display, window); self.x.XSync(self.display, 0)
 
-    def keys(self):
+    def keys(self, window, character):
+        keycode = self.x.XKeysymToKeycode(self.display, ord(character))
+        assert keycode, f'Cannot locate X11 key for {character!r}'
         count = 0
         while self.x.XPending(self.display):
             event = Event(); self.x.XNextEvent(self.display, C.byref(event))
-            count += event.type == 2
+            count += (event.type == 2 and not event.key.send_event
+                      and event.key.window == window and event.key.keycode == keycode)
         return count
 
     def close(self):
         if self.display:
             self.x.XCloseDisplay(self.display); self.display = None
+
+
+def window_control(directory):
+    """Return the test-only callback that runs Xlib in the managed GTK process."""
+    directory = Path(directory)
+    request = directory / 'request.json'
+    response = directory / 'response.json'
+    raw = None
+    windows = set()
+
+    def poll():
+        nonlocal raw
+        try:
+            command = json.loads(request.read_text())
+        except FileNotFoundError:
+            return True
+        request.unlink()
+        reply = {'id': command['id']}
+        try:
+            if raw is None:
+                raw = X11Windows(os.environ['DISPLAY'], os.environ['XAUTHORITY'])
+            operation = command['operation']
+            if operation == 'create':
+                window = raw.create(command['title'])
+                windows.add(window)
+                reply['value'] = window
+            else:
+                window = command['window']
+                assert window in windows, 'Window does not belong to the fixture'
+                if operation == 'map':
+                    raw.map(window)
+                elif operation == 'destroy':
+                    raw.destroy(window)
+                    windows.remove(window)
+                elif operation == 'keys':
+                    reply['value'] = raw.keys(window, command['character'])
+                else:
+                    raise ValueError(f'Unexpected window operation {operation!r}')
+        except (AssertionError, OSError, RuntimeError, ValueError) as error:
+            reply['error'] = str(error)
+        temporary = response.with_suffix('.tmp')
+        temporary.write_text(json.dumps(reply))
+        temporary.replace(response)
+        return True
+
+    return poll

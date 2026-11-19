@@ -53,6 +53,10 @@ class Probe(Gtk.Application):
             self.setup_file_drag(box)
         self.window.show_all()
         GLib.timeout_add(100, self.record_geometry)
+        if os.environ.get('GDK_BACKEND') == 'x11' and (directory := os.environ.get('LUMA_X11_WINDOW_CONTROL')):
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+            from x11_test_client import window_control
+            GLib.timeout_add(20, window_control(directory))
 
     def image_clipboard_key(self, window, event):
         if not (event.state & Gdk.ModifierType.CONTROL_MASK):
