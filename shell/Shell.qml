@@ -414,7 +414,8 @@ ApplicationWindow {
                         function onLaunchActionFinished(actionId, accepted, reason) {
                             if (applicationDirectory.pendingAction !== actionId) return
                             applicationDirectory.pendingAction = ""
-                            applicationDirectory.actionError = accepted ? "" : "Could not open this application."
+                            applicationDirectory.actionError = accepted ? "" : reason.startsWith("D-Bus ")
+                                ? reason : "Could not open this application."
                             // Desktop closes only the original item/opening after
                             // an exact core action/plan acceptance and commit.
                         }
@@ -475,6 +476,7 @@ ApplicationWindow {
                             selectByMouse: true
                             onTextChanged: {
                                 applicationDirectory.cancelAttempt()
+                                applicationDirectory.actionError = ""
                                 unavailableTarget = ""
                                 desktop.directory.search(text)
                                 applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
@@ -706,7 +708,6 @@ ApplicationWindow {
                                 visible: !catalogFeedback.visible
                                 text: desktop.directory.message || (desktop.directory.count === 0
                                     ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
-                                    + (applicationDirectory.actionError.length ? ". " + applicationDirectory.actionError : "")
                                 wrapMode: Text.Wrap
                                 color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
                                 font.pixelSize: theme.tokens.font.small
@@ -720,10 +721,12 @@ ApplicationWindow {
                                 id: catalogFeedback
                                 width: parent.width
                                 visible: text.length > 0
-                                text: applicationSearch.unavailableItem ? applicationSearch.unavailableItem.launchErrorMessage
-                                    : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : ""
+                                text: applicationDirectory.actionError || (applicationSearch.unavailableItem ? applicationSearch.unavailableItem.launchErrorMessage
+                                    : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : "")
+                                textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
-                                color: applicationSearch.unavailableItem ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                color: applicationDirectory.actionError.length || applicationSearch.unavailableItem
+                                    ? theme.tokens.colors.error : theme.tokens.colors.muted
                                 font.pixelSize: theme.tokens.font.small
                                 Accessible.role: Accessible.Notification
                                 Accessible.focusable: false

@@ -1240,6 +1240,15 @@ class Desktop(QObject):
     def cancel_launches(self, predicate, reason):
         for action_id in self._launch_actions.cancel_where(predicate, reason):
             self.launchActionFinished.emit(action_id, False, reason)
+        for action, launch_id in list(self._launch_actions.committing.values()):
+            if action.plan.transport == 'dbus' and predicate(action.owner):
+                self.cancel_bus_foreground(action, launch_id, reason)
+
+    def cancel_bus_foreground(self, action, launch_id, reason):
+        if action.action_id not in self._launch_actions.cancelled:
+            self._launch_actions.cancelled[action.action_id] = reason
+            self.cancel_launch_foreground(action, launch_id)
+            self.launchActionFinished.emit(action.action_id, False, reason)
 
     def launch_opening_invalidated(self, popup, generation):
         self.cancel_launches(lambda owner: (owner.popup, str(owner.generation)) ==
@@ -1252,7 +1261,8 @@ class Desktop(QObject):
         self.cancel_launches(lambda owner: True, 'application_service_unavailable')
         committed, self._launch_actions.committing = self._launch_actions.committing, {}
         for action, _launch_id in committed.values():
-            self.launchActionFinished.emit(action.action_id, False, 'launch_execution_status_unknown')
+            if not self._launch_actions.cancelled.pop(action.action_id, ''):
+                self.launchActionFinished.emit(action.action_id, False, 'launch_execution_status_unknown')
 
     def expire_launches(self):
         expired = self._launch_actions.expire()
@@ -1271,6 +1281,10 @@ class Desktop(QObject):
     @Slot(str)
     def cancelLaunchAction(self, action_id):
         self._launch_actions.cancel(action_id)
+        for action, launch_id in list(self._launch_actions.committing.values()):
+            if action.plan.transport == 'dbus' and action.action_id == action_id:
+                self.cancel_bus_foreground(action, launch_id, 'launch_cancelled')
+                break
         self.record_state()
 
     @Slot(QObject, result=str)
@@ -1363,8 +1377,17 @@ class Desktop(QObject):
             elif command == 'commit_launch':
                 action = self._launch_actions.committed(request_id, message)
                 if action is not None:self._content_open.committed(action,message)
-                if action is not None and message.get('status') != 'accepted':
-                    self.reject_launch(message.get('reason') or 'launch_commit_rejected', action.action_id)
+                if action is not None:
+                    cancelled = self._launch_actions.cancelled.pop(action.action_id, '')
+                    if cancelled:
+                        self.record_state()
+                        return
+                    if message.get('status') != 'accepted':
+                        if action.plan.transport == 'dbus':
+                            self.cancel_launch_foreground(action, message['launch_id'])
+                        self.reject_launch(message.get('reason') or 'launch_commit_rejected', action.action_id)
+                    elif action.plan.transport == 'dbus':
+                        self.finish_launch_ui(action)
             self.record_state()
         except ActionError as error:
             self.reject_launch(error, action_id)
@@ -1404,6 +1427,13 @@ class Desktop(QObject):
             self.cancel_launch_foreground(action, launch_id)
             self.reject_launch(error, action.action_id)
             return
+        if action.plan.transport == 'exec':
+            self.finish_launch_ui(action, cancelled)
+        elif cancelled or current is None:
+            self._launch_actions.cancelled[action.action_id] = 'launch_cancelled'
+        self.record_state()
+
+    def finish_launch_ui(self, action, cancelled=False):
         self.launchActionFinished.emit(action.action_id, True, '')
         # A signal may remove/reopen the menu. Close only its original owner;
         # the inflight record is already removed, so our accepted close does
@@ -1411,7 +1441,6 @@ class Desktop(QObject):
         current = self._launch_owners.resolve(action.owner)
         if not cancelled and current is not None and current[0] is not None:
             QMetaObject.invokeMethod(current[0], 'close', Qt.DirectConnection)
-        self.record_state()
 
     def update_applications(self, state):
         self._workspaces_model.update([dict(row,id=int(row['id'])) for row in state.get('workspaces',{}).get('entries',[])])

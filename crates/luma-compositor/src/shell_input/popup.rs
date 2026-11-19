@@ -624,6 +624,25 @@ impl Luma {
         // Any already-bound but not yet accepted popup intent is older than Esc.
         authority.pending.clear();
     }
+
+    pub(crate) fn continue_launch_popup(&mut self, id: u64, origin: InputOrigin, next_order: u64) {
+        let order = self.focus_choice_order();
+        if let Some(context) =
+            self.shell_input
+                .popup_authority
+                .contexts
+                .iter_mut()
+                .find(|context| {
+                    context.id == id
+                        && context.binding.origin == origin
+                        && context.focus_order == order
+                })
+        {
+            // This launch may fail with the popup still open. Keep only its
+            // own grab context current; each next action needs fresh input.
+            context.focus_order = next_order;
+        }
+    }
     pub(crate) fn validate_popup_context(
         &mut self,
         id: u64,

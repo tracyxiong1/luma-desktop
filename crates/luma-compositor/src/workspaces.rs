@@ -337,7 +337,8 @@ impl Luma {
         if self
             .workspace_owner_instance(window)
             .is_some_and(|old| old != instance)
-            || !self.remember_native_placement(window, instance)
+            || (self.launch_owns_connection(instance)
+                && !self.remember_native_placement(window, instance))
         {
             return false;
         }

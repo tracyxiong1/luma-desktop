@@ -604,6 +604,7 @@ impl LaunchIntents {
                     fingerprint: fingerprint.clone(),
                     worker,
                     process: None,
+                    bus_app_id: None,
                     children: Vec::new(),
                     birth_floor,
                     profile_window_slots: false,

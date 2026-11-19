@@ -73,6 +73,7 @@ class LaunchPlan:
     entry_fingerprint: str
     mode: str
     service_epoch: str
+    transport: str = 'exec'
 
 
 @dataclass(frozen=True)
@@ -219,10 +220,12 @@ class LaunchActions:
             raise ActionError('launch_plan_reply_mismatch')
         if message.get('content_source')!=(json.loads(intent.owner.content_source)if intent.owner.content_source else None):raise ActionError('launch_source_reply_mismatch')
         plan = LaunchPlan(*(message.get(key) for key in
-            ('plan_id', 'worker_generation', 'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'epoch')))
+            ('plan_id', 'worker_generation', 'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'epoch')),
+            transport=message.get('transport', 'exec'))
         if (not hexadecimal(plan.plan_id, 32) or not canonical_u64(plan.worker_generation)
                 or not instance_identity(plan.instance) or plan.entry_fingerprint != intent.owner.fingerprint
                 or plan.mode not in ('new', 'starting', 'existing')
+                or plan.transport not in ('exec', 'dbus')
                 or not isinstance(plan.service_epoch, str) or not plan.service_epoch):
             raise ActionError('launch_plan_mismatch')
         return LaunchAction(intent, plan)

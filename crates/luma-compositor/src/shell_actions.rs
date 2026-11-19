@@ -935,7 +935,7 @@ impl Luma {
             // The immutable request is consumed before issuing its configure.
             // Client commit is a separate transaction; "submitted" never
             // claims the pending buffer or geometry has already been applied.
-            self.continue_dock_window_state(origin, order);
+            self.continue_dock_context(origin, order);
             self.cancel_pending_activation();
             self.shell_actions.focus_order = order;
             self.launch_intents.note_choice();
@@ -960,7 +960,23 @@ impl Luma {
             });
             return Ok((id, state, false));
         }
-        self.cancel_dock_keyboard();
+        let launch_context = if matches!(request.action, Action::OpenApplication(_))
+            && request.content_source.is_none()
+        {
+            match request.actor {
+                Actor::Input { popup_context, .. }
+                | Actor::NativeAccessibility { popup_context, .. } => popup_context,
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(context) = launch_context {
+            self.continue_dock_context(origin, order);
+            self.continue_launch_popup(context, origin, order);
+        } else {
+            self.cancel_dock_keyboard();
+        }
         self.cancel_pending_activation();
         self.shell_actions.focus_order = order;
         let launch_target = if let Action::OpenApplication(target) = &request.action {

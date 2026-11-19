@@ -102,10 +102,16 @@ def argv_digest(command):
 def entry_plan(entry,environment,content=None):
     """The same command binding for execution and explicit preference changes."""
     from pathlib import Path
-    argv=tuple(entry.argv(environment,content.uris if content is not None else ()))
+    if entry.dbus_name and content is None and not entry.unsupported:
+        from application_dbus import bus_command
+        bus_command(environment)
+        argv=()
+    else:
+        argv=tuple(entry.argv(environment,content.uris if content is not None else ()))
     cwd=entry.directory or str(Path.home())
     value=dict(desktop_id=entry.desktop_id,path=str(entry.path),name=entry.name,
         command=entry.command,icon=entry.icon,app_ids=entry.app_ids,argv=argv,cwd=cwd)
+    if entry.dbus_name:value['dbus_name']=entry.dbus_name
     if content is not None:value.update(schema='luma.application-content-plan.v1',content=content.public())
     encoded=json.dumps(value,sort_keys=True,ensure_ascii=content is not None).encode()
     return hashlib.sha256(encoded).hexdigest(),argv,cwd

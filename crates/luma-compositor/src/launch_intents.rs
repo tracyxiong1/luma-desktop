@@ -148,6 +148,7 @@ struct Instance {
     fingerprint: String,
     worker: u64,
     process: Option<Process>,
+    bus_app_id: Option<String>,
     profile_window_slots: bool,
     document_window_profile: Option<DocumentWindowProfile>,
     restore_layout: bool,
@@ -348,6 +349,7 @@ impl LaunchIntents {
     fn owner_is_managed(&self, worker: u64, pid: i32, start: u64) -> bool {
         self.instances.values().any(|instance| {
             instance.worker == worker
+                && instance.bus_app_id.is_none()
                 && instance
                     .process
                     .iter()
@@ -359,6 +361,7 @@ impl LaunchIntents {
         let mut matches = self.instances.iter().filter(|(_, instance)| {
             instance.worker == worker
                 && !instance.retired
+                && instance.bus_app_id.is_none()
                 && instance
                     .process
                     .iter()
@@ -388,6 +391,7 @@ impl LaunchIntents {
             .iter()
             .find(|(_, i)| {
                 !i.retired
+                    && i.bus_app_id.is_none()
                     && birth >= i.birth_floor
                     && i.process.as_ref().is_some_and(|p| p.pid == pid)
             })
@@ -629,6 +633,13 @@ impl Luma {
             .launch_instance
             .load(std::sync::atomic::Ordering::Relaxed);
         (i != 0).then_some(i)
+    }
+
+    pub(crate) fn launch_owns_connection(&self, instance: u64) -> bool {
+        self.launch_intents
+            .instances
+            .get(&instance)
+            .is_some_and(|slot| slot.bus_app_id.is_none())
     }
 
     pub(crate) fn profiled_slot_window(&self, window: &Window) -> bool {
@@ -942,6 +953,7 @@ impl Luma {
                         "pid",
                         "start_ticks",
                         "process_handle_generation",
+                        "bus_app_id",
                         "profile_window_slots",
                         "restore_layout",
                         "document_placement",
@@ -951,6 +963,10 @@ impl Luma {
                     None => false,
                     Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
                 };
+                let bus_app_id = v
+                    .get("bus_app_id")
+                    .map(|value| text(value, 248))
+                    .transpose()?;
                 let restore_layout = match v.get("restore_layout") {
                     None => false,
                     Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
@@ -1027,6 +1043,7 @@ impl Luma {
                                 fingerprint: String::new(),
                                 worker,
                                 process: None,
+                                bus_app_id: None,
                                 profile_window_slots: false,
                                 document_window_profile: None,
                                 restore_layout: false,
@@ -1065,6 +1082,14 @@ impl Luma {
                 if i.retired || i.process.as_ref().is_some_and(|p| p != &process) {
                     return Err("launch_instance_conflict");
                 }
+                if bus_app_id.as_ref().is_some_and(|app_id| {
+                    adopt
+                        || profile_window_slots
+                        || document_window_profile.is_some()
+                        || i.desktop.strip_suffix(".desktop") != Some(app_id.as_str())
+                }) {
+                    return Err("invalid_launch_request");
+                }
                 if (!adopt
                     && document_window_profile
                         .as_ref()
@@ -1076,6 +1101,7 @@ impl Luma {
                         ))
                     || (i.process.is_some()
                         && (i.profile_window_slots != profile_window_slots
+                            || i.bus_app_id != bus_app_id
                             || i.document_window_profile != document_window_profile
                             || i.restore_layout != restore_layout))
                 {
@@ -1083,6 +1109,7 @@ impl Luma {
                 }
                 if i.process.is_none() {
                     i.process = Some(process);
+                    i.bus_app_id = bus_app_id;
                     i.profile_window_slots = profile_window_slots;
                     i.document_window_profile = document_window_profile;
                     i.restore_layout = restore_layout;
@@ -1124,6 +1151,9 @@ impl Luma {
                 if command == "worker_retire_process" {
                     i.children.retain(|old| old != &p);
                     return Ok(json!({"retired":true}));
+                }
+                if i.bus_app_id.is_some() {
+                    return Err("launch_process_mismatch");
                 }
                 if let Some(old) = i
                     .process
@@ -1233,6 +1263,21 @@ impl Luma {
                 if self.is_shell(&w) {
                     return Err("launch_window_mismatch");
                 }
+                if let Some(app_id) = i.bus_app_id.as_ref() {
+                    // A bus service may already have a Wayland connection, and
+                    // one connection can present windows for distinct app IDs.
+                    let toplevel = w.toplevel().ok_or("launch_window_mismatch")?;
+                    if !smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+                        states
+                            .data_map
+                            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                            .is_some_and(|attrs| {
+                                attrs.lock().unwrap().app_id.as_ref() == Some(app_id)
+                            })
+                    }) {
+                        return Err("launch_window_mismatch");
+                    }
+                }
                 if self
                     .workspace_owner_instance(&w)
                     .is_some_and(|original| original != id)
@@ -1269,7 +1314,7 @@ impl Luma {
                         .ok_or("launch_window_mismatch")?;
                     if self.window_pid(&w) != Some(pid)
                         || decimal(&v["client_generation"])? != generation
-                        || generation < i.birth_floor
+                        || (i.bus_app_id.is_none() && generation < i.birth_floor)
                     {
                         return Err("launch_window_mismatch");
                     }
@@ -1286,8 +1331,10 @@ impl Luma {
                     if old != 0 && old != id {
                         return Err("launch_window_conflict");
                     }
-                    data.launch_instance
-                        .store(id, std::sync::atomic::Ordering::Relaxed);
+                    if i.bus_app_id.is_none() {
+                        data.launch_instance
+                            .store(id, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 if self
                     .launch_intents
@@ -1427,6 +1474,7 @@ mod tests {
                     start: 456,
                     handle: 1,
                 }),
+                bus_app_id: None,
                 profile_window_slots: false,
                 document_window_profile: None,
                 restore_layout: false,
@@ -1607,6 +1655,16 @@ mod tests {
         assert!(ledger.instances.is_empty());
         assert!(!ledger.owner_matches_instance(1, 1, 123, 456));
         assert!(!ledger.owner_is_managed(1, 123, 456));
+    }
+
+    #[test]
+    fn bus_owner_does_not_claim_every_window_or_connection_of_its_pid() {
+        let (mut ledger, _) = ledger();
+        ledger.instances.get_mut(&1).unwrap().bus_app_id = Some("org.luma.BusProbe".into());
+        assert_eq!(ledger.instance_for_pid(123, 10), None);
+        assert_eq!(ledger.owner_instance(1, 123, 456), None);
+        assert!(!ledger.owner_is_managed(1, 123, 456));
+        assert!(ledger.owner_matches_instance(1, 1, 123, 456));
     }
 
     #[test]

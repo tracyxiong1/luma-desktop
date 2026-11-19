@@ -203,13 +203,13 @@ def main():
             wait(lambda:not Path('/proc',str(next_launch['pid'])).exists(), 'exited leader reaped after its group cleanup grace', 3)
             record('a real exit code 23 becomes retryable failure; retry uses a fresh instance, and exit code 0 is recorded as exited and removes the Dock button')
 
-            unsupported_id = 'org.luma.Unsupported.desktop'
+            unsupported_id = 'org.2luma.Unsupported.desktop'
             path = install(unsupported_id, 'Unsupported D-Bus Application', ['/bin/true'])
             path.write_text(path.read_text()+'DBusActivatable=true\n')
             open_directory('Unsupported D-Bus Application'); enter()
             wait(lambda:entry(unsupported_id)['state']=='unavailable', 'visible unsupported D-Bus launch')
             assert launch(unsupported_id) is None and 'D-Bus' in entry(unsupported_id)['detail']
-            record('unsupported D-Bus activation is a visible launch failure and does not substitute the Exec command')
+            record('an invalid D-Bus name is a visible launch failure and never substitutes the Exec command')
             identity_id = 'org.luma.InvalidIdentity.desktop'
             install(identity_id, '中'*100, ['/bin/true'])
             open_directory(identity_id); enter()

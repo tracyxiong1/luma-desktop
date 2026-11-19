@@ -75,9 +75,9 @@ pub struct DockKeyboard {
 }
 
 impl Luma {
-    /// A consumed window-state gesture may preserve the same popup's return
+    /// A consumed action may preserve the same popup's return
     /// context. Never transfer it across origins or lend it to another focus.
-    pub(crate) fn continue_dock_window_state(&mut self, origin: InputOrigin, order: u64) {
+    pub(crate) fn continue_dock_context(&mut self, origin: InputOrigin, order: u64) {
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
         let valid = self.dock_keyboard.current.as_ref().is_some_and(|saved| {
             saved.origin == origin

@@ -279,10 +279,13 @@ class DesktopEntry:
     keywords: tuple[str, ...] = ()
     chinese_names: tuple[str, ...] = ()
     terminal: bool = False
+    dbus_name: str = ''
 
     def argv(self, environment, uris=()):
         if self.unsupported:
             raise EntryError(self.unsupported)
+        if self.dbus_name:
+            raise EntryError('Opening files in this D-Bus application is not available yet')
         argv = expand_exec(self.command, self.name, self.icon, self.path, uris)
         executable = find_executable(argv[0], environment)
         if executable is None:
@@ -346,8 +349,11 @@ def read_entry(identity, path, environment, *, for_handlers=False):
     if len(identity) > 256:
         raise EntryError('Desktop file ID exceeds its limit')
     unsupported = identity_error(identity, name)
-    if not unsupported and values.get('DBusActivatable') == 'true':
-        unsupported = 'D-Bus application activation is not available yet'
+    dbus_name = ''
+    if values.get('DBusActivatable') == 'true':
+        dbus_name = identity.removesuffix('.desktop')
+        if not unsupported and not re.fullmatch(r'[A-Za-z_-][A-Za-z0-9_-]*(\.[A-Za-z_-][A-Za-z0-9_-]*)+', dbus_name):
+            unsupported = 'This application does not have a valid D-Bus name'
     hints = [identity.removesuffix('.desktop')]
     # These are declared protocol hints checked against this exact launched PID,
     # never a global WM_CLASS/name/PID-based application identity heuristic.
@@ -370,7 +376,7 @@ def read_entry(identity, path, environment, *, for_handlers=False):
                         unescape(values.get('Path', '')), tuple(hints), unsupported,
                         tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)),
                         generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name),
-                        terminal=values.get('Terminal') == 'true')
+                        terminal=values.get('Terminal') == 'true', dbus_name=dbus_name)
 
 
 def scan_catalog(environment, *, for_handlers=False, observe_directory=None):

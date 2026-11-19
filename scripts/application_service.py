@@ -1,10 +1,11 @@
 """Session worker for application discovery, launch requests and process state.
 
-The compositor remains authoritative for windows. This service owns only launch
-records and directly started processes. It does no desktop/session D-Bus calls.
+The compositor remains authoritative for windows. This service owns directly
+started processes and observes application owners on the private D-Bus.
 """
 from dataclasses import dataclass, field
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from configparser import Error as ConfigError
 import hashlib
 import json
@@ -22,6 +23,7 @@ import time
 from application_model import process_start
 from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
+from application_dbus import BusOwnerChanged, BusProcess, activate, bus_command
 from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
@@ -36,6 +38,7 @@ MAX_CLIENTS = 8
 MAX_LAUNCHES = 64
 MAX_PLANS = 128
 MAX_RECENT_LAUNCHES = 16
+MAX_BUS_ACTIVATIONS = 4
 MAX_WINDOW_OWNERS = 256
 MAX_OWNER_PROCESSES = 128
 OWNER_PROOF_BUDGET = 2.0
@@ -125,13 +128,14 @@ class LaunchSlot:
     content: ContentIntent | None = None
     document: DocumentLaunch | None = None
     content_error: str = ''
+    dbus_name: str = ''
 
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
                     state=self.state, detail=self.detail, execution_state=self.execution_state,
                     pid=self.identity.pid if self.identity else None,
                     start_ticks=self.identity.start_ticks if self.identity else None,
-                    exit_code=self.process.poll() if self.process else None,
+                    exit_code=self.process.poll() if isinstance(self.process, OwnedApplicationProcess) else None,
                     application_ids=self.application_ids, window_ids=self.window_ids)
 
 
@@ -150,6 +154,7 @@ class LaunchPlan:
     created: float = field(default_factory=time.monotonic)
     content: ContentIntent | None = None
     content_source: ContentInput | None = None
+    dbus: bool = False
 
     def public(self):
         value = {key: getattr(self, key) for key in ('request_id', 'plan_id', 'worker_generation',
@@ -157,6 +162,7 @@ class LaunchPlan:
             'shell_generation', 'plan_sequence')}
         if self.content is not None:value['content_fingerprint']=self.content.digest
         if self.content_source is not None:value['content_source']=self.content_source.public()
+        if self.dbus:value['transport']='dbus'
         return value
 
 
@@ -198,6 +204,8 @@ class ApplicationService(NativeWindowOwners):
         self.recent_launches = deque(maxlen=MAX_RECENT_LAUNCHES)
         self.next_reclaim = 0
         self.children = []
+        self.bus_jobs = ThreadPoolExecutor(max_workers=MAX_BUS_ACTIVATIONS, thread_name_prefix='app-bus')
+        self.bus_pending = {}
         self.bootstrap_capability = bootstrap_capability
         self.worker_control = None
         self.worker_generation = None
@@ -406,7 +414,13 @@ class ApplicationService(NativeWindowOwners):
         elif command in ('prepare_launch', 'commit_launch'):
             try:
                 values = self.prepare_launch(request) if command == 'prepare_launch' else self.commit_launch(request)
-                self.reply(peer, request, **values)
+                if command == 'commit_launch':
+                    if pending := self.bus_pending.get(values['plan_id']):
+                        pending[1][peer.socket.fileno()] = (peer, request)
+                        return
+                    self.reply_commit(peer, request, values)
+                else:
+                    self.reply(peer, request, **values)
             except (EntryError, OSError, RuntimeError) as error:
                 values = {key: request[key] for key in ('request_id', 'plan_id', 'instance', 'launch_id')
                           if isinstance(request.get(key), str) and len(request[key]) <= 128}
@@ -551,6 +565,9 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('The session has reached its 64 application-instance limit')
         elif slot.fingerprint and slot.fingerprint != fingerprint and not slot.spawned:
             raise EntryError('The reserved application entry changed; choose it after the pending plan retires')
+        if entry.dbus_name and (slot and any(self.plans[key].instance == slot.instance for key in self.bus_pending)
+                                or slot and slot.dbus_name != entry.dbus_name):
+            raise EntryError('The D-Bus application has another active launch')
         mode = ('existing' if slot.instance_generation and slot.process else
                 ('starting' if slot.spawned else 'new')) if slot else 'new'
         record, fresh = self.journal_call('reserve', shell_generation, request_id, desktop_id,
@@ -558,10 +575,12 @@ class ApplicationService(NativeWindowOwners):
         if not fresh:
             raise EntryError('launch_plan_retired')
         if slot is None:
-            slot = LaunchSlot(desktop_id, record['instance'], entry.name, fingerprint, argv, cwd, entry.app_ids,content=content)
+            slot = LaunchSlot(desktop_id, record['instance'], entry.name, fingerprint, argv, cwd, entry.app_ids,
+                              content=content, dbus_name=entry.dbus_name)
             self.slots[slot.instance] = slot
         plan = LaunchPlan(request_id, record['plan_id'], self.worker_generation, slot.instance,
-            desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'],content=content,content_source=content_source)
+            desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'],
+            content=content, content_source=content_source, dbus=bool(entry.dbus_name))
         # Keep the exact reserved row hot even when the Core reply is lost. It
         # must not become a new preparation under a different sequence.
         self.plans[plan.plan_id] = plan
@@ -645,12 +664,88 @@ class ApplicationService(NativeWindowOwners):
             else:
                 self.journal_call('spawn_attempt', plan_id)
                 slot.spawned = True
-                self.spawn(slot, plan, claim)
+                if not slot.dbus_name:
+                    self.spawn(slot, plan, claim)
         elif execution not in ('reuse', 'existing'):
             raise EntryError('Unknown compositor application execution mode')
+        if slot.dbus_name:
+            self.start_bus_activation(slot, plan, claim)
         self.journal_call('update_plan', plan_id, 'committed',
             execution_state=slot.execution_state, result=json.dumps(dict(result, execution_state=slot.execution_state)))
         return dict(result, execution_state=slot.execution_state)
+
+    def reply_commit(self, peer, request, result):
+        fields = dict(result)
+        error = fields.pop('activation_error', '')
+        self.reply(peer, request, not error, error, **fields)
+
+    def bus_failure(self, slot, plan, claim, error):
+        self.commits[plan.plan_id]['activation_error'] = str(error)[:256]
+        if slot.process is None and claim['execution_mode'] == 'spawn_once':
+            slot.state, slot.detail, slot.execution_state = 'failed', str(error)[:256], 'exec_failed'
+            self.report_status(slot, 'exec_failed')
+        elif isinstance(slot.process, BusProcess) and isinstance(error, BusOwnerChanged):
+            slot.process.disconnected = True
+        self.audit('bus_activation_failed', plan_id=plan.plan_id, reason=str(error)[:256])
+
+    def start_bus_activation(self, slot, plan, claim):
+        try:
+            if len(self.bus_pending) >= MAX_BUS_ACTIVATIONS or any(
+                    self.plans[key].instance == slot.instance for key in self.bus_pending):
+                raise EntryError('The D-Bus application is busy. Choose it again.')
+            self.refresh()
+            entry = self.catalog.get(slot.desktop_id)
+            if entry is None or self.entry_plan(entry)[0] != plan.entry_fingerprint:
+                raise EntryError('The prepared D-Bus application changed before activation')
+            owner = slot.process.owner if isinstance(slot.process, BusProcess) else None
+            if slot.process is None:
+                slot.state, slot.detail, slot.execution_state = 'starting', 'Starting…', 'exec_pending'
+            future = self.bus_jobs.submit(activate, bus_command(self.environment), slot.dbus_name, owner)
+            self.bus_pending[plan.plan_id] = (future, {}, claim)
+        except (EntryError, OSError, RuntimeError) as error:
+            self.bus_failure(slot, plan, claim, error)
+
+    def finish_bus_activations(self):
+        for key, (future, receivers, claim) in list(self.bus_pending.items()):
+            if not future.done():
+                continue
+            del self.bus_pending[key]
+            plan = self.plans[key]
+            slot = self.slots[plan.instance]
+            identity = None
+            try:
+                owner, pid, start = future.result()
+                if slot.process is None:
+                    identity = self.identity(pid)
+                    if identity.start_ticks != start:
+                        raise BusOwnerChanged('The activated D-Bus application already closed')
+                    process = dict(pid=pid, start_ticks=start, process_handle_generation=identity.generation)
+                    self.journal_call('update_instance', slot.instance, 'gated', **process)
+                    reply = self.worker_request('worker_register_instance', launch_id=claim['launch_id'],
+                        claim_id=claim['claim_id'], instance=slot.instance, bus_app_id=slot.dbus_name, **process)
+                    if reply.get('registered') is not True or reply.get('instance_generation') != slot.instance_generation:
+                        raise EntryError('D-Bus application process registration failed')
+                    slot.identity, identity = identity, None
+                    slot.process = BusProcess(slot.identity, owner)
+                    slot.execution_state = 'executed'
+                    self.report_status(slot, 'executed')
+                    self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, (slot.dbus_name,))
+                    self.model.save(self.run/'application-launches.json')
+                    for window in self.core_state['windows']:
+                        if window.get('pid') == pid and window.get('app_id') == slot.dbus_name:
+                            self.binding_failures.pop(str(window['id']), None)
+                elif not slot.identity.live() or (pid, start, owner) != (slot.identity.pid, slot.identity.start_ticks, slot.process.owner):
+                    raise BusOwnerChanged('The D-Bus application changed during activation. Choose it again.')
+                self.audit('bus_activation_completed', plan_id=key, pid=pid, owner=owner)
+            except (ValueError, OSError, RuntimeError) as error:
+                self.bus_failure(slot, plan, claim, error)
+            finally:
+                if identity is not None:
+                    identity.close()
+            result = dict(self.commits[key], execution_state=slot.execution_state)
+            for peer, request in receivers.values():
+                if self.peers.get(peer.socket.fileno()) is peer:
+                    self.reply_commit(peer, request, result)
 
     def spawn(self, slot, plan, claim):
         go_read = go_write = status_read = status_write = None
@@ -871,7 +966,10 @@ class ApplicationService(NativeWindowOwners):
         except EntryError:
             return False
         slot.retired = True
-        slot.process.reap_authorized = True
+        if isinstance(slot.process, BusProcess):
+            slot.process.closed = True
+        else:
+            slot.process.reap_authorized = True
         for identity in slot.children.values():
             identity.close()
         slot.children.clear()
@@ -918,6 +1016,8 @@ class ApplicationService(NativeWindowOwners):
             if plan is None:
                 continue
             self.plan_queue.append(plan_id)
+            if plan_id in self.bus_pending:
+                continue
             record = self.journal_call('plan', plan_id)
             slot = self.slots[plan.instance]
             accepted = record['launch_id'] is not None
@@ -954,6 +1054,8 @@ class ApplicationService(NativeWindowOwners):
                 return
             result = dict(plan_id=plan_id, instance=plan.instance,
                           execution_state=slot.execution_state if accepted else 'unaccepted')
+            if error := self.commits.get(plan_id, {}).get('activation_error'):
+                result['activation_error'] = error
             if accepted:
                 result['launch_id'] = record['launch_id']
             self.journal_call('finish', plan_id, record['launch_id'], result)
@@ -1050,11 +1152,16 @@ class ApplicationService(NativeWindowOwners):
             for _, _, _, fd in chain:
                 os.close(fd)
 
-    def match_process(self, pid, ticks=None):
+    def match_process(self, pid, ticks=None, app_id=None):
         if type(pid) is not int or pid <= 0:
             return None
         candidates = [slot for slot in self.slots.values()
             if not slot.retired and slot.instance_generation and slot.identity and slot.identity.live()]
+        for slot in candidates:
+            if (slot.dbus_name and slot.dbus_name == app_id and slot.identity.pid == pid
+                    and not slot.process.disconnected):
+                return slot, slot.identity
+        candidates = [slot for slot in candidates if not slot.dbus_name]
         for slot in candidates:
             identity = slot.identity if slot.identity.pid == pid else slot.children.get(pid)
             if identity and identity.live() and (ticks is None or identity.start_ticks == ticks):
@@ -1394,7 +1501,7 @@ class ApplicationService(NativeWindowOwners):
                     generation = window.get('client_generation')
                     if not decimal(generation):
                         raise EntryError('Wayland connection identity is unavailable')
-                    matched = self.match_process(window.get('pid'))
+                    matched = self.match_process(window.get('pid'), app_id=window.get('app_id'))
                     fields['client_generation'] = generation
                 if matched is None:
                     raise EntryError('Window process is not a held application instance')
@@ -1410,6 +1517,7 @@ class ApplicationService(NativeWindowOwners):
                 self.audit('window_binding_unavailable', window=wid, reason=str(error)[:256])
 
     def lifecycle(self):
+        self.finish_bus_activations()
         self.reconcile_window_owners()
         for slot in self.slots.values():
             process = slot.process
@@ -1593,6 +1701,7 @@ class ApplicationService(NativeWindowOwners):
             self.shutdown()
 
     def shutdown(self):
+        self.bus_jobs.shutdown(wait=True, cancel_futures=True)
         self.catalog_watch.close()
         for peer in list(self.peers.values()):
             self.close_peer(peer)
