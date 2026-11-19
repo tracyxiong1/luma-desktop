@@ -410,6 +410,13 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 
 首次使用空目录。以后用同一路径重开即可。实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
 
+停止使用原 profile 的会话后，可以把设置保存为一个独立的检查点。回退时，将检查点路径传给 `--session-profile`。检查点包含外观、默认应用和已导入的壁纸等配置，应用数据与会话状态从空目录开始。[配置检查点验证](docs/verification/2026-11-20-m3-profile-checkpoint.md)
+
+```bash
+/usr/bin/python3 scripts/profilectl.py checkpoint "$PWD/.local/profiles/desktop" "$PWD/.local/profiles/before-update"
+scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
+```
+
 使用持久配置时，从启动器手动重开受支持的 Luma 应用，可恢复主窗口已保存的浮动位置、大小和所属桌面。恢复时会按当前输出约束尺寸和位置。[窗口位置恢复](docs/verification/2026-11-19-m3-window-placement.md)
 
 如需自动重开已保存的 Notes、Files 或 System Settings，在同一配置路径上添加 `--restore-apps`。
