@@ -44,7 +44,8 @@ DOCUMENT_MAX_FILES = 48
 DOCUMENT_TOTAL_BYTES = 32 * 1024 * 1024
 DOCUMENT_TIMEOUT = 0.8
 OCR_TIMEOUT = 3.5
-OCR_MAX_FILES = 2
+OCR_MAX_FILES = 8
+OCR_TOTAL_SECONDS = 18
 BINARY_CONTROLS = re.compile(rb'[\x00-\x08\x0b\x0e-\x1f\x7f]')
 
 
@@ -75,6 +76,10 @@ def read_text(data):
         return ''
 
 
+def text_memory(body):
+    return sys.getsizeof(body) if body else 0
+
+
 def extract_document(data, mode, timeout, environment):
     try:
         fd = os.memfd_create('luma-document-text', os.MFD_CLOEXEC)
@@ -97,20 +102,34 @@ def extract_document(data, mode, timeout, environment):
 class OcrBudget:
     def __init__(self):
         self.remaining = OCR_MAX_FILES
+        self.seconds = OCR_TOTAL_SECONDS
+
+    @property
+    def available(self):
+        return self.remaining > 0 and self.seconds > 0
 
     def extract(self, data):
-        if not self.remaining:
+        if not self.available:
             return '', LIMITED
         self.remaining -= 1
-        return extract_document(data, 'pdf-ocr', OCR_TIMEOUT, {'LANG': 'C.UTF-8', 'OMP_THREAD_LIMIT': '1'})
+        started = time.monotonic()
+        try:
+            return extract_document(data, 'pdf-ocr', min(OCR_TIMEOUT, self.seconds),
+                                    {'LANG': 'C.UTF-8', 'OMP_THREAD_LIMIT': '1'})
+        finally:
+            self.seconds -= time.monotonic() - started
+
+
+def extract_selectable(data, mode, detect_scans):
+    if not data:
+        return '', UNSUPPORTED
+    if mode == 'pdf' and detect_scans:
+        mode = 'pdf-detect-scan'
+    return extract_document(data, mode, DOCUMENT_TIMEOUT, {'LANG': 'C.UTF-8'})
 
 
 def read_structured_document(data, mode, ocr=None):
-    if not data:
-        return '', False
-    if mode == 'pdf' and ocr is not None:
-        mode = 'pdf-detect-scan'
-    body, status = extract_document(data, mode, DOCUMENT_TIMEOUT, {'LANG': 'C.UTF-8'})
+    body, status = extract_selectable(data, mode, ocr is not None)
     if status == NEEDS_OCR:
         recognized, status = ocr.extract(data)
         return (recognized, False) if status == 0 else (body, True)
@@ -121,6 +140,7 @@ class Contents:
     def __init__(self, cache=None, ocr=None):
         self.refresh = True
         self.pending = collections.deque()
+        self.pending_ocr = collections.deque()
         self.cache = cache
         self.ocr = ocr
         self.entries = cache.load() if cache is not None else {}
@@ -130,7 +150,7 @@ class Contents:
         self.limited = False
         self.document_limits = set()
         self.memory_skips = set()
-        self.body_bytes = sum(sys.getsizeof(body) for _, body in self.entries.values() if body)
+        self.body_bytes = sum(text_memory(body) for _, body in self.entries.values())
 
     def reconcile(self, directories):
         allowed, total = {}, 0
@@ -161,10 +181,12 @@ class Contents:
                     continue
                 allowed[directory, name] = identity
         retained = {key: entry for key, entry in self.entries.items() if allowed.get(key) == entry[0]}
-        body_bytes = sum(sys.getsizeof(body) for _, body in retained.values() if body)
+        body_bytes = sum(text_memory(body) for _, body in retained.values())
         if body_bytes < self.body_bytes:
             for key in self.memory_skips:
-                retained.pop(key, None)
+                entry = retained.pop(key, None)
+                if entry is not None:
+                    body_bytes -= text_memory(entry[1])
         self.body_bytes = body_bytes
         self.dirty |= len(retained) != len(self.entries)
         self.entries = retained
@@ -173,39 +195,67 @@ class Contents:
         self.cache_hits += len(self.loaded & self.entries.keys())
         self.loaded.clear()
         self.pending = collections.deque((key, identity) for key, identity in allowed.items() if key not in self.entries)
+        self.pending_ocr = collections.deque((key, identity) for key, identity in self.pending_ocr
+                                             if key in retained and retained[key][0] == identity)
         self.refresh = False
 
-    def step(self, directory_fd):
-        key, identity = self.pending.popleft()
+    @staticmethod
+    def read(directory_fd, key, identity, limit):
         directory, name = key
-        mode = name.casefold().rpartition('.')[2]
-        structured = mode in FORMATS
-        data = b''
         try:
             fd = directory_fd(directory)
             try:
-                data = read_document(fd, name, identity, MAX_DOCUMENT_BYTES if structured else TEXT_MAX_BYTES)
+                return read_document(fd, name, identity, limit)
             finally:
                 os.close(fd)
         except OSError:
-            pass
+            return b''
+
+    def step(self, directory_fd):
+        key, identity = self.pending.popleft()
+        mode = key[1].casefold().rpartition('.')[2]
+        structured = mode in FORMATS
+        data = self.read(directory_fd, key, identity, MAX_DOCUMENT_BYTES if structured else TEXT_MAX_BYTES)
         if structured:
-            body, limited = read_structured_document(data, mode, self.ocr)
+            body, status = extract_selectable(data, mode, self.ocr is not None)
         else:
-            body, limited = read_text(data), False
-        size = sys.getsizeof(body) if body else 0
-        if self.body_bytes + size > MAX_BODY_MEMORY:
-            body, limited, size = '', True, 0
+            body, status = read_text(data), 0
+        needs_ocr = status == NEEDS_OCR
+        self.store(key, identity, body, limited=status not in (0, UNSUPPORTED, NEEDS_OCR),
+                   cacheable=not needs_ocr)
+        if needs_ocr and key not in self.memory_skips:
+            self.pending_ocr.append((key, identity))
+        return structured
+
+    def ocr_step(self, directory_fd):
+        if not self.ocr.available:
+            self.document_limits.update(key for key, _ in self.pending_ocr)
+            self.pending_ocr.clear()
+            return
+        key, identity = self.pending_ocr.popleft()
+        data = self.read(directory_fd, key, identity, MAX_DOCUMENT_BYTES)
+        body, status = self.ocr.extract(data) if data else ('', LIMITED)
+        if status:
+            self.document_limits.add(key)
+        else:
+            self.store(key, identity, body)
+
+    def store(self, key, identity, body, *, limited=False, cacheable=True):
+        _, previous = self.entries.get(key, (identity, ''))
+        old_size, size = text_memory(previous), text_memory(body)
+        if self.body_bytes + size - old_size > MAX_BODY_MEMORY:
             self.memory_skips.add(key)
-        self.body_bytes += size
+            self.document_limits.add(key)
+            self.entries.setdefault(key, (identity, ''))
+            return
+        self.body_bytes += size - old_size
         if limited:
             self.document_limits.add(key)
         self.entries[key] = identity, body
-        self.dirty |= bool(body) and not limited
-        return structured
+        self.dirty |= bool(body) and not limited and cacheable
 
     def flush(self):
-        if self.cache is not None and self.dirty and not self.pending:
+        if self.cache is not None and self.dirty and not (self.pending or self.pending_ocr):
             # Keep incomplete bodies in memory so a fresh worker can retry their OCR.
             self.cache.save({key: entry for key, entry in self.entries.items() if key not in self.document_limits})
             self.dirty = False
@@ -254,7 +304,7 @@ class Index:
     @property
     def busy(self):
         return bool(self.scan is not None or self.pending
-                    or (self.contents and (self.contents.refresh or self.contents.pending)))
+                    or (self.contents and (self.contents.refresh or self.contents.pending or self.contents.pending_ocr)))
 
     @property
     def limited(self):
@@ -456,9 +506,12 @@ class Index:
             return
         if self.contents.refresh:
             self.contents.reconcile(self.directories)
-        for _ in range(min(8, len(self.contents.pending))):
-            if self.contents.step(self.directory_fd):
-                break
+        if self.contents.pending:
+            for _ in range(min(8, len(self.contents.pending))):
+                if self.contents.step(self.directory_fd):
+                    break
+        elif self.contents.pending_ocr:
+            self.contents.ocr_step(self.directory_fd)
         self.contents.flush()
 
     def content_candidates(self, terms, exact):
@@ -557,13 +610,17 @@ def main():
         index.advance()
         now = time.monotonic()
         busy = index.busy
+        remaining_ocr = (len(index.contents.pending_ocr)
+                         if index.contents is not None and not index.contents.pending else 0)
         if request and (not busy or sent is None or request != sent['id'] or not sent['busy']
-                        or index.contents is not None and now >= next_progress):
+                        or index.contents is not None and now >= next_progress
+                        or remaining_ocr and not sent.get('remaining_ocr', 0)):
             rows, truncated = index.find(query)
             result = dict(id=request, rows=rows, busy=busy, limited=index.limited or truncated,
                           directories=len(index.directories))
             if index.contents is not None:
                 result['indexed_files'] = len(index.contents.entries)
+                result['remaining_ocr'] = remaining_ocr
                 if index.contents.cache:
                     result.update(cache_hits=index.contents.cache_hits, cache_saved=index.contents.cache.saved)
                 next_progress = now + BODY_PROGRESS_INTERVAL

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from capture import capture
 from control_client import ControlClient
-from file_search_worker import OcrBudget, read_structured_document
+from file_search_worker import Index, OCR_MAX_FILES, OcrBudget, read_structured_document
 from ocr_runtime import verify
 from search_preferences import CACHE
 from session_profile import SessionProfile
@@ -26,6 +27,7 @@ ALL = PDF['ALL']
 SCAN, PLAIN = 'Scanned report.pdf', 'Plain briefing.txt'
 TERMS = 'glacier receipt atlas'
 MIXED, DEFERRED = 'Mixed harbor register.pdf', 'Deferred coastal register.pdf'
+BATCH = {f'X Batch scan {number:02d}.pdf' for number in range(OCR_MAX_FILES - 2)}
 
 RENDER = """
 from pathlib import Path
@@ -37,6 +39,7 @@ from PySide6.QtGui import QFont, QGuiApplication, QImage, QPainter, QPdfWriter
 app = QGuiApplication(['render-scans', '-platform', 'offscreen'])
 home = Path(sys.argv[1])
 raster_pages = ('INDEX COVER', 'WINTER MAP REFERENCE', 'MOUNTAIN PASS', 'EXPEDITION LEDGER')
+batch = tuple(('Documents/'+name, (('', 'AMBER SHIPPING LEDGER'),)) for name in sys.argv[2:])
 for filename, pages in (
     ('Documents/Scanned report.pdf', tuple(('', text) for text in ('RECEIPT COVER', 'GLACIER RECEIPT ATLAS'))),
     ('Documents/Mixed harbor register.pdf',
@@ -47,6 +50,7 @@ for filename, pages in (
     ('Four pages.pdf', tuple(('', text) for text in raster_pages)),
     ('Long mixed.pdf', tuple(('', text) for text in raster_pages) + (('Harbor appendix', ''),)),
     ('Replacement.pdf', (('', 'FRESH COASTAL SURVEY'),)),
+    *batch,
 ):
     writer = QPdfWriter(str(home/filename))
     writer.setResolution(72)
@@ -81,7 +85,8 @@ def verify_limits(home, record):
     assert read_structured_document(data, 'pdf', OcrBudget()) == ('receipt cover '+TERMS, False)
     chinese = (home/'Chinese.pdf').read_bytes()
     assert read_structured_document(chinese, 'pdf', OcrBudget()) == ('北方仓库收货记录', False)
-    budget = OcrBudget()
+    with patch('file_search_worker.OCR_MAX_FILES', 2):
+        budget = OcrBudget()
     assert read_structured_document((home/'Four pages.pdf').read_bytes(), 'pdf', budget) == ('', True)
     record('image-only PDFs are searchable on later pages and Simplified Chinese terms survive OCR word spacing')
 
@@ -104,21 +109,94 @@ def verify_limits(home, record):
     assert read_structured_document(long_mixed, 'pdf', OcrBudget()) == ('harbor appendix', True)
     record('OCR timeout and scan-page overflow preserve the independently extracted text layer')
 
+    with patch('file_search_worker.OCR_TOTAL_SECONDS', 0.001):
+        budget = OcrBudget()
+    assert read_structured_document(mixed, 'pdf', budget) == (native, True)
+    assert not budget.available and budget.remaining == OCR_MAX_FILES-1
+    record('the cumulative deadline limits OCR before the document quota is exhausted')
+
+
+def verify_queue(base, source, record):
+    home = base/'queue-fixture'
+    documents = home/'Documents'
+    documents.mkdir(parents=True)
+    first, later = documents/'First.pdf', documents/'Second.pdf'
+    data = (source/'Downloads'/DEFERRED).read_bytes()
+    first.write_bytes(data)
+    later.write_bytes(data)
+    index = Index(home, (documents,), contents=True)
+    try:
+        contents = index.contents
+        while index.busy and (contents.refresh or contents.pending):
+            index.advance()
+        assert len(contents.pending_ocr) == 2 and contents.ocr.remaining == OCR_MAX_FILES
+        assert {row['name'] for row in index.find('coastal register')[0]} == {first.name, later.name}
+        first.chmod(0)
+        index.advance()
+        assert contents.ocr.remaining == OCR_MAX_FILES and len(contents.pending_ocr) == 1
+        index.events()
+        while index.busy:
+            index.advance()
+        assert [row['name'] for row in index.find('silver tide table')[0]] == [later.name]
+        record('a queued file is revalidated before OCR and permission withdrawal does not spend the budget')
+    finally:
+        first.chmod(0o600)
+        os.close(index.fd)
+
 
 def exercise(desk, home, profile, signature, record):
     query, results = LOCATIONS['query'], LOCATIONS['search_view']
     content = lambda: INDEX['shell_state'](desk)['content_open']
     source = home/'Documents'/SCAN
     cache = profile/'state'/CACHE
-    INDEX['keep_index'](desk, profile/'config/file-search.json', True)
+    complete = {SCAN, PLAIN, MIXED} | BATCH
+
+    def active_ocr_child():
+        pid = INDEX['shell_state'](desk)['file_search']['worker_pid']
+        if pid:
+            try:
+                children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+                for child in children:
+                    command = Path(f'/proc/{child}/cmdline').read_bytes().split(b'\0')
+                    if b'pdf-ocr' in command:
+                        return pid, child
+            except FileNotFoundError:
+                pass
+
+    def stopped(child):
+        try:
+            state = Path(f'/proc/{child}/stat').read_text().rsplit(')', 1)[1].split()[0]
+            return state == 'Z'
+        except FileNotFoundError:
+            return True
+
     query(desk, '?? '+TERMS)
+    index_pid, child = wait(active_ocr_child, 'live OCR process belonging to the Launcher worker')
+    INDEX['close_launcher'](desk, clear=False)
+    wait(lambda: not Path(f'/proc/{index_pid}').exists() and stopped(child), 'OCR stops with the original worker')
+    assert not cache.exists()
+    record('closing the Launcher during active OCR stops both owned processes')
+
+    INDEX['keep_index'](desk, profile/'config/file-search.json', True)
+    started = time.monotonic()
+    query(desk, '?? '+TERMS)
+
+    def text_first():
+        shell = INDEX['shell_state'](desk)
+        return (shell['file_search']['busy']
+                and {row['name'] for row in shell['filtered_catalog']} == {PLAIN})
+
+    wait(text_first, 'plain result visible while image recognition is pending')
+    record('the real Launcher finds ordinary text while the scanned documents are still pending')
+
     state = results(desk, ALL, [SCAN, PLAIN])
     assert state['cache_saved'] and state['limited']
     with cache.open() as stored:
         header = json.loads(stored.readline())
         assert header['ocr_runtime'] == signature and header['version'] == 6
-    assert INDEX['cache_names'](cache) == {SCAN, PLAIN, MIXED}
-    record('the actual Launcher blends scan OCR with UTF-8 text and saves a private runtime-bound index')
+    assert INDEX['cache_names'](cache) == complete
+    record('the actual Launcher blends scan OCR with UTF-8 text and saves a private runtime-bound index',
+           recognized=len(complete)-1, settled_ms=round((time.monotonic()-started)*1000))
     time.sleep(.15)
     session = desk.session
     capture(session['display'], session['xauthority'], desk.run/'scan-search.png', session['host_window'])
@@ -137,17 +215,18 @@ def exercise(desk, home, profile, signature, record):
 
     change_body('waterfront manifest winter map reference', [MIXED])
     change_body('illustration only', [])
+    change_body('amber shipping ledger', BATCH)
     state = change_body('coastal register', [DEFERRED])
     assert state['limited']
     change_body('silver tide table', [])
-    assert INDEX['cache_names'](cache) == {SCAN, PLAIN, MIXED}
-    record('mixed pages contribute both kinds of text and an exhausted OCR budget keeps uncached text-layer hits')
+    assert INDEX['cache_names'](cache) == complete
+    record('one worker recognizes eight PDFs and keeps the ninth searchable by its text layer when capacity runs out')
 
     INDEX['close_launcher'](desk, clear=False)
     LOCATIONS['click_launcher'](desk)
     state = results(desk, ALL, [DEFERRED])
-    assert state['cache_hits'] == 3 and state['cache_saved'] and not state['limited']
-    assert INDEX['cache_names'](cache) == {SCAN, PLAIN, MIXED, DEFERRED}
+    assert state['cache_hits'] == len(complete) and state['cache_saved'] and not state['limited']
+    assert INDEX['cache_names'](cache) == complete | {DEFERRED}
     record('a fresh worker reuses complete OCR text and retries the document skipped by the earlier worker')
 
     INDEX['close_launcher'](desk, clear=False)
@@ -212,7 +291,7 @@ def main():
     for location in ('Desktop', 'Documents', 'Downloads'):
         (home/location).mkdir(parents=True, mode=0o700)
     (home/'Documents'/PLAIN).write_text('The glacier receipt atlas is filed under G.\n')
-    subprocess.run([str(ROOT/'.local/venv/bin/python'), '-c', RENDER, str(home)],
+    subprocess.run([str(ROOT/'.local/venv/bin/python'), '-c', RENDER, str(home), *sorted(BATCH)],
                    check=True, capture_output=True, timeout=10)
     lease = SessionProfile(profile)
     try:
@@ -231,12 +310,13 @@ def main():
     result = dict(passed=False, remote=args.remote_input, ocr_runtime=signature, checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
-    def record(name):
-        result['checks'].append(dict(name=name, passed=True))
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
     try:
         verify_limits(home, record)
+        verify_queue(base, home, record)
         with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             PDF['install_reader'](base, profile)
