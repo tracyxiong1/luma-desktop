@@ -75,7 +75,7 @@ def checkpoint(path):
     return [DocumentLaunch.parse(item) for item in helpers.read(path).get('documents', [])]
 
 
-def open_document(desk, files, path):
+def launch_from_files(desk, files, path):
     activate_window_menu(desk.control, desk.run, files['id'], desk.send)
     def row():
         state = recovery.files_state(desk.run)
@@ -87,6 +87,10 @@ def open_document(desk, files, path):
     wait(lambda: recovery.files_state(desk.run).get('ui', {}).get('selectedRows') == [item['index']],
          'real Files selection')
     desk.send('key', 'Return')
+
+
+def open_document(desk, files, path):
+    launch_from_files(desk, files, path)
     title = path.read_text().strip()
     return wait(lambda: next((window for window in recovery.windows(desk.control, APP)
                               if window['title'] == title), None), 'mapped reader for '+path.name)
