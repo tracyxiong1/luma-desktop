@@ -66,6 +66,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 用 `scripts/run-session.sh --with-qt-appmenu` 启用 Qt Widgets 全局菜单。通过 XWayland 运行 Qt 应用时同时添加 `--with-x11`。支持导出菜单的 Qt 6.11.3 应用可在顶部栏使用 **App Menu**，默认会话使用应用自己的菜单。[Qt 应用菜单验证](docs/verification/2026-11-20-m3-qt-application-menu.md)
 
+Qt 应用可以在首次进入子菜单时生成条目。等待应用返回期间可按 **Esc** 关闭菜单。[Qt 动态子菜单验证](docs/verification/2026-11-20-m3-qt-lazy-submenus.md)
+
 ## 项目资料
 
 - [持续开发与交付 Handoff](HANDOFF.md)
