@@ -128,12 +128,24 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
             else:ev('windowfocus','--sync',session['host_window'])
             wait(lambda:read('shell-state.json').get('application_service_ready'),'actual Shell directory ready')
             actor=module.Accessibility(session,run);result['atspi_registration']=wait(lambda:actor.request('locate'),'actual Shell accessibility bus')
+            def dock_focus():
+                diagnostic = read('shell-state.json')
+                current = state()['dock_keyboard']
+                observed = diagnostic.get('state', {}).get('dock_keyboard', {})
+                notice = diagnostic.get('dock_entry', {}).get('last') or {}
+                if (current['active'] and current['panel'] == 'dock' and diagnostic.get('shell_root_focused')
+                        and observed.get('active') and observed.get('generation') == current['generation']
+                        and notice.get('entry_generation') == current['generation']):
+                    return diagnostic.get('switcher_ui', {}).get('dock_focus')
+                return None
             def dock(key):
-                previous=read('shell-state.json').get('dock_entry',{}).get('consumed',0)
-                ev('keydown','Super_L','key','F6','keyup','Super_L')
-                wait(lambda:read('shell-state.json').get('dock_entry',{}).get('consumed',0)>previous and read('shell-state.json').get('switcher_ui',{}).get('root_focused')and read('shell-state.json')['switcher_ui'].get('dock_focus')=='launcher','original fresh Dock entry consumed and Launcher focus installed')
+                # After a headless launch the existing Dock borrow can still
+                # be current. Repeating Super+F6 then issues no new notice.
+                if not dock_focus():
+                    ev('keydown','Super_L','key','F6','keyup','Super_L')
+                    wait(dock_focus, 'actual current Dock focus and entry notice')
                 for _ in range(40):
-                    if read('shell-state.json')['switcher_ui']['dock_focus']==key:return
+                    if dock_focus() == key:return
                     ev('key','Right');time.sleep(.04)
                 raise AssertionError('Dock key not found: '+key)
             def launch(name):
