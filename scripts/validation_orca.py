@@ -71,7 +71,7 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address'], GDK_BACKEND='x11', XDG_SESSION_TYPE='x11',
             PYTHONPATH=str(self.bundle / 'usr/lib/python3/dist-packages'),
             GI_TYPELIB_PATH=str(lib / 'girepository-1.0'), GST_PLUGIN_PATH_1_0=str(lib / 'gstreamer-1.0'),
-            PYTHONUNBUFFERED='1')
+            PYTHONUNBUFFERED='1', PYTHONFAULTHANDLER='1')
         checkpoint = self.checkpoint()
         # The standard launch reports any pre-existing Orca without replacing it.
         self.launch('orca', ['--user-prefs', str(directory / 'prefs'),
@@ -87,8 +87,9 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
         log_start, pcm_start = checkpoint
 
         def utterance():
-            if any(child.poll() is not None for child in self.children):
-                raise RuntimeError('The private Orca or speech process exited')
+            for child in self.children:
+                if child.poll() is not None:
+                    raise RuntimeError(f'{Path(child.args[0]).name} exited with status {child.returncode}')
             with self.speech_log.open('rb') as log:
                 log.seek(log_start)
                 data = log.read().decode('utf-8', errors='replace')

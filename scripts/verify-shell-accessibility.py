@@ -2,8 +2,8 @@
 """Real Launcher keyboard/AT-SPI actions on a private display and D-Bus session.
 
 The full suite opens the Launcher with its mouse button. The entry suite uses
-AT-SPI Press from application focus, without a physical popup gesture.
-This checks the accessibility protocol, not Orca speech or full I06 acceptance.
+AT-SPI Press from application focus, without a physical popup gesture. It can
+also verify speech with an isolated Orca runtime.
 """
 import argparse
 import hashlib
@@ -22,6 +22,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +72,7 @@ def popup_subtree(nodes):
     return result
 
 
-def source_hashes():
+def source_hashes(with_orca=False):
     paths = ['shell/main.py', 'shell/catalog_search.py', 'shell/input_receipts.py', 'shell/Shell.qml', 'shell/Probe.qml',
              'scripts/run-session.sh', 'scripts/run-session.py', 'scripts/env.sh',
              'scripts/qt_runtime.py', 'scripts/control_client.py', 'scripts/validation.py', 'scripts/validation_dock.py',
@@ -86,6 +87,8 @@ def source_hashes():
              'dependencies/qt-build-packages.txt', 'dependencies/qt-build-packages.sha256',
              'dependencies/build-tools.txt', 'shell/requirements.txt',
              'dependencies/smithay/source.json', 'Cargo.toml', 'Cargo.lock']
+    if with_orca:
+        paths.append('scripts/validation_orca.py')
     paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'dependencies/smithay').glob('*.patch'))]
     paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'dependencies/qt-wayland').iterdir()) if p.is_file()]
@@ -169,28 +172,31 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
     parser.add_argument('--with-ime', action='store_true', help='also verify fresh Fcitx preedit/commit after popup close')
+    parser.add_argument('--orca-runtime', type=Path, help='also verify speech in the native AT-SPI entry suite')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--rapid-reopen-only', type=int, metavar='COUNT',
                         help='only exercise 1–100 immediate Escape/reopen cycles and final editor input')
     modes.add_argument('--accessible-entry-only', action='store_true')
     modes.add_argument('--remote-entry-gate-only', action='store_true')
     args = parser.parse_args()
+    if args.orca_runtime and not args.accessible_entry_only:
+        parser.error('--orca-runtime requires --accessible-entry-only')
     if args.rapid_reopen_only is not None and not 1 <= args.rapid_reopen_only <= 100:
         parser.error('--rapid-reopen-only must be between 1 and 100')
     run = (args.output_dir or ROOT/'.local/verification'/
            f'shell-accessibility-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     session_dir = run/'session'
-    result = dict(scope=__doc__, source_sha256=source_hashes(), checks=[], passed=False, with_ime=args.with_ime,
+    result = dict(scope=__doc__, source_sha256=source_hashes(args.orca_runtime), checks=[], passed=False,
+                  with_ime=args.with_ime, with_orca=bool(args.orca_runtime),
                   mode='remote-entry-gate-only' if args.remote_entry_gate_only else
                   'accessible-entry-only' if args.accessible_entry_only else
                   'rapid-reopen-only' if args.rapid_reopen_only else 'full',
-                  gpu_validation=False, limitations=[
-                      'Real AT-SPI queries/events/actions; no Orca speech or full Qt/GTK SDK acceptance'])
+                  gpu_validation=False, limitations=['Private software session; full I06 and hardware acceptance pending'])
     references = {str(pid): process_start(pid) for pid in (4011, 4870)}
     reference_display = {str(p): (p.stat().st_dev, p.stat().st_ino) for p in
                          (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')) if p.exists()}
-    supervisor = session = control = accessibility = remote = None
+    supervisor = session = control = accessibility = remote = orca = None
     owned, display_paths = {}, {}
     stage, expected_text = 'private startup', 'accessibility-keeps-original'
     fixture_id = 'org.luma.LauncherProbe.desktop'
@@ -276,7 +282,8 @@ def main():
         if atspi:
             assert accessibility.request('set_text', path=node['path'], text=value) is True
         else:
-            assert accessibility.request('focus', path=node['path']) is True
+            if 'focused' not in node['states']:
+                assert accessibility.request('focus', path=node['path']) is True
             ev('key', 'ctrl+a')
             ev('type', '--clearmodifiers', '--', value)
         wait(lambda: diagnostic().get('catalog_query') == value, 'actual search result filtering')
@@ -287,10 +294,12 @@ def main():
         (run/(name+'.json')).write_text(json.dumps(nodes, ensure_ascii=False, indent=2)+'\n')
         return nodes
 
-    def returned(suffix):
+    def returned(suffix, on_focus=None):
         nonlocal expected_text
         wait(lambda: not diagnostic().get('catalog_popup_visible') and note()['active'], 'original application focus')
         assert note_text() == expected_text
+        if on_focus:
+            on_focus()
         ev('key', 'ctrl+End')
         ev('type', '--clearmodifiers', '--', suffix)
         expected_text += suffix
@@ -413,6 +422,10 @@ def main():
             assert note()['id'] == origin['id']
             record('authenticated keyboard closure returns input to the original Notes window')
         elif args.accessible_entry_only:
+            if args.orca_runtime:
+                stage = 'private screen reader starts while Notes is focused'
+                orca = OrcaSpeech(args.orca_runtime, session, run)
+                record('Orca starts actual eSpeak NG speech', speech=orca.start())
             stage = 'explicit AT-SPI Press opens the Launcher from Notes focus'
             origin = note()
             assert origin['active'] and not diagnostic().get('catalog_popup_visible')
@@ -440,15 +453,40 @@ def main():
                             generation=(generation_hi << 32) | generation_lo,
                             context=int(after['context_counter']), role=role)
 
+            speech_start = orca.checkpoint() if orca else None
             first = open_accessible_popup()
             assert note_text() == expected_text
             record('AT-SPI Press without a physical gesture opens the exact native Launcher popup',
                    opening=first, origin=origin['id'])
+            if orca:
+                record('Orca speaks the focused search field after the first AT-SPI opening',
+                       speech=orca.hear(speech_start, 'Search applications'))
             stage = 'AT-SPI search and close restores the original client'
             search('A11y Result 04', atspi=True)
             accessibility.node('A11y Result 04', 'list item')
-            accessibility.press('Close applications', 'push button')
-            returned('-accessible-close')
+            if orca:
+                stage = 'Orca reads search result and close control reached with the keyboard'
+                checkpoint = orca.checkpoint()
+                ev('key', 'Down')
+                accessibility.node('A11y Result 04', 'list item', focused=True, selected=True)
+                spoken_result = orca.hear(checkpoint, 'A11y Result 04')
+                checkpoint = orca.checkpoint()
+                ev('key', 'Tab')
+                accessibility.node('Close applications', 'push button', focused=True)
+                spoken_close = orca.hear(checkpoint, 'Close applications')
+                record('Orca speaks the selected application and the close button',
+                       result=spoken_result, close=spoken_close)
+                checkpoint = orca.checkpoint()
+                ev('key', 'space')
+
+                def speak_return():
+                    record('Orca speaks the original Notes window after Launcher closes',
+                           speech=orca.hear(checkpoint, 'Luma Notes'))
+
+                returned('-accessible-close', speak_return)
+            else:
+                accessibility.press('Close applications', 'push button')
+                returned('-accessible-close')
             assert note()['id'] == origin['id']
             record('AT-SPI search and close give real keyboard input back to the original Notes window')
             stage = 'a second native AT-SPI opening has its own focus and accepts Escape'
@@ -470,6 +508,62 @@ def main():
             assert not diagnostic()['catalog_popup_visible'] and note_text() == expected_text
             record('AT-SPI opens, searches and launches Settings through the original popup context',
                    opening=third, settings=settings['id'])
+            if orca:
+                stage = 'Orca reads the keyboard Launcher entry and search field from Settings'
+                checkpoint = orca.checkpoint()
+                ev('key', 'Super_L+F6')
+                wait(lambda: diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'actual Dock entry')
+                accessibility.node('Applications', 'push button', focused=True)
+                spoken_entry = orca.hear(checkpoint, 'Applications push button')
+                checkpoint = orca.checkpoint()
+                ev('key', 'space')
+                accessibility.node('Search applications', 'text', focused=True)
+                spoken_search = orca.hear(checkpoint, 'Search applications')
+                record('Orca speaks the keyboard Launcher entry and the focused search field',
+                       entry=spoken_entry, search=spoken_search)
+
+                stage = 'Orca reports empty results and an unavailable launch without losing search focus'
+                checkpoint = orca.checkpoint()
+                search('Private fixture with no application match')
+                wait(lambda: not diagnostic()['filtered_catalog'], 'actual empty search')
+                accessibility.node('No applications found', 'notification')
+                empty = orca.hear(checkpoint, 'No applications found')
+                accessibility.node('Search applications', 'text', focused=True)
+                search('A11y Retry')
+                failed = wait(lambda: (row := launcher_result()) and row.get('launch_blocked') and row,
+                              'application preflight reports a missing executable')
+                checkpoint = orca.checkpoint()
+                ev('key', 'Return')
+                failure = 'A11y Retry. Unavailable. '+failed['detail']
+                accessibility.node(failure, 'notification')
+                unavailable = orca.hear(checkpoint, failed['detail'])
+                assert launch() is None
+                accessibility.node('Search applications', 'text', focused=True)
+                record('Orca speaks no-results and failed launch status while the query remains editable',
+                       empty=empty, unavailable=unavailable)
+
+                stage = 'live repair withdraws the failure and a fresh keyboard action runs the original entry'
+                install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
+                    [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
+                    visible=True, app_ids=['org.luma.LauncherProbe'])
+                wait(lambda: (row := launcher_result()) and not row['launch_blocked'], 'the open query receives the repaired entry')
+                wait(lambda: accessibility.find(failure, 'notification') is None, 'stale failure notification is withdrawn')
+                assert accessibility.node('Search applications', 'text', focused=True)['text'] == 'A11y Retry'
+                checkpoint = orca.checkpoint()
+                ev('key', 'Down')
+                accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
+                spoken = orca.hear(checkpoint, 'A11y Retry')
+                ev('key', 'Return')
+                client = wait(lambda: (window := fixture_window()) and window['active'] and window['buffer'] and window,
+                              'the repaired desktop ID maps a real window and receives focus')
+                own(client['pid'])
+                wait(lambda: not diagnostic().get('catalog_popup_visible'), 'a successful launch closes the directory')
+                ev('type', '--clearmodifiers', '--', 'orca-keyboard-retry')
+                wait(lambda: probe().get('windows') and probe()['windows'][0]['text'] == 'orca-keyboard-retry',
+                     'real keyboard input reaches the launched client')
+                assert note_text() == expected_text
+                record('The repaired result is spoken and launches from the same query by keyboard',
+                       result=spoken, window=client['id'])
         elif args.rapid_reopen_only:
             rapid_reopen(args.rapid_reopen_only)
         else:
@@ -507,7 +601,7 @@ def main():
             stage = 'empty search and no unintended launch'
             before = read(session_dir/'application-service-state.json')['launches']
             search('No match in the private fixture')
-            wait(lambda: any(n.get('role') == 'label' and n.get('name') == 'No applications found'
+            wait(lambda: any(n.get('role') in ('label', 'notification') and n.get('name') == 'No applications found'
                              for n in popup_subtree(accessibility.snapshot())), 'readable empty status in the actual popup tree')
             ev('key', 'Return')
             ev('key', 'Tab')
@@ -774,6 +868,9 @@ def main():
                 pass
         print(result['error'], flush=True)
     finally:
+        if orca:
+            result['orca_cleanup'] = orca.close()
+            result['passed'] &= result['orca_cleanup']
         if accessibility:
             try:
                 accessibility.close()
@@ -829,7 +926,7 @@ def main():
             reference_unchanged=references == {str(pid): process_start(pid) for pid in (4011, 4870)}
                 and reference_display == {path: (Path(path).stat().st_dev, Path(path).stat().st_ino)
                                           for path in reference_display if Path(path).exists()})
-        result['source_end_sha256'] = source_hashes()
+        result['source_end_sha256'] = source_hashes(args.orca_runtime)
         result['source_unchanged'] = result['source_end_sha256'] == result['source_sha256']
         result['qt_library_unchanged'] = all(digest(Path(path)) == expected
             for mapping in result.get('running_qt_mappings', []) for path, expected in mapping['library_sha256'].items())

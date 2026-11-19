@@ -323,6 +323,7 @@ ApplicationWindow {
                 Popup {
                     id: applicationDirectory
                     readonly property string title: "Applications"
+                    readonly property string emptyMessage: "No applications found"
                     Accessible.name: title
                     parent: launcherButton
                     popupType: Popup.Window
@@ -355,7 +356,10 @@ ApplicationWindow {
                     function allowLaunch(item) {
                         if (!item.launchError.length) return true
                         actionError = ""
-                        item.announceLaunchError()
+                        if (applicationSearch.activeFocus)
+                            applicationSearch.unavailableTarget = item.launchTarget
+                        else
+                            item.announceLaunchError()
                         desktop.directory.refresh()
                         return false
                     }
@@ -444,13 +448,44 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             placeholderText: "Search applications"
                             Accessible.name: "Search applications"
+                            readonly property var unavailableItem: {
+                                const item = applicationList.currentItem
+                                return unavailableTarget && item && item.launchTarget === unavailableTarget && item.launchError
+                                    ? item : null
+                            }
+                            onUnavailableItemChanged: if (!unavailableItem) unavailableTarget = ""
+                            readonly property bool emptyResults: applicationDirectory.opened
+                                && desktop.directory.ready && desktop.directory.count === 0
+                            property bool settledEmpty: false
+                            property string unavailableTarget: ""
+                            Timer {
+                                id: emptySearchDelay
+                                interval: 250
+                                onTriggered: applicationSearch.settledEmpty = true
+                            }
+                            function updateEmptyFeedback() {
+                                if (!emptyResults) {
+                                    emptySearchDelay.stop()
+                                    settledEmpty = false
+                                } else if (!settledEmpty) {
+                                    emptySearchDelay.restart()
+                                }
+                            }
+                            onEmptyResultsChanged: updateEmptyFeedback()
                             selectByMouse: true
                             onTextChanged: {
                                 applicationDirectory.cancelAttempt()
+                                unavailableTarget = ""
                                 desktop.directory.search(text)
                                 applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
+                                updateEmptyFeedback()
                             }
-                            onActiveFocusChanged: if (!activeFocus) applicationDirectory.cancelKeyboard()
+                            onActiveFocusChanged: {
+                                if (!activeFocus) {
+                                    unavailableTarget = ""
+                                    applicationDirectory.cancelKeyboard()
+                                }
+                            }
                             Keys.priority: Keys.BeforeItem
                             Keys.onPressed: event => {
                                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -543,6 +578,7 @@ ApplicationWindow {
                                     : catalogInfo.state === "running_no_window" ? "Running" : "Open"
                                 readonly property string detailText: catalogInfo.detail || catalogInfo.comment || catalogInfo.desktop_id
                                 readonly property string actionDescription: actionText + ". " + detailText
+                                readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 width: ListView.view.width
                                 height: 62
                                 enabled: desktop.directory.ready
@@ -561,7 +597,7 @@ ApplicationWindow {
                                 property string activationHandle: ""
                                 property int activationKey: 0
                                 function announceLaunchError() {
-                                    Accessible.announce(catalogInfo.name + ". " + actionDescription, Accessible.Polite)
+                                    Accessible.announce(launchErrorMessage, Accessible.Polite)
                                 }
                                 function cancelActivation() {
                                     if (activationHandle.length) desktop.cancelLaunchAction(activationHandle)
@@ -659,21 +695,38 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            Label { anchors.centerIn: parent; visible: desktop.directory.count === 0; text: "No applications found"; color: theme.tokens.colors.muted; Accessible.ignored: true }
+                            Label { anchors.centerIn: parent; visible: desktop.directory.count === 0; text: applicationDirectory.emptyMessage; color: theme.tokens.colors.muted; Accessible.ignored: true }
                         }
-                        Label {
-                            id: catalogStatus
+                        Item {
                             Layout.fillWidth: true
-                            text: desktop.directory.message || (desktop.directory.count === 0
-                                ? "No applications found" : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
-                                + (applicationDirectory.actionError.length ? ". " + applicationDirectory.actionError : "")
-                            wrapMode: Text.Wrap
-                            color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
-                            font.pixelSize: theme.tokens.font.small
-                            Accessible.focusable: false
-                            onTextChanged: {
-                                if (applicationDirectory.visible && text)
-                                    Accessible.announce(text, Accessible.Polite)
+                            implicitHeight: catalogFeedback.visible ? catalogFeedback.implicitHeight : catalogStatus.implicitHeight
+                            Label {
+                                id: catalogStatus
+                                width: parent.width
+                                visible: !catalogFeedback.visible
+                                text: desktop.directory.message || (desktop.directory.count === 0
+                                    ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
+                                    + (applicationDirectory.actionError.length ? ". " + applicationDirectory.actionError : "")
+                                wrapMode: Text.Wrap
+                                color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                font.pixelSize: theme.tokens.font.small
+                                Accessible.focusable: false
+                                onTextChanged: {
+                                    if (applicationDirectory.visible && text && text !== applicationDirectory.emptyMessage)
+                                        Accessible.announce(text, Accessible.Polite)
+                                }
+                            }
+                            Label {
+                                id: catalogFeedback
+                                width: parent.width
+                                visible: text.length > 0
+                                text: applicationSearch.unavailableItem ? applicationSearch.unavailableItem.launchErrorMessage
+                                    : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : ""
+                                wrapMode: Text.Wrap
+                                color: applicationSearch.unavailableItem ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                font.pixelSize: theme.tokens.font.small
+                                Accessible.role: Accessible.Notification
+                                Accessible.focusable: false
                             }
                         }
                     }
