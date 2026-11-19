@@ -428,15 +428,19 @@ impl Luma {
         let (launch_foreground, launch_authority) = self.launch_first_map(window);
         let parent = self.refresh_window_parent(window);
         if parent.is_none() {
-            let location = self
-                .restored_window_location(window)
-                .or_else(|| self.space.element_location(window));
+            let (location, minimized) = self.apply_window_placement(window).unwrap_or_default();
+            let location = location.or_else(|| self.space.element_location(window));
             if let Some(location) = location {
                 // The first committed buffer supplies the actual window size.
                 // Use the same bounds as output changes and restore, without
                 // raising a newly mapped background window here.
                 let position = self.clamp_window_location(window, location);
                 self.relocate_window(window, position);
+            }
+            if minimized && self.minimize_window_state(window) && !launch_foreground {
+                self.layout_shell();
+                self.enforce_modal_focus();
+                return;
             }
         }
         if let Some(parent) = parent {

@@ -45,6 +45,14 @@ impl Luma {
     }
 
     pub fn minimize_window(&mut self, window: &Window) -> bool {
+        if !self.minimize_window_state(window) {
+            return false;
+        }
+        self.save_window_minimization(&self.window_group_root(window));
+        true
+    }
+
+    pub(crate) fn minimize_window_state(&mut self, window: &Window) -> bool {
         if !self.mapped_windows.contains(window)
             || window
                 .x11_surface()
@@ -102,6 +110,8 @@ impl Luma {
     }
 
     pub fn restore_minimized(&mut self, window: &Window) {
+        let root = self.window_group_root(window);
+        let was_minimized = self.minimized_windows.contains_key(&root);
         for window in self.window_group(window) {
             if let Some(location) = self.minimized_windows.remove(&window) {
                 let location = self.clamp_window_location(&window, location);
@@ -130,6 +140,9 @@ impl Luma {
                     crate::gtk_shell::send_pending_configure(top);
                 }
             }
+        }
+        if was_minimized && !self.minimized_windows.contains_key(&root) {
+            self.save_window_minimization(&root);
         }
     }
 
@@ -175,7 +188,7 @@ impl Luma {
             .window_parents
             .get(window)
             .is_some_and(|parent| self.minimized_windows.contains_key(parent));
-        hidden_parent && self.minimize_window(window)
+        hidden_parent && self.minimize_window_state(window)
     }
 
     pub fn retained_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {

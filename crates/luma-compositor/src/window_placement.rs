@@ -52,6 +52,10 @@ impl SavedLayout {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Placement {
@@ -62,6 +66,8 @@ struct Placement {
     height: i32,
     #[serde(default, skip_serializing_if = "SavedLayout::is_floating")]
     layout: SavedLayout,
+    #[serde(default, skip_serializing_if = "is_false")]
+    minimized: bool,
 }
 
 impl Placement {
@@ -106,7 +112,7 @@ impl Document {
                     .windows
                     .values()
                     .chain(self.files_windows.values().map(|record| &record.placement))
-                    .all(|placement| placement.layout.is_floating()))
+                    .all(|placement| placement.layout.is_floating() && !placement.minimized))
             && self.files_windows.iter().all(|(slot, record)| {
                 (1..=MAX_FILES_SLOTS).contains(slot)
                     && valid_identity(&record.identity)
@@ -128,7 +134,7 @@ impl Document {
     }
 
     fn set(&mut self, key: Key, identity: Option<String>, placement: Placement) {
-        if !placement.layout.is_floating() {
+        if !placement.layout.is_floating() || placement.minimized {
             self.version = 3;
         }
         match (key, identity) {
@@ -323,10 +329,10 @@ impl Luma {
         }
     }
 
-    pub(crate) fn restored_window_location(
+    pub(crate) fn apply_window_placement(
         &mut self,
         window: &Window,
-    ) -> Option<Point<i32, Logical>> {
+    ) -> Option<(Option<Point<i32, Logical>>, bool)> {
         let (key, _) = self.placement_key(window)?;
         if self.window_placements.owners.get(&key) != Some(window) {
             return None;
@@ -335,7 +341,12 @@ impl Luma {
         if let Some(id) = self.window_ids.get(window) {
             self.workspaces.assign(*id, placement.workspace);
         }
-        (!self.window_is_constrained(window)).then_some((placement.x, placement.y).into())
+        let location =
+            (!self.window_is_constrained(window)).then_some((placement.x, placement.y).into());
+        Some((
+            location,
+            placement.minimized && self.restores_window_layout(window),
+        ))
     }
 
     pub(crate) fn save_window_placement(&mut self, window: &Window) {
@@ -366,6 +377,34 @@ impl Luma {
             self.window_placements.store(key, identity, placement);
         } else {
             self.save_window_placement(window);
+        }
+    }
+
+    pub(crate) fn save_window_minimization(&mut self, window: &Window) {
+        let Some((key, identity)) = self.placement_key(window) else {
+            return;
+        };
+        if self.window_placements.owners.get(&key) != Some(window)
+            || !self.window_has_buffer(window)
+        {
+            return;
+        }
+        let minimized = self.minimized_windows.contains_key(window);
+        if let Some(mut placement) = self
+            .window_placements
+            .document
+            .get(key, identity.as_deref())
+        {
+            placement.minimized = minimized;
+            self.window_placements.store(key, identity, placement);
+        } else if minimized {
+            // A user can minimize a window before it has ever moved or resized.
+            // Preserve a previously saved layout above while any new configure is pending.
+            let floating = self
+                .window_layouts
+                .get(window)
+                .and_then(|layout| layout.floating);
+            self.save_profile_geometry(window, floating, SavedLayout::default());
         }
     }
 
@@ -403,6 +442,7 @@ impl Luma {
         let Some(rect) = floating.or_else(|| {
             self.space
                 .element_location(window)
+                .or_else(|| self.minimized_windows.get(window).copied())
                 .map(|location| Rectangle::new(location, window.geometry().size))
         }) else {
             return;
@@ -417,6 +457,7 @@ impl Luma {
             width: rect.size.w,
             height: rect.size.h,
             layout,
+            minimized: self.minimized_windows.contains_key(window),
         };
         self.window_placements.store(key, identity, placement);
     }
