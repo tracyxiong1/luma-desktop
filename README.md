@@ -287,7 +287,7 @@ Shell 就绪后，Qt 主事件循环持续应答监管探测。探测等待超�
 如需跨启动保留外观、默认应用等配置以及 Files 任务记录，可使用持久配置目录。每次会话继续使用新的运行目录和远程凭据，同一配置目录同时只允许一个会话使用。
 
 ```bash
-scripts/run-session.sh --with-demo --session-profile "$PWD/.local/profiles/desktop"
+scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 ```
 
 首次使用空目录。以后用同一路径重开即可。实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
@@ -303,6 +303,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop" --restor
 新开的实例使用已保存的主窗口位置和桌面。已运行的应用保持原实例。会话记录可查看重开结果。[应用重开验证](docs/verification/2026-11-19-m3-application-recovery.md)
 
 自动重开的 Files 恢复标签页顺序、每页当前目录和活动标签。目录已删除或无法读取时，标签仍可打开并显示读取错误。[Files 标签页恢复](docs/verification/2026-11-19-m3-files-tab-session.md)
+
+使用持久配置时，从启动器打开 Luma Notes，可打开和保存本地 UTF-8 文本文档。会话恢复会按保存的路径重开文档并读取当前磁盘内容。修改后用 **Save** 写入原文件，或用 **Save As…** 另存。[Notes 文档恢复](docs/verification/2026-11-19-m3-notes-document-recovery.md)
 
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
