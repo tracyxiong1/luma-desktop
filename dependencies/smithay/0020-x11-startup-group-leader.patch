@@ -1,0 +1,174 @@
+--- a/src/xwayland/xwm/birth.rs
++++ b/src/xwayland/xwm/birth.rs
+@@ -21,10 +21,10 @@
+     fn retire(&self) {
+         self.live.store(false, Ordering::Release);
+     }
+-    fn live(&self) -> bool {
++    pub(super) fn live(&self) -> bool {
+         self.live.load(Ordering::Acquire)
+     }
+-    fn same(&self, other: &Self) -> bool {
++    pub(super) fn same(&self, other: &Self) -> bool {
+         Arc::ptr_eq(&self.live, &other.live)
+     }
+ }
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -148,6 +148,7 @@
+ mod prepared;
+ pub(crate) use pending::PendingX11Surface;
+ mod surface;
++mod startup_group;
+ mod xdnd;
+ mod xdnd_import;
+ pub use xdnd_import::{XdndImportEvent, XdndImportTarget};
+@@ -460,6 +461,7 @@
+     event_source: Option<RegistrationToken>,
+     lifecycle_fences: fence::Handle,
+     window_births: HashMap<X11Window, birth::Birth>,
++    startup_groups: startup_group::Metadata,
+ 
+     pub(crate) unpaired_surfaces: HashMap<u64, PendingX11Surface>,
+     sequences_to_ignore: BinaryHeap<Reverse<u16>>,
+@@ -991,6 +993,7 @@
+             sequences_to_ignore: Default::default(),
+             windows: Vec::new(),
+             window_births: HashMap::new(),
++            startup_groups: Default::default(),
+             client_list: Vec::new(),
+             client_list_stacking: Vec::new(),
+             span,
+@@ -1677,6 +1680,7 @@
+         );
+         return Ok(());
+     }
++    xwm.update_startup_groups(&event, &properties);
+     if let Some(event) = xwm.xdnd_import_event(&event, selection_property.as_ref(), xdnd_uri_list, loop_handle)? {
+         state.xdnd_import(xwm_id, event);
+         return Ok(());
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -5,6 +5,7 @@
+     sync::{atomic::{AtomicU32, Ordering}, Arc, Mutex},
+ };
+ use x11rb::{
++    connection::Connection as _,
+     errors::ReplyOrIdError,
+     protocol::{
+         randr::{ConnectionExt as _, Notify},
+@@ -134,7 +135,10 @@
+             // Subscribe before reading metadata, so a change between reading and
+             // main-loop application cannot be lost. Preserve frame/selection masks.
+             let attributes = conn.get_window_attributes(n.window)?.reply()?;
+-            if attributes.class == x11rb::protocol::xproto::WindowClass::INPUT_ONLY {
++            let input_only = attributes.class == x11rb::protocol::xproto::WindowClass::INPUT_ONLY;
++            if input_only && (n.parent != context.root
++                || n.window & !conn.setup().resource_id_mask == conn.setup().resource_id_base)
++            {
+                 return Ok(PreparedEvent::empty(event));
+             }
+             let subscription = conn.change_window_attributes(
+@@ -142,6 +146,15 @@
+                 &ChangeWindowAttributesAux::new()
+                     .event_mask(attributes.your_event_mask | EventMask::PROPERTY_CHANGE),
+             )?;
++            if input_only {
++                subscription.check()?;
++                // An unmapped group leader can be an InputOnly window. Keep
++                // its startup property without creating a graphical surface.
++                let properties = Properties::read(conn, n.window, &[atoms._NET_STARTUP_ID])?;
++                let mut prepared = PreparedEvent::empty(event);
++                prepared.properties = properties;
++                return Ok(prepared);
++            }
+             let geometry_reply = conn.get_geometry(n.window)?.reply();
+             // Consume the subscription error here even if the geometry query
+             // failed. Both commands can race the same window's destruction.
+--- /dev/null
++++ b/src/xwayland/xwm/startup_group.rs
+@@ -0,0 +1,84 @@
++//! Track an ICCCM window group's startup ID through the original leader birth.
++use super::{birth::Birth, prepared::Properties, X11Surface, X11Window, X11Wm};
++use std::collections::HashMap;
++use x11rb::{
++    connection::Connection as _,
++    properties::WmHints,
++    protocol::Event,
++};
++
++#[derive(Debug, Default)]
++pub(super) struct Metadata {
++    ids: HashMap<X11Window, String>,
++    leaders: HashMap<X11Window, (X11Window, Birth)>,
++}
++
++impl X11Wm {
++    pub(super) fn update_startup_groups(&mut self, event: &Event, properties: &Properties) {
++        let (window, update_id, update_group) = match event {
++            Event::CreateNotify(event) => (event.window, true, true),
++            Event::DestroyNotify(event) => {
++                self.startup_groups.ids.remove(&event.window);
++                self.startup_groups.leaders.remove(&event.window);
++                return;
++            }
++            Event::PropertyNotify(event) if event.response_type & 0x80 == 0 => (
++                event.window,
++                event.atom == self.atoms._NET_STARTUP_ID,
++                event.atom == self.atoms.WM_HINTS,
++            ),
++            _ => return,
++        };
++        if update_id {
++            let id = properties.get(self.atoms._NET_STARTUP_ID).and_then(|reply| {
++                if reply.type_ != self.atoms.UTF8_STRING || reply.format != 8
++                    || reply.bytes_after != 0 || reply.value.len() > 4096
++                {
++                    return None;
++                }
++                std::str::from_utf8(&reply.value).ok().filter(|id| !id.is_empty()).map(str::to_owned)
++            });
++            if let Some(id) = id {
++                self.startup_groups.ids.insert(window, id);
++            } else {
++                self.startup_groups.ids.remove(&window);
++            }
++        }
++        if update_group {
++            self.startup_groups.leaders.remove(&window);
++            let client_bits = !self.conn.setup().resource_id_mask;
++            let group = properties.get(self.atoms.WM_HINTS)
++                .and_then(|reply| WmHints::from_reply(reply).ok().flatten())
++                .and_then(|hints| hints.window_group)
++                .filter(|group| *group != window && (*group & client_bits) == (window & client_bits));
++            // A later window with the same numeric XID must never satisfy a
++            // previously observed hint. A real WM_HINTS update can bind anew.
++            if let Some((group, birth)) = group.and_then(|xid| self.window_births.get(&xid).map(|birth| (xid, birth))) {
++                self.startup_groups.leaders.insert(window, (group, birth.clone()));
++            }
++        }
++    }
++
++    /// Return a window's startup ID, with fallback to a live group leader
++    /// belonging to the X client established by the caller's XRes proof.
++    pub fn effective_startup_id(&self, surface: &X11Surface, resource_base: u32) -> Option<String> {
++        let xid = surface.window_id();
++        let client_bits = !self.conn.setup().resource_id_mask;
++        if surface.xwm_id() != Some(self.id)
++            || xid & client_bits != resource_base
++            || !self.window_births.get(&xid).is_some_and(Birth::live)
++        {
++            return None;
++        }
++        if let Some(id) = surface.startup_id() {
++            return Some(id);
++        }
++        let (group, birth) = self.startup_groups.leaders.get(&xid)?;
++        if *group & client_bits != resource_base || !birth.live()
++            || !self.window_births.get(group).is_some_and(|current| current.same(birth))
++        {
++            return None;
++        }
++        self.startup_groups.ids.get(group).cloned()
++    }
++}

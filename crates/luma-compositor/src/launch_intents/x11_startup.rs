@@ -84,8 +84,7 @@ impl Luma {
         }
         self.startup_windows(sequence.instance)
             .filter(|window| {
-                window.x11_surface().and_then(|x| x.startup_id()).as_deref()
-                    == Some(sequence.id.as_str())
+                self.x11_window_startup_id(window).as_deref() == Some(sequence.id.as_str())
             })
             .min_by_key(|window| self.window_ids.get(*window).copied())
             .cloned()
@@ -110,6 +109,11 @@ impl Luma {
             return Some(fallback);
         };
         if let Some(window) = self.startup_window(sequence) {
+            tracing::info!(
+                launch = id,
+                xid = window.x11_surface().unwrap().window_id(),
+                "X11 startup selected matching window"
+            );
             return Some(window);
         }
         let now = Instant::now();

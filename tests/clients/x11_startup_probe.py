@@ -25,11 +25,16 @@ class StartupWindows(X11Windows):
         self.x.XInternAtom.restype = C.c_ulong
         self.x.XChangeProperty.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong, C.c_ulong,
                                            C.c_int, C.c_int, C.c_char_p, C.c_int]
+        self.x.XCreateWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_int, C.c_uint, C.c_uint,
+                                         C.c_uint, C.c_int, C.c_uint, C.c_void_p, C.c_ulong, C.c_void_p]
+        self.x.XCreateWindow.restype = C.c_ulong
+        self.x.XWindowEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_long, C.POINTER(Event)]
         atom = lambda name: self.x.XInternAtom(self.display, name, 0)
         self.startup_id = atom(b'_NET_STARTUP_ID')
         self.utf8 = atom(b'UTF8_STRING')
         self.begin = atom(b'_NET_STARTUP_INFO_BEGIN')
         self.more = atom(b'_NET_STARTUP_INFO')
+        self.wm_hints = atom(b'WM_HINTS')
         self.partial = {}
         self.messages = []
 
@@ -37,6 +42,44 @@ class StartupWindows(X11Windows):
         value = startup_id.encode()
         self.x.XChangeProperty(self.display, window, self.startup_id, self.utf8, 8, 0, value, len(value))
         self.x.XSync(self.display, 0)
+
+    def set_group(self, window, leader):
+        # Format 32 data uses native longs in the Xlib API.
+        values = (C.c_ulong * 9)(1 << 6, 0, 0, 0, 0, 0, 0, 0, leader)
+        self.x.XChangeProperty(self.display, window, self.wm_hints, self.wm_hints, 32, 0,
+                               C.cast(values, C.c_char_p), len(values))
+        self.x.XSync(self.display, 0)
+
+    def input_only(self):
+        window = self.x.XCreateWindow(self.display, self.root, 0, 0, 1, 1, 0, 0, 2, None, 0, None)
+        self.x.XSync(self.display, 0)
+        return window
+
+    def map_and_wait(self, window):
+        structure_notify = 1 << 17
+        self.x.XSelectInput(self.display, window, structure_notify)
+        self.map(window)
+        event = Event()
+        while event.type != 19:  # MapNotify
+            self.x.XWindowEvent(self.display, window, structure_notify, C.byref(event))
+
+    def recreate(self, window):
+        # Xlib generates fresh IDs. A checked XCB request on the same X client
+        # recreates the exact freed ID without editing any application state.
+        bridge = C.CDLL('libX11-xcb.so.1')
+        bridge.XGetXCBConnection.argtypes = [C.c_void_p]
+        bridge.XGetXCBConnection.restype = C.c_void_p
+        connection = bridge.XGetXCBConnection(self.display)
+        xcb = C.CDLL('libxcb.so.1')
+        xcb.xcb_create_window_checked.argtypes = [C.c_void_p, C.c_uint8, C.c_uint32, C.c_uint32,
+                                                  C.c_int16, C.c_int16, C.c_uint16, C.c_uint16,
+                                                  C.c_uint16, C.c_uint16, C.c_uint32, C.c_uint32, C.c_void_p]
+        xcb.xcb_create_window_checked.restype = C.c_uint
+        xcb.xcb_request_check.argtypes = [C.c_void_p, C.c_uint]
+        xcb.xcb_request_check.restype = C.c_void_p
+        cookie = xcb.xcb_create_window_checked(connection, 0, window, self.root, 0, 0, 1, 1, 0, 1, 0, 0, None)
+        assert not xcb.xcb_request_check(connection, cookie), 'X11 rejected reuse of the retired group leader ID'
+
 
     def observe(self):
         self.x.XSelectInput(self.display, self.root, 1 << 22)  # PropertyChangeMask
@@ -65,6 +108,51 @@ class StartupWindows(X11Windows):
         return self.messages
 
 
+def wait_for(path):
+    while not path.is_file():
+        time.sleep(.01)
+
+
+def group_windows(connection, directory, name, mode, startup_id):
+    other = StartupWindows(os.environ['DISPLAY'], os.environ['XAUTHORITY']) if mode == 'group-foreign' else connection
+    leader = other.input_only() if mode == 'group-input' else other.create(name+' leader')
+    if mode != 'group-updated':
+        other.set_startup(leader, startup_id)
+    sibling = connection.create(name+' sibling')
+    inherited = mode in ('group-output', 'group-input', 'group-updated', 'group-rebound')
+    target = None
+    if mode == 'group-rebound':
+        target = connection.create(name+' target')
+        connection.set_group(target, leader)
+    if not inherited:
+        connection.set_group(sibling, leader)
+        if mode == 'group-override':
+            connection.set_startup(sibling, 'different-direct-startup-id')
+    (directory/'group.json').write_text(json.dumps(dict(leader=leader, sibling=sibling)))
+    wait_for(directory/'map')
+    if mode in ('group-retired', 'group-rebound'):
+        connection.destroy(leader)
+        connection.recreate(leader)
+        connection.set_startup(leader, startup_id)
+    connection.map(sibling)
+    wait_for(directory/'map-target')
+    if target is None:
+        target = connection.create(name+' target')
+    if inherited:
+        connection.set_group(target, leader)
+    else:
+        connection.set_startup(target, startup_id)
+    if mode == 'group-updated':
+        connection.map_and_wait(target)
+        (directory/'mapped-before-publication').touch()
+        connection.set_startup(leader, startup_id)
+    else:
+        connection.map(target)
+    wait_for(directory/'exit')
+    if other is not connection:
+        other.close()
+
+
 def main(name, mode):
     directory = Path(os.environ['LUMA_APPLICATION_STATE_DIR'])
     startup_id = os.environ.pop('DESKTOP_STARTUP_ID', '')
@@ -76,19 +164,20 @@ def main(name, mode):
         pid=os.getpid(), digest=hashlib.sha256(startup_id.encode()).hexdigest() if startup_id else None)))
     if mode == 'failed':
         return 27
-    while not (directory/'map').is_file():
-        time.sleep(.01)
     connection = StartupWindows(os.environ['DISPLAY'], os.environ['XAUTHORITY'])
+    if mode.startswith('group-'):
+        group_windows(connection, directory, name, mode, startup_id)
+        connection.close()
+        return 0
+    wait_for(directory/'map')
     sibling = connection.create(name+' sibling')
     connection.map(sibling)
     if mode == 'exact':
-        while not (directory/'map-target').is_file():
-            time.sleep(.01)
+        wait_for(directory/'map-target')
         target = connection.create(name+' target')
         connection.set_startup(target, startup_id)
         connection.map(target)
-    while not (directory/'exit').is_file():
-        time.sleep(.03)
+    wait_for(directory/'exit')
     connection.close()
     return 0
 

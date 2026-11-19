@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import select
 import sys
 import time
@@ -33,11 +34,22 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def exercise(desk, x11, owners, record):
+def exercise(desk, x11, owners, record, groups):
     run = desk.run
-    for suffix, mode, notify in [('Exact', 'exact', True), ('Disabled', 'disabled', False),
-                                 ('Failed', 'failed', True), ('Revoked', 'exact', True),
-                                 ('Fallback', 'fallback', True), ('Idle', 'idle', True)]:
+    group_cases = [
+        ('Output', 'group-output', 'an unmapped InputOutput leader supplies the startup ID'),
+        ('Input', 'group-input', 'an unmapped InputOnly leader supplies the startup ID'),
+        ('Updated', 'group-updated', 'a late group leader property reaches an already mapped member'),
+        ('Override', 'group-override', 'a member startup ID overrides the matching leader ID'),
+        ('Foreign', 'group-foreign', 'another X11 connection of the same process cannot supply the group ID'),
+        ('Retired', 'group-retired', 'a reused leader XID cannot activate a member with its original hint'),
+        ('Rebound', 'group-rebound', 'a fresh real WM_HINTS write can associate the new leader with its member'),
+    ]
+    entries = [(name, mode, True) for name, mode, _ in group_cases] if groups else [
+        ('Exact', 'exact', True), ('Disabled', 'disabled', False), ('Failed', 'failed', True),
+        ('Revoked', 'exact', True), ('Fallback', 'fallback', True), ('Idle', 'idle', True),
+    ]
+    for suffix, mode, notify in entries:
         desktop_id = APP+suffix+'.desktop'
         name = NAME if suffix == 'Exact' else desktop_id
         install_fixture_entry(run/'data', desktop_id, name.replace('\\', '\\\\'),
@@ -96,6 +108,35 @@ def exercise(desk, x11, owners, record):
     def active(title):
         target = window(title)
         return target and target['active'] and target
+
+    if groups:
+        for name, mode, description in group_cases:
+            directory, wire = start(name)
+            known = wait(lambda: helpers.read(directory/'group.json'), 'original real window group')
+            if mode in ('group-retired', 'group-rebound'):
+                # The visible marker crosses the XWM queue after the original
+                # group property. Only then let the client recycle the XID.
+                marker = x11.create('Before group leader retirement')
+                x11.map(marker)
+                wait(lambda: window('Before group leader retirement'), 'real XWM lifecycle marker')
+                x11.destroy(marker)
+            (directory/'map').touch()
+            sibling = wait(lambda: w if (w := window(name+' sibling')) and w['launch_instance_generation'] else None,
+                           'original sibling is admitted')
+            assert sibling['x11_id'] == known['sibling'] and not sibling['active']
+            assert removed(wire['ID']) == 0
+            (directory/'map-target').touch()
+            target = wait(lambda: active(name+' target'), 'the selected group test window becomes active')
+            if mode == 'group-updated':
+                assert (directory/'mapped-before-publication').is_file()
+            wait(lambda: removed(wire['ID']) == 1, 'only the exact launch completes')
+            assert target['launch_instance_generation'] == sibling['launch_instance_generation']
+            traces = re.sub(r'\x1b\[[0-9;]*m', '', (run/'compositor.log').read_text())
+            assert re.search(r'X11 startup selected matching window\b[^\n]*\bxid='+str(target['x11_id'])+r'\b', traces), \
+                'activation must use the matching property before ordinary fallback'
+            assert not window(name+' leader')
+            record(description, leader_xid=known['leader'], sibling_xid=known['sibling'], target_xid=target['x11_id'])
+        return
 
     def select_notes():
         note = wait(lambda: window('Luma Notes'), 'original Notes window')
@@ -192,7 +233,7 @@ def exercise(desk, x11, owners, record):
     refused = new_entries(BUS+'.desktop')[2]['ID']
     assert rejection['startup_ids'][2]['digest'] == digest(refused)
     wait(lambda: removed(refused) == 1, 'failed warm D-Bus launch clears its own sequence', 7)
-    wait(lambda: 'The probe refused activation' in shell().get('launch_actions', {}).get('last', {}).get('reason', ''),
+    wait(lambda: 'The probe refused activation' in (shell().get('launch_actions', {}).get('last', {}).get('reason') or ''),
          'the live Launcher reports the real D-Bus error')
     assert shell()['catalog_popup_visible']
     desk.send('key', 'Escape')
@@ -207,8 +248,10 @@ def exercise(desk, x11, owners, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--window-groups', action='store_true')
     args = parser.parse_args()
-    base = ROOT/'.local/verification'/f'x11-startup-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    suite = 'x11-startup-groups' if args.window_groups else 'x11-startup'
+    base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), FIXTURE, ROOT/'tests/clients/dbus_launcher_probe.py',
@@ -216,10 +259,12 @@ def main():
                    'application_service.py', 'application_dbus.py', 'run-session.py', 'verify-session-profile.py')],
                *[ROOT/'crates/luma-compositor/src'/name for name in
                    ('launch_intents.rs', 'launch_intents/x11_startup.rs', 'launch_intents/capacity.rs', 'main.rs')],
+               ROOT/'crates/luma-compositor/src/window_owners.rs',
                *sorted((ROOT/'dependencies/smithay').glob('*.json')),
-               ROOT/'dependencies/smithay/0019-x11-startup-notification.patch']
+               *[ROOT/'dependencies/smithay'/name for name in ('0019-x11-startup-notification.patch',
+                                                               '0020-x11-startup-group-leader.patch')]]
     source_hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
-    result = dict(passed=False, remote_input=args.remote_input, checks=[], source_sha256=source_hashes)
+    result = dict(passed=False, suite=suite, remote_input=args.remote_input, checks=[], source_sha256=source_hashes)
     owners = {}
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference = [path_identity(path) for path in paths]
@@ -239,7 +284,7 @@ def main():
                 x11 = fixture.StartupWindows(session['xwayland_display'], session['xwayland_authority'])
                 try:
                     x11.observe()
-                    exercise(helpers.Desktop(run, session, control, remote), x11, owners, record)
+                    exercise(helpers.Desktop(run, session, control, remote), x11, owners, record, args.window_groups)
                 except Exception:
                     state = control.state()['state']
                     result['failure'] = {key: state[key] for key in ('launch_intents', 'windows')}
@@ -248,7 +293,8 @@ def main():
                     x11.close()
                     if remote:
                         remote.close(control)
-        assert len(owners) == 6 and all(select.select([fd], [], [], 3)[0] for fd in owners.values())
+        assert len(owners) == (7 if args.window_groups else 6)
+        assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(path) for path in paths] == reference
         assert all(hashlib.sha256((ROOT/path).read_bytes()).hexdigest() == expected for path, expected in source_hashes.items())
         record('original clients terminate with the private XWayland session and the reference display stays intact')
