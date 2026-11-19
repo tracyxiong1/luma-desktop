@@ -6,11 +6,13 @@ Popup {
     id: controls
     required property var bridge
     required property var audio
+    required property var bluetooth
     required property var network
     required property var power
     required property point parentPosition
     readonly property bool explicitPosition: true
     readonly property var sound: audio.view
+    readonly property var radio: bluetooth.view
     readonly property var connection: network.view
     readonly property var supply: power.view
     property bool devicesExpanded: false
@@ -33,12 +35,14 @@ Popup {
     onOpened: {
         contentItem.forceActiveFocus()
         audio.watch(true)
+        bluetooth.watch(true)
         network.watch(true)
         power.watch(true)
     }
     onClosed: {
         devicesExpanded = false
         audio.watch(false)
+        bluetooth.watch(false)
         network.watch(false)
         power.watch(false)
     }
@@ -393,6 +397,50 @@ Popup {
                     bluetooth: qsTr("Bluetooth"), mobile: qsTr("Mobile broadband"), vpn: qsTr("VPN")}
                 const kind = kinds[connection.kind]
                 return kind ? qsTr("%1 · %2").arg(kind).arg(connection.name) : connection.name
+            }
+            color: theme.tokens.colors.text
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: theme.tokens.colors.border
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: qsTr("Bluetooth")
+                color: theme.tokens.colors.text
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignRight
+                wrapMode: Text.WordWrap
+                text: {
+                    const radio = controls.radio
+                    if (radio.status === "loading") return qsTr("Checking Bluetooth status…")
+                    if (radio.status === "unavailable") return qsTr("Bluetooth service unavailable")
+                    if (radio.status === "absent") return qsTr("No Bluetooth adapter")
+                    if (radio.status === "off") return qsTr("Bluetooth off")
+                    if (radio.count === 1) return qsTr("1 device connected")
+                    return radio.count ? qsTr("%1 devices connected").arg(radio.count)
+                        : qsTr("Bluetooth on · No connected devices")
+                }
+                color: theme.tokens.colors.muted
+            }
+        }
+        Label {
+            visible: text.length > 0
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: {
+                const radio = controls.radio
+                if (!radio.count) return ""
+                const names = radio.names.map(name => name || qsTr("Unnamed device"))
+                const list = names.join(qsTr(", "))
+                return radio.count > names.length ? qsTr("%1, …").arg(list) : list
             }
             color: theme.tokens.colors.text
         }

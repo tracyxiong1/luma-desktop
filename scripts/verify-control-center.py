@@ -308,7 +308,7 @@ def exercise(desk, a11y, audio, record, configured):
     frame = capture(desk.session['display'], desk.session['xauthority'], run/'controls-resized.png',
                     desk.session['host_window'])
     assert frame.size == (output['width'] * output['scale'], output['height'] * output['scale'])
-    for section in ('Power', 'Network'):
+    for section in ('Power', 'Network', 'Bluetooth'):
         x, y, width, height = a11y.node(section, 'heading')['rect']
         assert 0 <= x < x+width <= output['width'], (section, (x, y, width, height), output)
         assert 0 <= y < y+height <= output['height'], (section, (x, y, width, height), output)
@@ -325,7 +325,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
-                 'system_service_status.py')],
+                 'system_service_status.py', 'bluetooth_status.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
