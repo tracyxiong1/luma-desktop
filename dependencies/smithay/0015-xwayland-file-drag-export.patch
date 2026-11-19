@@ -1,0 +1,692 @@
+diff --git a/src/wayland/selection/data_device/dnd_grab.rs b/src/wayland/selection/data_device/dnd_grab.rs
+index 048b7f7..1409695 100644
+--- a/src/wayland/selection/data_device/dnd_grab.rs
++++ b/src/wayland/selection/data_device/dnd_grab.rs
+@@ -235,6 +235,14 @@ where
+             return;
+         }
+         self.finished = true;
++        if self.pointer_start_data.is_some()
++            && self.data_source.as_ref().is_some_and(|source| {
++                data.external_drag_finish(source, release && self.origin.alive() && source.alive())
++            })
++        {
++            self.icon = None;
++            return;
++        }
+         // Only physical release of the initiating grab can commit a drop.
+         // External grab removal (lease retirement, focus loss) cancels it.
+         let seat_data = self
+@@ -307,7 +315,11 @@ where
+         // While the grab is active, no client has pointer focus
+         handle.motion(data, None, event);
+ 
+-        self.update_focus(focus, event.location, event.serial, event.time);
++        let handled = self.data_source.as_ref().is_some_and(|source| {
++            let target = focus.as_ref().and_then(|(focus, _)| focus.wl_surface());
++            data.external_drag_motion(source, target.as_deref(), event.location, event.time)
++        });
++        self.update_focus(focus.filter(|_| !handled), event.location, event.serial, event.time);
+     }
+ 
+     fn relative_motion(
+diff --git a/src/wayland/selection/data_device/mod.rs b/src/wayland/selection/data_device/mod.rs
+index 4a7ff74..31188b9 100644
+--- a/src/wayland/selection/data_device/mod.rs
++++ b/src/wayland/selection/data_device/mod.rs
+@@ -134,6 +134,24 @@ pub trait ClientDndGrabHandler: SeatHandler + Sized {
+     /// * `seat` - The seat on which the DnD operation was started
+     fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, seat: Seat<Self>) {}
+ 
++    /// Route pointer motion into an external drag target, if one is present.
++    /// Returning true keeps this target out of ordinary Wayland offers.
++    fn external_drag_motion(
++        &mut self,
++        source: &WlDataSource,
++        target: Option<&WlSurface>,
++        location: crate::utils::Point<f64, crate::utils::Logical>,
++        time: u32,
++    ) -> bool {
++        false
++    }
++
++    /// Finish or cancel an external drag. Return true only if an external
++    /// target consumed the physical drop and owns source completion.
++    fn external_drag_finish(&mut self, source: &WlDataSource, released: bool) -> bool {
++        false
++    }
++
+     /// The drag'n'drop action was finished by the user releasing the buttons
+     ///
+     /// At this point, any pointer icon should be removed.
+diff --git a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+index f33782c..ed7e441 100644
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -148,6 +148,7 @@ mod pending;
+ mod prepared;
+ pub(crate) use pending::PendingX11Surface;
+ mod surface;
++mod xdnd;
+ pub use self::surface::*;
+ 
+ // copied from wlroots - docs say "maximum size can vary widely depending on the implementation"
+@@ -225,6 +226,16 @@ mod atoms {
+             INCR,
+             DELETE,
+             _XSETTINGS_S0,
++            XdndSelection,
++            XdndAware,
++            XdndEnter,
++            XdndPosition,
++            XdndStatus,
++            XdndLeave,
++            XdndDrop,
++            XdndFinished,
++            XdndActionCopy,
++            TEXT_URI_LIST: b"text/uri-list",
+         }
+     }
+ }
+@@ -449,6 +460,7 @@ pub struct X11Wm {
+     clipboard: XWmSelection,
+     primary: XWmSelection,
+     selection_offers: prepared::Offers,
++    xdnd: Option<xdnd::Drag>,
+ 
+     pub(crate) windows: Vec<X11Surface>,
+     // oldest mapped -> newest
+@@ -951,6 +963,7 @@ impl X11Wm {
+             clipboard,
+             primary,
+             selection_offers,
++            xdnd: None,
+             unpaired_surfaces: Default::default(),
+             sequences_to_ignore: Default::default(),
+             windows: Vec::new(),
+@@ -1044,6 +1057,7 @@ impl X11Wm {
+         if let Some(token) = self.event_source.take() {
+             handle.remove(token);
+         }
++        self.cancel_xdnd(handle);
+         for selection in [&mut self.clipboard, &mut self.primary] {
+             for transfer in selection.incoming.drain(..) {
+                 transfer.destroy(handle);
+@@ -1596,6 +1610,10 @@ where
+         );
+         return Ok(());
+     }
++    if xwm.handle_xdnd_event(&event, loop_handle)? {
++        return Ok(());
++    }
++
+     let _guard = xwm.span.enter();
+     let conn = xwm.conn.clone();
+ 
+@@ -1629,6 +1647,7 @@ where
+         Event::CreateNotify(n) => {
+             if n.window == xwm.wm_window
+                 || n.window == xwm.xsettings.window
++                || xwm.xdnd.as_ref().is_some_and(|drag| drag.proxy == n.window)
+                 || n.window == xwm.clipboard.window
+                 || Some(n.window) == xwm.clipboard.targets_window
+                 || Some(n.window) == xwm.primary.targets_window
+diff --git a/src/xwayland/xwm/prepared.rs b/src/xwayland/xwm/prepared.rs
+index ef7cba5..0345b7a 100644
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -44,7 +44,7 @@ impl Properties {
+     }
+ }
+ 
+-pub(super) fn metadata_atoms(atoms: &Atoms) -> [Atom; 11] {
++pub(super) fn metadata_atoms(atoms: &Atoms) -> [Atom; 12] {
+     [
+         atoms._NET_WM_NAME,
+         AtomEnum::WM_NAME.into(),
+@@ -57,6 +57,7 @@ pub(super) fn metadata_atoms(atoms: &Atoms) -> [Atom; 11] {
+         atoms._MOTIF_WM_HINTS,
+         atoms._NET_STARTUP_ID,
+         atoms._NET_WM_PID,
++        atoms.XdndAware,
+     ]
+ }
+ 
+diff --git a/src/xwayland/xwm/surface.rs b/src/xwayland/xwm/surface.rs
+index 1f2704a..8e96df5 100644
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -78,6 +78,7 @@ pub(crate) struct SharedSurfaceState {
+     net_state: HashSet<Atom>,
+     motif_hints: Vec<u32>,
+     window_type: Vec<Atom>,
++    pub(super) xdnd_version: Option<u32>,
+ }
+ 
+ pub(super) type Protocols = Vec<WMProtocol>;
+@@ -193,6 +194,7 @@ impl X11Surface {
+                 net_state: HashSet::new(),
+                 motif_hints: vec![0; 5],
+                 window_type: Vec::new(),
++                xdnd_version: None,
+             })),
+             user_data: Arc::new(UserDataMap::new()),
+         }
+@@ -726,6 +728,10 @@ impl X11Surface {
+                 state.startup_id = string(atom);
+                 Some(WmWindowProperty::StartupId)
+             }
++            atom if atom == self.atoms.XdndAware => {
++                state.xdnd_version = values(atom, AtomEnum::ATOM.into()).first().copied();
++                None
++            }
+             atom if atom == self.atoms._NET_WM_PID => {
+                 state.pid = values(atom, AtomEnum::CARDINAL.into()).first().copied();
+                 Some(WmWindowProperty::Pid)
+diff --git a/src/xwayland/xwm/xdnd.rs b/src/xwayland/xwm/xdnd.rs
+new file mode 100644
+index 0000000..194520d
+--- /dev/null
++++ b/src/xwayland/xwm/xdnd.rs
+@@ -0,0 +1,501 @@
++//! Export a native Wayland file drag to an XDND-aware XWayland window.
++use super::{
++    read_selection_callback, send_selection_notify_resp, OutgoingAction, OutgoingTransfer,
++    X11Surface, X11Wm, XwmHandler, XwmId, INCR_CHUNK_SIZE,
++};
++use calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction};
++use std::{
++    os::fd::AsFd,
++    sync::atomic::Ordering,
++    time::{Duration, Instant},
++};
++use wayland_server::{
++    protocol::{wl_data_device_manager::DndAction, wl_data_source::WlDataSource},
++    Resource,
++};
++use x11rb::{
++    connection::Connection,
++    errors::ReplyOrIdError,
++    protocol::{
++        xfixes::{ConnectionExt as _, SelectionEventMask},
++        xproto::{
++            Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _,
++            CreateWindowAux, EventMask, PropMode, Property, SelectionRequestEvent, Window as Xid,
++            WindowClass,
++        },
++        Event,
++    },
++    rust_connection::{ConnectionError, RustConnection},
++    wrapper::ConnectionExt as _,
++};
++
++use crate::{
++    utils::{IsAlive, Logical, Point},
++    wayland::selection::data_device::with_source_metadata,
++};
++
++const MIME: &str = "text/uri-list";
++const PROTOCOL_VERSION: u32 = 5;
++const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
++
++#[derive(Debug)]
++pub(super) struct Drag {
++    pub(super) proxy: Xid,
++    target: X11Surface,
++    version: u32,
++    source: WlDataSource,
++    timestamp: u32,
++    accepted: bool,
++    dropped: Option<Instant>,
++    transfer: Option<OutgoingTransfer>,
++    subscribed_requestor: Option<Xid>,
++}
++
++fn message(
++    conn: &RustConnection,
++    to: Xid,
++    kind: Atom,
++    data: [u32; 5],
++) -> Result<(), ConnectionError> {
++    conn.send_event(
++        false,
++        to,
++        EventMask::NO_EVENT,
++        ClientMessageEvent::new(32, to, kind, data),
++    )?;
++    conn.flush()
++}
++
++impl X11Wm {
++    /// Update the XDND peer for the hit-tested, already tracked native window.
++    /// Returns whether this target is handled by X11 rather than by wl_data_offer.
++    pub fn update_xdnd<D>(
++        &mut self,
++        source: &WlDataSource,
++        target: Option<&X11Surface>,
++        location: Point<f64, Logical>,
++        time: u32,
++        handle: &LoopHandle<'_, D>,
++    ) -> Result<bool, ReplyOrIdError> {
++        let target = target
++            .and_then(|window| {
++                let version = window.state.lock().ok()?.xdnd_version?;
++                (version >= 3 && window.xwm_id() == Some(self.id) && window.alive())
++                    .then_some((window, version))
++            })
++            .filter(|_| {
++                source.alive()
++                    && with_source_metadata(source, |meta| {
++                        meta.dnd_action.contains(DndAction::Copy)
++                            && meta.mime_types.iter().any(|mime| mime == MIME)
++                    })
++                    .unwrap_or(false)
++            });
++        let same_target = self.xdnd.as_ref().is_some_and(|drag| {
++            drag.source == *source
++                && drag.dropped.is_none()
++                && target.is_some_and(|(window, _)| drag.target.same_window_instance(window))
++        });
++        if !same_target {
++            // Moving over a native target must not discard a drop already
++            // submitted by a different drag while its destination reads it.
++            if target.is_none()
++                && self
++                    .xdnd
++                    .as_ref()
++                    .is_some_and(|drag| drag.dropped.is_some())
++            {
++                return Ok(false);
++            }
++            self.cancel_xdnd(handle);
++        }
++        let Some((target, version)) = target else {
++            return Ok(false);
++        };
++        let conn = &self.conn;
++        let atoms = &self.atoms;
++        let xid = target.window_id();
++        if !same_target {
++            let version = version.min(PROTOCOL_VERSION);
++            let proxy = conn.generate_id()?;
++            conn.create_window(
++                0,
++                proxy,
++                self.screen.root,
++                0,
++                0,
++                1,
++                1,
++                0,
++                WindowClass::INPUT_ONLY,
++                0,
++                &CreateWindowAux::new(),
++            )?;
++            self.xdnd = Some(Drag {
++                proxy,
++                target: target.clone(),
++                source: source.clone(),
++                version,
++                timestamp: x11rb::CURRENT_TIME,
++                accepted: false,
++                dropped: None,
++                transfer: None,
++                subscribed_requestor: None,
++            });
++            conn.xfixes_select_selection_input(
++                proxy,
++                atoms.XdndSelection,
++                SelectionEventMask::SET_SELECTION_OWNER,
++            )?;
++            conn.set_selection_owner(proxy, atoms.XdndSelection, x11rb::CURRENT_TIME)?;
++            message(
++                conn,
++                xid,
++                atoms.XdndEnter,
++                [proxy, version << 24, atoms.TEXT_URI_LIST, 0, 0],
++            )?;
++        }
++        let drag = self.xdnd.as_ref().unwrap();
++        let scale = self.client_scale.load(Ordering::Relaxed);
++        let x = (location.x * scale).round() as i16 as u16;
++        let y = (location.y * scale).round() as i16 as u16;
++        let coords = (u32::from(x) << 16) | u32::from(y);
++        let timestamp = if drag.timestamp == x11rb::CURRENT_TIME {
++            time
++        } else {
++            drag.timestamp
++        };
++        message(
++            conn,
++            xid,
++            atoms.XdndPosition,
++            [drag.proxy, 0, coords, timestamp, atoms.XdndActionCopy],
++        )?;
++        Ok(true)
++    }
++
++    /// Only a physical release can hand the source's completion over to XDND.
++    pub fn finish_xdnd<D>(
++        &mut self,
++        source: &WlDataSource,
++        released: bool,
++        handle: &LoopHandle<'_, D>,
++    ) -> bool {
++        let Some(drag) = self.xdnd.as_mut().filter(|drag| drag.source == *source) else {
++            return false;
++        };
++        if released
++            && drag.accepted
++            && drag.target.alive()
++            && drag.dropped.is_none()
++            && message(
++                &self.conn,
++                drag.target.window_id(),
++                self.atoms.XdndDrop,
++                [drag.proxy, 0, drag.timestamp, 0, 0],
++            )
++            .is_ok()
++        {
++            drag.dropped = Some(Instant::now());
++            if source.version() >= 3 {
++                source.dnd_drop_performed();
++            }
++            true
++        } else {
++            self.cancel_xdnd(handle);
++            false
++        }
++    }
++
++    /// Reap abandoned offers, including a source disappearing before completion.
++    pub fn expire_xdnd<D>(&mut self, handle: &LoopHandle<'_, D>) {
++        if self.xdnd.as_ref().is_some_and(|drag| {
++            !drag.source.alive()
++                || !drag.target.alive()
++                || drag
++                    .dropped
++                    .is_some_and(|when| when.elapsed() >= FINISH_TIMEOUT)
++        }) {
++            self.cancel_xdnd(handle);
++        }
++    }
++
++    /// Withdraw the X11 selection and any outstanding fd watcher.
++    pub fn cancel_xdnd<D>(&mut self, handle: &LoopHandle<'_, D>) {
++        self.retire_xdnd(handle, false);
++    }
++
++    fn retire_xdnd<D>(&mut self, handle: &LoopHandle<'_, D>, successful: bool) {
++        let Some(drag) = self.xdnd.take() else {
++            return;
++        };
++        if drag.dropped.is_none() {
++            if drag.target.alive() {
++                let _ = message(
++                    &self.conn,
++                    drag.target.window_id(),
++                    self.atoms.XdndLeave,
++                    [drag.proxy, 0, 0, 0, 0],
++                );
++            }
++            if drag.accepted && drag.source.version() >= 3 {
++                drag.source.action(DndAction::None);
++            }
++        } else if successful {
++            if drag.source.version() >= 3 {
++                drag.source.dnd_finished();
++            }
++        } else {
++            drag.source.cancelled();
++        }
++        if let Some(transfer) = drag.transfer {
++            // A pending ConvertSelection must still receive a terminal reply.
++            if !successful && !transfer.incr && transfer.token.is_some() {
++                let _ = send_selection_notify_resp(&self.conn, &transfer.request, false);
++            }
++            transfer.destroy(handle);
++        }
++        if let Some(requestor) = drag.subscribed_requestor {
++            let _ = self.conn.change_window_attributes(
++                requestor,
++                &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
++            );
++        }
++        let _ = self.conn.destroy_window(drag.proxy);
++        let _ = self.conn.flush();
++    }
++
++    pub(super) fn handle_xdnd_event<D>(
++        &mut self,
++        event: &Event,
++        handle: &LoopHandle<'_, D>,
++    ) -> Result<bool, ReplyOrIdError>
++    where
++        D: XwmHandler + 'static,
++    {
++        let atoms = &self.atoms;
++        match event {
++            Event::ClientMessage(event)
++                if [atoms.XdndStatus, atoms.XdndFinished].contains(&event.type_) =>
++            {
++                if let Some(drag) = self.xdnd.as_mut().filter(|drag| {
++                    event.format == 32
++                        && event.window == drag.proxy
++                        && drag.target.alive()
++                        && event.data.as_data32()[0] == drag.target.window_id()
++                }) {
++                    let [_, flags, _, _, action] = event.data.as_data32();
++                    if event.type_ == atoms.XdndStatus && drag.dropped.is_none() {
++                        let accepted = flags & 1 != 0 && action == atoms.XdndActionCopy;
++                        if accepted != drag.accepted {
++                            drag.accepted = accepted;
++                            drag.source.target(accepted.then(|| MIME.to_owned()));
++                            if drag.source.version() >= 3 {
++                                drag.source.action(if accepted {
++                                    DndAction::Copy
++                                } else {
++                                    DndAction::None
++                                });
++                            }
++                        }
++                    } else if event.type_ == atoms.XdndFinished && drag.dropped.is_some() {
++                        // In XDND v5 Finished carries the action in its third word.
++                        let success = drag.version < 5
++                            || (flags & 1 != 0
++                                && event.data.as_data32()[2] == atoms.XdndActionCopy);
++                        self.retire_xdnd(handle, success);
++                    }
++                }
++                Ok(true)
++            }
++            Event::XfixesSelectionNotify(event) if event.selection == atoms.XdndSelection => {
++                if let Some(drag) = self.xdnd.as_mut().filter(|drag| drag.proxy == event.window) {
++                    if event.owner == drag.proxy {
++                        drag.timestamp = event.selection_timestamp;
++                    }
++                }
++                Ok(true)
++            }
++            Event::SelectionClear(event) if event.selection == atoms.XdndSelection => {
++                if self
++                    .xdnd
++                    .as_ref()
++                    .is_some_and(|drag| drag.proxy == event.owner)
++                {
++                    self.cancel_xdnd(handle);
++                }
++                Ok(true)
++            }
++            Event::SelectionRequest(request) if request.selection == atoms.XdndSelection => {
++                self.xdnd_selection(*request, handle)?;
++                Ok(true)
++            }
++            Event::PropertyNotify(event) if event.state == Property::DELETE => {
++                let Some(transfer) = self
++                    .xdnd
++                    .as_mut()
++                    .and_then(|drag| drag.transfer.as_mut())
++                    .filter(|transfer| {
++                        transfer.incr
++                            && transfer.request.requestor == event.window
++                            && transfer.request.property == event.atom
++                    })
++                else {
++                    return Ok(false);
++                };
++                transfer.property_set = false;
++                if transfer.flush_property_on_delete {
++                    transfer.flush_property_on_delete = false;
++                    let remaining = transfer.flush_data()?;
++                    if let Some(token) = transfer
++                        .token
++                        .as_ref()
++                        .filter(|_| remaining < INCR_CHUNK_SIZE)
++                    {
++                        let _ = handle.enable(token);
++                    } else if transfer.token.is_none() {
++                        transfer.flush_property_on_delete = !transfer.sent_finished;
++                    }
++                }
++                // The same property event may be observed by other XWM logic.
++                Ok(false)
++            }
++            Event::UnmapNotify(event)
++                if self
++                    .xdnd
++                    .as_ref()
++                    .is_some_and(|drag| drag.target.window_id() == event.window) =>
++            {
++                self.cancel_xdnd(handle);
++                Ok(false)
++            }
++            Event::DestroyNotify(event)
++                if event.response_type & 0x80 == 0
++                    && self
++                        .xdnd
++                        .as_ref()
++                        .is_some_and(|drag| drag.target.window_id() == event.window) =>
++            {
++                self.cancel_xdnd(handle);
++                Ok(false)
++            }
++            _ => Ok(false),
++        }
++    }
++
++    fn xdnd_selection<D>(
++        &mut self,
++        mut request: SelectionRequestEvent,
++        handle: &LoopHandle<'_, D>,
++    ) -> Result<(), ReplyOrIdError>
++    where
++        D: XwmHandler + 'static,
++    {
++        let conn = &self.conn;
++        let atoms = &self.atoms;
++        let mask = !conn.setup().resource_id_mask;
++        let Some(drag) = self.xdnd.as_mut().filter(|drag| {
++            request.response_type & 0x80 == 0
++                && request.owner == drag.proxy
++                && request.requestor != drag.proxy
++                && drag.target.alive()
++                && drag.source.alive()
++                && request.requestor & mask == drag.target.window_id() & mask
++        }) else {
++            return send_selection_notify_resp(conn, &request, false);
++        };
++
++        if request.property == x11rb::NONE {
++            request.property = request.target;
++        }
++        let result = match request.target {
++            atom if atom == atoms.TARGETS => {
++                conn.change_property32(
++                    PropMode::REPLACE,
++                    request.requestor,
++                    request.property,
++                    AtomEnum::ATOM,
++                    &[atoms.TEXT_URI_LIST, atoms.TARGETS, atoms.TIMESTAMP],
++                )?;
++                true
++            }
++            atom if atom == atoms.TIMESTAMP => {
++                conn.change_property32(
++                    PropMode::REPLACE,
++                    request.requestor,
++                    request.property,
++                    AtomEnum::INTEGER,
++                    &[drag.timestamp],
++                )?;
++                true
++            }
++            atom if atom == atoms.TEXT_URI_LIST
++                && drag.dropped.is_some()
++                && drag.transfer.is_none() =>
++            {
++                if !self
++                    .windows
++                    .iter()
++                    .any(|window| window.window_id() == request.requestor)
++                {
++                    conn.change_window_attributes(
++                        request.requestor,
++                        &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
++                    )?;
++                    drag.subscribed_requestor = Some(request.requestor);
++                }
++                let (recv, send) = rustix::pipe::pipe_with(
++                    rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
++                )
++                .map_err(|err| ConnectionError::IoError(err.into()))?;
++                let wm = self.id;
++                let proxy = drag.proxy;
++                let token = handle
++                    .insert_source(
++                        Generic::new(recv, Interest::READ, Mode::Level),
++                        move |_, fd, state| read_payload(state, wm, proxy, fd.as_fd()),
++                    )
++                    .map_err(|_| ConnectionError::UnknownError)?;
++                drag.transfer = Some(OutgoingTransfer {
++                    conn: conn.clone(),
++                    token: Some(token),
++                    incr: false,
++                    source_data: Vec::new(),
++                    request,
++                    property_set: false,
++                    flush_property_on_delete: false,
++                    sent_finished: false,
++                });
++                drag.source.send(MIME.to_owned(), send.as_fd());
++                return Ok(());
++            }
++            _ => false,
++        };
++        send_selection_notify_resp(conn, &request, result)
++    }
++}
++
++fn read_payload<D: XwmHandler>(
++    state: &mut D,
++    id: XwmId,
++    proxy: Xid,
++    fd: std::os::fd::BorrowedFd<'_>,
++) -> std::io::Result<PostAction> {
++    let wm = state.xwm_state(id);
++    let Some(transfer) = wm
++        .xdnd
++        .as_mut()
++        .filter(|drag| drag.proxy == proxy)
++        .and_then(|drag| drag.transfer.as_mut())
++    else {
++        return Ok(PostAction::Remove);
++    };
++    match read_selection_callback(&wm.conn, &wm.atoms, fd, transfer) {
++        Ok(OutgoingAction::WaitForReadable) => return Ok(PostAction::Continue),
++        Ok(OutgoingAction::WaitForProperty) => return Ok(PostAction::Disable),
++        Ok(_) => (),
++        Err(error) => tracing::warn!(%error, "XDND payload transfer failed"),
++    }
++    transfer.token.take();
++    Ok(PostAction::Remove)
++}

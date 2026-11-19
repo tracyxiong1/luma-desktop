@@ -59,6 +59,10 @@
     {
       "path": "dependencies/smithay/0014-client-dnd-cancellation.patch",
       "sha256": "965939c25c2953b4fd7942008cbc97729d3215bec397c4c1154b6213e164f40b"
+    },
+    {
+      "path": "dependencies/smithay/0015-xwayland-file-drag-export.patch",
+      "sha256": "0ebc0d6bb3cd158beff504715e532af0f7c65d0f085df0505bc10c4b7cc178b3"
     }
   ]
 }

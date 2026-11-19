@@ -11,9 +11,13 @@ use crate::{focus::KeyboardFocus, Luma};
 //
 
 use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::protocol::{
+    wl_data_source::WlDataSource, wl_surface::WlSurface,
+};
 use smithay::reexports::wayland_server::Resource;
+use smithay::utils::{Logical, Point};
 use smithay::wayland::output::OutputHandler;
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{
     set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
     ServerDndGrabHandler,
@@ -100,12 +104,7 @@ impl DataDeviceHandler for Luma {
 }
 
 impl ClientDndGrabHandler for Luma {
-    fn started(
-        &mut self,
-        _: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
-        _: Option<WlSurface>,
-        seat: Seat<Self>,
-    ) {
+    fn started(&mut self, _: Option<WlDataSource>, _: Option<WlSurface>, seat: Seat<Self>) {
         if seat == self.seat {
             self.clear_dock_folder_release();
         }
@@ -115,6 +114,43 @@ impl ClientDndGrabHandler for Luma {
         if seat == self.seat {
             self.record_dock_folder_release(target.as_ref(), validated);
         }
+    }
+
+    fn external_drag_motion(
+        &mut self,
+        source: &WlDataSource,
+        target: Option<&WlSurface>,
+        location: Point<f64, Logical>,
+        time: u32,
+    ) -> bool {
+        let target = target.and_then(|target| {
+            self.window_under(location)
+                .map(|(window, _)| window)
+                .filter(|window| window.wl_surface().as_deref() == Some(target))
+                .and_then(|window| window.x11_surface())
+                .cloned()
+        });
+        let Some(xwm) = self.xwm.as_mut() else {
+            return false;
+        };
+        match xwm.update_xdnd(source, target.as_ref(), location, time, &self.loop_handle) {
+            Ok(handled) => handled,
+            Err(error) => {
+                tracing::warn!(%error, "XWayland drag motion failed");
+                xwm.cancel_xdnd(&self.loop_handle);
+                false
+            }
+        }
+    }
+
+    fn external_drag_finish(&mut self, source: &WlDataSource, released: bool) -> bool {
+        self.xwm.as_mut().is_some_and(|xwm| {
+            xwm.finish_xdnd(
+                source,
+                released && self.remote_input.allows_input(),
+                &self.loop_handle,
+            )
+        })
     }
 }
 impl ServerDndGrabHandler for Luma {}

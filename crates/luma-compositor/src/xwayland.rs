@@ -436,6 +436,9 @@ impl XwmHandler for Luma {
         );
     }
     fn disconnected(&mut self, xwm: XwmId) {
+        if let Some(wm) = self.xwm.as_mut() {
+            wm.cancel_xdnd(&self.loop_handle);
+        }
         self.invalidate_window_owner_source();
         let windows: Vec<_> = self
             .window_ids

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import time
 
 from control_client import ControlClient
@@ -21,23 +22,26 @@ spec.loader.exec_module(application)
 helpers = application.helpers
 
 
-def exercise(desk, source, external, record):
+def exercise(desk, source, external, record, xwayland=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
         return application.files_state(run, slot)
 
     def gtk_state():
-        return helpers.read(run/'gtk-state.json')
+        return helpers.read(run/('x11-state.json' if xwayland else 'gtk-state.json'))
 
     def window(window_id):
         return next(w for w in desk.state()['windows'] if w['id'] == window_id)
 
     files_id = desk.open_app('Files', application.FILES)['id']
     application.expect_tabs(run, [source.parent], 0)
+    title = 'Luma X11 Probe' if xwayland else 'Luma GTK Probe'
     gtk_id = wait(lambda: next((w['id'] for w in desk.state()['windows']
-                               if w['title'] == 'Luma GTK Probe' and w['buffer']), None), 'GTK mapped')
-    gtk_geometry = wait(lambda: helpers.read(run/'gtk-geometry.json') or None, 'actual GTK controls')
+                               if w['title'] == title and w['buffer']), None), 'GTK mapped')
+    assert window(gtk_id)['backend'] == ('x11' if xwayland else 'wayland')
+    gtk_geometry = wait(lambda: helpers.read(run/('x11-geometry.json' if xwayland else 'gtk-geometry.json'))
+                        or None, 'actual GTK controls')
     for window_id, slot in ((files_id, 'left'), (gtk_id, 'right')):
         activate_window_menu(control, run, window_id, desk.send, operation='tile_'+slot)
         wait(lambda: window(window_id).get('tile') == slot and not window(window_id)['layout_pending'],
@@ -80,6 +84,67 @@ def exercise(desk, source, external, record):
     assert control.request('metrics')['clipboard_generation'] == generation
     assert len(files()['selected_rows']) == 2
     record('dragging an already selected Files row sends both exact original URIs to GTK and keeps selection and clipboard')
+
+    if xwayland:
+        drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
+        desk.send('key', 'Escape')
+        wait(lambda: not gtk_state().get('file_drop_active'), 'Escape retracts the X11 offer')
+        desk.send('mouseup', 1)
+        assert gtk_state()['file_drops'] == 1
+        record('Escape retracts the X11 offer without sending the file selection')
+        if desk.remote:
+            drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
+            desk.remote.close(control)
+            wait(lambda: not gtk_state().get('file_drop_active'), 'retiring the lease retracts the X11 offer')
+            assert gtk_state()['file_drops'] == 1
+            desk.remote = RemoteInput(desk.session, run, control)
+            record('lease retirement retracts the X11 offer before releasing the held button')
+        activate(files_id)
+        desk.send('key', 'Home')
+        drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
+        desk.send('mouseup', 1)
+        wait(lambda: gtk_state()['file_drops'] == 2, 'a later XDND drop completes')
+        assert control.request('metrics')['clipboard_generation'] == generation
+        record('a fresh XDND drag works after cancellation and leaves CLIPBOARD unchanged')
+
+        drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
+        desk.send('mousemove', *gtk_point('dialog_button'))
+        wait(lambda: not gtk_state().get('file_drop_active'), 'the same X11 window refuses the non-drop region')
+        desk.send('mouseup', 1)
+        assert gtk_state()['file_drops'] == 2
+        record('moving out of the accepting region before release does not deliver the selection')
+
+        large = source.parent/'large'
+        large.mkdir()
+        for number in range(360):
+            (large/f'{number:03d} {"file-"*26}.txt').touch()
+        uris = {path.as_uri() for path in large.iterdir()}
+        assert sum(len(uri)+2 for uri in uris) > 65536
+        activate(files_id)
+        application.navigate(desk, large)
+        application.expect_tabs(run, [large], 0)
+        desk.send('key', 'ctrl+a')
+        wait(lambda: len(files()['selected_rows']) == len(uris), 'all large-batch files selected')
+        drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
+        desk.send('mouseup', 1)
+        wait(lambda: gtk_state()['file_drops'] == 3, 'GTK receives the completed INCR transfer')
+        assert set(gtk_state()['file_drop_data'].splitlines()) == uris
+        record('an incremental X11 transfer delivers every URI in a batch above 64 KiB')
+
+        drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
+        target = window(gtk_id)
+        assert target['pid'] == desk.session['x11_pid']
+        pidfd = os.pidfd_open(target['pid'])
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        finally:
+            os.close(pidfd)
+        wait(lambda: all(w['id'] != gtk_id for w in desk.state()['windows']), 'the actual XDND destination exits')
+        desk.send('mouseup', 1)
+        wait(lambda: not control.request('metrics')['pointer_grabbed'], 'no drag grab after the target exits')
+        assert gtk_state()['file_drops'] == 3 and control.request('metrics')['clipboard_generation'] == generation
+        record('the original X11 target can exit during a drag without leaving a grab or another drop')
+        return
 
     def incoming():
         activate(gtk_id)
@@ -168,6 +233,7 @@ def exercise(desk, source, external, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -182,11 +248,12 @@ def main():
     payload = ''.join(path.as_uri()+'\r\n' for path in sorted(external.iterdir()))
     extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','scripts/validation_dock.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
-              'dependencies/smithay/0014-client-dnd-cancellation.patch',str(Path(__file__).relative_to(ROOT)))
+              'dependencies/smithay/0014-client-dnd-cancellation.patch',
+              'dependencies/smithay/0015-xwayland-file-drag-export.patch',str(Path(__file__).relative_to(ROOT)))
     hashes = application.sources() | {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in extras}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
-    result = dict(passed=False,checks=[],source_sha256=hashes,
+    result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=args.xwayland,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -195,13 +262,14 @@ def main():
 
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=('--with-gtk',), extra_env={'LUMA_GTK_FILE_DRAG': payload}) as (_, session):
+                            extra_args=('--with-x11' if args.xwayland else '--with-gtk',),
+                            extra_env={'LUMA_GTK_FILE_DRAG': payload}) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(desk, source, external, record)
+                    exercise(desk, source, external, record, args.xwayland)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
