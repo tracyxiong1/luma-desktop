@@ -222,11 +222,15 @@ impl Luma {
             visited.push(current);
             ancestor = self.window_parents.get(current);
         }
-        let output = if fullscreen_tree || unmanaged {
-            self.output_rect()
-        } else {
-            self.work_area()
-        };
+        let output = self
+            .output_for_rect(Rectangle::new(location, window.geometry().size))
+            .and_then(|output| {
+                if fullscreen_tree || unmanaged {
+                    self.space.output_geometry(output)
+                } else {
+                    self.output_work_area(output)
+                }
+            });
         if let Some(output) = output {
             let size = window.geometry().size;
             return (

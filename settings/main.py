@@ -43,6 +43,7 @@ class Displays(QObject):
         self.ready = False
         self.remote = None
         self.output = {}
+        self.outputs = []
         self.windows = []
         self.draft = {'width': 1280, 'height': 800, 'scale': 1.0}
         self.dirty = False
@@ -121,7 +122,8 @@ class Displays(QObject):
                 return
             state = value['state']
             self.windows = state['windows']
-            self.output = state['outputs'][0] if state['outputs'] else {}
+            self.outputs = state['outputs']
+            self.output = self.outputs[0] if self.outputs else {}
             if self.output and not self.dirty and self.pending is None:
                 self.draft = {key: self.output[key] for key in ('width', 'height', 'scale')}
             self.settle()
@@ -193,13 +195,18 @@ class Displays(QObject):
         maximum_height = min(2400, int(maximum[1] / scale) // 4 * 4)
         valid = (640 <= self.draft['width'] <= maximum_width and self.draft['width'] % 4 == 0
                  and 480 <= self.draft['height'] <= maximum_height and self.draft['height'] % 4 == 0)
+        multiple = len(self.outputs) > 1
+        can_edit = self.ready and self.remote is False and self.pending is None and not multiple
+        message = ('Resize the host window to change these virtual displays.'
+                   if self.ready and multiple else self.message)
         return dict(ready=self.ready, remote=self.remote is True, output=self.output,
+                    outputs=self.outputs, multiple_outputs=multiple,
                     draft=self.draft, dirty=self.dirty, busy=self.pending is not None,
-                    can_edit=self.ready and self.remote is False and self.pending is None,
-                    can_apply=self.ready and self.remote is False and self.pending is None and self.dirty and valid,
+                    can_edit=can_edit,
+                    can_apply=can_edit and self.dirty and valid,
                     max_width=maximum_width, max_height=maximum_height,
                     supported_scales=[s for s in SCALES if 640*s <= maximum[0] and 480*s <= maximum[1]],
-                    message=self.message, error=self.error)
+                    message=message, error=self.error)
 
     @Slot(int, int, float)
     def edit(self, width, height, scale):

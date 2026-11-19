@@ -205,13 +205,18 @@ impl Workspaces {
         self.layout_changed();
         Some(successor)
     }
-    pub fn model(&self) -> Value {
+    pub fn model(&self, multiple_outputs: bool) -> Value {
         let storage = match &self.storage {
             Storage::Disabled => json!({"status":"disabled"}),
             Storage::Unavailable => json!({"status":"unavailable"}),
             Storage::Active(writer) => writer.model(),
         };
-        json!({"policy":"single-output-global", "active":self.active.to_string(), "desktop_shown":self.desktop_shown,
+        let policy = if multiple_outputs {
+            "global-across-outputs"
+        } else {
+            "single-output-global"
+        };
+        json!({"policy":policy, "active":self.active.to_string(), "desktop_shown":self.desktop_shown,
             "revision":self.revision.to_string(), "limit":MAX_WORKSPACES, "storage":storage,
             "last_window":self.focused.get(&self.active).map(u64::to_string),
             "entries":self.ids.iter().map(|id|json!({"id":id.to_string(),"name":format!("Desktop {id}"),"active":*id==self.active})).collect::<Vec<_>>()})

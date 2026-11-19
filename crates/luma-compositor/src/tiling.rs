@@ -120,6 +120,7 @@ pub struct TilePreview {
     pub tile: Tile,
     pub rect: Rectangle<i32, Logical>,
     pub refusal: Option<&'static str>,
+    pub output: smithay::output::Output,
 }
 
 pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'static str> {
@@ -155,11 +156,16 @@ impl Luma {
 
     pub fn update_tile_preview(&mut self, window: &Window, position: Point<f64, Logical>) {
         let candidate = self
-            .output_rect()
+            .output_at(position)
             .filter(|_| self.can_preview_tile(window))
-            .and_then(|output| Tile::at_pointer(output, position))
-            .zip(self.work_area());
-        let Some((tile, area)) = candidate else {
+            .and_then(|output| {
+                Some((
+                    Tile::at_pointer(self.space.output_geometry(output)?, position)?,
+                    self.output_work_area(output)?,
+                    output.clone(),
+                ))
+            });
+        let Some((tile, area, output)) = candidate else {
             self.clear_tile_preview();
             return;
         };
@@ -179,6 +185,7 @@ impl Luma {
             tile,
             rect,
             refusal,
+            output,
         });
         self.needs_redraw = true;
     }
@@ -200,15 +207,15 @@ impl Luma {
         }))
     }
 
-    pub fn tile_at_release(&self, window: &Window) -> Option<Tile> {
+    pub fn tile_at_release(&self, window: &Window) -> Option<(Tile, smithay::output::Output)> {
         let preview = self.tile_preview.as_ref()?;
-        let rect = preview.tile.rect(self.work_area()?);
+        let rect = preview.tile.rect(self.output_work_area(&preview.output)?);
         (preview.window == *window
             && preview.refusal.is_none()
             && rect == preview.rect
             && self.can_preview_tile(window)
             && size_refusal(window, rect.size).is_none())
-        .then_some(preview.tile)
+        .then(|| (preview.tile, preview.output.clone()))
     }
 
     pub fn cancel_tile_drag(&mut self) -> bool {

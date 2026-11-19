@@ -113,17 +113,17 @@ impl Luma {
     pub fn x11_layout_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         let layout = self.window_layouts.get(window)?;
         if layout.fullscreen {
-            return self.output_rect();
+            return self.window_output_rect(window);
         }
         let mut rect = layout.floating.or_else(|| self.retained_geometry(window))?;
-        let work = self.work_area()?;
+        let work = self.window_work_area(window)?;
         if let Some(drag) = layout.drag_restore {
             return Some(Rectangle::new(drag.location(rect.size), rect.size));
         }
         if let Some(tile) = layout.tile {
             return Some(tile.rect(work));
         }
-        let output = self.output_rect()?;
+        let output = self.window_output_rect(window)?;
         if layout.maximized.0 {
             rect.loc.x = work.loc.x;
             rect.size.w = work.size.w;

@@ -69,9 +69,9 @@ impl Luma {
                 if !self.pressed_pointer_buttons.is_empty() {
                     self.flush_system_prefix();
                 }
-                let output = self.space.outputs().next().unwrap();
-
-                let output_geo = self.space.output_geometry(output).unwrap();
+                let Some(output_geo) = self.desktop_bounds() else {
+                    return;
+                };
 
                 let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
 

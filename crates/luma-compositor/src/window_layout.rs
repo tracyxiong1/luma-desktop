@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use smithay::{
     desktop::{space::SpaceElement, Window},
+    output::Output,
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -43,6 +44,7 @@ pub struct WindowLayout {
     pub(crate) applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
     pub(crate) drag_restore: Option<TileDrag>,
     save_on_commit: bool,
+    pub(crate) output: Option<Output>,
 }
 
 impl WindowLayout {
@@ -92,10 +94,68 @@ impl Luma {
     }
 
     pub fn work_area(&self) -> Option<Rectangle<i32, Logical>> {
-        let mut rect = self.output_rect()?;
-        rect.loc.y += MENU_BAR_HEIGHT;
-        rect.size.h = (rect.size.h - MENU_BAR_HEIGHT - DOCK_HEIGHT - 2 * DOCK_MARGIN).max(1);
-        Some(rect)
+        self.output_work_area(self.space.outputs().next()?)
+    }
+
+    pub fn output_work_area(&self, output: &Output) -> Option<Rectangle<i32, Logical>> {
+        let mut area = self.space.output_geometry(output)?;
+        if self.space.outputs().next() == Some(output) {
+            area.loc.y += MENU_BAR_HEIGHT;
+            area.size.h = (area.size.h - MENU_BAR_HEIGHT - DOCK_HEIGHT - 2 * DOCK_MARGIN).max(1);
+        }
+        Some(area)
+    }
+
+    pub(crate) fn desktop_bounds(&self) -> Option<Rectangle<i32, Logical>> {
+        self.space
+            .outputs()
+            .filter_map(|o| self.space.output_geometry(o))
+            .reduce(Rectangle::merge)
+    }
+
+    pub(crate) fn output_at(&self, point: Point<f64, Logical>) -> Option<&Output> {
+        self.space.outputs().find(|o| {
+            self.space
+                .output_geometry(o)
+                .is_some_and(|r| r.to_f64().contains(point))
+        })
+    }
+
+    pub(crate) fn output_for_rect(&self, rect: Rectangle<i32, Logical>) -> Option<&Output> {
+        self.space
+            .outputs()
+            .enumerate()
+            .max_by_key(|(index, output)| {
+                let overlap = self
+                    .space
+                    .output_geometry(output)
+                    .and_then(|area| area.intersection(rect));
+                (
+                    overlap.map_or(0, |r| i64::from(r.size.w) * i64::from(r.size.h)),
+                    std::cmp::Reverse(*index),
+                )
+            })
+            .map(|(_, output)| output)
+    }
+
+    pub(crate) fn window_output(&self, window: &Window) -> Option<&Output> {
+        self.window_layouts
+            .get(window)
+            .and_then(|layout| layout.output.as_ref())
+            .filter(|output| self.space.output_geometry(output).is_some())
+            .or_else(|| {
+                self.retained_geometry(window)
+                    .and_then(|rect| self.output_for_rect(rect))
+            })
+            .or_else(|| self.space.outputs().next())
+    }
+
+    pub(crate) fn window_output_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        self.space.output_geometry(self.window_output(window)?)
+    }
+
+    pub(crate) fn window_work_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        self.output_work_area(self.window_output(window)?)
     }
 
     pub fn window_is_maximized(&self, window: &Window) -> bool {
@@ -138,7 +198,7 @@ impl Luma {
     }
 
     pub fn tile_refusal(&self, window: &Window, tile: Tile) -> Option<&'static str> {
-        size_refusal(window, tile.rect(self.work_area()?).size)
+        size_refusal(window, tile.rect(self.window_work_area(window)?).size)
     }
 
     pub fn tile_drag_floating_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
@@ -214,8 +274,16 @@ impl Luma {
 
     /// Also called inside the pointer grab, so this must not re-enter the seat
     /// or cancel the grab. The caller has already ended its interaction.
-    pub fn tile_window(&mut self, window: &Window, tile: Tile, floating: Rectangle<i32, Logical>) {
+    pub fn tile_window(
+        &mut self,
+        window: &Window,
+        tile: Tile,
+        floating: Rectangle<i32, Logical>,
+        output: Option<Output>,
+    ) {
+        let output = output.or_else(|| self.window_output(window).cloned());
         let layout = self.window_layouts.entry(window.clone()).or_default();
+        layout.output = output;
         layout.floating.get_or_insert(floating);
         layout.tile = Some(tile);
         layout.drag_restore = None;
@@ -248,7 +316,7 @@ impl Luma {
                 return false;
             };
             self.cancel_window_interactions(window);
-            self.tile_window(window, tile, floating);
+            self.tile_window(window, tile, floating, None);
             return true;
         }
         match command {
@@ -268,6 +336,9 @@ impl Luma {
         {
             layout.floating = self.retained_geometry(window);
         }
+        if layout.output.is_none() {
+            layout.output = self.window_output(window).cloned();
+        }
         self.cancel_window_interactions(window);
         layout.save_on_commit = true;
         self.window_layouts.insert(window.clone(), layout);
@@ -286,13 +357,13 @@ impl Luma {
         };
         let mut configured_tile = None;
         let rect = if layout.fullscreen {
-            self.output_rect()
+            self.window_output_rect(window)
         } else if layout.maximized == (true, true) {
-            self.work_area()
+            self.window_work_area(window)
         } else {
             if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
                 configured_tile = self
-                    .work_area()
+                    .window_work_area(window)
                     .map(|area| tile.rect(area))
                     .filter(|rect| size_refusal(window, rect.size).is_none())
                     .map(|rect| (tile, rect));
@@ -431,10 +502,10 @@ impl Luma {
             layout.waiting_for_tile_buffer = false;
         }
         let location = if self.window_is_fullscreen(window) {
-            self.output_rect()
+            self.window_output_rect(window)
                 .map(|r| r.loc + Point::from(((r.size.w - size.w) / 2, (r.size.h - size.h) / 2)))
         } else if self.window_is_maximized(window) {
-            self.work_area().map(|r| r.loc)
+            self.window_work_area(window).map(|r| r.loc)
         } else if let Some(drag) = layout.drag_restore {
             layout
                 .applied_tile
@@ -500,7 +571,7 @@ impl Luma {
     }
 
     /// Only the foreground application's fullscreen tree replaces the desktop.
-    pub fn foreground_fullscreen(&self) -> Option<Window> {
+    pub fn foreground_fullscreen_on(&self, output: &Output) -> Option<Window> {
         if self.workspaces.desktop_shown || self.desktop_items_keyboard_active() {
             return None;
         }
@@ -508,6 +579,7 @@ impl Luma {
             !self.is_shell(w)
                 && self.window_workspace_admitted(w)
                 && self.on_current_workspace(w)
+                && self.window_output(w) == Some(output)
                 && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                 && self.mapped_windows.contains(*w)
         })?;
@@ -525,6 +597,18 @@ impl Luma {
     }
 
     pub fn window_is_presented(&self, window: &Window) -> bool {
+        self.space.outputs().any(|output| {
+            let fullscreen = self.foreground_fullscreen_on(output);
+            self.window_is_presented_on(window, output, fullscreen.as_ref())
+        })
+    }
+
+    pub(crate) fn window_is_presented_on(
+        &self,
+        window: &Window,
+        output: &Output,
+        fullscreen: Option<&Window>,
+    ) -> bool {
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
             && (!self.desktop_items_keyboard_active()
@@ -533,8 +617,14 @@ impl Luma {
             && self.mapped_windows.contains(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)
-            && self.foreground_fullscreen().is_none_or(|full| {
-                self.is_window_descendant(window, &full)
+            && (self.space.outputs().nth(1).is_none()
+                || self
+                    .space
+                    .element_bbox(window)
+                    .zip(self.space.output_geometry(output))
+                    .is_some_and(|(window, area)| window.overlaps(area)))
+            && fullscreen.is_none_or(|full| {
+                self.is_window_descendant(window, full)
                     || self.is_content_dialog(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
                         && self.is_shell(window)
@@ -543,11 +633,11 @@ impl Luma {
     }
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
-        let windows = self
-            .space
-            .elements()
-            .rev()
-            .filter(|w| self.window_is_presented(w) && !self.is_wallpaper(w));
+        let output = self.output_at(pos)?;
+        let fullscreen = self.foreground_fullscreen_on(output);
+        let windows = self.space.elements().rev().filter(|w| {
+            self.window_is_presented_on(w, output, fullscreen.as_ref()) && !self.is_wallpaper(w)
+        });
         let mut desktop_items = None;
         for window in windows {
             let (Some(origin), Some(bounds)) = (

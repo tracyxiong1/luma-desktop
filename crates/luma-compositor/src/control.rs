@@ -912,18 +912,20 @@ impl Luma {
             .filter_map(|output| {
                 let geometry = self.space.output_geometry(output)?;
                 Some(
-                    json!({"name":output.name(), "width":geometry.size.w, "height":geometry.size.h,
+                    json!({"name":output.name(), "x":geometry.loc.x, "y":geometry.loc.y,
+                "primary":self.space.outputs().next() == Some(output),
+                "width":geometry.size.w, "height":geometry.size.h,
                 "scale":output.current_scale().fractional_scale(),
                 "physical_width":output.current_mode().map(|mode| mode.size.w),
                 "physical_height":output.current_mode().map(|mode| mode.size.h),
-                "work_area":self.work_area().map(|r| json!({"x":r.loc.x,"y":r.loc.y,"width":r.size.w,"height":r.size.h})),
+                "work_area":self.output_work_area(output).map(|r| json!({"x":r.loc.x,"y":r.loc.y,"width":r.size.w,"height":r.size.h})),
                 "configuration_id":self.output_applied_serial,
                 "pending_configuration_id":self.pending_output.map(|request| request.serial),
                 "max_physical_size":[self.output_max_size.0,self.output_max_size.1]}),
                 )
             })
             .collect();
-        let mut workspace_model = self.workspaces.model();
+        let mut workspace_model = self.workspaces.model(outputs.len() > 1);
         if workspace_model["last_window"]
             .as_str()
             .and_then(|id| id.parse::<u64>().ok())

@@ -103,11 +103,7 @@ impl Luma {
         let Some(location) = self.space.element_location(window) else {
             return;
         };
-        let Some(output) = self
-            .space
-            .outputs()
-            .find_map(|output| self.space.output_geometry(output))
-        else {
+        let Some(output) = self.window_output_rect(window) else {
             return;
         };
         // Text-input rectangles use parent surface coordinates (including CSD),

@@ -32,7 +32,10 @@ impl Luma {
     }
 
     pub fn set_scale(&mut self, scale: f64) -> bool {
-        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
+        if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
+            || self.pending_output.is_some()
+            || self.space.outputs().nth(1).is_some()
+        {
             return false;
         }
         let Some(output) = self.space.outputs().next().cloned() else {

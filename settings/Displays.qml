@@ -85,6 +85,11 @@ ApplicationWindow {
     onActiveFocusItemChanged: { record(); Qt.callLater(revealFocusedControl) }
     onHeightChanged: Qt.callLater(revealFocusedControl)
     function record() {
+        const outputLines = []
+        for (let i = 0; i < outputSummary.count; ++i) {
+            const label = outputSummary.itemAt(i)
+            if (label && label.visible) outputLines.push(label.text)
+        }
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
@@ -99,6 +104,7 @@ ApplicationWindow {
             native_focused: displays.windowFocused(window),
             recovery_navigation: box(recoveryNavigation), recovery: recoveryPage.diagnostics(),
             wallpaper_navigation: box(wallpaperNavigation), wallpaper: wallpaperPage.diagnostics(),
+            display_output_lines: outputLines,
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
@@ -401,6 +407,7 @@ ApplicationWindow {
                 Item { Layout.preferredHeight: 4 }
                 Label { text: "Displays"; font.pixelSize: theme.tokens.font.page; font.bold: true; Layout.leftMargin: theme.tokens.space.page }
                 Rectangle {
+                    visible: !window.displayState.multiple_outputs
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     implicitHeight: 148
@@ -432,7 +439,23 @@ ApplicationWindow {
                         }
                     }
                 }
+                Repeater {
+                    id: outputSummary
+                    model: window.displayState.multiple_outputs ? window.displayState.outputs : []
+                    delegate: Label {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.leftMargin: theme.tokens.space.page
+                        Layout.rightMargin: theme.tokens.space.page
+                        text: (modelData.primary ? qsTr("Primary display") : qsTr("Secondary display"))
+                            + "   " + modelData.width + " × " + modelData.height
+                            + " · " + Math.round(modelData.scale * 100) + "%"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                    }
+                }
                 GridLayout {
+                    visible: !window.displayState.multiple_outputs
                     columns: 2
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
@@ -483,6 +506,7 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.tokens.font.small
                     color: theme.tokens.colors.muted
+                    visible: !window.displayState.multiple_outputs
                     text: "Larger scale makes text and controls easier to read. Changes apply to this desktop session."
                 }
                 Label {
@@ -494,6 +518,7 @@ ApplicationWindow {
                     Accessible.role: Accessible.AlertMessage
                 }
                 RowLayout {
+                    visible: !window.displayState.multiple_outputs
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }

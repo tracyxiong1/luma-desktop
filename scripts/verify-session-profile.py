@@ -48,7 +48,8 @@ def sources():
 
 
 @contextmanager
-def launch(run, home, profile, *, remote=False, restore_apps=False, restore_documents=False, demo=True, extra_env=None):
+def launch(run, home, profile, *, remote=False, restore_apps=False, restore_documents=False,
+           demo=True, extra_env=None, extra_args=()):
     args = ['--output-dir', str(run)]
     if demo:
         args.append('--with-demo')
@@ -62,7 +63,7 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
         args.append('--restore-documents')
     environment = dict(os.environ, HOME=str(home), LUMA_FILES_STATE_LOG=str(run/'files-state.json'))
     environment.update(extra_env or {})
-    process = subprocess.Popen([SESSION, *args], cwd=ROOT, env=environment,
+    process = subprocess.Popen([SESSION, *args, *extra_args], cwd=ROOT, env=environment,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = None
     try:

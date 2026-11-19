@@ -187,6 +187,8 @@ def main():
                         help="locked exporter build; default: selected .local/remote-exporter-current, else .local/remote-exporter")
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
+    parser.add_argument("--with-virtual-dual-output", action="store_true",
+                        help="split the native host window into two side-by-side Wayland outputs")
     args = parser.parse_args()
     if args.restore_apps and args.session_profile is None:
         parser.error('--restore-apps requires --session-profile')
@@ -202,6 +204,8 @@ def main():
         parser.error('--remote-exporter-build requires --with-remote')
     if args.max_output_size is not None and args.with_remote:
         parser.error('--max-output-size is for native validation; --with-remote reserves 3200x2400')
+    if args.with_virtual_dual_output and (args.with_remote or args.remote_input_source):
+        parser.error('--with-virtual-dual-output requires a native session')
     compositor_binary = ROOT / 'target' / args.profile / 'luma-compositor'
     if not compositor_binary.is_file():
         parser.error('Build the selected compositor first with scripts/build.sh'
@@ -428,6 +432,9 @@ def main():
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        compositor_env.pop('LUMA_VIRTUAL_DUAL_OUTPUT', None)
+        if args.with_virtual_dual_output:
+            compositor_env['LUMA_VIRTUAL_DUAL_OUTPUT'] = '1'
         compositor_env[WORKER_PID] = str(os.getpid())
         compositor_env[WORKER_CAPABILITY] = worker_capability
         if session_profile is not None:

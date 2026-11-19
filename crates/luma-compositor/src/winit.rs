@@ -1,6 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use std::{
     cell::RefCell,
+    collections::HashSet,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -11,7 +12,8 @@ use smithay::{
             damage::OutputDamageTracker,
             element::{
                 render_elements, solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement, AsRenderElements, Kind,
+                surface::WaylandSurfaceRenderElement, utils::CropRenderElement, AsRenderElements,
+                Id, Kind,
             },
             gles::GlesRenderer,
         },
@@ -43,6 +45,9 @@ pub struct OutputRequest {
 
 impl Luma {
     pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
+        if self.space.outputs().nth(1).is_some() {
+            return None;
+        }
         // Four logical pixels keep all supported quarter scales integral.
         if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
             || !(640..=3200).contains(&width)
@@ -84,27 +89,103 @@ impl Luma {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
+        let right = self.space.outputs().nth(1).cloned();
+        if let Some(right) = right {
+            let new_x = size.w / 2;
+            let old_x = self.space.output_geometry(&right).unwrap().loc.x;
+            let shift = new_x - old_x;
+            let relocate = self
+                .space
+                .elements()
+                .filter(|w| !self.is_shell(w) && self.window_output(w) == Some(&right))
+                .filter_map(|w| self.space.element_location(w).map(|p| (w.clone(), p)))
+                .collect::<Vec<_>>();
+            // Resolve retained rectangles against the old outputs. A window
+            // spanning the seam follows the output with the larger overlap.
+            let retained_right: HashSet<_> = self
+                .minimized_windows
+                .iter()
+                .chain(self.unmapped_windows.iter())
+                .chain(self.restoring_windows.iter())
+                .filter(|(window, position)| {
+                    self.output_for_rect(Rectangle::new(**position, window.geometry().size))
+                        == Some(&right)
+                })
+                .filter_map(|(window, _)| self.window_ids.get(window).copied())
+                .collect();
+            let floating_right: HashSet<_> = self
+                .window_layouts
+                .iter()
+                .filter_map(|(window, layout)| {
+                    let rect = layout.floating?;
+                    (self.output_for_rect(rect) == Some(&right))
+                        .then(|| self.window_ids.get(window).copied())
+                        .flatten()
+                })
+                .collect();
+            update_mode(&output, (new_x, size.h).into(), 1.0, 0);
+            update_mode(&right, (size.w - new_x, size.h).into(), 1.0, new_x);
+            self.space.map_output(&right, (new_x, 0));
+            for (window, mut position) in relocate {
+                position.x += shift;
+                self.relocate_window(&window, position);
+            }
+            for (window, position) in self
+                .minimized_windows
+                .iter_mut()
+                .chain(self.unmapped_windows.iter_mut())
+                .chain(self.restoring_windows.iter_mut())
+            {
+                if self
+                    .window_ids
+                    .get(window)
+                    .is_some_and(|id| retained_right.contains(id))
+                {
+                    position.x += shift;
+                }
+            }
+            for (window, layout) in &mut self.window_layouts {
+                if let Some(rect) = layout.floating.as_mut().filter(|_| {
+                    self.window_ids
+                        .get(window)
+                        .is_some_and(|id| floating_right.contains(id))
+                }) {
+                    rect.loc.x += shift;
+                }
+            }
+            self.refresh_output_surfaces();
+            return;
+        }
         let scale = self.pending_output.map_or_else(
             || output.current_scale().fractional_scale(),
             |request| request.scale,
         );
-        let mode = Mode {
-            size,
-            refresh: 60_000,
-        };
         // Publish physical mode and scale together, then reposition surfaces
         // against the resulting logical geometry exactly once.
-        output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
-        output.set_preferred(mode);
-        for old_mode in output.modes() {
-            if old_mode != mode {
-                output.delete_mode(old_mode);
-            }
-        }
+        update_mode(&output, size, scale, 0);
         if let Some(request) = self.pending_output.take() {
             self.output_applied_serial = request.serial;
         }
         self.refresh_output_surfaces();
+    }
+}
+
+fn update_mode(output: &Output, size: Size<i32, Physical>, scale: f64, x: i32) {
+    let mode = Mode {
+        size,
+        refresh: 60_000,
+    };
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Flipped180),
+        Some(Scale::Fractional(scale)),
+        Some((x, 0).into()),
+    );
+    output.set_preferred(mode);
+    for old_mode in output.modes() {
+        if old_mode != mode {
+            output.delete_mode(old_mode);
+        }
     }
 }
 
@@ -119,13 +200,20 @@ pub fn init_winit(
         state.output_max_size = (width.parse()?, height.parse()?);
     }
 
-    let (mut backend, mut winit) = winit::init_from_attributes::<GlesRenderer>(
-        smithay::reexports::winit::window::Window::default_attributes()
-            .with_title("Luma Desktop")
-            .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(
-                1280.0, 800.0,
-            )),
-    )?;
+    let dual_output = std::env::var_os("LUMA_VIRTUAL_DUAL_OUTPUT").is_some();
+    if dual_output && state.remote_input.enabled() {
+        return Err("Virtual dual output requires a native session".into());
+    }
+    let mut attributes = smithay::reexports::winit::window::Window::default_attributes()
+        .with_title("Luma Desktop")
+        .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(
+            1280.0, 800.0,
+        ));
+    if dual_output {
+        attributes = attributes
+            .with_min_inner_size(smithay::reexports::winit::dpi::PhysicalSize::new(1280, 480));
+    }
+    let (mut backend, mut winit) = winit::init_from_attributes::<GlesRenderer>(attributes)?;
 
     // The owned-session launcher selects one XTEST keyboard on its new Xvfb.
     // This opt-in is a launcher contract, not a client-provided input receipt.
@@ -158,32 +246,26 @@ pub fn init_winit(
         )).collect::<Vec<_>>(),
     });
 
-    let mode = Mode {
-        size: backend.window_size(),
-        refresh: 60_000,
-    };
-
-    let output = Output::new(
-        "winit".to_string(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Smithay".into(),
-            model: "Winit".into(),
-        },
-    );
-    let _global = output.create_global::<Luma>(&display_handle);
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Flipped180),
-        None,
-        Some((0, 0).into()),
-    );
-    output.set_preferred(mode);
-
-    state.space.map_output(&output, (0, 0));
-
-    let mut damage_tracker = OutputDamageTracker::from_output(&output);
+    let size = backend.window_size();
+    let split = if dual_output { size.w / 2 } else { size.w };
+    for (name, x, width) in [("winit", 0, split), ("winit-right", split, size.w - split)] {
+        if width == 0 {
+            continue;
+        }
+        let output = Output::new(
+            name.into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Smithay".into(),
+                model: "Winit".into(),
+            },
+        );
+        output.create_global::<Luma>(&display_handle);
+        update_mode(&output, (width, size.h).into(), 1.0, x);
+        state.space.map_output(&output, (x, 0));
+    }
+    let mut canvas = None;
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -250,53 +332,95 @@ pub fn init_winit(
                     }
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        {
-                            let scale = output.current_scale().fractional_scale();
-                            let origin = state.space.output_geometry(&output).unwrap().loc;
-                            let preview = state.tile_preview.as_ref().map(|preview| {
+                        let primary = state.space.outputs().next().unwrap();
+                        let scale = primary.current_scale().fractional_scale();
+                        let canvas_bounds = state.desktop_bounds().unwrap();
+                        let tracker = canvas.get_or_insert_with(|| {
+                            (
+                                size,
+                                scale,
+                                OutputDamageTracker::new(size, scale, Transform::Flipped180),
+                            )
+                        });
+                        if (tracker.0, tracker.1) != (size, scale) {
+                            *tracker = (
+                                size,
+                                scale,
+                                OutputDamageTracker::new(size, scale, Transform::Flipped180),
+                            );
+                        }
+                        let mut elements = Vec::new();
+                        for output in state.space.outputs() {
+                            let mut geometry = state.space.output_geometry(output).unwrap();
+                            geometry.loc -= canvas_bounds.loc;
+                            let clip = geometry.to_physical_precise_round(scale);
+                            let fullscreen = state.foreground_fullscreen_on(output);
+                            if let Some(preview) =
+                                state.tile_preview.as_ref().filter(|p| &p.output == output)
+                            {
                                 let mut rect = preview.rect;
-                                rect.loc -= origin;
+                                rect.loc -= canvas_bounds.loc;
                                 let color = if preview.refusal.is_some() {
                                     [0.31, 0.04, 0.06, 0.34]
                                 } else {
                                     [0.05, 0.18, 0.32, 0.34]
                                 };
-                                DesktopElement::Tile(SolidColorRenderElement::new(
-                                    preview.id.clone(),
-                                    rect.to_physical_precise_round(scale),
-                                    smithay::backend::renderer::utils::CommitCounter::default(),
-                                    color,
-                                    Kind::Unspecified,
-                                ))
-                            });
-                            let elements: Vec<DesktopElement> = preview
-                                .into_iter()
-                                .chain(presented.iter().rev().flat_map(|window| {
-                                    let location = state.space.element_location(window).unwrap()
-                                        - window.geometry().loc
-                                        - origin;
-                                    window.render_elements::<DesktopElement>(
-                                        renderer,
-                                        location.to_physical_precise_round(scale),
-                                        scale.into(),
-                                        1.0,
-                                    )
-                                }))
-                                .collect();
-                            damage_tracker
-                                .render_output(
-                                    renderer,
-                                    &mut framebuffer,
-                                    0,
-                                    &elements,
-                                    if state.foreground_fullscreen().is_some() {
-                                        [0.0, 0.0, 0.0, 1.0]
-                                    } else {
-                                        [0.1, 0.1, 0.1, 1.0]
-                                    },
-                                )
-                                .unwrap();
+                                elements.extend(CropRenderElement::from_element(
+                                    DesktopElement::Tile(SolidColorRenderElement::new(
+                                        preview.id.clone(),
+                                        rect.to_physical_precise_round(scale),
+                                        smithay::backend::renderer::utils::CommitCounter::default(),
+                                        color,
+                                        Kind::Unspecified,
+                                    )),
+                                    scale,
+                                    clip,
+                                ));
+                            }
+                            for window in presented.iter().rev().filter(|w| {
+                                state.window_is_presented_on(w, output, fullscreen.as_ref())
+                            }) {
+                                let location = state.space.element_location(window).unwrap()
+                                    - window.geometry().loc
+                                    - canvas_bounds.loc;
+                                elements.extend(
+                                    window
+                                        .render_elements::<DesktopElement>(
+                                            renderer,
+                                            location.to_physical_precise_round(scale),
+                                            scale.into(),
+                                            1.0,
+                                        )
+                                        .into_iter()
+                                        .filter_map(|element| {
+                                            CropRenderElement::from_element(element, scale, clip)
+                                        }),
+                                );
+                            }
+                            if fullscreen.is_some() {
+                                elements.extend(CropRenderElement::from_element(
+                                    DesktopElement::Tile(SolidColorRenderElement::new(
+                                        Id::new(),
+                                        clip,
+                                        smithay::backend::renderer::utils::CommitCounter::default(),
+                                        [0.0, 0.0, 0.0, 1.0],
+                                        Kind::Unspecified,
+                                    )),
+                                    scale,
+                                    clip,
+                                ));
+                            }
                         }
+                        tracker
+                            .2
+                            .render_output(
+                                renderer,
+                                &mut framebuffer,
+                                0,
+                                &elements,
+                                [0.1, 0.1, 0.1, 1.0],
+                            )
+                            .unwrap();
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
@@ -307,14 +431,16 @@ pub fn init_winit(
                         .filter_map(|window| state.window_ids.get(window).copied())
                         .collect();
 
-                    presented.iter().for_each(|window| {
-                        window.send_frame(
-                            &output,
-                            state.start_time.elapsed(),
-                            Some(Duration::ZERO),
-                            |_, _| Some(output.clone()),
-                        )
-                    });
+                    for window in &presented {
+                        if let Some(output) = state.window_output(window) {
+                            window.send_frame(
+                                output,
+                                state.start_time.elapsed(),
+                                Some(Duration::ZERO),
+                                |_, _| Some(output.clone()),
+                            );
+                        }
+                    }
 
                     state.space.refresh();
                     state.popups.cleanup();
