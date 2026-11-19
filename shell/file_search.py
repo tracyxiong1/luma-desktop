@@ -51,7 +51,7 @@ class FileSearch(QObject):
             return 'Choose folders in System Settings → Search to search files.'
         if not self.query:
             if self.contents:
-                return 'Search small UTF-8 documents in your selected folders.'
+                return 'Search UTF-8 documents and PDFs with selectable text.'
             return 'Search filenames or type ?? to search document text.'
         if self.error:
             return 'File search is unavailable. Close and reopen the Launcher to retry.'
@@ -83,6 +83,7 @@ class FileSearch(QObject):
         self.clear()
         self.error = False
         self.deadline.stop()
+        self.deadline.setInterval(15000 if self.contents else 8000)
         if restart:
             self.stop()
         if self.query is None or not self.locations.enabled:

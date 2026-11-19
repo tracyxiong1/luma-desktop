@@ -5,6 +5,7 @@ from pathlib import Path
 import stat
 import unicodedata
 
+from preview_runtime import load_lock
 from search_preferences import (CACHE, STAGING, cache_directory, preference_lock, preferences_path,
                                 read_preferences, unlink_cache)
 
@@ -25,7 +26,12 @@ class SearchIndexCache:
     def __init__(self, preference, home, roots, exclusions, max_files):
         self.preference = preference
         self.path = preferences_path()
-        self.header = dict(version=1, unicode=unicodedata.unidata_version, preference=preference.document(),
+        try:
+            pdf_runtime = load_lock()['sha256']
+        except (OSError, ValueError, KeyError):
+            pdf_runtime = ''
+        self.header = dict(version=2, unicode=unicodedata.unidata_version, pdf_runtime=pdf_runtime,
+                           preference=preference.document(),
                            home=str(home), roots=sorted(map(str, roots)), excluded=sorted(map(str, exclusions)))
         self.max_files = max_files
         self.invalid = self.saved = False
