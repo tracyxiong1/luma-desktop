@@ -34,7 +34,7 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 正文搜索会在索引期间逐步显示已找到的结果。每次索引最多纳入 4,096 份纯文本和 48 份结构化文档，也受输入量和内存上限约束。[大批量正文索引验证](docs/verification/2026-11-20-m3-large-body-search.md)
 
-在 Debian 12 兼容的 x86-64 环境运行 `scripts/bootstrap-ocr.sh` 后，同一入口可搜索 PDF 扫描页中的英文和简体中文，包括同时含有可选文字和扫描页的 PDF。每份最多识别 3 个扫描页，每个正文搜索进程最多对 2 份未完成索引的 PDF 运行 OCR。超限时，已有文本层仍可搜索。启用持久索引后可复用已完成的结果。[混合 PDF 搜索验证](docs/verification/2026-11-20-m3-mixed-pdf-search.md)
+在 Debian 12 兼容的 x86-64 环境运行 `scripts/bootstrap-ocr.sh` 后，同一入口可搜索 PDF 扫描页中的英文和简体中文。可选文字先进入索引，扫描页随后识别。每份最多识别 3 个扫描页，每个正文搜索进程最多识别 8 份 PDF，累计 OCR 时间预算为 18 秒。超限时，已有文本层仍可搜索。启用持久索引后，重开启动器可复用已完成的结果并重试跳过的扫描件。[批量 OCR 验证](docs/verification/2026-11-20-m3-batch-ocr-search.md)
 
 同一入口也支持 DOCX 正文、XLSX 单元格内容和 PPTX 幻灯片文字。办公文档和 PDF 共用结构化文件的扫描预算。[办公文档搜索验证](docs/verification/2026-11-20-m3-office-search.md)
 
