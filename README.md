@@ -28,6 +28,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 在启动器输入 `? 报告` 可查找同名或部分匹配的文件和文件夹。结果显示所在目录。选中结果后，在 **Open With** 确认打开。[文件名搜索验证](docs/verification/2026-11-20-m3-file-search.md)
 
+文件名索引分批扫描目录。单次查询最多显示 64 条，结果有截断时会显示 **Search limits reached**，可继续缩小关键词。在原生与认证 RFB 会话中已用 32,000 个文件的目录验证。[大目录验证](docs/verification/2026-11-20-m3-large-file-search.md)
+
 输入 `?? 会议纪要` 可搜索 UTF-8 纯文本正文及 PDF 中可选中的文字。纯文本单份上限为 64 KiB。PDF 单份上限为 2 MiB、24 页和 64 KiB 提取文本。默认只在搜索期间使用内存索引。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md) · [PDF 搜索验证](docs/verification/2026-11-20-m3-pdf-search.md)
 
 在 Debian 12 兼容的 x86-64 环境运行 `scripts/bootstrap-ocr.sh` 后，同一入口可搜索 PDF 扫描页中的英文和简体中文，包括同时含有可选文字和扫描页的 PDF。每份最多识别 3 个扫描页，每个正文搜索进程最多对 2 份未完成索引的 PDF 运行 OCR。超限时，已有文本层仍可搜索。启用持久索引后可复用已完成的结果。[混合 PDF 搜索验证](docs/verification/2026-11-20-m3-mixed-pdf-search.md)
