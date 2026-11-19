@@ -107,6 +107,7 @@ class LaunchSlot:
     instance_generation: str | None = None
     spawned: bool = False
     adopted: bool = False
+    restored: bool = False
     retired: bool = False
     state: str = 'prepared'
     detail: str = 'Ready to start'
@@ -167,7 +168,7 @@ class Peer:
 
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
-                 owned_processes=()):
+                 owned_processes=(), recovery=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
@@ -209,6 +210,7 @@ class ApplicationService(NativeWindowOwners):
         self.core_state = {'applications': [], 'windows': []}
         self.control_status = 'connecting'
         self.previous = None
+        self.recovery = recovery
 
     def refresh(self):
         self.catalog, self.catalog_errors = scan_catalog(self.environment)
@@ -635,12 +637,13 @@ class ApplicationService(NativeWindowOwners):
         registered = False
         try:
             self.refresh()
-            entry = self.plan_entry(plan.desktop_id,plan.content)
-            if entry is None or self.entry_plan(entry,plan.content)[0] != plan.entry_fingerprint:
+            entry = self.plan_entry(slot.desktop_id, slot.content)
+            if entry is None or self.entry_plan(entry, slot.content)[0] != slot.fingerprint:
                 raise EntryError('The prepared application command changed before execution')
-            if slot.fingerprint != plan.entry_fingerprint:
+            if plan is not None and (slot.desktop_id != plan.desktop_id or slot.fingerprint != plan.entry_fingerprint):
                 raise EntryError('The reserved application command no longer matches its plan')
-            if slot.content!=plan.content:raise EntryError('The reserved application content no longer matches its plan')
+            if plan is not None and slot.content != plan.content:
+                raise EntryError('The reserved application content no longer matches its plan')
             directory = self.run/'applications'/slot.instance
             directory.mkdir(parents=True, mode=0o700)
             environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=slot.instance,
@@ -650,8 +653,8 @@ class ApplicationService(NativeWindowOwners):
             status_read, status_write = os.pipe2(os.O_CLOEXEC)
             command = [sys.executable, str(Path(__file__).with_name('application_exec_gate.py')),
                        '--go-fd', str(go_read), '--status-fd', str(status_write)]
-            if plan.content is not None:
-                content_fd=create_sealed_content(plan.content,slot.argv);command.extend(['--content-fd',str(content_fd)])
+            if slot.content is not None:
+                content_fd=create_sealed_content(slot.content,slot.argv);command.extend(['--content-fd',str(content_fd)])
             command.extend(['--',*slot.argv])
             slot.execution_state = 'spawning'
             slot.state, slot.detail = 'starting', 'Starting…'
@@ -663,16 +666,24 @@ class ApplicationService(NativeWindowOwners):
             os.close(go_read); go_read = None
             os.close(status_write); status_write = None
             slot.identity = self.identity(slot.process.pid)
-            self.journal_call('update_instance', slot.instance, 'gated', pid=slot.identity.pid,
-                start_ticks=slot.identity.start_ticks, process_handle_generation=slot.identity.generation)
-            reply = self.worker_request('worker_register_instance', launch_id=claim['launch_id'],
-                claim_id=claim['claim_id'], instance=slot.instance, pid=slot.identity.pid,
-                start_ticks=slot.identity.start_ticks, process_handle_generation=slot.identity.generation)
+            process_fields = dict(pid=slot.identity.pid, start_ticks=slot.identity.start_ticks,
+                                  process_handle_generation=slot.identity.generation)
+            if slot.restored:
+                self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
+                reply = self.worker_request('worker_adopt_instance', instance=slot.instance,
+                                            desktop_id=slot.desktop_id, **process_fields)
+                if not decimal(reply.get('instance_generation')):
+                    raise EntryError('Invalid restored application generation')
+                slot.instance_generation = reply['instance_generation']
+            else:
+                self.journal_call('update_instance', slot.instance, 'gated', **process_fields)
+                reply = self.worker_request('worker_register_instance', launch_id=claim['launch_id'],
+                    claim_id=claim['claim_id'], instance=slot.instance, **process_fields)
             if (reply.get('registered') is not True
                     or reply.get('instance_generation') != slot.instance_generation):
                 raise EntryError('Application instance registration was not acknowledged')
             registered = True
-            self.journal_call('update_instance', slot.instance, 'registered')
+            self.journal_call('update_instance', slot.instance, 'registered', instance_generation=slot.instance_generation)
             # No authority token or display connection is created by the gate.
             # Remote foreground retirement does not revoke accepted execution.
             self.journal_call('update_instance', slot.instance, 'go_requested')
@@ -686,7 +697,7 @@ class ApplicationService(NativeWindowOwners):
             self.model.save(self.run/'application-launches.json')
         except (OSError, ValueError, RuntimeError) as error:
             slot.state, slot.detail, slot.execution_state = 'failed', str(error)[:256], 'exec_failed'
-            self.audit('spawn_failed', plan_id=plan.plan_id, instance=slot.instance,
+            self.audit('spawn_failed', plan_id=plan.plan_id if plan is not None else None, instance=slot.instance,
                        registered=registered, reason=slot.detail)
             self.report_status(slot, 'exec_failed')
             if slot.process is not None:
@@ -698,6 +709,66 @@ class ApplicationService(NativeWindowOwners):
             for fd in (go_read, go_write, status_read, status_write,content_fd):
                 if fd is not None:
                     os.close(fd)
+
+    def restore_applications(self):
+        if not self.recovery:
+            return
+        recovery = self.recovery
+        try:
+            recovery.load()
+        except (OSError, ValueError) as error:
+            recovery.available = False
+            recovery.error = str(error)[:256]
+            return
+        if not recovery.restore:
+            return
+        for desktop in sorted(recovery.saved):
+            if any(slot.desktop_id == desktop and slot.identity and slot.identity.live()
+                   for slot in self.slots.values()):
+                recovery.outcomes[desktop] = {'state': 'already_running'}
+                continue
+            try:
+                entry = self.catalog.get(desktop)
+                if entry is None:
+                    raise EntryError('Built-in desktop entry is unavailable')
+                fingerprint, argv, cwd = self.entry_plan(entry)
+                expected, app_id = recovery.entries[desktop]
+                if argv != expected or entry.app_ids != (app_id,) or entry.directory:
+                    raise EntryError('Built-in desktop entry does not match the session command')
+                if self.worker_control is None or self.worker_failed:
+                    raise EntryError('The application execution worker is unavailable')
+                slot = LaunchSlot(desktop, 'restore-'+secrets.token_hex(16), entry.name, fingerprint,
+                                  argv, cwd, entry.app_ids, spawned=True, restored=True)
+                self.spawn(slot, None, None)
+                if slot.process is not None:
+                    self.slots[slot.instance] = slot
+                if slot.execution_state == 'exec_failed':
+                    raise EntryError(slot.detail)
+                recovery.outcomes[desktop] = {'state': 'starting'}
+            except (OSError, ValueError, RuntimeError) as error:
+                recovery.outcomes[desktop] = {'state': 'failed', 'reason': str(error)[:256]}
+
+    def record_recovery(self):
+        recovery = self.recovery
+        if not recovery or not recovery.available or self.worker_control is None:
+            return
+        # Only a fresh Core snapshot can establish that a particular managed
+        # application was visible or closed. A dead Core cannot clear the file.
+        slots = {slot.instance: slot for slot in self.slots.values()
+                 if slot.spawned and not slot.adopted and slot.content is None and slot.identity is not None
+                 and not slot.retired and slot.desktop_id in recovery.entries
+                 and slot.argv == recovery.entries[slot.desktop_id][0]}
+        apps = {app['id']: slot for app in self.core_state['applications']
+                if app['identity_source'] == 'session_launch'
+                and (slot := slots.get(app['instance'])) and slot.desktop_id == app['desktop_id']}
+        mapped = set()
+        for window in self.core_state['windows']:
+            slot = apps.get(window['application'])
+            if (slot and window['role'] == 'application' and window['mapped'] and window['buffer']
+                    and window['pid'] == slot.identity.pid and not window.get('parent')
+                    and window['app_id'] == recovery.entries[slot.desktop_id][1]):
+                mapped.add(slot.desktop_id)
+        recovery.observe(mapped)
 
     def report_status(self, slot, status):
         if slot.instance_generation is None or slot.last_status == status or self.worker_control is None:
@@ -1287,6 +1358,11 @@ class ApplicationService(NativeWindowOwners):
                 self.report_status(slot, 'running')
             elif time.monotonic()-slot.started >= 2:
                 slot.state, slot.detail = 'running_no_window', 'Running with no associated windows'
+            if slot.restored and self.recovery.outcomes.get(slot.desktop_id, {}).get('state') in ('starting', 'no_window'):
+                if slot.execution_state in ('exited', 'exec_failed'):
+                    self.recovery.outcomes[slot.desktop_id] = {'state': 'failed', 'reason': slot.detail}
+                elif slot.state == 'running_no_window':
+                    self.recovery.outcomes[slot.desktop_id] = {'state': 'no_window'}
             self.retire_children(slot)
         # This order matters: maintain may reap, so retirement ACK is above it.
         for child in self.children:
@@ -1321,6 +1397,8 @@ class ApplicationService(NativeWindowOwners):
         overflow = {'desktop_id': '', 'error': 'Application directory exceeds its message-size limit'}
         state = dict(catalog=[], launches=launches, catalog_errors=errors+[overflow],
                      control_status=self.control_status, worker_status=self.worker_status)
+        if self.recovery:
+            state['application_restore'] = self.recovery.snapshot()
         state['launch_ledger'] = dict(status='unavailable' if self.worker_failed or self.journal is None else 'ready',
             plans=len(self.plans), preparations=len(self.preparations), commits=len(self.commits),
             slots=len(self.slots), children=len(self.children), recent_launches=len(self.recent_launches),
@@ -1361,6 +1439,7 @@ class ApplicationService(NativeWindowOwners):
             self.register_worker()
             if self.worker_control is not None:
                 self.adopt_owned()
+            self.restore_applications()
             self.server = socket.socket(socket.AF_UNIX)
             self.server.bind(str(self.runtime/'applications.sock'))
             os.chmod(self.runtime/'applications.sock', 0o600)
@@ -1379,6 +1458,8 @@ class ApplicationService(NativeWindowOwners):
                         if self.worker_control is not None:
                             self.adopt_owned()
                             self.bind_windows()
+                        if not stopped.is_set():
+                            self.record_recovery()
                         self.control_status = 'running'
                     except (OSError, RuntimeError, ValueError):
                         if control is not None:

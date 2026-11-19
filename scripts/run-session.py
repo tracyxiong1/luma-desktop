@@ -27,6 +27,7 @@ from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
 from session_profile import SessionProfile
+from application_recovery import ApplicationRecovery
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -165,6 +166,7 @@ def main():
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
+    parser.add_argument("--restore-apps", action="store_true", help="reopen supported applications saved in the session profile")
     parser.add_argument("--with-demo", action="store_true")
     parser.add_argument("--with-gtk", action="store_true")
     parser.add_argument("--with-chromium", action="store_true")
@@ -183,6 +185,8 @@ def main():
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
     args = parser.parse_args()
+    if args.restore_apps and args.session_profile is None:
+        parser.error('--restore-apps requires --session-profile')
     if args.with_document_portal:
         from portal_documents import namespace as document_namespace
         document_namespace()
@@ -595,8 +599,15 @@ def main():
                                "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
                               "chromium", app_env)
         application_model.save(run / 'application-launches.json')
+        recovery = None
+        if session_profile is not None:
+            recovery = ApplicationRecovery(Path(env['XDG_STATE_HOME']) / 'applications.json', {
+                'org.luma.Notes.desktop': (tuple(notes_command), 'org.luma.Probe'),
+                'org.luma.Settings.desktop': (tuple(settings_command), 'org.luma.Settings'),
+                'org.luma.Files.desktop': (tuple(files_command), 'org.luma.Files'),
+            }, restore=args.restore_apps)
         application_service = ApplicationService(application_model, runtime, run, app_env,
-            bootstrap_capability=worker_capability,
+            bootstrap_capability=worker_capability, recovery=recovery,
             owned_processes=[process for process in (demo, gtk, x11) if process is not None])
         worker_capability = None
         application_model_worker = threading.Thread(target=application_service.serve,

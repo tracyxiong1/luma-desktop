@@ -48,12 +48,14 @@ def sources():
 
 
 @contextmanager
-def launch(run, home, profile, *, remote=False):
+def launch(run, home, profile, *, remote=False, restore_apps=False):
     args = ['--with-demo', '--output-dir', str(run)]
     if profile is not None:
         args += ['--session-profile', str(profile)]
     if remote:
         args.append('--with-remote')
+    if restore_apps:
+        args.append('--restore-apps')
     environment = dict(os.environ, HOME=str(home), LUMA_FILES_STATE_LOG=str(run/'files-state.json'))
     process = subprocess.Popen([SESSION, *args], cwd=ROOT, env=environment,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
