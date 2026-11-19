@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise actual Linux directory watches and parent-death reader cleanup."""
+import argparse
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -23,7 +25,94 @@ def identity(pid):
     except FileNotFoundError:return None
 
 
+def event_reader(process):
+    buffer = bytearray()
+
+    def message():
+        deadline = time.monotonic() + 10
+        while b'\n' not in buffer:
+            assert time.monotonic() < deadline, 'reader message timed out'
+            if select.select([process.stdout], [], [], .1)[0]:
+                data = os.read(process.stdout.fileno(), 65536)
+                assert data, 'reader ended unexpectedly'
+                buffer.extend(data)
+        line, _, remaining = buffer.partition(b'\n')
+        buffer[:] = remaining
+        return json.loads(line)
+
+    return message
+
+
+def initial_listing(message):
+    events = []
+    while True:
+        event = message()
+        events.append(event)
+        if event['event'] == 'done':
+            return events
+
+
+def check_fallback(run, processes, result):
+    for syscall, error, attempts in (
+        ('inotify_init1', 'EMFILE', '1..2'),
+        ('inotify_add_watch', 'ENOSPC', '1+'),
+    ):
+        with tempfile.TemporaryDirectory(prefix='fixture-fault-', dir=run) as temporary:
+            workspace = Path(temporary)
+            path = workspace/'folder'
+            path.mkdir()
+            (path/'original.txt').write_text('original')
+            replacement = workspace/'replacement'
+            if error == 'ENOSPC':
+                replacement.mkdir()
+                os.link(path/'original.txt', replacement/'original.txt')
+            trace = run/(error+'.trace')
+            command = ['strace', '-D', '-o', str(trace), '-e', 'trace=inotify_init1,inotify_add_watch,close',
+                       '-e', f'inject={syscall}:error={error}:when={attempts}',
+                       sys.executable, str(ROOT/'files/scan.py')]
+            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            processes.append(process)
+            request = dict(path=str(path), initial=str(path), sort='name', hidden=False,
+                           descending=False, parent_pid=os.getpid())
+            process.stdin.write(json.dumps(request).encode()+b'\n')
+            process.stdin.close()
+            message = event_reader(process)
+            initial = initial_listing(message)[-1]
+            assert initial['watching'] and initial['watch_mode'] == 'poll'
+            assert initial['watch_errno'] == getattr(errno, error)
+            original = identity(process.pid)
+            assert original and original['parent'] == os.getpid()
+
+            (path/'created.txt').write_text('created')
+            if error == 'ENOSPC':
+                os.link(path/'created.txt', replacement/'created.txt')
+            assert message()['event'] == 'changed'
+            if error == 'EMFILE':
+                assert message()['event'] == 'watch_restored'
+                (path/'restored.txt').write_text('inotify notification')
+                assert message()['event'] == 'changed'
+                description = 'polling detects new files after EMFILE and the same reader restores inotify'
+            else:
+                (path/'original.txt').write_text('a longer original')
+                assert message()['event'] == 'changed'
+                path.rename(workspace/'retired')
+                replacement.rename(path)
+                assert message()['event'] == 'changed'
+                assert not any(os.readlink(fd) == 'anon_inode:inotify'
+                               for fd in Path('/proc', str(process.pid), 'fd').iterdir())
+                description = 'polling detects metadata and folder replacement during sustained ENOSPC without leaking inotify descriptors'
+            assert identity(process.pid)['start_ticks'] == original['start_ticks']
+            process.terminate()
+            assert process.wait(timeout=5) == -signal.SIGTERM
+            assert f' {error} ' in trace.read_text()
+            result['checks'].append(dict(name=description, passed=True, identity=original,
+                                         watch_errno=initial['watch_errno'], trace=trace.name))
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--watch-faults', action='store_true', help='inject watcher setup failures in isolated readers with strace')
+    args = parser.parse_args()
     run=ROOT/'.local/verification'/f'files-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True,exist_ok=False)
     result=dict(scope='actual scan.py process and Linux inotify/parent-death, no GUI or Core acceptance',checks=[])
@@ -40,22 +129,10 @@ def main():
             process=subprocess.Popen([sys.executable,str(ROOT/'files/scan.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             processes.append(process)
             process.stdin.write(json.dumps(request).encode()+b'\n');process.stdin.close()
-            buffer=bytearray()
-            def message():
-                deadline=time.monotonic()+10
-                while b'\n'not in buffer:
-                    assert time.monotonic()<deadline,'reader message timed out'
-                    if select.select([process.stdout],[],[],.1)[0]:
-                        data=os.read(process.stdout.fileno(),65536)
-                        assert data,'reader ended unexpectedly'
-                        buffer.extend(data)
-                line,_,remaining=buffer.partition(b'\n');buffer[:]=remaining
-                return json.loads(line)
-            events=[]
-            while True:
-                event=message();events.append(event)
-                if event['event']=='done':break
-            assert events[-1]['watching']and any(row['name']=='original.txt'for e in events if e['event']=='rows'for row in e['rows'])
+            message = event_reader(process)
+            events = initial_listing(message)
+            assert events[-1]['watch_mode'] == 'inotify'
+            assert any(row['name']=='original.txt'for e in events if e['event']=='rows'for row in e['rows'])
             (folder/'created.txt').write_text('created')
             assert message()['event']=='changed'
             result['checks'].append(dict(name='actual live reader emits a real filesystem change after its completed listing',passed=True,identity=identity(process.pid),events=events))
@@ -100,6 +177,8 @@ signal.pause()
             assert identity(reader_pid)is None
             result['checks'].append(dict(name='actual parent SIGKILL causes its original reader to exit by configured SIGKILL and be reaped',passed=True,parent=parent_before,reader=original,wait_status=status))
             reader_pid=None
+        if args.watch_faults:
+            check_fallback(run, processes, result)
         result['passed']=True
     except BaseException:
         result['error']=traceback.format_exc();print(result['error'],flush=True)

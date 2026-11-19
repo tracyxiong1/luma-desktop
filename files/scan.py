@@ -11,6 +11,8 @@ import stat
 import sys
 import time
 
+POLL_INTERVAL = 2.0
+
 
 def display(value):
     # Keep undecodable Linux names in internal paths, replace only for display.
@@ -135,11 +137,20 @@ def watch(path):
     libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
     libc.inotify_add_watch.restype = ctypes.c_int
     fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
-    if fd < 0: return None
+    if fd < 0:
+        return None, ctypes.get_errno()
     if libc.inotify_add_watch(fd, os.fsencode(path), 0x00000fce) < 0:
+        error = ctypes.get_errno()
         os.close(fd)
-        return None
-    return fd
+        return None, error
+    return fd, None
+
+
+def checked_scan(request, folder):
+    entries = scan(request)
+    if not os.path.samestat(folder, os.stat(request['path'])):
+        raise OSError(errno.ESTALE, 'The folder changed while it was being read.')
+    return entries, not access(request['path'], os.W_OK)
 
 
 def main():
@@ -151,17 +162,31 @@ def main():
         return 1
     watched = None
     try:
-        folder = os.stat(request['path'])
-        watched = watch(request['path'])
-        entries = scan(request)
-        if not os.path.samestat(folder, os.stat(request['path'])):
-            raise OSError(errno.ESTALE, 'The folder changed while it was being read.')
+        path = request['path']
+        folder = os.stat(path)
+        watched, watch_error = watch(path)
+        entries, read_only = checked_scan(request, folder)
         emit(dict(event='begin', count=len(entries)))
         for index in range(0, len(entries), 256):
             emit(dict(event='rows', rows=entries[index:index+256]))
-        emit(dict(event='done', read_only=not access(request['path'], os.W_OK),
+        emit(dict(event='done', read_only=read_only,
                   directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
-                  watching=watched is not None, places=places(request['initial'])))
+                  watching=True, watch_mode='poll' if watched is None else 'inotify',
+                  watch_errno=watch_error, places=places(request['initial'])))
+        while watched is None:
+            # Per-user inotify limits can be exhausted by unrelated processes.
+            # Install the replacement watch before the final check to cover the gap.
+            time.sleep(POLL_INTERVAL)
+            current = os.stat(path)
+            watched, _ = watch(path)
+            updated, updated_read_only = checked_scan(request, current)
+            if (not os.path.samestat(folder, current) or updated != entries
+                    or updated_read_only != read_only):
+                emit(dict(event='changed'))
+            folder, entries, read_only = current, updated, updated_read_only
+            del updated
+            if watched is not None:
+                emit(dict(event='watch_restored'))
         del entries
         while watched is not None:
             select.select([watched], [], [])

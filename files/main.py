@@ -341,12 +341,16 @@ class Browser(QAbstractListModel):
                         tab.watching = message['watching']
                         if tab.saved_selection is not None:
                             self.checkpoint_selection(tab)
-                        self.events.append(dict(event='loaded', generation=generation, count=len(pending)))
+                        self.events.append(dict(event='loaded', generation=generation, count=len(pending),
+                                                watch_mode=message['watch_mode'], watch_errno=message['watch_errno']))
                         self.publish()
                     elif message['event'] == 'changed':
                         # Coalesce with a bounded delay; continuous writes
                         # must not keep restarting a trailing debounce forever.
                         if not self._refresh.isActive(): self._refresh.start()
+                    elif message['event'] == 'watch_restored':
+                        self.events.append(dict(event='watch_restored', generation=generation))
+                        self.record()
                 except (ValueError, KeyError, TypeError):
                     fail('This folder could not be read. Please try again.')
                     return
