@@ -647,13 +647,23 @@ ApplicationWindow {
                         }
                         contentItem: RowLayout {
                             spacing: 10
-                            Rectangle {
+                            Item {
                                 Layout.preferredWidth: 25
                                 Layout.preferredHeight: 29
-                                radius: 3
-                                color: row.entryInfo.directory ? theme.tokens.colors.accent : theme.tokens.colors.surface
-                                border.color: row.entryInfo.directory ? theme.tokens.colors.accent : theme.tokens.colors.border
-                                Text { anchors.centerIn: parent; text: row.entryInfo.link ? (row.entryInfo.unavailable ? "!" : "↗") : ""; color: row.entryInfo.directory ? theme.tokens.colors.onAccent : theme.tokens.colors.text }
+                                Luma.PlatformIcon {
+                                    anchors.fill: parent
+                                    source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                                }
+                                Label {
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    visible: row.entryInfo.link
+                                    text: row.entryInfo.unavailable ? "!" : "↗"
+                                    font.bold: true
+                                    color: theme.tokens.colors.text
+                                    background: Rectangle { color: theme.tokens.colors.surface; radius: 3 }
+                                    Accessible.ignored: true
+                                }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true

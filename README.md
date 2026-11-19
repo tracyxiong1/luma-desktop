@@ -22,6 +22,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，中文应用名称及译名可以用全拼或首字母查询。安装、修改或删除 `.desktop` 条目后，当前查询会自动更新。[搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md) · [拼音验证](docs/verification/2026-11-19-m1-launcher-pinyin.md) · [实时更新验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md)
 
+启动器和 Dock 使用应用声明的 `Icon`，支持主题图标和本地绝对路径。缺失图标时显示通用应用图标。Files 与桌面使用同一套文件夹和文档图标。[应用图标验证](docs/verification/2026-11-20-m2-application-icons.md)
+
 按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。点击实时缩略图，或用 Tab、方向键和 Enter 选窗。按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
 有多个工作区时，可在 `Super+F9` 总览中将窗口拖到顶部的工作区编号，或用 `Super+Shift+←/→` 移动所选窗口。点击编号切换工作区。[跨工作区拖拽验证](docs/verification/2026-11-19-m2-overview-workspace-drag.md)

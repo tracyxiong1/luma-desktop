@@ -31,7 +31,7 @@ def process_start(pid):
 
 
 def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=(), file_argument=False,
-                          mime_types=(), keywords=(), try_exec=None):
+                          mime_types=(), keywords=(), try_exec=None, icon=None):
     """Install an explicit entry in this session's data tree; fixtures default hidden."""
     if Path(desktop_id).name != desktop_id or not desktop_id.endswith('.desktop'):
         raise ValueError('Invalid desktop file ID')
@@ -44,18 +44,20 @@ def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, a
     command = ' '.join(argument(value) for value in argv).replace('\\', '\\\\')
     if file_argument:
         command += ' %f'
-    def keyword(value):
-        for char, escaped in (('\\', '\\\\'), (';', '\\;'), ('\n', '\\n'), ('\r', '\\r'), ('\t', '\\t')):
+    def desktop_string(value):
+        for char, escaped in (('\\', '\\\\'), ('\n', '\\n'), ('\r', '\\r'), ('\t', '\\t')):
             value = value.replace(char, escaped)
         return value
     destination = Path(data_home)/'applications'/desktop_id
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text('[Desktop Entry]\nType=Application\nNoDisplay=' + ('false' if visible else 'true')
                            + '\nName=' + name + '\nExec=' + command + '\n'
-                           + ('TryExec=' + keyword(try_exec) + '\n' if try_exec else '')
+                           + ('TryExec=' + desktop_string(try_exec) + '\n' if try_exec else '')
+                           + ('Icon=' + desktop_string(str(icon)) + '\n' if icon else '')
                            + ('X-Luma-AppIds=' + ';'.join(app_ids) + ';\n' if app_ids else '')
                            + ('MimeType=' + ';'.join(mime_types) + ';\n' if mime_types else '')
-                           + ('Keywords=' + ';'.join(map(keyword, keywords)) + ';\n' if keywords else ''))
+                           + ('Keywords=' + ';'.join(desktop_string(word).replace(';', '\\;') for word in keywords) + ';\n'
+                              if keywords else ''))
     return destination
 
 

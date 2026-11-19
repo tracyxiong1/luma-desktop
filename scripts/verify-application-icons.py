@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Render built-in, desktop-theme and absolute-path icons through real session UI."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import time
+
+from PIL import Image, ImageChops
+
+from application_model import install_fixture_entry
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+PROBE_ID = 'org.luma.LauncherProbe'
+PROBE_ENTRY = PROBE_ID + '.desktop'
+ABSOLUTE_COLOR = (183, 11, 114)
+THEME_COLOR = (11, 181, 119)
+FALLBACK_COLOR = (85, 95, 119)
+FOLDER_COLOR = (98, 154, 240)
+DOCUMENT_COLOR = (236, 241, 250)
+
+
+def color_bounds(image, color):
+    delta = ImageChops.difference(image, Image.new('RGB', image.size, color))
+    red, green, blue = delta.split()
+    matches = ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(lambda value: 0 if value else 255)
+    return matches.getbbox()
+
+
+def exercise(desk, external, record):
+    run, session, send = desk.run, desk.session, desk.send
+    desktop_path = run/'data/applications'/PROBE_ENTRY
+
+    def shell():
+        return HELPERS['read'](run/'shell-state.json')
+
+    def snapshot(name):
+        return capture(session['display'], session['xauthority'], run/f'{name}.png', session['host_window'])
+
+    def find_pixels(label, color, *, minimum=1, crop=None):
+        def pixels():
+            picture = snapshot(label)
+            bounds = color_bounds(picture.crop(crop) if crop else picture, color)
+            return bounds if bounds and min(bounds[2]-bounds[0], bounds[3]-bounds[1]) >= minimum else None
+
+        return wait(pixels, f'visible {label} pixels')
+
+    def open_launcher(query=''):
+        ui = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'live Launcher')
+        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['mapped'])
+        desk.click(dock, ui)
+        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'actual Launcher focus')
+        send('key', 'ctrl+a', 'BackSpace')
+        if query:
+            send('type', '--clearmodifiers', '--', query)
+        wait(lambda: shell().get('catalog_query') == query, 'query committed')
+
+    def install(icon):
+        footer = install_fixture_entry(run/'fixtures', PROBE_ENTRY, 'Icon Integration Probe',
+            [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', 'icons'],
+            visible=True, app_ids=[PROBE_ID], icon=icon)
+        temporary = desktop_path.with_suffix('.tmp')
+        temporary.write_bytes(footer.read_bytes())
+        temporary.replace(desktop_path)
+
+    def catalog_row(icon):
+        def ready():
+            return next((row for row in shell().get('filtered_catalog', []) if row['desktop_id'] == PROBE_ENTRY
+                         and row.get('icon') == str(icon)), None)
+
+        return wait(ready, 'original visible application gets the updated icon declaration')
+
+    def dock_icon(label, icon_color):
+        output = desk.state()['outputs'][0]
+        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['mapped'])
+        target = wait(lambda: next((row for row in shell()['switcher_ui']['dock_buttons']
+                                   if row['desktop_id'] == PROBE_ENTRY), None), 'actual original Dock button')
+        g = target['geometry']
+        x = g['x'] + dock['x']
+        y = g['y'] + dock['y']
+        scale = output['scale']
+        box = tuple(round(value * scale) for value in (x, y, x+g['width'], y+g['height']))
+        return find_pixels(label, icon_color, minimum=20, crop=box)
+
+    (run/'config/show-desktop-items').write_text('1\n')
+    send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
+    wait(lambda: desk.state()['workspaces']['desktop_shown'], 'real Show Desktop')
+    folder = find_pixels('desktop-folder', FOLDER_COLOR, minimum=12)
+    assert folder[2]-folder[0] >= 28
+    find_pixels('desktop-document', DOCUMENT_COLOR, minimum=10)
+    record('the desktop renders the shared folder and document artwork')
+    send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
+    wait(lambda: not desk.state()['workspaces']['desktop_shown'], 'back to ordinary workspace')
+
+    open_launcher()
+    for name, color in (('Files', (40, 77, 168)), ('Luma Notes', (100, 73, 203)),
+                        ('Luma Terminal', (38, 50, 71)), ('System Settings', (68, 114, 111))):
+        assert any(row['name'] == name for row in shell()['filtered_catalog']), name
+        find_pixels('launcher-builtins', color, minimum=5)
+    record('the open Launcher displays the four distinct built-in application icons')
+
+    absolute = external/'应用图标 25%;.png'
+    Image.new('RGB', (64, 64), ABSOLUTE_COLOR).save(absolute)
+    install(absolute)
+    send('type', '--clearmodifiers', '--', 'Icon Integration Probe')
+    first = catalog_row(absolute)
+    box = find_pixels('launcher-absolute', ABSOLUTE_COLOR, minimum=30)
+    assert 34 <= box[2]-box[0] <= 38, box
+    record('a Unicode absolute icon path reaches the original 36-pixel Launcher row', pixel_bounds=box)
+
+    send('keydown', 'Return')
+    try:
+        wait(lambda: shell().get('launch_actions', {}).get('presses') == 1, 'real input holds the original entry')
+        install('luma-proof-theme')
+        themed = catalog_row('luma-proof-theme')
+        find_pixels('launcher-themed', THEME_COLOR, minimum=30)
+        assert themed['id'] == first['id'] and themed['entry_fingerprint'] != first['entry_fingerprint']
+    finally:
+        send('keyup', 'Return')
+    wait(lambda: shell()['launch_actions']['presses'] == 0, 'replaced entry retires the held input')
+    assert shell()['switcher_ui']['catalog_popup_native_focused']
+    assert desk.window(PROBE_ID) is None
+    record('a freedesktop theme icon updates the same open row and retires input tied to the replaced entry')
+
+    # A non-regular path must never hold up the UI while fetching its icon.
+    blocked = external/'not-an-image'
+    os.mkfifo(blocked, 0o600)
+    install(blocked)
+    invalid = catalog_row(blocked)
+    assert invalid['id'] == first['id']
+    find_pixels('launcher-fallback', FALLBACK_COLOR, minimum=20)
+    install('luma-proof-theme')
+    catalog_row('luma-proof-theme')
+    find_pixels('launcher-restored-theme', THEME_COLOR, minimum=30)
+    record('a non-regular icon uses the bundled fallback and the live row can recover')
+
+    send('key', 'Return')
+    window = wait(lambda: desk.window(PROBE_ID), 'the original application launches')
+    dock_icon('dock-theme-icon', THEME_COLOR)
+    assert any(row['desktop_id'] == PROBE_ENTRY and row['pid'] == window['pid']
+               for row in shell()['launches'])
+    record('fresh activation opens the exact application and its Dock icon matches the Launcher')
+
+    install(absolute)
+    dock_icon('dock-updated-icon', ABSOLUTE_COLOR)
+    assert desk.window(PROBE_ID)['id'] == window['id']
+    record('changing the icon refreshes the same live Dock entry and keeps its window')
+
+    desk.open_app('Files', 'org.luma.Files')
+    if desk.remote:
+        desk.remote.configure_output(1280, 800, 1.5)
+    else:
+        assert desk.control.request('set_scale', scale=1.5)['status'] == 'accepted'
+    wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'real 1.5x screen')
+    open_launcher('Icon Integration Probe')
+    catalog_row(absolute)
+    bounds = find_pixels('launcher-150', ABSOLUTE_COLOR, minimum=48)
+    assert 51 <= bounds[2]-bounds[0] <= 56, bounds
+    record('Launcher icon draws at the expected physical width at 1.5x', pixel_bounds=bounds)
+    send('key', 'Escape')
+    files = desk.window('org.luma.Files')
+    state = wait(lambda: (ui := HELPERS['read'](run/'files-state.json').get('ui', {}))
+                  and ui['scale'] == 1.5 and ui['listing'], 'Files at real 1.5x output')
+    x, y = files['x']-files['geometry_offset']['x']+state['x'], files['y']-files['geometry_offset']['y']+state['y']
+    crop = tuple(round(value * 1.5) for value in (x, y, x+52, y+state['height']))
+    find_pixels('files-icons-150', FOLDER_COLOR, minimum=12, crop=crop)
+    find_pixels('files-icons-150', DOCUMENT_COLOR, minimum=10, crop=crop)
+    record('Files draws the shared folder and document icons inside the actual scaled listing')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = ROOT/'.local/verification'/f'application-icons-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    home, run, external = base/'home', base/'session', base/'xdg'
+    home.mkdir(parents=True, mode=0o700)
+    for directory in (home/'Documents', home/'Desktop/Sample Folder'):
+        directory.mkdir(parents=True)
+    for path in (home/'Sample.txt', home/'Desktop/Sample.txt'):
+        path.write_text('Luma icon verification\n')
+    theme = external/'icons/hicolor'
+    (theme/'48x48/apps').mkdir(parents=True)
+    (theme/'index.theme').write_text('[Icon Theme]\nName=Proof\nComment=Proof\nDirectories=48x48/apps\n\n'
+                                    '[48x48/apps]\nSize=48\nType=Fixed\nContext=Applications\n')
+    Image.new('RGB', (48, 48), THEME_COLOR).save(theme/'48x48/apps/luma-proof-theme.png')
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in references]
+    result = dict(passed=False, remote=args.remote_input, checks=[])
+    sources = [Path(__file__).resolve(), *sorted((ROOT/'ui/icons').glob('*.png'))]
+    sources.extend(ROOT/name for name in ('shell/main.py', 'shell/Shell.qml', 'shell/application_icons.py',
+                   'shell/DesktopItemsWindow.qml', 'files/Files.qml', 'ui/Luma/PlatformIcon.qml',
+                   'scripts/run-session.py', 'scripts/desktop_catalog.py', 'scripts/application_model.py',
+                   'scripts/application_service.py', 'scripts/terminal_session.py', 'tests/clients/launcher_probe.py'))
+    result['source_sha256'] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
+
+    def record(name, **values):
+        result['checks'].append(dict(name=name, passed=True, **values))
+        print(name, flush=True)
+
+    try:
+        with HELPERS['launch'](run, home, None, remote=args.remote_input, extra_env={'XDG_DATA_DIRS': str(external)}) as (proc, session):
+            result['compositor_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(HELPERS['Desktop'](run, session, control, remote), external, record)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert proc.returncode == 0 and [path_identity(path) for path in references] == before
+        record('the isolated icon session exits with the reference display intact')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

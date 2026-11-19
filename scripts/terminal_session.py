@@ -33,4 +33,4 @@ def install_terminal(run, environment):
     command += [foot, '--app-id='+APP_ID, '--title=Luma Terminal', f'--working-directory={home}']
     install_fixture_entry(environment['XDG_DATA_HOME'], APP_ID+'.desktop', 'Luma Terminal',
                           command, visible=True, keywords=('command line', 'shell', '终端', 'zhongduan'),
-                          try_exec=foot)
+                          try_exec=foot, icon=ROOT/'ui/icons/terminal.png')

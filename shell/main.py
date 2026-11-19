@@ -23,6 +23,7 @@ import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from catalog_search import ranked_entries
+from application_icons import ApplicationIcons, PROVIDER, icon_url
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
 from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions,
@@ -291,7 +292,7 @@ class ApplicationDirectory(QObject):
             identity = (entry['desktop_id'], entry.get('desktop_action', ''))
             if identity not in self.identities:
                 self.identities[identity] = len(self.identities)+1
-            rows.append(dict(entry, id=self.identities[identity]))
+            rows.append(dict(entry, id=self.identities[identity], icon_url=icon_url(entry.get('icon', ''))))
         self._model.update(rows)
 
     def receive(self):
@@ -1555,6 +1556,7 @@ class Desktop(QObject):
                             if entry['desktop_id'] == application['desktop_id']), None)
             rows[-1]['entry_fingerprint'] = catalog.get('entry_fingerprint', '') if catalog else ''
             rows[-1]['desktop_actions'] = catalog.get('actions', []) if catalog else []
+            rows[-1]['icon_url'] = icon_url(catalog.get('icon', '') if catalog else '')
         self._applications.update(rows)
         for identity in list(self._window_models):
             if identity not in used:
@@ -1830,6 +1832,7 @@ def main():
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(health_channel)
     if desktop:
+        engine.addImageProvider(PROVIDER, ApplicationIcons())
         from audio_output import AudioOutput
         from bluetooth_status import BluetoothStatus
         from network_status import NetworkStatus

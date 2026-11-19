@@ -597,7 +597,8 @@ def main():
         ], str(ROOT / '.local/venv/bin/python'), str(ROOT / 'shell/main.py'), '--demo']
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Notes.desktop", "Luma Notes",
             notes_command,
-            visible=True, app_ids=["org.luma.Probe"], keywords=['text editor', '笔记', 'biji'])
+            visible=True, app_ids=["org.luma.Probe"], keywords=['text editor', '笔记', 'biji'],
+            icon=ROOT/'ui/icons/notes.png')
         settings_command = ['/usr/bin/env', *[
             key + '=' + qt_base_environment[key]
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
@@ -606,7 +607,8 @@ def main():
         ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
-            settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'])
+            settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'],
+            icon=ROOT/'ui/icons/settings.png')
         files_command = ['/usr/bin/env', *[
             key + '=' + qt_base_environment[key]
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
@@ -615,7 +617,7 @@ def main():
         ], 'LUMA_SHELL_INPUT_RECEIPTS=1', str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
             files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'],
-            keywords=['file manager', '文件', 'wenjian'])
+            keywords=['file manager', '文件', 'wenjian'], icon=ROOT/'ui/icons/files.png')
         install_terminal(run, env)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)

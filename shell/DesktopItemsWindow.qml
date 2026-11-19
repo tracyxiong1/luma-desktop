@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
+import "../ui/Luma" as Luma
 
 Window {
     id: root
@@ -168,28 +169,11 @@ Window {
             }
             contentItem: Column {
                 spacing: 5
-                Rectangle {
+                Luma.PlatformIcon {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: item.modelData.folder ? 34 : 25
-                    height: 25
-                    radius: 4
-                    color: item.modelData.folder ? theme.tokens.colors.accent : theme.tokens.colors.surface
-                    border.width: 1
-                    border.color: theme.tokens.colors.border
-                    Rectangle {
-                        visible: item.modelData.folder
-                        x: 3; y: -4; width: 15; height: 6; radius: 2
-                        color: parent.color
-                    }
-                    Column {
-                        visible: !item.modelData.folder
-                        anchors.centerIn: parent
-                        spacing: 3
-                        Repeater {
-                            model: 3
-                            Rectangle { width: 12; height: 1; color: theme.tokens.colors.border }
-                        }
-                    }
+                    width: 36
+                    height: 36
+                    source: item.modelData.folder ? "../ui/icons/folder.png" : "../ui/icons/document.png"
                 }
                 Label {
                     id: label

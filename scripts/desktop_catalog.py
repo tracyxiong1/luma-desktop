@@ -343,6 +343,8 @@ class DesktopEntry:
     def public(self):
         entry = {'desktop_id': self.desktop_id, 'name': self.name, 'comment': self.comment,
                 'generic_name': self.generic_name, 'keywords': self.keywords, 'unsupported': self.unsupported}
+        if self.icon and len(self.icon.encode()) <= 4096 and self.icon.isprintable():
+            entry['icon'] = self.icon
         if self.chinese_names:
             entry['chinese_names'] = self.chinese_names
         return entry

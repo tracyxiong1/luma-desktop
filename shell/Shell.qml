@@ -749,6 +749,12 @@ ApplicationWindow {
                                     else applicationSearch.forceActiveFocus()
                                 }
                                 contentItem: RowLayout {
+                                    Luma.PlatformIcon {
+                                        visible: !applicationResult.launchDesktopAction
+                                        source: visible ? catalogInfo.icon_url : ""
+                                        Layout.preferredWidth: 36
+                                        Layout.preferredHeight: 36
+                                    }
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: theme.tokens.space.xxs
@@ -1043,11 +1049,23 @@ ApplicationWindow {
                                         desktop.activateDockAccessible(applicationTarget)
                                     else pendingLaunch = desktop.launchAccessible(null, applicationButton, launchTarget)
                                 }
-                                contentItem: Label {
-                                    text: applicationButton.text
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
+                                contentItem: Column {
+                                    spacing: 1
+                                    Luma.PlatformIcon {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: 26
+                                        height: 26
+                                        source: applicationInfo.icon_url
+                                    }
+                                    Label {
+                                        width: parent.width
+                                        text: applicationButton.text
+                                        textFormat: Text.PlainText
+                                        horizontalAlignment: Text.AlignHCenter
+                                        elide: Text.ElideRight
+                                        font.pixelSize: theme.tokens.font.caption
+                                        Accessible.ignored: true
+                                    }
                                 }
                                 DropArea {
                                     id: applicationDrop
