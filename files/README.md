@@ -67,7 +67,9 @@ python3 scripts/verify-files-reader.py
 
 文件列表中的 **Copy Files** 或 Ctrl+C 将所选文件、文件夹和符号链接写入当前 Wayland 会话的剪贴板。进入目标目录后使用 **Paste Files** 或 Ctrl+V。Files 接受标准 `text/uri-list` 的本地文件位置，每次最多 4,096 项，列表上限为 4 MiB。同目录粘贴会建议以 `copy` 命名副本，已有同名项时使用普通冲突对话框。地址栏和文本预览保留文本复制粘贴。
 
-Files 复制时记录选中项身份，粘贴时核对目标目录身份。外部应用提供的路径在入队时核对源文件身份。实际写入、进度、冲突和撤销使用下述文件任务队列。文件剪切、拖放和浏览器与宿主剪贴板同步仍待交付。
+Files 复制时记录选中项身份，粘贴时核对目标目录身份。外部应用提供的路径在入队时核对源文件身份。实际写入、进度、冲突和撤销使用下述文件任务队列。文件剪切和浏览器与宿主剪贴板同步仍待交付。
+
+拖动已选中的一行会一起提供当前选区。可将文件从 Files 拖到支持本地 URI 的 Wayland 应用，也可从其他应用拖入已打开的可写目录列表。当前拖放使用复制动作，Escape 可取消。
 
 选中项目后使用 Copy、Move 或 Trash；Rename/F2 每次处理一个项目。单项复制和移动填写包含文件名的绝对路径，多选时填写目标文件夹。确认框固定打开时的原项目、顺序和身份，期间切换标签或外部修改不会悄悄改为操作其他项目。每批最多 4096 项，超出时明确拒绝；当前实际队列容量检查为 512 项，不代表最大容量验收。
 
@@ -84,6 +86,8 @@ python3 scripts/verify-file-tasks.py
 python3 scripts/verify-file-queue.py
 python3 scripts/verify-files-clipboard.py
 python3 scripts/verify-files-clipboard.py --remote-input
+python3 scripts/verify-file-drag.py
+python3 scripts/verify-file-drag.py --remote-input
 python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --large-directory --held-read --recovery
 python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-narrow --large-directory --held-read --recovery --remote-input
 ```
