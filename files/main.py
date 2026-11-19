@@ -17,6 +17,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from appearance import Appearance
 from output_observer import OutputObserver
 from scan import display
+from tab_session import MAX_TABS, TabSession
 from tasks import FileTasks
 from preview import Preview
 from open_content import OpenContent
@@ -56,11 +57,15 @@ class Browser(QAbstractListModel):
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
-    def __init__(self, initial, *, tools=True):
+    def __init__(self, initial, *, tools=True, tab_session=None):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
-        self._tabs = [Tab(1, [self.initial], loading=True)]
-        self._active, self._next_id, self._generation = 0, 2, 0
+        self._tab_session = tab_session
+        paths, self._active = (tab_session.restored if tab_session and tab_session.restored
+                               else ([self.initial], 0))
+        self._tabs = [Tab(identity, [path]) for identity, path in enumerate(paths, 1)]
+        self.current.loading = True
+        self._next_id, self._generation = len(self._tabs) + 1, 0
         self._process = None
         self._readers, self._closing = set(), False
         self._places, self.ui, self.events = [], {}, []
@@ -128,6 +133,10 @@ class Browser(QAbstractListModel):
     @Property(str, notify=changed)
     def error(self): return self.current.error
 
+    @Property(str, notify=changed)
+    def tabSessionError(self):
+        return self._tab_session.error if self._tab_session else ''
+
     @Property(bool, notify=changed)
     def showHidden(self): return self.current.hidden
 
@@ -170,10 +179,16 @@ class Browser(QAbstractListModel):
 
     def publish(self, path=False, tabs=False):
         self.events = self.events[-32:]
-        if path: self.pathChanged.emit()
+        if path:
+            self.save_tab_state()
+            self.pathChanged.emit()
         if tabs: self.tabsChanged.emit()
         self.changed.emit()
         self.record()
+
+    def save_tab_state(self):
+        if self._tab_session:
+            self._tab_session.update([tab.path for tab in self._tabs], self._active)
 
     def cancel(self):
         self._refresh.stop()
@@ -418,8 +433,8 @@ class Browser(QAbstractListModel):
     @Slot()
     def newTab(self):
         if self._closing: return
-        if len(self._tabs) >= 16:
-            self.current.error = 'You can have up to 16 tabs open.'
+        if len(self._tabs) >= MAX_TABS:
+            self.current.error = f'You can have up to {MAX_TABS} tabs open.'
             self.publish()
             return
         path = self.current.path
@@ -500,6 +515,7 @@ class Browser(QAbstractListModel):
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(path=self.path, tabs=self.tabs, active=self._active, busy=self.busy,
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
+            tab_session_error=self.tabSessionError,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, selected_rows=self.selectedRows, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
             generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, preview=self.preview.snapshot(), open_message=self.opener.message, ui=self.ui), ensure_ascii=True))
@@ -508,7 +524,7 @@ class Browser(QAbstractListModel):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--directory', default=str(Path.home()))
+    parser.add_argument('--directory')
     args = parser.parse_args()
     app = _receipt_module.ReceiptApplication(sys.argv) if os.environ.get('LUMA_SHELL_INPUT_RECEIPTS')=='1' else QGuiApplication(sys.argv)
     if hasattr(app,'install_input_receipts'):app.install_input_receipts()
@@ -517,7 +533,12 @@ def main():
     app.setDesktopFileName('org.luma.Files')
     appearance = Appearance(app)
     outputs = OutputObserver(app)
-    browser = Browser(args.directory)
+    tab_session = None
+    mode = os.environ.get('LUMA_MANAGED_FILES_TABS')
+    state_home = os.environ.get('XDG_STATE_HOME')
+    if args.directory is None and mode in ('save', 'restore') and state_home:
+        tab_session = TabSession(Path(state_home)/'files-tabs.json', restore=mode == 'restore')
+    browser = Browser(args.directory if args.directory is not None else str(Path.home()), tab_session=tab_session)
     engine = QQmlApplicationEngine()
     engine.addImageProvider("preview",browser.preview.provider)
     engine.rootContext().setContextProperty('theme', appearance)
@@ -530,6 +551,8 @@ def main():
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
     if not engine.rootObjects(): return 1
     browser.window = engine.rootObjects()[0]
+    browser.save_tab_state()
+    browser.changed.emit()
     app.aboutToQuit.connect(browser.cancel)
     try:
         return app.exec()

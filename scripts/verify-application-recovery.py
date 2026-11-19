@@ -24,7 +24,8 @@ FILES_ID, SETTINGS_ID = (app+'.desktop' for app in (FILES, SETTINGS))
 
 
 def sources():
-    files = [Path(__file__).resolve(), ROOT/'files/Files.qml', ROOT/'settings/Displays.qml']
+    files = [Path(__file__).resolve(), ROOT/'settings/Displays.qml']
+    files += [ROOT/'files'/name for name in ('Files.qml', 'main.py', 'tab_session.py', 'task_worker.py', 'scan.py')]
     files += [ROOT/'scripts'/name for name in ('application_recovery.py', 'application_service.py',
               'application_exec_gate.py', 'application_journal.py', 'application_model.py', 'run-session.py',
               'session_profile.py', 'verify-window-placement.py', 'verify-workspace-profile.py',
@@ -72,14 +73,39 @@ def choose_desktop(desk, name):
     raise AssertionError('Workspace keyboard action unavailable: '+name)
 
 
+def files_state(run):
+    return helpers.read(run/'files-state.json')
+
+
+def expect_tabs(run, paths, active):
+    def loaded():
+        state = files_state(run)
+        if (not state.get('busy', True) and state['active'] == active
+                and [tab['path'] for tab in state['tabs']] == list(map(str, paths))
+                and state['path'] == str(paths[active])):
+            return state
+    return wait(loaded, 'Files tabs and active folder are visible')
+
+
+def navigate(desk, path):
+    desk.send('key', 'ctrl+l')
+    desk.send('type', '--clearmodifiers', '--', str(path))
+    wait(lambda: files_state(desk.run).get('ui', {}).get('addressText') == str(path), 'typed folder address')
+    desk.send('key', 'Return')
+
+
 def main():
     base = ROOT/'.local/verification'/f'application-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(parents=True, mode=0o700)
     home, profile = base/'home', base/'profile'
     home.mkdir(mode=0o700)
     (home/'saved.txt').write_text('actual existing file\n')
+    archive, missing = home/'Archive', home/'Gone'
+    archive.mkdir(); missing.mkdir()
+    (archive/'archived.txt').write_text('second folder listing\n')
     intent = profile/'state/applications.json'
     geometry = profile/'state/window-placements.json'
+    tabs = profile/'state/files-tabs.json'
     result = dict(passed=False, checks=[], source_sha256=sources(), core_builds=[])
     references = lambda: [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
     original_refs = references()
@@ -111,6 +137,21 @@ def main():
                 record('real user close removes Settings from the profile and excludes the test-only demo')
 
                 activate_window_menu(control, run, files['id'], desk.send)
+                expect_tabs(run, [home], 0)
+                desk.send('key', 'ctrl+t')
+                expect_tabs(run, [home, home], 1)
+                navigate(desk, archive)
+                assert [row['name'] for row in expect_tabs(run, [home, archive], 1)['rows']] == ['archived.txt']
+                desk.send('key', 'ctrl+t')
+                expect_tabs(run, [home, archive, archive], 2)
+                navigate(desk, missing)
+                expect_tabs(run, [home, archive, missing], 2)
+                desk.send('key', 'ctrl+shift+Tab')
+                expect_tabs(run, [home, archive, missing], 1)
+                saved_tabs = dict(version=1, paths=list(map(str, (home, archive, missing))), active=1)
+                assert helpers.read(tabs) == saved_tabs and tabs.stat().st_mode & 0o777 == 0o600
+                record('real keyboard navigation preserves tabs in order with the middle tab active')
+
                 drag = wait(lambda: placement.diagnostic(desk).get('chrome', {}).get('drag'), 'real Files title')
                 placement.drag(desk, drag, 61, -19)
                 moved = wait(lambda: w if (w := placement.current(desk)) and w['x'] == files['x']+61
@@ -130,6 +171,8 @@ def main():
             status = json.loads(helpers.command(run, 'status').stdout)
             assert status['session_failure']['component'] == 'compositor'
             record('Core SIGKILL leaves the previously mapped application set available')
+        assert helpers.read(tabs) == saved_tabs
+        missing.rmdir()
 
         run = base/'without-restore'
         with helpers.launch(run, home, profile) as (_, session):
@@ -139,6 +182,7 @@ def main():
                 assert not windows(control, FILES) and not windows(control, SETTINGS)
                 assert restore_state(run)['outcomes'] == {}
         assert saved(intent, {FILES_ID})
+        assert helpers.read(tabs) == saved_tabs
         record('ordinary reopening preserves the prior choice and starts no saved apps')
 
         run = base/'with-restore'
@@ -164,20 +208,49 @@ def main():
                 assert len(registration) == 1 and registration[0]['reply']['registered'] is True
                 record('opt-in reopens only the saved Files as a new registered process with saved geometry and desktop',
                        rectangle=placement.rect(files))
+                model = expect_tabs(run, [home, archive, missing], 1)
+                assert not model['error'] and not model['tab_session_error']
+                assert [row['name'] for row in model['rows']] == ['archived.txt']
+                assert not model['task'] and not model['task_busy']
+                assert helpers.read(tabs) == saved_tabs
+                record('new Files restores all tabs and reads the selected folder before the first client input')
 
                 client = RemoteInput(session, run, control)
                 try:
                     desk = helpers.Desktop(run, session, control, client)
                     repeated = desk.open_app('Files', FILES)
                     assert repeated['pid'] == files['pid'] and len(windows(control, FILES)) == 1
-                    wait(lambda: any(row['name'] == 'saved.txt'
-                         for row in helpers.read(run/'files-state.json').get('rows', [])), 'actual restored Files listing')
+                    desk.send('key', 'ctrl+Tab')
+                    unavailable = expect_tabs(run, [home, archive, missing], 2)
+                    assert unavailable['error'] and not unavailable['rows']
+                    desk.send('key', 'ctrl+w')
+                    expect_tabs(run, [home, archive], 1)
+                    assert helpers.read(tabs) == dict(version=1, paths=list(map(str, (home, archive))), active=1)
+                    desk.send('key', 'ctrl+Tab')
+                    assert any(row['name'] == 'saved.txt' for row in expect_tabs(run, [home, archive], 0)['rows'])
+                    record('the missing folder keeps its tab and shows the read error while the other tabs work')
                     chrome = wait(lambda: placement.diagnostic(desk).get('chrome', {}).get('close'), 'actual Files close')
                     desk.click(repeated, chrome)
                     wait(lambda: not windows(control, FILES) and saved(intent, set()), 'real Files close clears the saved record')
                     record('normal Launcher reuses the restored process and a real close removes its record')
                 finally:
                     client.close(control)
+
+        invalid_tabs = b'{"version":2,"paths":["/"],"active":0}'
+        tabs.write_bytes(invalid_tabs)
+        intent.write_text(json.dumps(dict(version=1, applications=[FILES_ID])))
+        run = base/'invalid-tabs'
+        with helpers.launch(run, home, profile, restore_apps=True) as (_, session):
+            result['core_builds'].append(session['compositor_build']['sha256'])
+            with ControlClient(session['runtime']) as control:
+                desk = helpers.Desktop(run, session, control)
+                files = wait(lambda: desk.window(FILES), 'Files starts with an unsupported tab record')
+                assert expect_tabs(run, [home], 0)['tab_session_error']
+                activate_window_menu(control, run, files['id'], desk.send)
+                desk.send('key', 'ctrl+t')
+                assert expect_tabs(run, [home, home], 1)['tab_session_error']
+        assert tabs.read_bytes() == invalid_tabs
+        record('an unsupported tab record keeps its bytes and Files remains usable with a Home tab')
 
         invalid = b'{"version":1,"applications":["org.luma.Files.desktop"],"command":[]}'
         intent.write_bytes(invalid)

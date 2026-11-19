@@ -562,6 +562,7 @@ def main():
         app_env = dict(env)
         app_env.pop("LUMA_CONTROL_TOKEN", None)
         app_env.pop("DISPLAY", None)
+        app_env.pop('LUMA_MANAGED_FILES_TABS', None)
         gtk = chromium = x11 = None
         if args.with_gtk or args.with_x11:
             compat = ROOT / ".local/compat/usr"

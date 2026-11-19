@@ -649,6 +649,10 @@ class ApplicationService(NativeWindowOwners):
             environment = dict(self.environment, LUMA_APPLICATION_INSTANCE=slot.instance,
                 LUMA_APPLICATION_STATE_DIR=str(directory), LUMA_TEST_INPUT_LOG=str(directory/'input.txt'),
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
+            if (self.recovery and slot.desktop_id == 'org.luma.Files.desktop' and slot.content is None
+                    and slot.app_ids == ('org.luma.Files',)
+                    and self.recovery.entries.get(slot.desktop_id) == (slot.argv, 'org.luma.Files')):
+                environment['LUMA_MANAGED_FILES_TABS'] = 'restore' if slot.restored else 'save'
             go_read, go_write = os.pipe2(os.O_CLOEXEC)
             status_read, status_write = os.pipe2(os.O_CLOEXEC)
             command = [sys.executable, str(Path(__file__).with_name('application_exec_gate.py')),

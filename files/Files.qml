@@ -469,8 +469,8 @@ ApplicationWindow {
                 Label {
                     Layout.fillWidth: true
                     Layout.margins: 12
-                    visible: browser.error.length > 0
-                    text: browser.error
+                    visible: text.length > 0
+                    text: [browser.tabSessionError, browser.error].filter(message => message.length > 0).join("\n")
                     textFormat: Text.PlainText
                     color: theme.tokens.colors.errorStrong
                     wrapMode: Text.Wrap
