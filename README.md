@@ -425,6 +425,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 /usr/bin/python3 scripts/releasectl.py launch -- --session-profile "$PWD/.local/profiles/desktop"
 ```
 
+完成远程依赖准备后，可用 `stage <名称> --with-remote` 把 exporter、LibVNC、网关与 noVNC 一起封存，再通过 `launch -- --with-remote` 启动浏览器会话。已建立的连接和后续网关重启继续使用原会话选定的版本。[远程版本包验证](docs/verification/2026-11-20-m3-remote-release-bundles.md)
+
 使用持久配置时，从启动器手动重开受支持的 Luma 应用，可恢复主窗口已保存的浮动位置、大小和所属桌面。恢复时会按当前输出约束尺寸和位置。[窗口位置恢复](docs/verification/2026-11-19-m3-window-placement.md)
 
 如需自动重开已保存的 Notes、Files 或 System Settings，在同一配置路径上添加 `--restore-apps`。
