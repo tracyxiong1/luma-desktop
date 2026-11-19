@@ -30,7 +30,7 @@ def process_start(pid):
         return None
 
 
-def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=(), file_argument=False):
+def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=(), file_argument=False, mime_types=()):
     """Install an explicit entry in this session's data tree; fixtures default hidden."""
     if Path(desktop_id).name != desktop_id or not desktop_id.endswith('.desktop'):
         raise ValueError('Invalid desktop file ID')
@@ -47,7 +47,8 @@ def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, a
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text('[Desktop Entry]\nType=Application\nNoDisplay=' + ('false' if visible else 'true')
                            + '\nName=' + name + '\nExec=' + command + '\n'
-                           + ('X-Luma-AppIds=' + ';'.join(app_ids) + ';\n' if app_ids else ''))
+                           + ('X-Luma-AppIds=' + ';'.join(app_ids) + ';\n' if app_ids else '')
+                           + ('MimeType=' + ';'.join(mime_types) + ';\n' if mime_types else ''))
     return destination
 
 

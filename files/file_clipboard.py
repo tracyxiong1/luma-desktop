@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QMimeData, QObject, Property, Signal
 from PySide6.QtGui import QGuiApplication
 
-from desktop_catalog import normalize_uri
+from desktop_catalog import parse_local_uri_list
 
 
 URI_LIST = 'text/uri-list'
@@ -122,23 +122,5 @@ class FileClipboard(QObject):
 
     @staticmethod
     def parse_items(payload, source):
-        if not payload:
-            raise ValueError(f'The {source} did not provide a file list.')
-        if len(payload) > MAX_BYTES:
-            raise ValueError(f'The {source} file list is too large.')
-        paths = {}
-        for line in payload.splitlines():
-            if not line or line.startswith(b'#'):
-                continue
-            try:
-                _, path = normalize_uri(line.decode('utf-8'))
-            except ValueError:
-                path = None
-            if not path or not Path(path).name or any(part in ('.', '..') for part in path.split('/')):
-                raise ValueError(f'The {source} must contain only local file locations.')
-            paths.setdefault(str(Path(path)), None)
-            if len(paths) > MAX_FILES:
-                raise ValueError(f'Paste at most {MAX_FILES} files at a time.')
-        if not paths:
-            raise ValueError(f'The {source} did not provide a file list.')
+        paths = parse_local_uri_list(payload, source, max_bytes=MAX_BYTES, max_items=MAX_FILES)
         return [dict(source=path) for path in paths]

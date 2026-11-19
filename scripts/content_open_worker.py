@@ -6,12 +6,43 @@ import resource
 import stat
 import sys
 from desktop_catalog import EntryError, read_entry, resolve_entry_path
-from content_handlers import resolve
-from application_content import ContentIntent, FOLDER_HANDLER
+from content_handlers import Gio, inspect_uri, resolve
+from application_content import ContentIntent, FOLDER_HANDLER, entry_plan
 from mime_preferences import snapshot
 
 parent=os.getppid()
 if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:raise SystemExit(1)
+
+
+def resolve_dock_drop(request):
+    desktop_id = request['desktop_id']
+    path = resolve_entry_path(desktop_id, os.environ)
+    if path is None:
+        raise EntryError('This Dock application is unavailable')
+    entry = read_entry(desktop_id, path, os.environ, for_handlers=True)
+    if entry_plan(entry, os.environ)[0] != request['entry_fingerprint']:
+        raise EntryError('This Dock application changed. Drop the files again.')
+    if not entry.mime_types:
+        raise EntryError('This application does not declare file support.')
+
+    gio = Gio()
+    sources = []
+    uris = request['uris']
+    if not isinstance(uris, list) or not 1 <= len(uris) <= 64:
+        raise EntryError('Drop between one and 64 files')
+    for uri in uris:
+        uri, mime, meta = inspect_uri(uri, gio)
+        if not meta:
+            raise EntryError('The drop must contain local files.')
+        if not any(gio.is_a(mime, candidate) for candidate in entry.mime_types):
+            raise EntryError(f'This application does not open {mime} files.')
+        sources.append(dict(uri=uri, identity=meta['source_identity'],
+                            target_identity=meta['target_identity']))
+    version = 2 if desktop_id == FOLDER_HANDLER else 1
+    content = ContentIntent.parse(dict(version=version, sources=sources))
+    entry.argv(os.environ, content.uris)
+    return dict(status='ready', content=content.public(),
+                handlers=[dict(desktop_id=entry.desktop_id, name=entry.name)])
 
 
 def main():
@@ -21,6 +52,9 @@ def main():
         line=sys.stdin.buffer.readline(16385)
         if len(line)>16384:raise EntryError('The selection request is too large')
         request=json.loads(line)
+        if isinstance(request,dict) and set(request)=={'dock_drop'}:
+            print(json.dumps(resolve_dock_drop(request['dock_drop']), ensure_ascii=True), flush=True)
+            return
         if not isinstance(request,dict)or set(request) not in ({'sources'},{'sources','desktop_item'}):raise EntryError('Invalid selection request')
         sources=request['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose one to 64 files')

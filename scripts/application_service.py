@@ -391,6 +391,9 @@ class ApplicationService(NativeWindowOwners):
                 content=ContentIntent.parse(request.get('content'))
                 self.refresh();entry=self.plan_entry(request.get('desktop_id'),content)
                 if entry is None:raise EntryError('This content application is no longer installed')
+                expected = request.get('expected_catalog_fingerprint')
+                if expected is not None and self.entry_fingerprint(entry) != expected:
+                    raise EntryError('This Dock application changed. Drop the files again.')
                 fingerprint,_,_=self.entry_plan(entry,content)
                 self.reply(peer,request,desktop_id=entry.desktop_id,entry_fingerprint=fingerprint,
                     content_fingerprint=content.digest,mode='new')

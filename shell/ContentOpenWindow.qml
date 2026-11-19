@@ -36,8 +36,8 @@ Window {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 10
-        Label { text: root.controller.folder ? "Open Folder" : "Open With"; font.pixelSize: 22; color: theme.tokens.colors.text }
-        Label { text: root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."; color: theme.tokens.colors.text }
+        Label { text: root.controller.dockAppName ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"; textFormat: Text.PlainText; font.pixelSize: 22; color: theme.tokens.colors.text }
+        Label { visible: !root.controller.dockAppName; text: root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."; color: theme.tokens.colors.text }
         ScrollView {
             Layout.fillWidth: true
             Layout.preferredHeight: 84
@@ -82,7 +82,7 @@ Window {
         Label { Layout.fillWidth: true; visible: text.length > 0; text: root.controller.defaultApplications.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
         RowLayout {
             Layout.alignment: Qt.AlignRight
-            Button { id: defaultButton; text: "Set as Default"; enabled: root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
+            Button { id: defaultButton; text: "Set as Default"; visible: !root.controller.dockAppName; enabled: visible && root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
             Button { id: cancelButton; text: "Cancel"; onClicked: root.controller.cancel() }
             Button {
                 id: openButton

@@ -8,14 +8,14 @@ import socket
 import struct
 import sys
 import time
-from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer
+from PySide6.QtCore import QByteArray,QObject,Property,Signal,Slot,QProcess,QTimer
 from PySide6.QtGui import QWindow,QGuiApplication
 from PySide6.QtNetwork import QLocalServer
 import shiboken6
 from application_content import ContentIntent,ContentInput
 from launch_actions import LaunchOwner
 from actions import ActionError
-from desktop_catalog import normalize_uri
+from desktop_catalog import normalize_uri, parse_local_uri_list
 from default_applications import DefaultApplications
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -28,7 +28,7 @@ class ContentOpen(QObject):
         self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
-        self.direct=False;self.input_source=None;self.desktop_item=False
+        self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
         self.defaults=DefaultApplications(self)
         self.server=QLocalServer(self);self.server.setSocketOptions(QLocalServer.UserAccessOption)
         self.server.setMaxPendingConnections(8)
@@ -52,6 +52,8 @@ class ContentOpen(QObject):
     def opened(self):return bool(self.identity)and not self.direct
     @Property(bool,notify=changed)
     def desktopItem(self):return self.desktop_item
+    @Property(str,notify=changed)
+    def dockAppName(self):return self.dock_drop['name'] if self.dock_drop is not None else ''
     @Property(bool,notify=changed)
     def folder(self):return bool(self.content and self.content.folder)
     @Property(str,notify=changed)
@@ -120,7 +122,7 @@ class ContentOpen(QObject):
         if self.identity:self.cancel();return
         try:
             request=json.loads(self.incoming.partition(b'\n')[0]);self.identity=secrets.token_hex(16)
-            if not isinstance(request,dict) or 'desktop_item' in request:raise ValueError('Invalid Files selection request.')
+            if not isinstance(request,dict) or {'desktop_item','dock_drop'} & request.keys():raise ValueError('Invalid Files selection request.')
             if 'activation'in request:
                 activation=request.pop('activation')
                 windows=[row for row in (self.desktop.last_snapshot or{}).get('state',{}).get('windows',[])
@@ -139,6 +141,33 @@ class ContentOpen(QObject):
         self.timer.start()
         self.start_lookup(dict(sources=[source],desktop_item=True))
         return True
+
+    @Slot(str,str,str,QByteArray,result=bool)
+    def openDockDrop(self, desktop_id, fingerprint, name, payload):
+        if not self.desktop.ready or not self.desktop._directory.ready:
+            return False
+        if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
+            return False
+        self.identity = secrets.token_hex(16)
+        self.dock_drop = dict(desktop_id=desktop_id, entry_fingerprint=fingerprint, name=name)
+        try:
+            if not self.dock_target_is_current():
+                raise ValueError('This Dock application does not have a launchable file handler.')
+            paths = parse_local_uri_list(bytes(payload), 'drop', max_bytes=12000, max_items=64)
+        except ValueError as error:
+            self.publish(str(error))
+        else:
+            self.timer.start()
+            self.start_lookup(dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint,
+                                                  uris=list(paths.values()))))
+        return True
+
+    def dock_target_is_current(self):
+        target = self.dock_drop
+        return bool(target['entry_fingerprint'] and any(
+            row['desktop_id'] == target['desktop_id']
+            and row.get('entry_fingerprint') == target['entry_fingerprint']
+            for row in self.desktop._directory.entries))
 
     def start_lookup(self,request):
         encoded=(json.dumps(request,ensure_ascii=True)+'\n').encode()
@@ -171,7 +200,7 @@ class ContentOpen(QObject):
                 result=json.loads(self.output)
                 if code or status!=QProcess.NormalExit or result.get('status')!='ready':raise ValueError(result.get('message','Could not inspect these files.'))
                 self.content=ContentIntent.parse(result['content']);self.rows=result['handlers']
-                self.defaults.bind(result)
+                if self.dock_drop is None:self.defaults.bind(result)
                 if len(self.content.encoded())>12000:raise ValueError('This file selection is too large. Choose fewer files.')
                 self.send('Choose an application in Open With.')
                 if self.direct and not any(row.get('default')for row in self.rows):self.direct=False;self.input_source=None
@@ -188,7 +217,8 @@ class ContentOpen(QObject):
     def choose(self,index):
         if self.process or self.pending or self.accepted_instance or self.defaults.busy or not 0<=index<len(self.rows):return
         self.index=index;self.awaiting=secrets.token_hex(16)
-        try:self.desktop._directory.command('describe_content',action_id=self.awaiting,desktop_id=self.rows[index]['desktop_id'],content=self.content.public())
+        options = {} if self.dock_drop is None else dict(expected_catalog_fingerprint=self.dock_drop['entry_fingerprint'])
+        try:self.desktop._directory.command('describe_content',action_id=self.awaiting,desktop_id=self.rows[index]['desktop_id'],content=self.content.public(),**options)
         except ActionError as error:self.awaiting='';self.publish(str(error));return
         self.publish('Checking application…')
 
@@ -213,6 +243,8 @@ class ContentOpen(QObject):
         else:self.publish(message)
 
     def owner_content(self,item,desktop_id):
+        if self.dock_drop is not None and not self.dock_target_is_current():
+            return None
         if (self.identity and self.content and self.window and item.window()==self.window
                 and item.property('launchContentRequest')==self.identity
                 and self.target.get('desktop_id')==desktop_id
@@ -240,7 +272,11 @@ class ContentOpen(QObject):
 
     def observe(self):
         if not self.identity:return
-        if not self.desktop_item and not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
+        if not self.desktop_item and self.dock_drop is None and not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
+        if self.dock_drop is not None and self.rows and not self.accepted_instance and not self.dock_target_is_current():
+            self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_changed')
+            self.rows=[];self.index=-1;self.awaiting='';self.pending=''
+            self.publish('This Dock application changed. Drop the files again.')
         if self.accepted_instance:
             state=(self.desktop.last_snapshot or{}).get('state',{})
             row=next((row for row in self.desktop._directory.launches if row['instance']==self.accepted_instance),None)
@@ -257,7 +293,7 @@ class ContentOpen(QObject):
         self.defaults.reset()
         self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_closed')
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
-        self.direct=False;self.input_source=None;self.desktop_item=False
+        self.direct=False;self.input_source=None;self.desktop_item=False;self.dock_drop=None
         if self.process:self.process.kill();self.process=None
         peer,self.peer=self.peer,None
         if peer:
@@ -272,4 +308,4 @@ class ContentOpen(QObject):
     def recordUi(self,value):
         if self.ui!=value:self.ui=value;self.desktop.record_state()
 
-    def snapshot(self):return dict(request=self.identity,files=self.files,handlers=self.rows,selected=self.index,message=self._message,busy=self.busy,worker_pid=self.process.processId()if self.process else None,pending=self.pending,accepted_instance=self.accepted_instance,ui=self.ui,defaults=self.defaults.state())
+    def snapshot(self):return dict(request=self.identity,files=self.files,handlers=self.rows,selected=self.index,message=self._message,busy=self.busy,worker_pid=self.process.processId()if self.process else None,pending=self.pending,accepted_instance=self.accepted_instance,ui=self.ui,defaults=self.defaults.state(),dock_drop=self.dock_drop)

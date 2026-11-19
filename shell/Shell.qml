@@ -114,6 +114,7 @@ ApplicationWindow {
             if (item) {
                 dockButtons.push({application: item.applicationInfo.application_id,
                     key: item.activationButton.dockKey,
+                    desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
                     geometry: buttonGeometry(item, !switcherState.active)})
                 windowMenus.push(item.menuSnapshot())
@@ -783,6 +784,7 @@ ApplicationWindow {
                             required property string applicationTarget
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
+                            property alias dropActive: applicationDrop.containsDrag
                             height: 54
                             width: 120
                             function menuSnapshot() {
@@ -852,6 +854,41 @@ ApplicationWindow {
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
+                                }
+                                DropArea {
+                                    id: applicationDrop
+                                    anchors.fill: parent
+                                    enabled: applicationButton.enabled && !shellWindow.switcherState.active
+                                    property string dropOwner: ""
+                                    function offersFiles(drag) {
+                                        return drag.formats.indexOf("text/uri-list") >= 0
+                                            && (drag.supportedActions & Qt.CopyAction)
+                                    }
+                                    onEntered: drag => {
+                                        if (!offersFiles(drag)) { drag.accepted = false; return }
+                                        dropOwner = applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
+                                        drag.accept(Qt.CopyAction)
+                                    }
+                                    onExited: dropOwner = ""
+                                    onContainsDragChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                    onDropped: drop => {
+                                        const owner = dropOwner
+                                        dropOwner = ""
+                                        if (offersFiles(drop)
+                                                && owner === applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
+                                                && desktop.contentOpen.openDockDrop(applicationButton.launchTarget, applicationButton.launchFingerprint,
+                                                    applicationInfo.name, drop.getDataAsArrayBuffer("text/uri-list")))
+                                            drop.accept(Qt.CopyAction)
+                                        else drop.accepted = false
+                                    }
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    visible: applicationDrop.containsDrag
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: theme.tokens.colors.focus
+                                    radius: theme.tokens.radius.small
                                 }
                                 onPressed: {
                                     cancelActivation()

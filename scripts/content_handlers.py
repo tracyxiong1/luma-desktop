@@ -54,24 +54,37 @@ def identity(info):
     return dict(dev=info.st_dev,ino=info.st_ino,mode=info.st_mode,size=info.st_size,mtime=info.st_mtime_ns,ctime=info.st_ctime_ns)
 
 
+def inspect_uri(uri, gio, expected=None):
+    uri, path = normalize_uri(uri)
+    if path is None:
+        return uri, 'x-scheme-handler/'+urlsplit(uri).scheme.lower(), {}
+    before = identity(os.lstat(path))
+    if expected is not None and expected != before:
+        raise EntryError('The selected file identity changed before type detection')
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        opened = identity(os.fstat(fd))
+        if stat.S_ISDIR(opened['mode']):
+            mime, data, uncertain = 'inode/directory', b'', False
+        elif stat.S_ISREG(opened['mode']):
+            data = os.read(fd, 65536)
+            mime, uncertain = gio.content_type(path, data)
+        else:
+            raise EntryError('Content handlers are available for regular files and directories')
+        if identity(os.fstat(fd)) != opened or identity(os.lstat(path)) != before:
+            raise EntryError('The selected file changed during type detection')
+        return uri, mime, dict(source_identity=before, target_identity=opened,
+                               bytes_read=len(data), uncertain=uncertain)
+    finally:
+        os.close(fd)
+
+
 def resolve(request,environment):
     gio=Gio();uri=request.get('uri');mime=request.get('mime_type');metadata={};targets=[]
     if uri is not None:
-        uri,path=normalize_uri(uri);targets=[uri]
-        if path is None:mime='x-scheme-handler/'+urlsplit(uri).scheme.lower()
-        else:
-            before=identity(os.lstat(path))
-            if 'identity'in request and request['identity']!=before:raise EntryError('The selected file identity changed before type detection')
-            fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK)
-            try:
-                opened=identity(os.fstat(fd))
-                if stat.S_ISDIR(opened['mode']):mime='inode/directory';data=b'';uncertain=False
-                elif stat.S_ISREG(opened['mode']):
-                    data=os.read(fd,65536);mime,uncertain=gio.content_type(path,data)
-                else:raise EntryError('Content handlers are available for regular files and directories')
-                if identity(os.fstat(fd))!=opened or identity(os.lstat(path))!=before:raise EntryError('The selected file changed during type detection')
-                metadata=dict(source_identity=before,target_identity=opened,bytes_read=len(data),uncertain=uncertain)
-            finally:os.close(fd)
+        if 'identity' in request and not isinstance(request['identity'], dict):
+            raise EntryError('Invalid selected file identity')
+        uri,mime,metadata=inspect_uri(uri,gio,request.get('identity'));targets=[uri]
     if not isinstance(mime,str)or not re.fullmatch(r'[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+',mime):
         raise EntryError('A concrete MIME type or absolute URI is required')
     entries,errors=scan_catalog(environment,for_handlers=True)

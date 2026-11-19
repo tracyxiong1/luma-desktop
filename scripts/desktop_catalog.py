@@ -158,6 +158,29 @@ def normalize_uri(uri):
     return 'file://'+quote_from_bytes(raw,safe='/'),os.fsdecode(raw)
 
 
+def parse_local_uri_list(payload, source, *, max_bytes, max_items):
+    """Return local path and URI pairs in offer order, with duplicate paths removed."""
+    if len(payload) > max_bytes:
+        raise EntryError(f'The {source} file list is too large.')
+    paths = {}
+    for line in payload.splitlines():
+        if not line or line.startswith(b'#'):
+            continue
+        try:
+            _, path = normalize_uri(line.decode('utf-8'))
+        except ValueError:
+            path = None
+        if not path or not Path(path).name or any(part in ('.', '..') for part in path.split('/')):
+            raise EntryError(f'The {source} must contain only local file locations.')
+        path = Path(path)
+        paths.setdefault(str(path), path.as_uri())
+        if len(paths) > max_items:
+            raise EntryError(f'The {source} can contain at most {max_items} files.')
+    if not paths:
+        raise EntryError(f'The {source} did not provide a file list.')
+    return paths
+
+
 def expand_exec(value, name, icon, path, uris=()):
     if not isinstance(uris,(tuple,list))or len(uris)>64:raise EntryError('At most 64 URI arguments are supported')
     targets=[normalize_uri(uri)for uri in uris]
