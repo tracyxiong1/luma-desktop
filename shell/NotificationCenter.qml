@@ -154,6 +154,17 @@ Popup {
         }
         Label {
             Layout.fillWidth: true
+            visible: text.length > 0
+            text: center.controller.preferenceError === "save_failed"
+                ? qsTr("Could not save Do Not Disturb. The change applies to this session.")
+                : center.controller.preferenceError === "load_failed"
+                    ? qsTr("Could not load Do Not Disturb. It is off until you change it.") : ""
+            color: theme.tokens.colors.errorStrong
+            wrapMode: Text.WordWrap
+            onTextChanged: if (text.length && center.opened) Accessible.announce(text, Accessible.Polite)
+        }
+        Label {
+            Layout.fillWidth: true
             Layout.fillHeight: visible
             visible: !center.controller.centerAvailable || (center.historyMounted && history.count === 0)
             text: center.controller.centerAvailable ? qsTr("No notifications") : qsTr("Notifications unavailable")

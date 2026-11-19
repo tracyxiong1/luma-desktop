@@ -1782,6 +1782,11 @@ def main():
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
     health_value = os.environ.pop('LUMA_SHELL_HEALTH_FD', None)
+    notification_value = os.environ.pop('LUMA_NOTIFICATION_FD', None)
+    notification_fd = None
+    if notification_value is not None and not args.demo:
+        notification_fd = int(notification_value)
+        os.set_inheritable(notification_fd, False)
     health_channel = None
     if health_value is not None and not args.demo:
         health_fd = int(health_value)
@@ -1825,7 +1830,6 @@ def main():
         desktop_items = DesktopItems(desktop)
         desktop_calendar = DesktopCalendar(desktop)
         notifications = Notifications(desktop, NotificationHistoryModel(desktop), desktop)
-        app.aboutToQuit.connect(notifications.close)
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
@@ -1836,7 +1840,7 @@ def main():
         return 1
     if desktop:
         desktop.bind_root_window(engine.rootObjects()[0])
-        notifications.start()
+        notifications.start(notification_fd)
     return app.exec()
 
 

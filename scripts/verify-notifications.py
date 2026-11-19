@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
+import stat
 import sys
 import time
 
@@ -35,7 +37,7 @@ def captured_press(a11y, name):
     return node and 'pressed' in node['states']
 
 
-async def exercise(desk, a11y, record, center=False):
+async def exercise(desk, a11y, record, center=False, recovery=None, preference=None):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -116,11 +118,22 @@ async def exercise(desk, a11y, record, center=False):
                      'test Notes application is mapped')
         activate_window_menu(desk.control, run, notes['id'], send)
         wait(lambda: note() and helpers.read(run/'qt-ime.json').get('focused'), 'Notes owns real keyboard focus')
-        if center:
+        if center or recovery:
             async def close(identity):
                 await call(owner, 'CloseNotification', 'u', [identity])
 
-            await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
+            if center:
+                await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
+            else:
+                async def bus_owner():
+                    response = await owner.call(Message(destination='org.freedesktop.DBus', path='/org/freedesktop/DBus',
+                                                interface='org.freedesktop.DBus', member='GetNameOwner',
+                                                signature='s', body=[NAME]))
+                    assert response.message_type == MessageType.METHOD_RETURN and response.body[0].startswith(':')
+                    return response.body[0]
+
+                await exercise_recovery(desk, a11y, record, notify, close, event, banner, shown, note,
+                                        bus_owner, preference, recovery)
             assert not other_signals
             return
         pin = await notify('Notification alpha')
@@ -404,19 +417,174 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
            output={key: output[key] for key in ('width', 'height', 'scale')}, focused_button=item['rect'])
 
 
+async def exercise_recovery(desk, a11y, record, notify, close, event, banner, shown, note,
+                            bus_owner, preference, phase):
+    run, state, send = desk.run, desk.state, desk.send
+
+    def panel():
+        return helpers.read(run/'shell-state.json').get('top_panel', {})
+
+    def center():
+        return panel().get('notification_center', {})
+
+    def open_center():
+        box = wait(lambda: panel().get('notification_button'), 'rendered Notifications button')
+        ratio = state()['outputs'][0]['scale']
+        send('mousemove', round((box['x']+box['width']/2)*ratio), round((box['y']+box['height']/2)*ratio), 'click', 1)
+        wait(lambda: center().get('native_focused') and center().get('opening'), 'real notification popup focus')
+
+    def toggle(quiet):
+        if not a11y.find('Do Not Disturb', 'check box', focused=True):
+            x, y, w, h = a11y.node('Do Not Disturb', 'check box')['rect']
+            ratio = state()['outputs'][0]['scale']
+            send('mousemove', round((x+w/2)*ratio), round((y+h/2)*ratio), 'click', 1)
+        else:
+            send('key', 'space')
+        wait(lambda: center().get('quiet') is quiet, 'notification service applied the quiet preference')
+        node = a11y.node('Do Not Disturb', 'check box')
+        assert ('checked' in node['states']) is quiet
+
+    def leave_center():
+        send('key', 'Escape')
+        wait(lambda: not center().get('visible') and note(), 'original app focus after popup closes')
+
+    open_center()
+    if phase != 'replace-shell':
+        a11y.node('No notifications', 'label')
+        if phase == 'bad-preference':
+            assert not center().get('quiet')
+            a11y.node('Could not load Do Not Disturb. It is off until you change it.', 'label')
+            assert preference.read_bytes() == b'invalid\n'
+            toggle(True)
+            assert preference.read_bytes() == b'1\n'
+            wait(lambda: not a11y.find('Could not load Do Not Disturb. It is off until you change it.', 'label'),
+                 'successful change clears the read warning')
+            record('malformed profile falls back visibly and a real preference change atomically repairs it')
+            return
+
+        assert center().get('quiet') and preference.read_bytes() == b'1\n'
+        assert not a11y.find('Replaced from the original D-Bus client', 'label')
+        record('new session with the same profile restores Quiet and starts with empty history')
+        preference.unlink()
+        preference.mkdir()
+        toggle(False)
+        a11y.node('Could not save Do Not Disturb. The change applies to this session.', 'label')
+        assert preference.is_dir()
+        leave_center()
+        item = await notify('Banner with unwritable preference')
+        shown('Banner with unwritable preference')
+        await close(item)
+        await event(('NotificationClosed', item, 3))
+        wait(lambda: banner() is None, 'sender closes the actual banner')
+        record('write failure is visible and the in-session Quiet change still affects delivery')
+        preference.rmdir()
+        open_center()
+        toggle(True)
+        assert preference.read_bytes() == b'1\n'
+        wait(lambda: not a11y.find('Could not save Do Not Disturb. The change applies to this session.', 'label'),
+             'successful write clears the warning')
+        assert stat.S_IMODE(preference.stat().st_mode) == 0o600
+        record('after the write fault clears a new change saves privately and clears the warning')
+        return
+
+    toggle(True)
+    assert preference.read_bytes() == b'1\n'
+    leave_center()
+    sender = await bus_owner()
+    saved = await notify('Previously closed notification')
+    await close(saved)
+    await event(('NotificationClosed', saved, 3))
+    pinned = await notify('Action before Shell replacement', actions=['original', 'Review after restart'])
+    original = helpers.read(run/'session.json')
+    with_shell = original['shell_pid']
+    fd = os.pidfd_open(with_shell)
+    try:
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        arrived = await notify('Notification received while Shell was paused', timeout=600)
+        await event(('NotificationClosed', arrived, 1))
+        assert await bus_owner() == sender and banner() is None
+        record('the D-Bus owner keeps accepting and expiring suppressed notices while Shell is paused')
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+    finally:
+        os.close(fd)
+
+    def wait_replacement(previous):
+        def replacement():
+            value = helpers.read(run/'session.json')
+            if value.get('shell_status') == 'running' and value.get('shell_pid') != previous:
+                return value
+            return None
+
+        fresh = wait(replacement, 'session supervisor reports a ready replacement Shell', 30)
+        assert fresh['dbus_pid'] == original['dbus_pid'] and fresh['compositor_pid'] == original['compositor_pid']
+        wait(lambda: a11y.request('retarget', pid=fresh['shell_pid']), 'AT-SPI locates replacement Shell')
+        return fresh
+
+    fresh = wait_replacement(with_shell)
+    assert fresh['shell_last_exit']['pid'] == with_shell and fresh['shell_last_exit']['exit_code'] == -signal.SIGKILL
+    assert await bus_owner() == sender
+    wait(note, 'original editor stays focused without reactivation')
+    send('key', 'r')
+    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'r', 'original Notes accepts real typing after replacement')
+    open_center()
+    assert center().get('quiet') and banner() is None
+    a11y.node('Previously closed notification', 'label')
+    a11y.node('Notification received while Shell was paused', 'label')
+    assert await notify('Replaced from the original D-Bus client', replaces=pinned,
+                        actions=['original', 'Review after restart']) == pinned
+    a11y.node('Replaced from the original D-Bus client', 'label')
+    record('replacement Shell keeps the original D-Bus owner, live ID, Quiet, history and editor focus',
+           old_shell=with_shell, new_shell=fresh['shell_pid'], bus_owner=sender)
+
+    if desk.remote:
+        x, y, w, h = a11y.node('Review after restart', 'push button')['rect']
+        ratio = state()['outputs'][0]['scale']
+        send('mousemove', round((x+w/2)*ratio), round((y+h/2)*ratio), 'click', 1)
+    else:
+        a11y.press('Review after restart', 'push button')
+    await event(('ActionInvoked', pinned, 'original'))
+    await event(('NotificationClosed', pinned, 2))
+    wait(lambda: not a11y.find('Review after restart', 'push button'), 'completed action retires')
+    leave_center()
+    record('the replacement UI action reaches the same original D-Bus sender and ID')
+
+    open_center()
+    toggle(False)
+    leave_center()
+    visible = await notify('Visible before orderly restart')
+    shown('Visible before orderly restart')
+    queued = await notify('Waiting through orderly restart', timeout=1100)
+    assert helpers.command(run, 'restart-shell').returncode == 0
+    newest = wait_replacement(fresh['shell_pid'])
+    assert newest['shell_last_exit']['reason'] == 'restart_requested'
+    assert await bus_owner() == sender
+    shown('Visible before orderly restart')
+    await close(visible)
+    await event(('NotificationClosed', visible, 3))
+    shown('Waiting through orderly restart')
+    await event(('NotificationClosed', queued, 1))
+    wait(lambda: banner() is None and note(), 'resumed queued banner expires without taking focus')
+    open_center()
+    toggle(True)
+    leave_center()
+    record('orderly restart resumes the live banner and queued timeout under the original D-Bus owner')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
+    mode.add_argument('--recovery', action='store_true', help='test supervised Shell replacement and profile recovery')
     args = parser.parse_args()
-    feature = 'notification-center' if args.center else 'notifications'
+    feature = 'notification-recovery' if args.recovery else 'notification-center' if args.center else 'notifications'
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('NotificationBanner.qml', 'NotificationCenter.qml',
               'notifications.py', 'TopPanel.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
               ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
-              ('verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
+              ('notification_service.py', 'run-session.py', 'verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
                'portal_runtime.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
               *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], remote=args.remote_input, feature=feature, source_sha256={
@@ -428,27 +596,39 @@ def main():
 
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in references]
+    profile = base/'profile'
+    preference = profile/'config/luma/notification-quiet'
+    phases = ('replace-shell', 'reuse-profile', 'bad-preference') if args.recovery else (None,)
     try:
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input,
-                            extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
-            result['running_core_sha256'] = session['compositor_build']['sha256']
-            with ControlClient(session['runtime']) as control:
-                remote = RemoteInput(session, run, control) if args.remote_input else None
-                desk = helpers.Desktop(run, session, control, remote)
-                a11y = Accessibility(session, run)
-                try:
-                    wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-                    asyncio.run(exercise(desk, a11y, record, center=args.center))
-                finally:
-                    a11y.close()
-                    if remote:
-                        remote.close(control)
-        assert process.returncode == 0 and [path_identity(path) for path in references] == original
-        record('private notification session exits and leaves the reference display intact')
+        for index, phase in enumerate(phases):
+            phase_run = run if not index else base/phase
+            if phase == 'bad-preference':
+                preference.write_bytes(b'invalid\n')
+            with helpers.launch(phase_run, home, profile, remote=args.remote_input,
+                                extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+                verify_session(session, phase_run, args, result, record, phase, preference)
+            assert process.returncode == 0 and [path_identity(path) for path in references] == original
+        record('private notification sessions exit and leave the reference display intact')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)
+
+
+def verify_session(session, run, args, result, record, phase, preference):
+    digest = session['compositor_build']['sha256']
+    assert result.setdefault('running_core_sha256', digest) == digest
+    with ControlClient(session['runtime']) as control:
+        remote = RemoteInput(session, run, control) if args.remote_input else None
+        desk = helpers.Desktop(run, session, control, remote)
+        a11y = Accessibility(session, run)
+        try:
+            wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
+            asyncio.run(exercise(desk, a11y, record, center=args.center, recovery=phase, preference=preference))
+        finally:
+            a11y.close()
+            if remote:
+                remote.close(control)
 
 
 if __name__ == '__main__':

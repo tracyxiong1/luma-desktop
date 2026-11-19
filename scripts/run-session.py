@@ -29,6 +29,7 @@ from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, defa
 from session_profile import SessionProfile
 from application_recovery import ApplicationRecovery
 from document_recovery import DocumentRecovery
+from notification_service import NotificationBroker
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -272,6 +273,7 @@ def main():
     env.pop("XDG_ACTIVATION_TOKEN", None)
     env.pop("DESKTOP_STARTUP_ID", None)
     env.pop("SESSION_MANAGER", None)
+    env.pop("LUMA_NOTIFICATION_FD", None)
     # Native sessions must not consume F24 as a private remote control marker.
     env.pop("LUMA_REMOTE_CANCEL_KEY", None)
     env.pop("LUMA_REMOTE_INPUT_SOURCE", None)
@@ -301,6 +303,7 @@ def main():
     application_service = None
     compositor = None
     session_bus = None
+    notification_broker = None
     core_health = None
     core_unresponsive = False
     xvfb = None
@@ -513,6 +516,7 @@ def main():
         subprocess.run(['dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
                         '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.GetId'],
                        env=bus_env, check=True, capture_output=True, timeout=3)
+        notification_broker = NotificationBroker(bus_address, Path(env['XDG_CONFIG_HOME'])/'luma/notification-quiet')
         ime = None
         if args.with_ime:
             config = Path(env['XDG_CONFIG_HOME']) / 'fcitx5'
@@ -547,15 +551,21 @@ def main():
         def launch_shell(name):
             nonlocal shell_health, shell_started_ns, shell_stop_reason
             parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
+            notification_peer, notification_child = socket.socketpair()
             try:
                 fd = child.fileno()
+                notification_fd = notification_child.fileno()
                 process = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], name,
-                                 dict(shell_env, LUMA_SHELL_HEALTH_FD=str(fd)), pass_fds=(fd,))
+                                 dict(shell_env, LUMA_SHELL_HEALTH_FD=str(fd),
+                                      LUMA_NOTIFICATION_FD=str(notification_fd)), pass_fds=(fd, notification_fd))
             except BaseException:
                 parent.close()
+                notification_peer.close()
                 raise
             finally:
                 child.close()
+                notification_child.close()
+            notification_broker.attach(notification_peer)
             shell_health = parent
             shell_started_ns = time.monotonic_ns()
             shell_stop_reason = None
@@ -1089,6 +1099,8 @@ def main():
             publish_shutdown()
         if shell_health is not None:
             shell_health.close()
+        if notification_broker is not None:
+            notification_broker.close()
         if core_health is not None:
             core_health.close()
         if supervisor is not None:
