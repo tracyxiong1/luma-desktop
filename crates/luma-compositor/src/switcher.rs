@@ -289,6 +289,9 @@ impl Luma {
             if let Some(workspace) = self.window_workspace(&window) {
                 self.select_workspace(workspace);
             }
+            if !self.workspaces.set_desktop_shown(false) {
+                return false;
+            }
             self.activate(&window);
             true
         } else {

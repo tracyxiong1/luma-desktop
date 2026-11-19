@@ -671,6 +671,12 @@ impl Luma {
         {
             return ActionState::Failed;
         }
+        let reveal_desktop_windows = self.workspaces.desktop_shown && !self.is_shell(window);
+        if (reveal_desktop_windows && authority.is_none())
+            || (self.workspaces.desktop_shown && self.is_content_dialog(window))
+        {
+            return ActionState::Failed;
+        }
         if authority.is_some() {
             self.claim_window_workspace(window);
         }
@@ -684,6 +690,12 @@ impl Luma {
                 }
                 self.workspace_scene_boundary();
             }
+        }
+        if reveal_desktop_windows {
+            if !self.workspaces.set_desktop_shown(false) {
+                return ActionState::Failed;
+            }
+            self.needs_redraw = true;
         }
         self.shell_popup_focus = None;
         self.cancel_dock_keyboard();

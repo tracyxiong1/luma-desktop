@@ -270,6 +270,10 @@ Popup {
                     text: "New Desktop"; operation: "create"
                     enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length < (menu.bridge.workspaces.limit || 16)
                 }
+                DesktopAction {
+                    text: menu.bridge.workspaces.desktop_shown ? "Restore Windows" : "Show Desktop"
+                    operation: menu.bridge.workspaces.desktop_shown ? "hide_desktop" : "show_desktop"
+                }
                 Repeater {
                     id: desktopRows
                     model: menu.bridge.workspaceEntries

@@ -230,6 +230,10 @@ impl Request {
                         fields(action, &["type", "revision", "operation"])?;
                         WorkspaceOperation::Create
                     }
+                    Some("show_desktop") | Some("hide_desktop") => {
+                        fields(action, &["type", "revision", "operation"])?;
+                        WorkspaceOperation::ShowDesktop(action["operation"] == "show_desktop")
+                    }
                     Some("switch") | Some("close") => {
                         fields(action, &["type", "revision", "operation", "workspace"])?;
                         let id = decimal(&action["workspace"])?;
@@ -877,6 +881,7 @@ impl Luma {
                 WorkspaceOperation::Create => self.create_workspace(),
                 WorkspaceOperation::Switch(id) => self.select_workspace(id),
                 WorkspaceOperation::Close(id) => self.close_workspace(id),
+                WorkspaceOperation::ShowDesktop(shown) => self.show_desktop(shown),
                 WorkspaceOperation::Move { workspace, .. } => self.move_window_workspace(
                     target.as_ref().expect("validated workspace target"),
                     workspace,

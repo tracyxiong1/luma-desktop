@@ -501,6 +501,9 @@ impl Luma {
 
     /// Only the foreground application's fullscreen tree replaces the desktop.
     pub fn foreground_fullscreen(&self) -> Option<Window> {
+        if self.workspaces.desktop_shown {
+            return None;
+        }
         let mut top = self.space.elements().rfind(|w| {
             !self.is_shell(w)
                 && self.window_workspace_admitted(w)
@@ -523,7 +526,7 @@ impl Luma {
 
     pub fn window_is_presented(&self, window: &Window) -> bool {
         self.window_workspace_admitted(window)
-            && self.on_current_workspace(window)
+            && self.window_on_desktop_scene(window)
             && self.mapped_windows.contains(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)

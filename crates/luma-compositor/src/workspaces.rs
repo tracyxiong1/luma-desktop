@@ -17,6 +17,7 @@ enum Storage {
 pub struct Workspaces {
     pub active: u64,
     pub revision: u64,
+    pub desktop_shown: bool,
     ids: Vec<u64>,
     next: u64,
     members: HashMap<u64, u64>,
@@ -32,12 +33,14 @@ pub(crate) enum WorkspaceOperation {
     Switch(u64),
     Close(u64),
     Move { window: u64, workspace: u64 },
+    ShowDesktop(bool),
 }
 impl Default for Workspaces {
     fn default() -> Self {
         Self {
             active: 1,
             revision: 1,
+            desktop_shown: false,
             ids: vec![1],
             next: 2,
             members: HashMap::new(),
@@ -84,6 +87,17 @@ impl Workspaces {
 
     fn bump(&mut self) {
         self.revision = self.revision.saturating_add(1);
+    }
+    pub(crate) fn set_desktop_shown(&mut self, shown: bool) -> bool {
+        if self.desktop_shown == shown {
+            return true;
+        }
+        if self.revision == u64::MAX {
+            return false;
+        }
+        self.desktop_shown = shown;
+        self.bump();
+        true
     }
     pub fn contains(&self, id: u64) -> bool {
         self.ids.contains(&id)
@@ -151,6 +165,7 @@ impl Workspaces {
         self.next += 1;
         self.ids.push(id);
         self.active = id;
+        self.desktop_shown = false;
         self.layout_changed();
         Some(id)
     }
@@ -160,6 +175,7 @@ impl Workspaces {
         }
         if self.active != id {
             self.active = id;
+            self.desktop_shown = false;
             self.layout_changed();
         }
         true
@@ -184,6 +200,7 @@ impl Workspaces {
         }
         if self.active == id {
             self.active = successor;
+            self.desktop_shown = false;
         }
         self.layout_changed();
         Some(successor)
@@ -194,7 +211,7 @@ impl Workspaces {
             Storage::Unavailable => json!({"status":"unavailable"}),
             Storage::Active(writer) => writer.model(),
         };
-        json!({"policy":"single-output-global", "active":self.active.to_string(),
+        json!({"policy":"single-output-global", "active":self.active.to_string(), "desktop_shown":self.desktop_shown,
             "revision":self.revision.to_string(), "limit":MAX_WORKSPACES, "storage":storage,
             "last_window":self.focused.get(&self.active).map(u64::to_string),
             "entries":self.ids.iter().map(|id|json!({"id":id.to_string(),"name":format!("Desktop {id}"),"active":*id==self.active})).collect::<Vec<_>>()})
@@ -202,6 +219,18 @@ impl Workspaces {
 }
 
 impl Luma {
+    pub(crate) fn show_desktop(&mut self, shown: bool) -> bool {
+        if self.workspaces.desktop_shown == shown {
+            return true;
+        }
+        if !self.workspaces.set_desktop_shown(shown) {
+            return false;
+        }
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus();
+        true
+    }
+
     pub(crate) fn create_workspace(&mut self) -> bool {
         if self.workspaces.create().is_none() {
             return false;
@@ -221,6 +250,11 @@ impl Luma {
             || self
                 .window_workspace(window)
                 .is_none_or(|id| id == self.workspaces.active)
+    }
+    pub(crate) fn window_on_desktop_scene(&self, window: &Window) -> bool {
+        self.on_current_workspace(window)
+            && (!self.workspaces.desktop_shown
+                || (self.is_shell(window) && !self.is_content_dialog(window)))
     }
     fn active_client_workspace(&self, window: &Window) -> Option<u64> {
         self.active_window
@@ -468,6 +502,28 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn show_desktop_stays_with_the_current_scene_and_keeps_saved_focus() {
+        let mut workspaces = Workspaces::default();
+        let second = workspaces.create().unwrap();
+        workspaces.assign(10, second);
+        workspaces.focus(10);
+        let revision = workspaces.revision;
+        assert!(workspaces.set_desktop_shown(true));
+        assert!(workspaces.desktop_shown);
+        assert_eq!(workspaces.revision, revision + 1);
+        assert_eq!(workspaces.focused.get(&second), Some(&10));
+        assert_eq!(workspaces.window(10), Some(second));
+        assert_eq!(
+            workspaces.check(revision, &WorkspaceOperation::ShowDesktop(false)),
+            Err("workspace_changed")
+        );
+        assert!(workspaces.set_desktop_shown(true));
+        assert_eq!(workspaces.revision, revision + 1);
+        assert!(workspaces.select(1));
+        assert!(!workspaces.desktop_shown);
+        assert_eq!(workspaces.focused.get(&second), Some(&10));
+    }
     #[test]
     fn closing_moves_members_without_reusing_desktop_ids() {
         let mut spaces = Workspaces::default();

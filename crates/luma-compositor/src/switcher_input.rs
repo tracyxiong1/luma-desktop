@@ -6,6 +6,7 @@ use smithay::backend::input::{KeyState, Keycode};
 use crate::{dock_keyboard::ShellEntryTarget, ime_gate::KeyEvent, Luma};
 
 const PREFIX_LIMIT: usize = 32;
+const SHOW_DESKTOP_KEY: u32 = 40; // D on the current US host mapping.
 
 fn logo(key: Keycode) -> bool {
     matches!(key.raw(), 133 | 134)
@@ -263,7 +264,8 @@ impl Luma {
         if pressed
             && logo_down
             && !self.system_keys.prefix.is_empty()
-            && matches!(event.code.raw(), 113 | 114)
+            && (matches!(event.code.raw(), 113 | 114)
+                || (event.code.raw() == SHOW_DESKTOP_KEY && !reverse))
             && self.switcher_pointer_ready()
             && self
                 .system_keys
@@ -278,17 +280,21 @@ impl Luma {
                     .fresh_key_press(*prefix, self.capture_shell_input_origin())
             })
         {
-            let destination = self.workspaces.neighbor(event.code.raw() == 113);
             self.system_keys.prefix.clear();
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
             self.note_input_focus_choice(event.gesture);
-            if reverse {
-                if let Some(window) = self.active_window.clone().filter(|w| !self.is_shell(w)) {
-                    self.move_window_workspace(&window, destination);
-                }
+            if event.code.raw() == SHOW_DESKTOP_KEY {
+                self.show_desktop(!self.workspaces.desktop_shown);
             } else {
-                self.select_workspace(destination);
+                let destination = self.workspaces.neighbor(event.code.raw() == 113);
+                if reverse {
+                    if let Some(window) = self.active_window.clone().filter(|w| !self.is_shell(w)) {
+                        self.move_window_workspace(&window, destination);
+                    }
+                } else {
+                    self.select_workspace(destination);
+                }
             }
             return true;
         }

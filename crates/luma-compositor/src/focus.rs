@@ -195,7 +195,7 @@ impl Luma {
             && self.window_ids.contains_key(window)
             && self.mapped_windows.contains(window)
             && self.window_workspace_admitted(window)
-            && self.on_current_workspace(window)
+            && self.window_on_desktop_scene(window)
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)
             && !self.minimized_windows.contains_key(window)
@@ -579,7 +579,7 @@ impl Luma {
             .filter(|p| {
                 self.mapped_windows.contains(p)
                     && self.window_workspace_admitted(p)
-                    && self.on_current_workspace(p)
+                    && self.window_on_desktop_scene(p)
                     && self.space.element_location(p).is_some()
             })
             .or_else(|| {
@@ -588,7 +588,7 @@ impl Luma {
                     .rfind(|w| {
                         self.mapped_windows.contains(*w)
                             && self.window_workspace_admitted(w)
-                            && self.on_current_workspace(w)
+                            && self.window_on_desktop_scene(w)
                             && !self.is_shell(w)
                             && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                     })

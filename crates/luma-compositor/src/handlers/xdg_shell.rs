@@ -156,8 +156,8 @@ impl XdgShellHandler for Luma {
                         .is_some_and(|top| top.wl_surface() == wl_surface)
                 })
                 .cloned();
-            let Some(window) =
-                window.filter(|w| self.mapped_windows.contains(w) && self.on_current_workspace(w))
+            let Some(window) = window
+                .filter(|w| self.mapped_windows.contains(w) && self.window_on_desktop_scene(w))
             else {
                 return;
             };
@@ -213,7 +213,7 @@ impl XdgShellHandler for Luma {
                 .cloned();
             let Some(window) = window.filter(|w| {
                 self.mapped_windows.contains(w)
-                    && self.on_current_workspace(w)
+                    && self.window_on_desktop_scene(w)
                     && !self.window_is_constrained(w)
             }) else {
                 return;
@@ -264,7 +264,7 @@ impl XdgShellHandler for Luma {
         let Some(root_window) = root_window else {
             return;
         };
-        if !self.on_current_workspace(&root_window) {
+        if !self.window_on_desktop_scene(&root_window) {
             if let PopupKind::Xdg(popup) = &kind {
                 popup.send_popup_done();
             }

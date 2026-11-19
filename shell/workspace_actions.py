@@ -13,7 +13,7 @@ def operation(state, command, destination, window):
     if command in ('switch','close','move'):
         if destination not in ids:raise ActionError('workspace_unavailable')
         spec['workspace'] = destination
-    elif command != 'create':raise ActionError('unsupported_workspace_operation')
+    elif command not in ('create', 'show_desktop', 'hide_desktop'):raise ActionError('unsupported_workspace_operation')
     if command == 'move':
         if not canonical_u64(window):raise ActionError('target_unavailable')
         spec['window'] = window
