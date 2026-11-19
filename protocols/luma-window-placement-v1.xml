@@ -3,7 +3,7 @@
   <interface name="luma_window_placement_v1" version="1">
     <description summary="stable positions for profiled application windows">
       The compositor uses a slot and its saved identity to look up placement.
-      It only admits root Files windows from the registered profile instance.
+      It only admits root windows from the registered Files and Notes profile instances.
       The tag travels on the owning Wayland connection before the first commit.
     </description>
     <request name="destroy" type="destructor"/>

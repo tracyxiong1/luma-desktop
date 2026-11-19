@@ -21,7 +21,7 @@ from tab_session import MAX_TABS, MAX_WINDOWS, TabSession
 from tasks import FileTasks
 from preview import Preview
 from open_content import OpenContent
-from window_placement import WindowPlacement
+from window_placement_client import WindowPlacement
 import importlib.util
 _receipt_spec=importlib.util.spec_from_file_location('luma_managed_receipts',ROOT/'shell/input_receipts.py')
 _receipt_module=importlib.util.module_from_spec(_receipt_spec);_receipt_spec.loader.exec_module(_receipt_module)

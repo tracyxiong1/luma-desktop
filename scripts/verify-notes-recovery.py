@@ -23,7 +23,8 @@ APP, DESKTOP = 'org.luma.Probe', 'org.luma.Notes.desktop'
 
 def sources():
     values = application.sources()
-    for name in ('scripts/verify-notes-recovery.py', 'shell/main.py', 'shell/Probe.qml', 'shell/note_document.py'):
+    for name in ('scripts/verify-notes-recovery.py', 'shell/main.py', 'shell/Probe.qml',
+                 'shell/note_document.py', 'shell/notes_windows.py'):
         values[name] = hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     return values
 
@@ -33,27 +34,28 @@ def digest(text):
 
 
 def named_window(control, title):
-    return next((w for w in application.windows(control, APP) if w['title'] == title and w['visible']), None)
+    return next((w for w in application.windows(control, APP) if w['visible']
+                 and (w['title'] == title or (title == 'Luma Notes' and w['title'].endswith(' — Luma Notes')))), None)
 
 
-def diagnostic(run, window):
+def diagnostic(run, window, slot=1):
     row = next((launch for launch in application.service(run).get('launches', [])
                 if launch['pid'] == window['pid']), None)
     if not row:
         return None, {}
     assert row['desktop_id'] == DESKTOP
     directory = run/'applications'/row['instance']
-    return directory, helpers.read(directory/'ime.json')
+    return directory, helpers.read(directory/('ime.json' if slot == 1 else f'ime-{slot}.json'))
 
 
-def note_state(run, window, text, *, dirty=False, name=None, reopened=None):
+def note_state(run, window, text, *, dirty=False, name=None, reopened=None, slot=1):
     def matches():
-        directory, state = diagnostic(run, window)
+        directory, state = diagnostic(run, window, slot)
         if directory is None:
             return None
         assert 'text' not in state and 'preedit' not in state and not (directory/'input.txt').exists()
         note = state.get('note', {})
-        return note if (note.get('text_sha256') == digest(text) and note.get('dirty') is dirty
+        return note if (note.get('slot') == slot and note.get('text_sha256') == digest(text) and note.get('dirty') is dirty
                         and (name is None or note['name'] == name)
                         and (reopened is None or note['reopened'] is reopened)) else None
     return wait(matches, 'rendered Notes editor text and saved state')
@@ -77,8 +79,8 @@ def draft_state(path, text, base):
                 draft=dict(text=text, base_sha256=digest(base)))
 
 
-def click_button(desk, window, action):
-    button = wait(lambda: diagnostic(desk.run, window)[1].get('chrome', {}).get(action),
+def click_button(desk, window, action, *, slot=1):
+    button = wait(lambda: diagnostic(desk.run, window, slot)[1].get('chrome', {}).get(action),
                   f'{action} button on the real window')
     desk.click(window, button)
 

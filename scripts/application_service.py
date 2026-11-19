@@ -676,7 +676,7 @@ class ApplicationService(NativeWindowOwners):
             slot.identity = self.identity(slot.process.pid)
             process_fields = dict(pid=slot.identity.pid, start_ticks=slot.identity.start_ticks,
                                   process_handle_generation=slot.identity.generation)
-            placement_fields = {'profiled_files': True} if profiled and profile_app == 'LUMA_MANAGED_FILES_TABS' else {}
+            placement_fields = {'profile_window_slots': True} if profiled else {}
             if slot.restored:
                 self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
                 reply = self.worker_request('worker_adopt_instance', instance=slot.instance,

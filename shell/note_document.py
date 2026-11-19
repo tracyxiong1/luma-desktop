@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 
 from PySide6.QtCore import QObject, Property, QIODevice, QSaveFile, QTimer, QUrl, Signal, Slot
@@ -11,6 +12,7 @@ from profile_record import read_private_json, write_private_json
 
 MAX_DOCUMENT_BYTES = 1024 * 1024
 MAX_RECORD_BYTES = 6 * MAX_DOCUMENT_BYTES + 32 * 1024
+RECOVERY_FILENAME = re.compile(r'notes-(?:windows|document(?:\.[0-9a-f]{32})?)\.json')
 
 
 def document_state(path):
@@ -121,7 +123,7 @@ class NoteDocument(QObject):
         draft = self.saved_state.get('draft')
         if saved is not None:
             try:
-                self.original, self.version = read_document(Path(saved))
+                self.original, self.version = self.read_file(Path(saved))
                 self.path = Path(saved)
                 self.reopened = True
             except (OSError, ValueError):
@@ -251,7 +253,7 @@ class NoteDocument(QObject):
     def openNote(self, url):
         try:
             path = file_path(url)
-            text, version = read_document(path)
+            text, version = self.read_file(path)
         except OSError:
             self.error = 'The note could not be opened.'
         except ValueError as error:
@@ -281,6 +283,7 @@ class NoteDocument(QObject):
             self.changed.emit()
 
     def save_to(self, path, text):
+        self.check_document_path(path)
         data = plain_text_bytes(text)
         before = disk_revision(path)
         if path == self.path and (self.conflict or before != self.version):
@@ -317,3 +320,11 @@ class NoteDocument(QObject):
         except ValueError as error:
             self.error = str(error)
         self.changed.emit()
+
+    def check_document_path(self, path):
+        if RECOVERY_FILENAME.fullmatch(path.name) and path.parent.samefile(self.record.parent):
+            raise ValueError('Choose a document outside the Notes recovery records.')
+
+    def read_file(self, path):
+        self.check_document_path(path)
+        return read_document(path)

@@ -7,12 +7,12 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
-    visible: true
+    visible: notesWindows === null
     width: 600
     height: 400
     minimumWidth: 360
     minimumHeight: 240
-    title: "Luma Notes"
+    title: documentMode && noteDocument.hasFile ? noteDocument.name + " — Luma Notes" : "Luma Notes"
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     readonly property bool documentMode: noteDocument !== null
@@ -54,6 +54,9 @@ ApplicationWindow {
         if (documentMode && noteDocument.dirty && !approvedClose) {
             event.accepted = false
             requestDocumentAction("close")
+        } else if (notesWindows && !notesWindows.closeWindow(probe)) {
+            approvedClose = false
+            event.accepted = false
         }
     }
 
@@ -61,6 +64,7 @@ ApplicationWindow {
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Open]; onActivated: root.requestDocumentAction("open") }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Save]; onActivated: root.saveNote() }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.SaveAs]; onActivated: saveDialog.open() }
+    Shortcut { enabled: notesWindows ? notesWindows.canOpenWindow : false; sequence: "Ctrl+Shift+N"; onActivated: notesWindows.newWindow() }
 
     Dialogs.FileDialog {
         id: openDialog
@@ -120,6 +124,12 @@ ApplicationWindow {
                 state.recoverNote = buttonGeometry(recoverNote)
             if (canEditDocument)
                 state.saveAsNote = buttonGeometry(saveAsNote)
+            if (notesWindows && notesWindows.canOpenWindow)
+                state.newNoteWindow = buttonGeometry(newNoteWindow)
+            if (notesWindows && notesWindows.hasOtherWindows)
+                state.recoverNoteWindows = buttonGeometry(recoverNoteWindows)
+            if (documentMode)
+                state.noteEditor = buttonGeometry(editor)
             probe.recordChrome(state)
         }
     }
@@ -127,13 +137,23 @@ ApplicationWindow {
         anchors.fill: parent
         anchors.margins: theme.tokens.space.page
         spacing: theme.tokens.space.xl
-        Label {
+        RowLayout {
             Layout.fillWidth: true
-            text: root.documentMode ? noteDocument.name + (noteDocument.dirty ? " •" : "") : "A place to think."
-            textFormat: Text.PlainText
-            elide: Text.ElideMiddle
-            font.pixelSize: theme.tokens.font.hero
-            color: theme.tokens.colors.text
+            Label {
+                Layout.fillWidth: true
+                text: root.documentMode ? noteDocument.name + (noteDocument.dirty ? " •" : "") : "A place to think."
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+                font.pixelSize: theme.tokens.font.hero
+                color: theme.tokens.colors.text
+            }
+            Button {
+                id: newNoteWindow
+                text: "New Window"
+                visible: notesWindows !== null
+                enabled: notesWindows ? notesWindows.canOpenWindow : false
+                onClicked: notesWindows.newWindow()
+            }
         }
         Label { visible: !root.documentMode; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
         RowLayout {
@@ -142,6 +162,12 @@ ApplicationWindow {
             Button { text: "Open…"; onClicked: root.requestDocumentAction("open") }
             Button { text: "Save"; onClicked: root.saveNote() }
             Button { id: saveAsNote; text: "Save As…"; onClicked: saveDialog.open() }
+        }
+        Button {
+            id: recoverNoteWindows
+            visible: notesWindows ? notesWindows.hasOtherWindows : false
+            text: "Recover Other Windows"
+            onClicked: notesWindows.recoverWindows()
         }
         RowLayout {
             visible: root.draftPending
@@ -154,7 +180,7 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             visible: text.length > 0
-            text: root.documentMode ? noteDocument.message : ""
+            text: root.documentMode ? [noteDocument.message, notesWindows.message].filter(value => value).join("\n") : ""
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: theme.tokens.colors.errorStrong

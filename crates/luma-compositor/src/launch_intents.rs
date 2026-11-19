@@ -122,7 +122,7 @@ struct Instance {
     fingerprint: String,
     worker: u64,
     process: Option<Process>,
-    profiled_files: bool,
+    profile_window_slots: bool,
     restore_layout: bool,
     children: Vec<Process>,
     birth_floor: u64,
@@ -589,10 +589,10 @@ impl Luma {
         (i != 0).then_some(i)
     }
 
-    pub(crate) fn profiled_files_window(&self, window: &Window) -> bool {
+    pub(crate) fn profiled_slot_window(&self, window: &Window) -> bool {
         self.launch_window_instance(window)
             .and_then(|id| self.launch_intents.instances.get(&id))
-            .is_some_and(|instance| instance.profiled_files)
+            .is_some_and(|instance| instance.profile_window_slots)
     }
 
     pub(crate) fn restores_window_layout(&self, window: &Window) -> bool {
@@ -900,11 +900,11 @@ impl Luma {
                         "pid",
                         "start_ticks",
                         "process_handle_generation",
-                        "profiled_files",
+                        "profile_window_slots",
                         "restore_layout",
                     ],
                 )?;
-                let profiled_files = match v.get("profiled_files") {
+                let profile_window_slots = match v.get("profile_window_slots") {
                     None => false,
                     Some(value) => value.as_bool().ok_or("invalid_launch_request")?,
                 };
@@ -977,7 +977,7 @@ impl Luma {
                                 fingerprint: String::new(),
                                 worker,
                                 process: None,
-                                profiled_files: false,
+                                profile_window_slots: false,
                                 restore_layout: false,
                                 children: Vec::new(),
                                 birth_floor: 0,
@@ -1014,16 +1014,20 @@ impl Luma {
                 if i.retired || i.process.as_ref().is_some_and(|p| p != &process) {
                     return Err("launch_instance_conflict");
                 }
-                if (profiled_files && i.desktop != "org.luma.Files.desktop")
+                if (profile_window_slots
+                    && !matches!(
+                        i.desktop.as_str(),
+                        "org.luma.Files.desktop" | "org.luma.Notes.desktop"
+                    ))
                     || (i.process.is_some()
-                        && (i.profiled_files != profiled_files
+                        && (i.profile_window_slots != profile_window_slots
                             || i.restore_layout != restore_layout))
                 {
                     return Err("launch_instance_conflict");
                 }
                 if i.process.is_none() {
                     i.process = Some(process);
-                    i.profiled_files = profiled_files;
+                    i.profile_window_slots = profile_window_slots;
                     i.restore_layout = restore_layout;
                     if !adopt {
                         i.birth_floor = self.next_client_generation;
@@ -1366,7 +1370,7 @@ mod tests {
                     start: 456,
                     handle: 1,
                 }),
-                profiled_files: false,
+                profile_window_slots: false,
                 restore_layout: false,
                 children: Vec::new(),
                 birth_floor: 10,

@@ -1,4 +1,4 @@
-//! Placement for approved Luma application roots and stable Files slots.
+//! Placement for approved Luma application roots and stable window slots.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smithay::{
@@ -9,7 +9,7 @@ use smithay::{
 use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::{
-    placement_protocol::{valid_identity, FilesSlot, MAX_FILES_SLOTS},
+    placement_protocol::{valid_identity, ProfileSlot, MAX_PROFILE_SLOTS},
     profile_storage::{self, Writer},
     tiling::{size_refusal, Tile},
     window_layout::WindowLayout,
@@ -27,7 +27,22 @@ enum App {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Primary(App),
-    Files(u32),
+    Slot(SlottedApp, u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SlottedApp {
+    Files,
+    Notes,
+}
+
+impl SlottedApp {
+    fn primary(self) -> App {
+        match self {
+            Self::Files => App::Files,
+            Self::Notes => App::Notes,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,68 +108,81 @@ struct Document {
     version: u32,
     windows: BTreeMap<App, Placement>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    files_windows: BTreeMap<u32, FilesPlacement>,
+    files_windows: BTreeMap<u32, SlotPlacement>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    notes_windows: BTreeMap<u32, SlotPlacement>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FilesPlacement {
+struct SlotPlacement {
     identity: String,
     placement: Placement,
 }
 
 impl Document {
     fn valid(&self) -> bool {
-        ((self.version == 1 && self.files_windows.is_empty()) || matches!(self.version, 2 | 3))
+        ((self.version == 1 && self.files_windows.is_empty()) || matches!(self.version, 2..=4))
+            && (self.version == 4 || self.notes_windows.is_empty())
             && self.windows.values().all(|placement| placement.valid())
-            && (self.version == 3
+            && (self.version >= 3
                 || self
                     .windows
                     .values()
                     .chain(self.files_windows.values().map(|record| &record.placement))
                     .all(|placement| placement.layout.is_floating() && !placement.minimized))
-            && self.files_windows.iter().all(|(slot, record)| {
-                (1..=MAX_FILES_SLOTS).contains(slot)
-                    && valid_identity(&record.identity)
-                    && record.placement.valid()
-            })
+            && self
+                .files_windows
+                .iter()
+                .chain(self.notes_windows.iter())
+                .all(|(slot, record)| {
+                    (1..=MAX_PROFILE_SLOTS).contains(slot)
+                        && valid_identity(&record.identity)
+                        && record.placement.valid()
+                })
     }
 
     fn get(&self, key: Key, identity: Option<&str>) -> Option<Placement> {
         match (key, identity) {
             (Key::Primary(app), _) => self.windows.get(&app).copied(),
-            (Key::Files(1), None) => self.windows.get(&App::Files).copied(),
-            (Key::Files(slot), Some(identity)) => self
-                .files_windows
-                .get(&slot)
-                .filter(|record| record.identity == identity)
-                .map(|record| record.placement),
-            (Key::Files(_), None) => None,
+            (Key::Slot(app, 1), None) => self.windows.get(&app.primary()).copied(),
+            (Key::Slot(app, slot), Some(identity)) => (match app {
+                SlottedApp::Files => &self.files_windows,
+                SlottedApp::Notes => &self.notes_windows,
+            })
+            .get(&slot)
+            .filter(|record| record.identity == identity)
+            .map(|record| record.placement),
+            (Key::Slot(_, _), None) => None,
         }
     }
 
     fn set(&mut self, key: Key, identity: Option<String>, placement: Placement) {
         if !placement.layout.is_floating() || placement.minimized {
-            self.version = 3;
+            self.version = self.version.max(3);
         }
         match (key, identity) {
             (Key::Primary(app), _) => {
                 self.windows.insert(app, placement);
             }
-            (Key::Files(1), None) => {
-                self.windows.insert(App::Files, placement);
+            (Key::Slot(app, 1), None) => {
+                self.windows.insert(app.primary(), placement);
             }
-            (Key::Files(slot), Some(identity)) => {
-                self.version = self.version.max(2);
-                self.files_windows.insert(
+            (Key::Slot(app, slot), Some(identity)) => {
+                let (version, records) = match app {
+                    SlottedApp::Files => (2, &mut self.files_windows),
+                    SlottedApp::Notes => (4, &mut self.notes_windows),
+                };
+                self.version = self.version.max(version);
+                records.insert(
                     slot,
-                    FilesPlacement {
+                    SlotPlacement {
                         identity,
                         placement,
                     },
                 );
             }
-            (Key::Files(_), None) => {}
+            (Key::Slot(_, _), None) => {}
         }
     }
 }
@@ -165,6 +193,7 @@ impl Default for Document {
             version: 1,
             windows: BTreeMap::new(),
             files_windows: BTreeMap::new(),
+            notes_windows: BTreeMap::new(),
         }
     }
 }
@@ -252,22 +281,20 @@ impl Luma {
                 .get::<XdgToplevelSurfaceData>()?
                 .lock()
                 .ok()?;
-            match (desktop, state.app_id.as_deref()?) {
-                ("org.luma.Notes.desktop", "org.luma.Probe") => {
-                    Some((Key::Primary(App::Notes), None))
-                }
+            let app = match (desktop, state.app_id.as_deref()?) {
+                ("org.luma.Notes.desktop", "org.luma.Probe") => SlottedApp::Notes,
+                ("org.luma.Files.desktop", "org.luma.Files") => SlottedApp::Files,
                 ("org.luma.Settings.desktop", "org.luma.Settings") => {
-                    Some((Key::Primary(App::Settings), None))
+                    return Some((Key::Primary(App::Settings), None));
                 }
-                ("org.luma.Files.desktop", "org.luma.Files")
-                    if self.profiled_files_window(window) =>
-                {
-                    let slot = states.data_map.get::<FilesSlot>()?;
-                    let identity = (!slot.identity.is_empty()).then(|| slot.identity.clone());
-                    Some((Key::Files(slot.slot), identity))
-                }
-                _ => None,
+                _ => return None,
+            };
+            if !self.profiled_slot_window(window) {
+                return None;
             }
+            let slot = states.data_map.get::<ProfileSlot>()?;
+            let identity = (!slot.identity.is_empty()).then(|| slot.identity.clone());
+            Some((Key::Slot(app, slot.slot), identity))
         })
     }
 
@@ -462,8 +489,8 @@ impl Luma {
         self.window_placements.store(key, identity, placement);
     }
 
-    pub(crate) fn remember_initial_files_placement(&mut self, window: &Window) {
-        let Some((key @ Key::Files(_), Some(identity))) = self.placement_key(window) else {
+    pub(crate) fn remember_initial_slotted_placement(&mut self, window: &Window) {
+        let Some((key @ Key::Slot(_, _), Some(identity))) = self.placement_key(window) else {
             return;
         };
         // Preserve the unclamped stored rectangle when reopening on a smaller output.

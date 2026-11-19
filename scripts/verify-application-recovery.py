@@ -26,8 +26,8 @@ FILES_ID, SETTINGS_ID = (app+'.desktop' for app in (FILES, SETTINGS))
 def sources():
     files = [Path(__file__).resolve(), ROOT/'settings/Displays.qml']
     files += [ROOT/'files'/name for name in ('Files.qml', 'main.py', 'tab_session.py', 'task_worker.py', 'scan.py',
-                                            'window_placement.py', 'window_placement_client.c')]
-    files += [ROOT/'protocols/luma-window-placement-v1.xml', ROOT/'scripts/build.sh']
+                                            'window_placement_client.c')]
+    files += [ROOT/'protocols/luma-window-placement-v1.xml', ROOT/'scripts/build.sh', ROOT/'scripts/window_placement_client.py']
     files += [ROOT/'scripts'/name for name in ('application_recovery.py', 'application_service.py',
               'application_exec_gate.py', 'application_journal.py', 'application_model.py', 'run-session.py',
               'session_profile.py', 'verify-window-placement.py', 'verify-workspace-profile.py',

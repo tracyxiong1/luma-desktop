@@ -1534,9 +1534,14 @@ class Desktop(QObject):
 
 
 class Probe(QObject):
-    def __init__(self, notes=None):
+    def __init__(self, notes=None, window_slot=1):
         super().__init__()
         self.notes = notes
+        self.window_slot = window_slot
+        self.ime_destination = None
+        if destination := os.environ.get('LUMA_IME_STATE_LOG'):
+            path = Path(destination)
+            self.ime_destination = path if window_slot == 1 else path.with_stem(f'{path.stem}-{window_slot}')
         self.text = self.preedit_text = ''
         self.focused = False
         self.selection_start = self.selection_end = 0
@@ -1546,17 +1551,16 @@ class Probe(QObject):
 
     @Property(bool, constant=True)
     def diagnostics(self):
-        return bool(os.environ.get('LUMA_IME_STATE_LOG'))
+        return self.ime_destination is not None
 
     def record_ime(self):
-        if os.environ.get('LUMA_IME_STATE_LOG'):
-            destination = Path(os.environ['LUMA_IME_STATE_LOG'])
+        if destination := self.ime_destination:
             temporary = destination.with_suffix('.tmp')
             snapshot = dict(focused=self.focused, selection=[self.selection_start, self.selection_end], chrome=self.chrome)
             if self.notes is None:
                 snapshot.update(text=self.text, preedit=self.preedit_text)
             else:
-                snapshot['note'] = dict(name=self.notes.name, dirty=self.notes.dirty,
+                snapshot['note'] = dict(slot=self.window_slot, name=self.notes.name, dirty=self.notes.dirty,
                                         reopened=self.notes.reopened, pending=self.notes.pendingDraft,
                                         message=self.notes.message)
                 if os.environ.get('LUMA_VERIFY_NOTE_DIGEST') == '1':
@@ -1616,15 +1620,20 @@ def main():
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
     appearance = Appearance(app)
-    engine = QQmlApplicationEngine()
-    engine.rootContext().setContextProperty("theme", appearance)
-    notes = None
     note_mode = os.environ.get('LUMA_MANAGED_NOTES')
     if args.demo and note_mode in ('save', 'restore'):
-        from note_document import NoteDocument
-        notes = NoteDocument(Path(os.environ['XDG_STATE_HOME'])/'notes-document.json', restore=note_mode == 'restore')
-    probe = Probe(notes)
-    engine.rootContext().setContextProperty('noteDocument', notes)
+        from notes_windows import NotesWindows
+        windows = NotesWindows(Path(os.environ['XDG_STATE_HOME']), appearance,
+                               Path(__file__).with_name('Probe.qml'), Probe)
+        try:
+            return app.exec() if windows.start(note_mode == 'restore') else 1
+        finally:
+            windows.dispose()
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("theme", appearance)
+    probe = Probe()
+    engine.rootContext().setContextProperty('noteDocument', None)
+    engine.rootContext().setContextProperty('notesWindows', None)
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(health_channel)
     if desktop:
@@ -1634,8 +1643,6 @@ def main():
         return 1
     if desktop:
         desktop.bind_root_window(engine.rootObjects()[0])
-    if notes is not None:
-        notes.start()
     return app.exec()
 
 

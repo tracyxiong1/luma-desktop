@@ -1,4 +1,4 @@
-"""Attach placement before showing a managed Files window."""
+"""Attach placement before showing a managed application window."""
 import ctypes
 from pathlib import Path
 

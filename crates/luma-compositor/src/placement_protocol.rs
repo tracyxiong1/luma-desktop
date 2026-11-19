@@ -1,4 +1,4 @@
-//! The owning Wayland connection declares a stable, pre-map Files slot.
+//! The owning Wayland connection declares a stable slot before mapping.
 use smithay::{
     reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
@@ -18,7 +18,7 @@ mod protocol {
 }
 use protocol::luma_window_placement_v1::{LumaWindowPlacementV1, Request};
 
-pub(crate) const MAX_FILES_SLOTS: u32 = 8;
+pub(crate) const MAX_PROFILE_SLOTS: u32 = 8;
 
 pub(crate) fn valid_identity(identity: &str) -> bool {
     identity.len() == 32
@@ -27,7 +27,7 @@ pub(crate) fn valid_identity(identity: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(crate) struct FilesSlot {
+pub(crate) struct ProfileSlot {
     pub slot: u32,
     pub identity: String,
 }
@@ -65,7 +65,7 @@ impl Dispatch<LumaWindowPlacementV1, ()> for Luma {
             identity,
         } = request
         {
-            if (1..=MAX_FILES_SLOTS).contains(&slot)
+            if (1..=MAX_PROFILE_SLOTS).contains(&slot)
                 && (valid_identity(&identity) || (slot == 1 && identity.is_empty()))
             {
                 with_states(&surface, |states| {
@@ -74,7 +74,7 @@ impl Dispatch<LumaWindowPlacementV1, ()> for Luma {
                     if states.data_map.get::<XdgToplevelSurfaceData>().is_none() {
                         states
                             .data_map
-                            .insert_if_missing_threadsafe(|| FilesSlot { slot, identity });
+                            .insert_if_missing_threadsafe(|| ProfileSlot { slot, identity });
                     }
                 });
             }

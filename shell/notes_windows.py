@@ -1,0 +1,187 @@
+"""Window list and independent document checkpoints for the profiled Notes app."""
+import re
+import sys
+import uuid
+
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtQml import QQmlApplicationEngine
+import shiboken6
+
+from note_document import NoteDocument
+from profile_record import read_private_json, write_private_json
+from window_placement_client import WindowPlacement
+
+
+MAX_WINDOWS = 8
+IDENTITY = re.compile('[0-9a-f]{32}')
+
+
+class WindowList:
+    def __init__(self, state_home):
+        self.path = state_home/'notes-windows.json'
+        self.error = ''
+        self.windows = {1: ''}
+        self.writable = True
+        try:
+            self.windows = self.load()
+        except FileNotFoundError:
+            pass  # A legacy profile has one independent notes-document.json.
+        except (OSError, ValueError, RecursionError):
+            self.writable = False
+            self.error = 'The saved Notes windows could not be read. The original record was kept.'
+
+    def load(self):
+        value = read_private_json(self.path, 4096)
+        if (not isinstance(value, dict) or set(value) != {'version', 'windows'}
+                or type(value['version']) is not int or value['version'] != 1
+                or not isinstance(value['windows'], list) or len(value['windows']) > MAX_WINDOWS):
+            raise ValueError('Invalid Notes window list')
+        windows = {}
+        for entry in value['windows']:
+            if not isinstance(entry, dict) or set(entry) != {'slot', 'identity'}:
+                raise ValueError('Invalid Notes window entry')
+            slot, identity = entry['slot'], entry['identity']
+            if (type(slot) is not int or not 1 <= slot <= MAX_WINDOWS or slot in windows
+                    or not isinstance(identity, str) or identity in windows.values()
+                    or not ((slot == 1 and identity == '') or IDENTITY.fullmatch(identity))):
+                raise ValueError('Invalid Notes window identity')
+            windows[slot] = identity
+        return windows
+
+    def record_path(self, identity):
+        return self.path.with_name(f'notes-document.{identity}.json' if identity else 'notes-document.json')
+
+    def save(self, windows):
+        if not self.writable:
+            return False
+        if self.windows != windows or self.error:
+            try:
+                write_private_json(self.path, dict(version=1, windows=[dict(slot=slot, identity=identity)
+                                                                      for slot, identity in windows.items()]))
+            except OSError:
+                self.error = 'The Notes window list could not be saved.'
+                return False
+            self.windows = windows
+            self.error = ''
+        return True
+
+
+class NotesWindows(QObject):
+    changed = Signal()
+
+    def __init__(self, state_home, appearance, url, probe_factory):
+        super().__init__()
+        self.book = WindowList(state_home)
+        self.appearance = appearance
+        self.url = QUrl.fromLocalFile(str(url))
+        self.probe_factory = probe_factory
+        self.opened = {}
+        self.closing = set()
+        self.error = ''
+        self.placement = None
+        self.placement_error = ''
+        try:
+            self.placement = WindowPlacement()
+        except (OSError, TypeError, AttributeError) as error:
+            print(f'Could not initialize Notes window placement: {error}', file=sys.stderr)
+
+    @Property(str, notify=changed)
+    def message(self):
+        return '\n'.join(filter(None, (self.error, self.book.error, self.placement_error)))
+
+    @Property(bool, notify=changed)
+    def canOpenWindow(self):
+        return self.book.writable and len(self.book.windows.keys() | self.opened.keys()) < MAX_WINDOWS
+
+    @Property(bool, notify=changed)
+    def hasOtherWindows(self):
+        return self.book.writable and any(slot not in self.opened for slot in self.book.windows)
+
+    def start(self, restore):
+        slots = tuple(self.book.windows)
+        if not slots:
+            return self.open(1, '', restore=False)
+        return all(self.open(slot, self.book.windows[slot], restore=restore)
+                   for slot in (slots if restore else slots[:1]))
+
+    def open(self, slot, identity, *, restore):
+        notes = NoteDocument(self.book.record_path(identity), restore=restore)
+        probe = self.probe_factory(notes, slot)
+        engine = QQmlApplicationEngine()
+        context = engine.rootContext()
+        context.setContextProperty('theme', self.appearance)
+        context.setContextProperty('noteDocument', notes)
+        context.setContextProperty('notesWindows', self)
+        context.setContextProperty('probe', probe)
+        engine.load(self.url)
+        roots = engine.rootObjects()
+        if not roots or (slot not in self.book.windows and not self.book.save(self.book.windows | {slot: identity})):
+            shiboken6.delete(engine)
+            shiboken6.delete(probe)
+            shiboken6.delete(notes)
+            self.error = 'Could not open another Notes window.'
+            self.changed.emit()
+            return False
+        self.opened[slot] = (engine, probe, notes)
+        window = roots[0]
+        if not self.placement or not self.placement.tag(window, slot, identity):
+            self.placement_error = 'Notes window positions could not be restored.'
+        notes.start()
+        window.show()
+        self.error = ''
+        self.changed.emit()
+        return True
+
+    @Slot()
+    def newWindow(self):
+        if self.canOpenWindow:
+            slot = next(slot for slot in range(1, MAX_WINDOWS + 1)
+                        if slot not in self.book.windows and slot not in self.opened)
+            self.open(slot, uuid.uuid4().hex, restore=False)
+
+    @Slot()
+    def recoverWindows(self):
+        for slot, identity in tuple(self.book.windows.items()):
+            if slot not in self.opened:
+                self.open(slot, identity, restore=True)
+
+    @Slot(QObject, result=bool)
+    def closeWindow(self, probe):
+        slot = probe.window_slot
+        if slot in self.closing:
+            return True
+        _, _, notes = self.opened[slot]
+        identity = self.book.windows.get(slot)
+        # A pending draft was never presented or discarded. Leave it available.
+        if self.book.writable and not notes.pendingDraft and identity is not None:
+            windows = dict(self.book.windows)
+            del windows[slot]
+            if not self.book.save(windows):
+                if notes.dirty:
+                    notes.checkpoint.start()
+                self.changed.emit()
+                return False
+            if identity:
+                try:
+                    notes.record.unlink(missing_ok=True)
+                except OSError:
+                    self.error = 'A closed Notes record could not be removed.'
+        self.closing.add(slot)
+        self.changed.emit()
+        QTimer.singleShot(0, self, lambda: self.release(slot))
+        return True
+
+    def release(self, slot):
+        engine, probe, notes = self.opened.pop(slot)
+        notes.checkpoint.stop()
+        shiboken6.delete(engine)
+        shiboken6.delete(probe)
+        shiboken6.delete(notes)
+        self.closing.discard(slot)
+        self.changed.emit()
+
+    def dispose(self):
+        for slot in tuple(self.opened):
+            self.release(slot)
+        if self.placement:
+            self.placement.close()
