@@ -23,6 +23,8 @@ COLD = 'org.luma.Cold-Application'
 WARM = 'org.luma.WarmApplication'
 DELAYED = 'org.luma.DelayedApplication'
 READER = 'org.luma.DocumentReader'
+ACTION_APP = 'org.luma.ActionProbe'
+EXEC_APP = 'org.luma.LauncherProbe'
 spec = importlib.util.spec_from_file_location('session_validation', ROOT/'scripts/verify-session-profile.py')
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
@@ -307,12 +309,182 @@ def exercise_open(desk, base, record, owners):
     record('ordinary Activate after a cold Open reuses the same registered instance')
 
 
+def exercise_actions(desk, base, record, owners):
+    run = desk.run
+    application = ACTION_APP+'.desktop'
+    exec_app = EXEC_APP+'.desktop'
+    entry = run/'data/applications'/application
+    fallback = base/'dbus-fallback-executed'
+    entry_text = f'''[Desktop Entry]
+Type=Application
+Name=Bus desktop actions
+DBusActivatable=true
+Actions=First;Reject;Second;MissingGroup;MissingName;First;invalid_id;
+[Desktop Action First]
+Name=First action
+Name[zh_CN]=第一个动作
+Exec=/usr/bin/touch {fallback}
+[Desktop Action Reject]
+Name=Reject action
+[Desktop Action Second]
+Name=Second action
+[Desktop Action MissingName]
+Exec=/usr/bin/true
+[Desktop Action Unlisted]
+Name=Unlisted action
+'''
+    entry.write_text(entry_text)
+    python = ROOT/'.local/venv/bin/python'
+    probe = ROOT/'tests/clients/launcher_probe.py'
+    command = f'"{python}" "{probe}"'
+    (run/'data/applications'/exec_app).write_text(f'''[Desktop Entry]
+Type=Application
+Name=Exec desktop actions
+Exec={command} normal-launch
+Actions=Run;NoCommand;
+[Desktop Action Run]
+Name=Run action
+Exec={command} "separate action" %%
+[Desktop Action NoCommand]
+Name=Missing command
+''')
+
+    def shell():
+        return helpers.read(run/'shell-state.json')
+
+    def service():
+        return helpers.read(run/'application-service-state.json')
+
+    def observation():
+        return helpers.read(base/(ACTION_APP+'.json'))
+
+    def rows():
+        return shell().get('filtered_catalog', [])
+
+    def action_ui():
+        return shell().get('switcher_ui', {}).get('catalog_actions', {})
+
+    def query(desktop_id):
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: shell().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'trusted Launcher shortcut')
+        desk.send('key', 'space')
+        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'original Launcher popup')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', desktop_id)
+        wait(lambda: [row['desktop_id'] for row in rows()] == [desktop_id], 'one real Launcher result')
+
+    def actions(expected, pointer=False):
+        if pointer:
+            def button():
+                box = action_ui().get('button', {})
+                return box if box.get('visible') and box['width'] > 0 else None
+            box = wait(button, 'visible Actions button of the selected application')
+            dock = next(window for window in desk.state()['windows'] if window['shell_panel'] == 'dock')
+            desk.click(dock, box)
+        else:
+            desk.send('key', 'Down')
+            desk.send('key', 'Right')
+        def matches():
+            current = rows()
+            return current if [row.get('desktop_action') for row in current] == expected else None
+        return wait(matches, 'original Launcher now lists the application actions')
+
+    def settled():
+        wait(lambda: not shell().get('catalog_popup_visible') and not shell()['launch_actions']['committing'],
+             'successful invocation closes its original Launcher popup')
+
+    def active(app_id):
+        return wait(lambda: window if (window := desk.window(app_id)) and window['active'] else None,
+                    'matching Wayland window has actual focus')
+
+    wait(lambda: shell().get('application_service_ready'), 'application directory ready')
+    expected = ['First', 'Reject', 'Second']
+    query(application)
+    offered = actions(expected)
+    assert [row['name'] for row in offered] == ['第一个动作', 'Reject action', 'Second action']
+    assert all(row['entry_fingerprint'] for row in offered)
+    desk.send('key', 'Left')
+    wait(lambda: [row['desktop_id'] for row in rows()] == [application]
+         and not rows()[0].get('desktop_action'), 'keyboard back restores the original query')
+    assert shell().get('catalog_query') == application
+    desk.send('key', 'Right')
+    wait(lambda: [row.get('desktop_action') for row in rows()] == expected, 'right opens actions of the same row')
+    record('the action list preserves declared order, localizes labels, ignores invalid groups and returns to the original search')
+
+    accepted_before = desk.state()['launch_intents']['total_accepted']
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: shell()['launch_actions']['presses'] == 1, 'real held Return targets the original action')
+        replacement = entry.with_suffix('.tmp')
+        replacement.write_text(entry_text.replace('第一个动作', '更新动作'))
+        replacement.replace(entry)
+        wait(lambda: rows() and rows()[0]['name'] == '更新动作', 'live update of the action in the open popup')
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: shell()['launch_actions']['presses'] == 0, 'old action press is invalidated')
+    assert desk.state()['launch_intents']['total_accepted'] == accepted_before and not observation()
+    record('replacing a desktop action while holding Enter invalidates the original press')
+
+    desk.send('key', 'Return')
+    wait(lambda: 'D-Bus activation failed' in action_ui().get('error', ''), 'missing service error in the same action list')
+    assert shell()['catalog_popup_visible'] and not fallback.exists()
+    install_service(run, base, ACTION_APP, 'cold')
+    desk.send('key', 'Return')
+    activated = wait(lambda: observed if (observed := observation()).get('actions') == [
+        dict(name='First', parameters=0, platform_keys=[])] else None, 'actual cold ActivateAction delivery')
+    owner = activated['pid']
+    owners[owner] = os.pidfd_open(owner)
+    first = active(ACTION_APP)
+    settled()
+    assert activated['calls'] == 0 and activated['opens'] == [] and not fallback.exists() and first['pid'] == owner
+    record('missing service reports failure, and fresh Enter in the same list cold-starts the service for the exact action')
+
+    query(application)
+    actions(expected, pointer=True)
+    desk.send('key', 'Down')
+    desk.send('key', 'Return')
+    wait(lambda: 'The probe refused this desktop action' in action_ui().get('error', ''), 'action method error in Launcher')
+    assert observation()['actions'] == activated['actions'] and shell()['catalog_popup_visible']
+    desk.send('key', 'Down')
+    desk.send('key', 'Return')
+    second = wait(lambda: observed if len((observed := observation()).get('actions', [])) == 2 else None,
+                  'a different action is delivered to the original owner')
+    assert second['actions'][-1] == dict(name='Second', parameters=0, platform_keys=[])
+    current = active(ACTION_APP)
+    settled()
+    assert (current['id'], current['pid']) == (first['id'], owner)
+    record('the pointer Actions button opens the same list, and a rejected action can be followed by another action on the same owner')
+
+    query(exec_app)
+    actions(['Run'])
+    desk.send('key', 'Return')
+    settled()
+    started = active(EXEC_APP)
+    first_exec = next(row for row in service()['launches'] if row['desktop_id'] == exec_app and row['pid'] == started['pid'])
+    owners[started['pid']] = os.pidfd_open(started['pid'])
+    assert helpers.read(run/'applications'/first_exec['instance']/'probe.json')['argv'] == ['separate action', '%']
+    record('the Exec action starts its own command with the original literal arguments and owns the active window')
+
+    query(exec_app)
+    desk.send('key', 'Return')
+    settled()
+    normal = wait(lambda: next((row for row in service()['launches'] if row['desktop_id'] == exec_app
+                               and row['pid'] and row['pid'] != started['pid'] and row['state'] == 'running'), None),
+                  'ordinary launcher starts the main Exec of the application')
+    owners[normal['pid']] = os.pidfd_open(normal['pid'])
+    assert helpers.read(run/'applications'/normal['instance']/'probe.json')['argv'] == ['normal-launch']
+    assert any(window['pid'] == normal['pid'] and window['active'] for window in desk.state()['windows'])
+    record('ordinary launch still runs the main entry after the separate Exec action')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--open', action='store_true', help='exercise Files document delivery')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--open', action='store_true', help='exercise Files document delivery')
+    group.add_argument('--actions', action='store_true', help='exercise Launcher desktop actions')
     args = parser.parse_args()
-    scenario = 'open' if args.open else 'launcher'
+    scenario = 'open' if args.open else 'actions' if args.actions else 'launcher'
     base = ROOT/'.local/verification'/f'dbus-{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -333,6 +505,9 @@ def main():
                         'validation_dock.py')] + [ROOT/name for name in ('files/Files.qml', 'files/open_content.py',
                         'shell/ContentOpenWindow.qml', 'shell/content_open.py',
                         'crates/luma-compositor/src/control.rs')])
+    if args.actions:
+        sources.extend(ROOT/name for name in ('tests/clients/launcher_probe.py', 'shell/launch_owners.py',
+                                              'crates/luma-compositor/src/control.rs'))
     hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
     result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input, scenario=scenario)
 
@@ -342,12 +517,14 @@ def main():
 
     try:
         env = {'PYTHONPATH': str(verify_runtime()), 'XDG_DATA_DIRS': str(base/'empty-system-data')}
+        if args.actions:
+            env['LC_ALL'] = 'zh_CN.UTF-8'
         with helpers.launch(run, home, None, remote=args.remote_input, extra_env=env) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    check = exercise_open if args.open else exercise
+                    check = exercise_open if args.open else exercise_actions if args.actions else exercise
                     check(helpers.Desktop(run, session, control, remote), base, record, owners)
                 except Exception:
                     state = control.state()['state']

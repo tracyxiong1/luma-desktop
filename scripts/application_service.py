@@ -129,6 +129,7 @@ class LaunchSlot:
     document: DocumentLaunch | None = None
     content_error: str = ''
     dbus_name: str = ''
+    desktop_action: str = ''
 
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
@@ -155,6 +156,7 @@ class LaunchPlan:
     content: ContentIntent | None = None
     content_source: ContentInput | None = None
     dbus: bool = False
+    desktop_action: str = ''
 
     def public(self):
         value = {key: getattr(self, key) for key in ('request_id', 'plan_id', 'worker_generation',
@@ -163,6 +165,7 @@ class LaunchPlan:
         if self.content is not None:value['content_fingerprint']=self.content.digest
         if self.content_source is not None:value['content_source']=self.content_source.public()
         if self.dbus:value['transport']='dbus'
+        if self.desktop_action:value['desktop_action']=self.desktop_action
         return value
 
 
@@ -339,8 +342,8 @@ class ApplicationService(NativeWindowOwners):
             raise EntryError('Application process ended during identity capture')
         return identity
 
-    def entry_plan(self, entry, content=None):
-        return entry_plan(entry,self.environment,content)
+    def entry_plan(self, entry, content=None, *, desktop_action=''):
+        return entry_plan(entry, self.environment, content, desktop_action=desktop_action)
 
     def plan_entry(self, desktop_id, content):
         if content is None:return self.catalog.get(desktop_id)
@@ -528,6 +531,10 @@ class ApplicationService(NativeWindowOwners):
         content=ContentIntent.parse(request['content'])if'content'in request else None
         content_source=ContentInput.parse(request['content_source'])if'content_source'in request else None
         if content_source is not None and content is None:raise EntryError('Content input requires immutable file content')
+        desktop_action = request.get('desktop_action', '')
+        if 'desktop_action' in request and (
+                not isinstance(desktop_action, str) or not desktop_action or content is not None):
+            raise EntryError('Invalid desktop action request')
         previous = self.journal_call('action', shell_generation, request_id)
         if previous is not None:
             if (previous['desktop_id'] != desktop_id
@@ -539,15 +546,17 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('launch_plan_retired')
             if content!=plan.content:raise EntryError('Application content conflicts with its original prepared target')
             if content_source!=plan.content_source:raise EntryError('Application input conflicts with its original source')
+            if desktop_action != plan.desktop_action:
+                raise EntryError('Desktop action conflicts with its original prepared target')
             return plan.public()
         self.refresh()
         entry = self.plan_entry(desktop_id,content)
         if entry is None:
             raise EntryError('This application is no longer in the application directory')
-        fingerprint, argv, cwd = self.entry_plan(entry,content)
+        fingerprint, argv, cwd = self.entry_plan(entry, content, desktop_action=desktop_action)
         if request.get('expected_entry_fingerprint', fingerprint) != fingerprint:
             raise EntryError('This application entry changed; choose it again')
-        bus_entry_fingerprint = self.entry_plan(entry)[0] if entry.dbus_name and content is not None else None
+        bus_entry_fingerprint = self.entry_plan(entry)[0] if entry.dbus_name and (content is not None or desktop_action) else None
         instance_fingerprint = bus_entry_fingerprint or fingerprint
         self.reclaim_plans(force=True)
         if len(self.plans) >= MAX_PLANS:
@@ -555,13 +564,13 @@ class ApplicationService(NativeWindowOwners):
         self.adopt_owned()
         available = [slot for slot in self.slots.values() if slot.desktop_id == desktop_id
                      and not slot.retired and slot.execution_state != 'exec_failed'
+                     and (not slot.desktop_action or slot.dbus_name)
                      and (slot.process is None or slot.process.poll() is None)]
         # Selection is among held process instances. Display membership cannot
         # introduce a new process or grant a window authority.
         available.sort(key=lambda slot: (bool(slot.bound_windows), slot.started), reverse=True)
-        # Exec handlers need a separate invocation for each document request.
-        # D-Bus handlers receive an Open call on the verified owner.
-        slot = available[0] if available and (content is None or entry.dbus_name) else None
+        # Exec actions and documents invoke their own command each time.
+        slot = available[0] if available and (entry.dbus_name or (content is None and not desktop_action)) else None
         if slot is None:
             if len(self.slots) >= MAX_LAUNCHES:
                 raise EntryError('The session has reached its 64 application-instance limit')
@@ -581,11 +590,12 @@ class ApplicationService(NativeWindowOwners):
             raise EntryError('launch_plan_retired')
         if slot is None:
             slot = LaunchSlot(desktop_id, record['instance'], entry.name, instance_fingerprint, argv, cwd, entry.app_ids,
-                              content=None if entry.dbus_name else content, dbus_name=entry.dbus_name)
+                              content=None if entry.dbus_name else content, dbus_name=entry.dbus_name,
+                              desktop_action=desktop_action)
             self.slots[slot.instance] = slot
         plan = LaunchPlan(request_id, record['plan_id'], self.worker_generation, slot.instance,
             desktop_id, fingerprint, mode, self.journal.core_epoch, shell_generation, record['plan_sequence'],
-            content=content, content_source=content_source, dbus=bool(entry.dbus_name))
+            content=content, content_source=content_source, dbus=bool(entry.dbus_name), desktop_action=desktop_action)
         # Keep the exact reserved row hot even when the Core reply is lost. It
         # must not become a new preparation under a different sequence.
         self.plans[plan.plan_id] = plan
@@ -702,12 +712,13 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('The D-Bus application is busy. Choose it again.')
             self.refresh()
             entry = self.plan_entry(slot.desktop_id, plan.content)
-            if entry is None or self.entry_plan(entry, plan.content)[0] != plan.entry_fingerprint:
+            if entry is None or self.entry_plan(entry, plan.content, desktop_action=plan.desktop_action)[0] != plan.entry_fingerprint:
                 raise EntryError('The prepared D-Bus application changed before activation')
             owner = slot.process.owner if isinstance(slot.process, BusProcess) else None
             if slot.process is None:
                 slot.state, slot.detail, slot.execution_state = 'starting', 'Starting…', 'exec_pending'
-            future = self.bus_jobs.submit(activate, bus_command(self.environment), slot.dbus_name, owner, plan.content)
+            future = self.bus_jobs.submit(activate, bus_command(self.environment), slot.dbus_name, owner,
+                                          plan.content, plan.desktop_action)
             self.bus_pending[plan.plan_id] = (future, {}, claim)
         except (EntryError, OSError, RuntimeError) as error:
             self.bus_failure(slot, plan, claim, error)
@@ -743,11 +754,11 @@ class ApplicationService(NativeWindowOwners):
                             self.binding_failures.pop(str(window['id']), None)
                 elif not slot.identity.live() or (pid, start, owner) != (slot.identity.pid, slot.identity.start_ticks, slot.process.owner):
                     raise BusOwnerChanged('The D-Bus application changed during activation. Choose it again.')
-                if plan.content is not None:
-                    reply = self.worker_request('worker_complete_bus_open', launch_id=claim['launch_id'],
+                if plan.content is not None or plan.desktop_action:
+                    reply = self.worker_request('worker_complete_bus_invocation', launch_id=claim['launch_id'],
                                                 claim_id=claim['claim_id'])
                     if reply.get('completed') is not True:
-                        raise EntryError('D-Bus document delivery acknowledgement failed')
+                        raise EntryError('D-Bus application acknowledgement failed')
                 self.audit('bus_activation_completed', plan_id=key, pid=pid, owner=owner)
             except (ValueError, OSError, RuntimeError) as error:
                 self.bus_failure(slot, plan, claim, error)
@@ -766,7 +777,7 @@ class ApplicationService(NativeWindowOwners):
         try:
             self.refresh()
             entry = self.plan_entry(slot.desktop_id, slot.content)
-            if entry is None or self.entry_plan(entry, slot.content)[0] != slot.fingerprint:
+            if entry is None or self.entry_plan(entry, slot.content, desktop_action=slot.desktop_action)[0] != slot.fingerprint:
                 raise EntryError('The prepared application command changed before execution')
             if plan is not None and (slot.desktop_id != plan.desktop_id or slot.fingerprint != plan.entry_fingerprint):
                 raise EntryError('The reserved application command no longer matches its plan')
@@ -1594,6 +1605,17 @@ class ApplicationService(NativeWindowOwners):
             except EntryError as error:
                 fingerprint, launch_error = '', str(error)[:256]
             public = entry.public()
+            if entry.actions:
+                actions = []
+                for action in entry.actions:
+                    try:
+                        action_fingerprint, _, _ = self.entry_plan(entry, desktop_action=action.id)
+                        reason = ''
+                    except EntryError as error:
+                        action_fingerprint, reason = '', str(error)[:256]
+                    actions.append(dict(desktop_action=action.id, name=action.name, entry_fingerprint=action_fingerprint,
+                                        launch_blocked=bool(reason), detail=reason))
+                public['actions'] = actions
             pronunciation = tuple(dict.fromkeys(form for name in (entry.name, *entry.chinese_names)
                                                 if (form := pinyin_forms(name)) is not None))
             if pronunciation:

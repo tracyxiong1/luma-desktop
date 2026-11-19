@@ -19,6 +19,7 @@ class LauncherProbe(ServiceInterface):
         self.mode = mode
         self.calls = 0
         self.opens = []
+        self.actions = []
         self.window = QLineEdit()
         self.window.resize(500, 140)
         self.window.setWindowTitle(name)
@@ -26,7 +27,7 @@ class LauncherProbe(ServiceInterface):
 
     def publish(self):
         temporary = self.output.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(pid=os.getpid(), calls=self.calls, opens=self.opens,
+        temporary.write_text(json.dumps(dict(pid=os.getpid(), calls=self.calls, opens=self.opens, actions=self.actions,
                                              text=self.window.text())))
         temporary.replace(self.output)
 
@@ -44,6 +45,14 @@ class LauncherProbe(ServiceInterface):
         if any(uri.endswith('/refuse.txt') for uri in uris):
             raise DBusError('org.luma.Probe.OpenRefused', 'The probe refused this file')
         self.opens.append(uris)
+        self.window.show()
+        self.publish()
+
+    @method()
+    async def ActivateAction(self, action_name: 's', parameter: 'av', platform_data: 'a{sv}'):
+        if action_name == 'Reject':
+            raise DBusError('org.luma.Probe.ActionRefused', 'The probe refused this desktop action')
+        self.actions.append(dict(name=action_name, parameters=len(parameter), platform_keys=sorted(platform_data)))
         self.window.show()
         self.publish()
 

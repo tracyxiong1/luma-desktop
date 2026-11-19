@@ -30,6 +30,13 @@ class LaunchOwners(QObject):
                       if value['desktop_id'] == desktop_id), None)
         if content_payload is not None:entry=desktop._content_open.target
         elif item.property('launchContentRequest'):return None
+        desktop_action = item.property('launchDesktopAction') or ''
+        if desktop_action:
+            if (popup is None or content_payload is not None or entry is None
+                    or desktop._directory.actionDesktop != desktop_id):
+                return None
+            entry = next((action for action in entry.get('actions', [])
+                          if action['desktop_action'] == desktop_action), None)
         if entry is None or not hexadecimal(entry.get('entry_fingerprint'), 64):
             return None
         fingerprint = entry['entry_fingerprint']
@@ -61,7 +68,8 @@ class LaunchOwners(QObject):
                 lambda _object, key=identity: self.invalidated.emit(key))
         return LaunchOwner(desktop._root_identity,
             opening.identity if opening else '', opening.generation if opening else 0,
-            opening.handle if opening else 0, identity, target_key, desktop_id, fingerprint,content_payload or '')
+            opening.handle if opening else 0, identity, target_key, desktop_id, fingerprint, content_payload or '',
+            desktop_action=desktop_action)
 
     def resolve(self, owner):
         if not isinstance(owner, LaunchOwner) or owner.root != self.desktop._root_identity:

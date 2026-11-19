@@ -129,6 +129,7 @@ ApplicationWindow {
                     && geometry.x + geometry.width <= area.x + area.width), geometry: geometry}
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: desktop.windowMenuFocused(applicationDirectory), active: switcherState.active, mode: switcherState.mode,
+            catalog_actions: applicationDirectory.actionSnapshot(),
             generation: switcherState.generation, selected: switcherState.selected,
             name: selectedEntry.name || "", position: selectedIndex + 1,
             count: switcherState.entries.length, truncated: switcherState.truncated,
@@ -338,6 +339,34 @@ ApplicationWindow {
                     property string actionError: ""
                     property string keyboardHandle: ""
                     property int keyboardKey: 0
+                    readonly property bool showingActions: desktop.directory.actionDesktop.length > 0
+                    readonly property bool canShowActions: !showingActions && applicationList.currentItem !== null
+                        && applicationList.currentItem.hasActions
+                    onActionErrorChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                    onShowingActionsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                    function actionSnapshot() {
+                        const item = applicationList.currentItem
+                        return {
+                            desktop_id: desktop.directory.actionDesktop,
+                            focused: item && item.activeFocus ? item.launchDesktopAction : "",
+                            button: shellWindow.buttonGeometry(catalogActionsButton, opened),
+                            error: actionError
+                        }
+                    }
+                    function showActions() {
+                        if (!canShowActions || pendingAction.length) return
+                        const target = applicationList.currentItem.launchTarget
+                        cancelAttempt()
+                        if (desktop.directory.showActions(target)) {
+                            actionError = ""
+                            applicationList.focusResult(0)
+                        }
+                    }
+                    function showApplications() {
+                        cancelAttempt()
+                        actionError = ""
+                        applicationList.focusResult(desktop.directory.backToApplications())
+                    }
                     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                     function cancelKeyboard() {
                         if (keyboardHandle.length) desktop.cancelLaunchAction(keyboardHandle)
@@ -408,13 +437,16 @@ ApplicationWindow {
                         desktop.cancelLaunchMenu(applicationDirectory)
                         openingKey = ""
                     }
-                    onClosed: desktop.directory.popup(false)
+                    onClosed: {
+                        desktop.directory.backToApplications()
+                        desktop.directory.popup(false)
+                    }
                     Connections {
                         target: desktop
                         function onLaunchActionFinished(actionId, accepted, reason) {
                             if (applicationDirectory.pendingAction !== actionId) return
                             applicationDirectory.pendingAction = ""
-                            applicationDirectory.actionError = accepted ? "" : reason.startsWith("D-Bus ")
+                            applicationDirectory.actionError = accepted ? "" : (reason.startsWith("D-Bus ") || reason.startsWith("This desktop action"))
                                 ? reason : "Could not open this application."
                             // Desktop closes only the original item/opening after
                             // an exact core action/plan acceptance and commit.
@@ -425,9 +457,23 @@ ApplicationWindow {
                         spacing: theme.tokens.space.lg
                         RowLayout {
                             Layout.fillWidth: true
+                            ToolButton {
+                                id: actionBack
+                                visible: applicationDirectory.showingActions
+                                text: "Back"
+                                Accessible.name: "Back to applications"
+                                onClicked: applicationDirectory.showApplications()
+                                Keys.onLeftPressed: applicationDirectory.showApplications()
+                                Keys.onTabPressed: applicationList.focusResult(applicationList.currentIndex)
+                                Keys.onBacktabPressed: directoryClose.forceActiveFocus()
+                            }
                             Label {
-                                text: applicationDirectory.title
+                                text: applicationDirectory.showingActions
+                                    ? desktop.directory.actionAppName || "Application actions"
+                                    : applicationDirectory.title
                                 Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 font.pixelSize: theme.tokens.font.title
                                 font.bold: true
                                 color: theme.tokens.colors.text
@@ -440,13 +486,17 @@ ApplicationWindow {
                                 Accessible.name: "Close applications"
                                 Accessible.description: "Return to the previous application"
                                 onClicked: applicationDirectory.close()
-                                Keys.onTabPressed: applicationSearch.forceActiveFocus()
+                                Keys.onTabPressed: {
+                                    if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
+                                    else applicationSearch.forceActiveFocus()
+                                }
                                 Keys.onBacktabPressed: applicationList.focusResult(applicationList.currentIndex)
                             }
                         }
                         TextField {
                             id: applicationSearch
                             Layout.fillWidth: true
+                            visible: !applicationDirectory.showingActions
                             placeholderText: "Search applications"
                             Accessible.name: "Search applications"
                             readonly property var unavailableItem: {
@@ -525,13 +575,14 @@ ApplicationWindow {
                             }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
-                            Accessible.name: "Application results"
+                            Accessible.name: applicationDirectory.showingActions ? "Application actions" : "Application results"
                             Accessible.description: catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
                             function focusResult(index) {
                                 applicationDirectory.cancelAttempt()
                                 if (count === 0) {
-                                    applicationSearch.forceActiveFocus()
+                                    if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
+                                    else applicationSearch.forceActiveFocus()
                                     return
                                 }
                                 currentIndex = Math.max(0, Math.min(index, count - 1))
@@ -542,9 +593,13 @@ ApplicationWindow {
                             onCurrentItemChanged: {
                                 if (activeFocus && currentItem && applicationDirectory.visible)
                                     currentItem.forceActiveFocus()
+                                if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                             }
                             function previousResult() {
-                                if (currentIndex <= 0) applicationSearch.forceActiveFocus()
+                                if (currentIndex <= 0) {
+                                    if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
+                                    else applicationSearch.forceActiveFocus()
+                                }
                                 else focusResult(currentIndex - 1)
                             }
                             Keys.onDownPressed: focusResult(currentIndex + 1)
@@ -567,7 +622,10 @@ ApplicationWindow {
                                 } else event.accepted = false
                             }
                             Keys.onTabPressed: directoryClose.forceActiveFocus()
-                            Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
+                            Keys.onBacktabPressed: {
+                                if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
+                                else applicationSearch.forceActiveFocus()
+                            }
                             delegate: ItemDelegate {
                                 id: applicationResult
                                 required property var catalogInfo
@@ -577,8 +635,8 @@ ApplicationWindow {
                                     : catalogInfo.state === "failed" ? "Retry"
                                     : catalogInfo.state === "running" ? "Show"
                                     : catalogInfo.state === "starting" ? "Starting…"
-                                    : catalogInfo.state === "running_no_window" ? "Running" : "Open"
-                                readonly property string detailText: catalogInfo.detail || catalogInfo.comment || catalogInfo.desktop_id
+                                    : catalogInfo.state === "running_no_window" ? "Running" : launchDesktopAction ? "Run" : "Open"
+                                readonly property string detailText: catalogInfo.detail || (launchDesktopAction ? "" : catalogInfo.comment || catalogInfo.desktop_id)
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 width: ListView.view.width
@@ -594,6 +652,8 @@ ApplicationWindow {
                                 Accessible.selectable: true
                                 Accessible.selected: ListView.isCurrentItem
                                 readonly property string launchTarget: catalogInfo.desktop_id
+                                readonly property string launchDesktopAction: catalogInfo.desktop_action || ""
+                                readonly property bool hasActions: Boolean(catalogInfo.actions && catalogInfo.actions.length)
                                 readonly property string launchFingerprint: catalogInfo.entry_fingerprint || ""
                                 readonly property string launchOwnerKey: "catalog:" + catalogInfo.id + ":" + launchTarget
                                 property string activationHandle: ""
@@ -657,6 +717,12 @@ ApplicationWindow {
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onDownPressed: applicationList.focusResult(index + 1)
                                 Keys.onUpPressed: applicationList.previousResult()
+                                Keys.onRightPressed: {
+                                    if (hasActions) applicationDirectory.showActions()
+                                }
+                                Keys.onLeftPressed: {
+                                    if (applicationDirectory.showingActions) applicationDirectory.showApplications()
+                                }
                                 Keys.onPressed: event => {
                                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                                         applicationList.focusResult(event.key === Qt.Key_Home ? 0 : applicationList.count - 1)
@@ -672,15 +738,22 @@ ApplicationWindow {
                                         if (!event.isAutoRepeat && activationKey === event.key) finishActivation()
                                     } else event.accepted = false
                                 }
-                                Keys.onTabPressed: directoryClose.forceActiveFocus()
-                                Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
+                                Keys.onTabPressed: {
+                                    if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
+                                    else directoryClose.forceActiveFocus()
+                                }
+                                Keys.onBacktabPressed: {
+                                    if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
+                                    else applicationSearch.forceActiveFocus()
+                                }
                                 contentItem: RowLayout {
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: theme.tokens.space.xxs
-                                        Label { text: catalogInfo.name; Layout.fillWidth: true; elide: Text.ElideRight; color: theme.tokens.colors.text; font.pixelSize: theme.tokens.font.subtitle; Accessible.ignored: true }
+                                        Label { text: catalogInfo.name; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; color: theme.tokens.colors.text; font.pixelSize: theme.tokens.font.subtitle; Accessible.ignored: true }
                                         Label {
                                             text: applicationResult.detailText
+                                            textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
                                             color: catalogInfo.state === "failed" || applicationResult.launchError.length
@@ -697,39 +770,63 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            Label { anchors.centerIn: parent; visible: desktop.directory.count === 0; text: applicationDirectory.emptyMessage; color: theme.tokens.colors.muted; Accessible.ignored: true }
-                        }
-                        Item {
-                            Layout.fillWidth: true
-                            implicitHeight: catalogFeedback.visible ? catalogFeedback.implicitHeight : catalogStatus.implicitHeight
                             Label {
-                                id: catalogStatus
-                                width: parent.width
-                                visible: !catalogFeedback.visible
-                                text: desktop.directory.message || (desktop.directory.count === 0
-                                    ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
-                                wrapMode: Text.Wrap
-                                color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
-                                font.pixelSize: theme.tokens.font.small
-                                Accessible.focusable: false
-                                onTextChanged: {
-                                    if (applicationDirectory.visible && text && text !== applicationDirectory.emptyMessage)
-                                        Accessible.announce(text, Accessible.Polite)
+                                anchors.centerIn: parent
+                                visible: desktop.directory.count === 0
+                                text: applicationDirectory.showingActions ? "No actions available" : applicationDirectory.emptyMessage
+                                color: theme.tokens.colors.muted
+                                Accessible.ignored: true
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: catalogFeedback.visible ? catalogFeedback.implicitHeight : catalogStatus.implicitHeight
+                                Label {
+                                    id: catalogStatus
+                                    width: parent.width
+                                    visible: !catalogFeedback.visible
+                                    text: desktop.directory.message || (applicationDirectory.showingActions
+                                        ? (desktop.directory.count ? "" : "No actions available") : desktop.directory.count === 0
+                                        ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
+                                    wrapMode: Text.Wrap
+                                    color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                    font.pixelSize: theme.tokens.font.small
+                                    Accessible.focusable: false
+                                    onTextChanged: {
+                                        if (applicationDirectory.visible && text && text !== applicationDirectory.emptyMessage)
+                                            Accessible.announce(text, Accessible.Polite)
+                                    }
+                                }
+                                Label {
+                                    id: catalogFeedback
+                                    width: parent.width
+                                    visible: text.length > 0
+                                    text: applicationDirectory.actionError || (applicationSearch.unavailableItem ? applicationSearch.unavailableItem.launchErrorMessage
+                                        : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : "")
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: applicationDirectory.actionError.length || applicationSearch.unavailableItem
+                                        ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                    font.pixelSize: theme.tokens.font.small
+                                    Accessible.role: Accessible.Notification
+                                    Accessible.focusable: false
                                 }
                             }
-                            Label {
-                                id: catalogFeedback
-                                width: parent.width
-                                visible: text.length > 0
-                                text: applicationDirectory.actionError || (applicationSearch.unavailableItem ? applicationSearch.unavailableItem.launchErrorMessage
-                                    : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : "")
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                color: applicationDirectory.actionError.length || applicationSearch.unavailableItem
-                                    ? theme.tokens.colors.error : theme.tokens.colors.muted
-                                font.pixelSize: theme.tokens.font.small
-                                Accessible.role: Accessible.Notification
-                                Accessible.focusable: false
+                            ToolButton {
+                                id: catalogActionsButton
+                                visible: applicationDirectory.canShowActions
+                                enabled: !applicationDirectory.pendingAction.length
+                                text: "Actions"
+                                Accessible.name: "Application actions"
+                                onClicked: applicationDirectory.showActions()
+                                onVisibleChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                onXChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onYChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                                Keys.onLeftPressed: applicationList.focusResult(applicationList.currentIndex)
+                                Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                Keys.onBacktabPressed: applicationList.focusResult(applicationList.currentIndex)
                             }
                         }
                     }

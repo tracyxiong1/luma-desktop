@@ -172,7 +172,7 @@ struct Launch {
     claim: Option<u64>,
     execution: &'static str,
     content_source: Option<crate::content_input::ContentInput>,
-    bus_open_pending: bool,
+    bus_invocation_pending: bool,
 }
 struct WindowChallenge {
     id: u64,
@@ -316,7 +316,7 @@ impl LaunchIntents {
             id,
             Launch {
                 content_source: plan.content_source.clone(),
-                bus_open_pending: plan.bus_entry_fingerprint.is_some(),
+                bus_invocation_pending: plan.bus_entry_fingerprint.is_some(),
                 workspace,
                 target,
                 instance: plan.instance_generation,
@@ -402,7 +402,7 @@ impl LaunchIntents {
     }
     fn valid_foreground(l: &Launch, origin: Option<InputOrigin>, choice: u64) -> bool {
         l.foreground == "pending"
-            && !l.bus_open_pending
+            && !l.bus_invocation_pending
             && origin == Some(l.origin)
             && l.choice == choice
             && l.started.elapsed() < HOST_TTL
@@ -410,11 +410,9 @@ impl LaunchIntents {
     fn consume_foreground(&mut self, instance: u64, origin: Option<InputOrigin>) -> bool {
         let choice = self.choice;
         let mut granted = false;
-        for l in self
-            .launches
-            .values_mut()
-            .filter(|l| l.instance == instance && l.foreground == "pending" && !l.bus_open_pending)
-        {
+        for l in self.launches.values_mut().filter(|l| {
+            l.instance == instance && l.foreground == "pending" && !l.bus_invocation_pending
+        }) {
             if Self::valid_foreground(l, origin, choice) {
                 l.foreground = "claimed";
                 granted = true;
@@ -435,11 +433,11 @@ impl LaunchIntents {
             l.origin == authority.origin
                 && l.action == authority.action_id
                 && l.choice == authority.choice
-                && !l.bus_open_pending
+                && !l.bus_invocation_pending
                 && matches!(l.foreground, "pending" | "claimed")
         })
     }
-    fn complete_bus_open(
+    fn complete_bus_invocation(
         &mut self,
         worker: u64,
         launch: u64,
@@ -461,7 +459,7 @@ impl LaunchIntents {
         {
             return Err("invalid_launch_request");
         }
-        l.bus_open_pending = false;
+        l.bus_invocation_pending = false;
         Ok(l.instance)
     }
     pub(crate) fn finish_foreground(
@@ -970,9 +968,9 @@ impl Luma {
                 Ok(result.reply)
             }
             "worker_claim_launch" => self.launch_intents.claim_plan(worker, v),
-            "worker_complete_bus_open" => {
+            "worker_complete_bus_invocation" => {
                 fields(v, &["worker_generation", "launch_id", "claim_id"])?;
-                let instance = self.launch_intents.complete_bus_open(
+                let instance = self.launch_intents.complete_bus_invocation(
                     worker,
                     decimal(&v["launch_id"])?,
                     decimal(&v["claim_id"])?,

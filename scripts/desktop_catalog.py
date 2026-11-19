@@ -264,6 +264,37 @@ def find_executable(value, environment):
 
 
 @dataclass(frozen=True)
+class DesktopAction:
+    id: str
+    name: str
+    command: str
+
+
+def read_actions(parser, values, environment, dbus_name):
+    actions = []
+    for identifier in dict.fromkeys(values.get('Actions', '').split(';')):
+        if not re.fullmatch(r'[A-Za-z0-9-]{1,64}', identifier):
+            continue
+        section = 'Desktop Action '+identifier
+        if section not in parser:
+            continue
+        group = parser[section]
+        try:
+            name = localized(group, 'Name', environment)
+        except EntryError:
+            continue
+        command = group.get('Exec', '')
+        if not name or len(name.encode()) > 256 or any(unicodedata.category(c) == 'Cc' for c in name):
+            continue
+        if not dbus_name and not command:
+            continue
+        actions.append(DesktopAction(identifier, name, command))
+        if len(actions) == 16:
+            break
+    return tuple(actions)
+
+
+@dataclass(frozen=True)
 class DesktopEntry:
     desktop_id: str
     path: Path
@@ -280,13 +311,20 @@ class DesktopEntry:
     chinese_names: tuple[str, ...] = ()
     terminal: bool = False
     dbus_name: str = ''
+    actions: tuple[DesktopAction, ...] = ()
 
-    def argv(self, environment, uris=()):
+    def action(self, identifier):
+        action = next((item for item in self.actions if item.id == identifier), None)
+        if action is None:
+            raise EntryError('This desktop action is no longer available')
+        return action
+
+    def argv(self, environment, uris=(), action=None):
         if self.unsupported:
             raise EntryError(self.unsupported)
         if self.dbus_name:
             raise EntryError('This application is opened through the session D-Bus')
-        argv = expand_exec(self.command, self.name, self.icon, self.path, uris)
+        argv = expand_exec(self.command if action is None else action.command, self.name, self.icon, self.path, uris)
         executable = find_executable(argv[0], environment)
         if executable is None:
             raise EntryError('Application executable is missing or is not executable')
@@ -376,7 +414,8 @@ def read_entry(identity, path, environment, *, for_handlers=False):
                         unescape(values.get('Path', '')), tuple(hints), unsupported,
                         tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)),
                         generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name),
-                        terminal=values.get('Terminal') == 'true', dbus_name=dbus_name)
+                        terminal=values.get('Terminal') == 'true', dbus_name=dbus_name,
+                        actions=read_actions(parser, values, environment, dbus_name))
 
 
 def scan_catalog(environment, *, for_handlers=False, observe_directory=None):

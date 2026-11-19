@@ -158,6 +158,7 @@ class ApplicationDirectory(QObject):
         self.buffer = bytearray()
         self.entries, self.launches = [], []
         self.query = self.error = ''
+        self.action_desktop_id = ''
         self.popup_visible = False
         self.catalog_errors = []
         self._ready = False
@@ -206,6 +207,35 @@ class ApplicationDirectory(QObject):
     def count(self):
         return len(self._model.rows)
 
+    @Property(str, notify=changed)
+    def actionDesktop(self):
+        return self.action_desktop_id
+
+    @Property(str, notify=changed)
+    def actionAppName(self):
+        return next((entry['name'] for entry in self.entries
+                     if entry['desktop_id'] == self.action_desktop_id), '')
+
+    @Slot(str, result=bool)
+    def showActions(self, desktop_id):
+        entry = next((entry for entry in self.entries if entry['desktop_id'] == desktop_id), None)
+        if not entry or not entry.get('actions'):
+            return False
+        self.action_desktop_id = desktop_id
+        self.filter()
+        self.changed.emit()
+        return True
+
+    @Slot(result=int)
+    def backToApplications(self):
+        previous = self.action_desktop_id
+        if not previous:
+            return -1
+        self.action_desktop_id = ''
+        self.filter()
+        self.changed.emit()
+        return next((index for index, row in enumerate(self._model.rows) if row['desktop_id'] == previous), 0)
+
     def command(self, command, action_id='', **values):
         if len(self.pending) >= 64:
             raise ActionError('application_request_capacity')
@@ -240,8 +270,13 @@ class ApplicationDirectory(QObject):
 
     def filter(self):
         rows = []
-        for entry in ranked_entries(self.entries, self.query):
-            identity = entry['desktop_id']
+        if self.action_desktop_id:
+            entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
+            entries = [dict(action, desktop_id=self.action_desktop_id) for action in entry.get('actions', [])]
+        else:
+            entries = ranked_entries(self.entries, self.query)
+        for entry in entries:
+            identity = (entry['desktop_id'], entry.get('desktop_action', ''))
             if identity not in self.identities:
                 self.identities[identity] = len(self.identities)+1
             rows.append(dict(entry, id=self.identities[identity]))

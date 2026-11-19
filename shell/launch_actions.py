@@ -38,6 +38,7 @@ class LaunchOwner:
     fingerprint: str
     content: str = ''
     content_source: str = ''
+    desktop_action: str = ''
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class LaunchIntent:
             expected_entry_fingerprint=self.owner.fingerprint)
         if self.owner.content:value['content']=json.loads(self.owner.content)
         if self.owner.content_source:value['content_source']=json.loads(self.owner.content_source)
+        if self.owner.desktop_action:value['desktop_action']=self.owner.desktop_action
         return value
 
 
@@ -219,6 +221,8 @@ class LaunchActions:
                 or message.get('shell_generation') != intent.generation):
             raise ActionError('launch_plan_reply_mismatch')
         if message.get('content_source')!=(json.loads(intent.owner.content_source)if intent.owner.content_source else None):raise ActionError('launch_source_reply_mismatch')
+        if message.get('desktop_action', '') != intent.owner.desktop_action:
+            raise ActionError('launch_plan_reply_mismatch')
         plan = LaunchPlan(*(message.get(key) for key in
             ('plan_id', 'worker_generation', 'instance', 'desktop_id', 'entry_fingerprint', 'mode', 'epoch')),
             transport=message.get('transport', 'exec'))

@@ -99,23 +99,25 @@ def argv_digest(command):
     return hashlib.sha256(json.dumps(list(command),ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
 
 
-def launch_argv(entry, environment, uris=()):
+def launch_argv(entry, environment, uris=(), action=None):
     if entry.dbus_name and not entry.unsupported:
         from application_dbus import bus_command
         bus_command(environment)
         return []
-    return entry.argv(environment, uris)
+    return entry.argv(environment, uris, action)
 
 
-def entry_plan(entry,environment,content=None):
+def entry_plan(entry,environment,content=None,*,desktop_action=''):
     """The same command binding for execution and explicit preference changes."""
     from pathlib import Path
-    argv=tuple(launch_argv(entry,environment,content.uris if content is not None else ()))
+    action = entry.action(desktop_action) if desktop_action else None
+    argv=tuple(launch_argv(entry,environment,content.uris if content is not None else (),action))
     cwd=entry.directory or str(Path.home())
     value=dict(desktop_id=entry.desktop_id,path=str(entry.path),name=entry.name,
         command=entry.command,icon=entry.icon,app_ids=entry.app_ids,argv=argv,cwd=cwd)
     if entry.dbus_name:value['dbus_name']=entry.dbus_name
     if content is not None:value.update(schema='luma.application-content-plan.v1',content=content.public())
+    if action is not None:value['desktop_action'] = dict(id=action.id, name=action.name, command=action.command)
     encoded=json.dumps(value,sort_keys=True,ensure_ascii=content is not None).encode()
     return hashlib.sha256(encoded).hexdigest(),argv,cwd
 

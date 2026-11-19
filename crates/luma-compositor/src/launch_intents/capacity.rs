@@ -169,10 +169,13 @@ mod tests {
         assert!(!l.consume_foreground(1, Some(origin())));
         assert_eq!(l.launches[&second_id].foreground, "pending");
         assert_eq!(
-            l.complete_bus_open(1, second_id, id).unwrap_err(),
+            l.complete_bus_invocation(1, second_id, id).unwrap_err(),
             "launch_claim_mismatch"
         );
-        assert_eq!(l.complete_bus_open(1, second_id, second_id).unwrap(), 1);
+        assert_eq!(
+            l.complete_bus_invocation(1, second_id, second_id).unwrap(),
+            1
+        );
         assert!(l.consume_foreground(1, Some(origin())));
         assert!(!l.consume_foreground(1, Some(origin())));
     }
