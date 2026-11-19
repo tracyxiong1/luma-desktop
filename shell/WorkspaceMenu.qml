@@ -190,7 +190,7 @@ Popup {
     }
     onFocusedItemChanged: { Qt.callLater(revealFocus); diagnosticsChanged() }
     onHeightChanged: Qt.callLater(revealFocus)
-    background: Rectangle { radius: theme.tokens.radius.large; color: theme.tokens.colors.panel; border.color: theme.tokens.colors.border }
+    background: PopupBackdrop { appearance: theme }
     Connections {
         target: menu.bridge
         function onPointerMenuArmFinished(popup, accepted, reason) {

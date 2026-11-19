@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise GTK's actual per-window Gio menubar in an isolated Luma desktop."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 
 from control_client import ControlClient
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
@@ -201,6 +203,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
+    parser.add_argument('--with-material', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -212,7 +215,8 @@ def main():
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
                'protocols/gtk-shell.xml', 'scripts/x11_client_identity.py', 'scripts/run-session.py',
                'dependencies/smithay/source.json', 'dependencies/smithay/0024-x11-gtk-menu-properties.patch')
-    result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, with_material=args.with_material,
+                  checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name):
@@ -221,7 +225,13 @@ def main():
 
     try:
         backend = '--with-x11' if args.xwayland else '--with-gtk'
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=(backend,),
+        profile_path = base/'profile' if args.with_material else None
+        if profile_path is not None:
+            with closing(SessionProfile(profile_path)) as profile:
+                config = profile.path/'config/luma'
+                config.mkdir(mode=0o700)
+                (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_popups":true}\n')
+        with SESSION['launch'](run, home, profile_path, remote=args.remote_input, extra_args=(backend,),
                                extra_env={'LUMA_GTK_MENU_FIXTURE':'1'}) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:

@@ -14,6 +14,11 @@ const BLUR_RADIUS: f64 = 12.0;
 pub(super) enum BackdropKind {
     MenuBar,
     Dock,
+    Popup,
+}
+
+impl BackdropKind {
+    pub(super) const COUNT: usize = 3;
 }
 
 #[derive(Clone, Copy)]
@@ -26,12 +31,12 @@ pub(super) struct BackdropShape {
 #[derive(Default)]
 pub(super) struct Backdrop {
     program: Option<GlesTexProgram>,
-    targets: [Option<OffscreenTarget>; 2],
+    targets: [Option<OffscreenTarget>; BackdropKind::COUNT],
     unavailable: bool,
 }
 
 impl Backdrop {
-    pub(super) fn retain(&mut self, used: [bool; 2]) {
+    pub(super) fn retain(&mut self, used: [bool; BackdropKind::COUNT]) {
         for (target, used) in self.targets.iter_mut().zip(used) {
             if !used {
                 *target = None;

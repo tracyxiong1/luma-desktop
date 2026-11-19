@@ -456,7 +456,7 @@ ApplicationWindow {
                         if (query !== undefined) applicationSearch.text = query
                         open()
                     }
-                    background: Rectangle { color: theme.tokens.colors.panel; radius: theme.tokens.radius.panel; border.color: theme.tokens.colors.border }
+                    background: PopupBackdrop { appearance: theme }
                     onOpened: {
                         pendingAction = ""
                         actionError = ""
@@ -1531,11 +1531,7 @@ ApplicationWindow {
                                         // exact popup/item/opening lifetime validation.
                                     }
                                 }
-                                background: Rectangle {
-                                    color: theme.tokens.colors.panel
-                                    radius: theme.tokens.radius.control
-                                    border.color: theme.tokens.colors.border
-                                }
+                                background: PopupBackdrop { appearance: theme }
                                 contentItem: ColumnLayout {
                                     spacing: theme.tokens.space.xs
                                     Accessible.role: Accessible.PopupMenu

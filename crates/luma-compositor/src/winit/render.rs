@@ -16,7 +16,7 @@ use smithay::{
             Bind, Offscreen,
         },
     },
-    desktop::Window,
+    desktop::{PopupManager, Window},
     input::pointer::CursorImageSurfaceData,
     output::Output,
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
@@ -108,7 +108,7 @@ impl Canvas {
             }
         }
         let mut used_rotated_target = false;
-        let mut used_materials = [false; 2];
+        let mut used_materials = [false; BackdropKind::COUNT];
         for (output, region) in state.host_output_regions() {
             let transform = output.current_transform();
             if transform == Transform::Normal {
@@ -234,6 +234,13 @@ fn output_elements(
     }
     let fullscreen = state.foreground_fullscreen_on(output);
     let thumbnail = state.dock_thumbnail_region();
+    let popup_material = state
+        .popup_material_radius
+        .filter(|_| state.space.outputs().next() == Some(output))
+        .and_then(|radius| {
+            let (root, popup) = state.active_shell_popup()?;
+            Some((radius, root, popup))
+        });
     if let Some(preview) = state.tile_preview.as_ref().filter(|p| &p.output == output) {
         let mut rect = preview.rect;
         rect.loc -= logical.loc;
@@ -262,14 +269,67 @@ fn output_elements(
         .rev()
         .filter(|w| state.window_is_presented_on(w, output, fullscreen.as_ref()))
     {
-        let start = elements.len();
-        if let Some((_, target, mut viewport)) = thumbnail.filter(|(dock, _, _)| *dock == window) {
-            viewport.loc -= logical.loc;
-            let mut pixels = viewport.to_physical_precise_round(scale);
-            pixels.loc += clip.loc;
-            append_thumbnail(state, renderer, target, pixels, clip, elements);
+        let thumbnail = thumbnail.filter(|(dock, _, _)| *dock == window);
+        let paint_thumbnail = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
+            if let Some((_, target, viewport)) = thumbnail {
+                let pixels = output_pixels(viewport, logical.loc, clip.loc, scale);
+                append_thumbnail(state, renderer, target, pixels, clip, elements);
+            }
+        };
+        let start;
+        if let Some((radius, root, active)) = popup_material.filter(|(_, root, _)| {
+            window
+                .toplevel()
+                .is_some_and(|top| top.wl_surface() == *root)
+        }) {
+            let window_position = state.space.element_location(window).unwrap();
+            // Keep Smithay's popup order and position, but track the exact
+            // authorized popup separately from the toplevel and its peers.
+            for (popup, offset) in PopupManager::popups_for_surface(root) {
+                let popup_start = elements.len();
+                let selected = popup.wl_surface() == active;
+                if selected {
+                    paint_thumbnail(renderer, elements);
+                }
+                let geometry = popup.geometry();
+                let location = window_position + offset - geometry.loc - logical.loc;
+                let surfaces = render_elements_from_surface_tree(
+                    renderer,
+                    popup.wl_surface(),
+                    location.to_physical(1),
+                    1.0,
+                    1.0,
+                    Kind::Unspecified,
+                );
+                append_surfaces(surfaces, scale, clip, elements);
+                if selected && popup_start < elements.len() {
+                    let bounds = Rectangle::new(window_position + offset, geometry.size);
+                    materials.push((
+                        popup_start..elements.len(),
+                        BackdropShape {
+                            kind: BackdropKind::Popup,
+                            bounds: output_pixels(bounds, logical.loc, clip.loc, scale),
+                            corner_radius: radius,
+                        },
+                    ));
+                }
+            }
+            start = elements.len();
+            let location = window_position - window.geometry().loc - logical.loc;
+            let surfaces = render_elements_from_surface_tree(
+                renderer,
+                root,
+                location.to_physical(1),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            );
+            append_surfaces(surfaces, scale, clip, elements);
+        } else {
+            start = elements.len();
+            paint_thumbnail(renderer, elements);
+            append_window(state, window, logical, scale, clip, renderer, elements);
         }
-        append_window(state, window, logical, scale, clip, renderer, elements);
         let material = if state.menu_bar_material && state.is_menu_bar(window) {
             Some((BackdropKind::MenuBar, 0))
         } else {
@@ -280,14 +340,11 @@ fn output_elements(
         };
         if let Some((kind, corner_radius)) = material.filter(|_| start < elements.len()) {
             let geometry = state.space.element_geometry(window).unwrap();
-            let relative = Rectangle::new(geometry.loc - logical.loc, geometry.size);
-            let mut bounds = relative.to_physical_precise_round(scale);
-            bounds.loc += clip.loc;
             materials.push((
                 start..elements.len(),
                 BackdropShape {
                     kind,
-                    bounds,
+                    bounds: output_pixels(geometry, logical.loc, clip.loc, scale),
                     corner_radius,
                 },
             ));
@@ -309,6 +366,18 @@ fn output_elements(
     materials
 }
 
+fn output_pixels(
+    mut geometry: Rectangle<i32, Logical>,
+    origin: Point<i32, Logical>,
+    destination: Point<i32, Physical>,
+    scale: f64,
+) -> Rectangle<i32, Physical> {
+    geometry.loc -= origin;
+    let mut pixels = geometry.to_physical_precise_round(scale);
+    pixels.loc += destination;
+    pixels
+}
+
 fn append_window(
     state: &Luma,
     window: &Window,
@@ -320,22 +389,21 @@ fn append_window(
 ) {
     let location =
         state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
-    elements.extend(
-        window
-            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                renderer,
-                location.to_physical(1),
-                1.0.into(),
-                1.0,
-            )
-            .into_iter()
-            .filter_map(|surface| {
-                let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
-                let translated =
-                    RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
-                CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
-            }),
-    );
+    let surfaces = window.render_elements(renderer, location.to_physical(1), 1.0.into(), 1.0);
+    append_surfaces(surfaces, scale, clip, elements);
+}
+
+fn append_surfaces(
+    surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    scale: f64,
+    clip: Rectangle<i32, Physical>,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
+    elements.extend(surfaces.into_iter().filter_map(|surface| {
+        let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
+        let translated = RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
+        CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
+    }));
 }
 
 fn overview_elements(

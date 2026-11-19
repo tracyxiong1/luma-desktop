@@ -340,7 +340,8 @@ def main():
             with closing(SessionProfile(base/'profile')) as profile:
                 config = profile.path/'config/luma'
                 config.mkdir(mode=0o700)
-                (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_dock":true}\n')
+                (config/'appearance.json').write_text(
+                    '{"version":1,"scheme":"light","translucent_dock":true,"translucent_popups":true}\n')
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']

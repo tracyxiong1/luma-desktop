@@ -106,6 +106,44 @@ impl PopupAuthority {
     }
 }
 impl Luma {
+    pub(crate) fn active_shell_popup(&self) -> Option<(&WlSurface, &WlSurface)> {
+        let origin = self.capture_shell_input_origin()?;
+        let grabbed = self
+            .popup_grab
+            .as_ref()
+            .filter(|grab| !grab.has_ended())?
+            .current_grab()?;
+        self.shell_input
+            .popup_authority
+            .contexts
+            .iter()
+            .find(|context| {
+                context.binding.origin == origin
+                    && context.binding.popup.wl_surface() == grabbed.surface()
+                    && context.binding.role_alive()
+            })
+            .map(|context| {
+                (
+                    context.binding.root.wl_surface(),
+                    context.binding.popup.wl_surface(),
+                )
+            })
+    }
+
+    pub(crate) fn shell_popup_geometry(&self) -> Option<Value> {
+        let (root, active) = self.active_shell_popup()?;
+        let window = self.space.elements().find(|window| {
+            window
+                .toplevel()
+                .is_some_and(|top| top.wl_surface() == root)
+        })?;
+        let (popup, offset) = smithay::desktop::PopupManager::popups_for_surface(root)
+            .find(|(popup, _)| popup.wl_surface() == active)?;
+        let origin = self.space.element_location(window)? + offset;
+        let size = popup.geometry().size;
+        Some(json!({"x":origin.x,"y":origin.y,"width":size.w,"height":size.h}))
+    }
+
     /// Record the physical hit before delivery; never retarget the release to
     /// the application below an active popup grab. Return only a dismissal flag.
     pub(crate) fn observe_menu_primary_release(

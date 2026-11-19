@@ -81,6 +81,10 @@ class Appearance(QObject):
     def translucentDock(self):
         return self._preference.translucent_dock
 
+    @Property(bool, notify=changed)
+    def translucentPopups(self):
+        return self._preference.translucent_popups
+
     @Property(str, notify=changed)
     def accent(self):
         return self._preference.accent
@@ -179,6 +183,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):
         return self.save_preference(translucent_dock=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseTranslucentPopups(self, enabled):
+        return self.save_preference(translucent_popups=enabled)
 
     @Slot(str, result=bool)
     def chooseAccent(self, accent):

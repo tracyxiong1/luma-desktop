@@ -189,11 +189,7 @@ Popup {
         }
     }
 
-    background: Rectangle {
-        radius: theme.tokens.radius.panel
-        color: theme.tokens.colors.panel
-        border.color: theme.tokens.colors.border
-    }
+    background: PopupBackdrop { appearance: theme }
     contentItem: ColumnLayout {
         spacing: theme.tokens.space.sm
         Label {

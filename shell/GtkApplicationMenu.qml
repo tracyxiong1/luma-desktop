@@ -121,11 +121,7 @@ Popup {
             if (menu.originalTopology !== menu.source.topology) menu.close()
         }
     }
-    background: Rectangle {
-        radius: theme.tokens.radius.panel
-        color: theme.tokens.colors.panel
-        border.color: theme.tokens.colors.border
-    }
+    background: PopupBackdrop { appearance: theme }
     contentItem: ColumnLayout {
         spacing: theme.tokens.space.xs
         RowLayout {

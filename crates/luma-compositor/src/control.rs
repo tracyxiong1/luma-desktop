@@ -325,7 +325,7 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_material");
                             }
                         }
-                        "set_dock_material" => {
+                        "set_dock_material" | "set_popup_material" => {
                             let radius = request["radius"]
                                 .as_u64()
                                 .filter(|radius| (1..=44).contains(radius))
@@ -335,11 +335,20 @@ impl Control {
                             } else if radius.is_some()
                                 || request.get("radius") == Some(&Value::Null)
                             {
-                                state.needs_redraw |= radius != state.dock_material_radius;
-                                state.dock_material_radius = radius;
+                                let preference = if command == "set_popup_material" {
+                                    &mut state.popup_material_radius
+                                } else {
+                                    &mut state.dock_material_radius
+                                };
+                                state.needs_redraw |= radius != *preference;
+                                *preference = radius;
                                 reply["status"] = json!("accepted");
                             } else {
-                                reply["reason"] = json!("invalid_dock_material");
+                                reply["reason"] = json!(if command == "set_popup_material" {
+                                    "invalid_popup_material"
+                                } else {
+                                    "invalid_dock_material"
+                                });
                             }
                         }
                         "dock_thumbnail" => {
@@ -469,6 +478,7 @@ impl Control {
                         }
                         "metrics" => {
                             reply["status"] = json!("accepted");
+                            reply["shell_popup_geometry"] = json!(state.shell_popup_geometry());
                             let origin = state.capture_shell_input_origin();
                             reply["shell_input"] = state.shell_input.snapshot(origin, &state.seat);
                             reply["shell_registration"] = state
@@ -614,6 +624,7 @@ impl Control {
                 state.shell_pid = None;
                 state.menu_bar_material = false;
                 state.dock_material_radius = None;
+                state.popup_material_radius = None;
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
                 state.cancel_overview();

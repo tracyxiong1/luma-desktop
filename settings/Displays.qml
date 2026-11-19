@@ -72,7 +72,8 @@ ApplicationWindow {
         if (section === "recovery") return
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
-               accentChoice, contrastCheck, reduceMotionCheck, translucentMenuBarCheck, translucentDockCheck]
+               accentChoice, contrastCheck, reduceMotionCheck,
+               translucentMenuBarCheck, translucentDockCheck, translucentPopupsCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -103,6 +104,7 @@ ApplicationWindow {
             high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
             translucent_menu_bar: theme.translucentMenuBar, material_control: box(translucentMenuBarCheck),
             translucent_dock: theme.translucentDock, dock_material_control: box(translucentDockCheck),
+            translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
             save_schedule: box(saveSchedule), reset_schedule: box(resetSchedule),
             schedule_draft: {light: lightStart.text, dark: darkStart.text, dirty: scheduleEditor.dirty},
@@ -432,6 +434,15 @@ ApplicationWindow {
                     checked: theme.translucentDock
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseTranslucentDock(!theme.translucentDock)
+                }
+                CheckBox {
+                    id: translucentPopupsCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: "Translucent desktop menus"
+                    Accessible.description: "Show blurred backgrounds in desktop menus and panels. Increase contrast uses solid backgrounds."
+                    checked: theme.translucentPopups
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseTranslucentPopups(!theme.translucentPopups)
                 }
             }
         }
