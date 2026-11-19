@@ -25,4 +25,24 @@
     if (!event.isComposing) document.title = 'Luma Chromium | ' + entry.value;
     document.getElementById('status').textContent = entry.value;
   });
+  entry.addEventListener('paste', async (event) => {
+    const image = Array.from(event.clipboardData.files).find((file) => file.type === 'image/png');
+    if (!image) return;
+    event.preventDefault();
+    try {
+      const bitmap = await createImageBitmap(image);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0);
+      const sample = Array.from(ctx.getImageData(0, 0, 1, 1).data).join(',');
+      document.title = 'Luma Chromium image | ' + canvas.width + 'x' + canvas.height + ' | ' + sample;
+      canvas.style.maxWidth = '100%';
+      document.getElementById('status').replaceChildren(canvas);
+      bitmap.close();
+    } catch (error) {
+      document.title = 'Luma Chromium image error | ' + error.name;
+    }
+  });
 </script>

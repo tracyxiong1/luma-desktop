@@ -30,6 +30,7 @@ ApplicationWindow {
         fileWindows.closeWindow(browser)
     }
     Connections { target: browser; function onCloseReady() { root.close(); } }
+    onActiveChanged: if (!active) filePreview.cancelCopy()
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
@@ -68,6 +69,12 @@ ApplicationWindow {
             spacing: 6
             Keys.onSpacePressed: filePreview.close()
             Keys.onEscapePressed: filePreview.close()
+            Keys.onPressed: event => {
+                if (filePreview.kind === "image" && event.matches(StandardKey.Copy)) {
+                    if (!event.isAutoRepeat) filePreview.copyImage()
+                    event.accepted = true
+                }
+            }
             Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; text: filePreview.name; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
             RowLayout {
                 Layout.fillWidth: true
@@ -85,7 +92,11 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 Button { id: previewRetry; text: "Retry"; enabled: !filePreview.busy; onClicked: filePreview.retry() }
             }
-            Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: filePreview.busy ? "Loading preview…" : filePreview.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: filePreview.busy ? "Loading preview…" : filePreview.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+                Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
+            }
             Item {
                 id: previewViewport
                 Layout.fillWidth: true
@@ -654,7 +665,7 @@ ApplicationWindow {
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
-            previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewClose: box(previewDialog.standardButton(Dialog.Close)),
+            previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),

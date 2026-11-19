@@ -100,7 +100,7 @@ class Browser(QAbstractListModel):
         self._refresh.timeout.connect(self.refresh)
         self._view_checkpoint = QTimer(self, singleShot=True, interval=250)
         self._view_checkpoint.timeout.connect(self.save_tab_state)
-        self.preview = Preview(self) if tools else None
+        self.preview = Preview(self, file_clipboard) if tools else None
         self.tasks = FileTasks(self, file_clipboard) if tools else None
         self.opener = OpenContent(self) if tools else None
         if tools:

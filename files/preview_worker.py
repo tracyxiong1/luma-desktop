@@ -15,6 +15,8 @@ MAX_FILE=64*1024*1024
 TEXT_BYTES=256*1024
 TEXT_CHARS=100000
 MAX_RENDER=2048
+# The same PNG can cross the session's capped XWayland selection bridge.
+CLIPBOARD_PNG_BYTES=4*1024*1024
 FORMATS={'png','jpeg','jpg','webp','gif','bmp','tiff','tif','ico','pbm','pgm','ppm','xbm','xpm'}
 
 
@@ -30,19 +32,21 @@ def qt():
     APP=QCoreApplication.instance()or QCoreApplication([])
 
 
-def png_result(image,**metadata):
+def png_result(image,*,clipboard=False,**metadata):
     from PySide6.QtCore import QBuffer,QByteArray,QIODevice
     encoded=QByteArray();out=QBuffer(encoded);out.open(QIODevice.WriteOnly)
     if not image.save(out,'PNG'):raise ValueError('The preview image could not be encoded.')
     data=bytes(encoded)
+    if clipboard and len(data)>CLIPBOARD_PNG_BYTES:
+        raise ValueError('The full-size PNG exceeds the 4 MiB clipboard limit.')
     if len(data)>20*1024*1024:raise ValueError('The preview image exceeds its output limit.')
     return dict(status='ready',image=base64.b64encode(data).decode(),render_width=image.width(),render_height=image.height(),**metadata)
 
 
-def raster(data,width,height,format_name):
+def raster(data,width,height,format_name,*,clipboard=False):
     from raster_image import decode_raster
-    image,size,animated=decode_raster(data,width,height,format_name)
-    return png_result(image,kind='image',width=size.width(),height=size.height(),format=format_name,
+    image,size,animated=decode_raster(data,width,height,format_name,original_size=clipboard)
+    return png_result(image,clipboard=clipboard,kind='image',width=size.width(),height=size.height(),format=format_name,
                       message='First frame' if animated else '')
 
 
@@ -95,6 +99,7 @@ def text(data,total):
 
 def preview(request):
     path=request['path'];before=identity(os.lstat(path))
+    clipboard=request.get('clipboard',False)
     if before!=request['identity']:raise ValueError('The selected item changed. Refresh the folder and try again.')
     fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK)
     try:
@@ -115,6 +120,8 @@ def preview(request):
             probe=QBuffer();probe.setData(QByteArray(head));probe.open(QIODevice.ReadOnly)
             image_format=bytes(QImageReader.imageFormat(probe)).decode()
             is_pdf=head.lstrip().startswith(b'%PDF-')
+            if clipboard and (is_pdf or image_format not in FORMATS):
+                raise ValueError('The selected file is not a supported raster image.')
             if is_pdf or image_format:
                 if target['size']>MAX_FILE:raise ValueError('This file exceeds the 64 MiB image/PDF preview limit.')
                 if image_format and image_format not in FORMATS:
@@ -125,7 +132,7 @@ def preview(request):
                         chunk=os.read(fd,min(1024*1024,target['size']-len(data)))
                         if not chunk:break
                         data.extend(chunk)
-                    result=pdf(bytes(data),width,height,int(request.get('page',0))) if is_pdf else raster(bytes(data),width,height,image_format)
+                    result=pdf(bytes(data),width,height,int(request.get('page',0))) if is_pdf else raster(bytes(data),width,height,image_format,clipboard=clipboard)
             else:result=text(head,target['size'])
         except Exception as error:
             result=dict(status='error',message=str(error)or 'This preview could not be read.')

@@ -92,6 +92,8 @@ python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-na
 
 在文件列表选择普通文件后按 Space 打开预览；Space、Escape 或 Close 关闭。Previous/Next 切换文件，PDF 提供翻页，图片和 PDF 提供缩放、滚动与 Fit。文本为只读 PlainText，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片及 PDF；动画图片仅显示首帧，SVG、二进制及特殊设备文件提示不支持。默认应用打开见上方“打开方式”。
 
+在图片预览中使用 **Copy Image** 或 Ctrl+C，可将原分辨率的 PNG 放入会话剪贴板。复制保留图像透明度，动画图片复制首帧。PNG 上限为 4 MiB，超过上限时原剪贴板仍可使用。切换选中项、关闭预览、失去窗口焦点或有更新的剪贴板内容时，待完成的复制会取消。
+
 `preview_worker.py` 独立读取与解析，`preview.py` 管理取消、代次与单张有界图片提供器。文本只读前 256 KiB，显示最多 100,000 个字符；图片/PDF 文件上限 64 MiB，栅格源图上限 64×1024×1024 像素，输出每边最多 2048 像素。PDF 使用[独立锁定运行时](../dependencies/preview/README.md)，不改动当前 Qt 构建。大文件、损坏内容或进程异常显示错误，Retry 重新核对目录身份后再读。
 
 预览进程设置 5 秒 CPU、1536 MiB 地址空间、64 个文件描述符限制，界面设置 15 秒墙钟看门狗。关闭预览、切换文件或关闭应用时终止并回收旧进程，旧代次结果不能覆盖新选择；读取前后核对源和目标身份。父进程死亡触发 SIGKILL。上述限制用于资源与生命周期控制，未提供文件系统或网络沙箱，也未验收任意内核阻塞、网络文件系统或恶意并发路径替换。
@@ -100,6 +102,8 @@ python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-na
 python3 scripts/bootstrap-preview.py
 python3 scripts/bootstrap-preview.py --check
 python3 scripts/verify-preview-reader.py
+python3 scripts/verify-image-clipboard.py
+python3 scripts/verify-image-clipboard.py --remote-input
 python3 scripts/verify-files.py --preview
 python3 scripts/verify-files.py --preview --remote-input
 ```

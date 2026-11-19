@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Validate full-size Files image clipboard offers with GTK and Chromium consumers."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import random
+import signal
+import subprocess
+import time
+
+from PIL import Image
+
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('application_validation', ROOT/'scripts/verify-application-recovery.py')
+application = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(application)
+helpers = application.helpers
+
+
+def images(folder):
+    folder.mkdir()
+    rng = random.Random(237)
+    original = Image.new('RGBA', (2475, 1100), (255, 0, 0, 128))
+    original.paste(Image.frombytes('RGBA', (720, 320), rng.randbytes(720 * 320 * 4)), (1200, 380))
+    original.save(folder/'01-full-size.png')
+    large = Image.frombytes('RGBA', (1280, 1024), rng.randbytes(1280 * 1024 * 4))
+    large.save(folder/'02-over-limit.png')
+    Image.new('RGB', (4600, 4600), (30, 50, 70)).save(folder/'03-cancel.png')
+    rgba = original.tobytes()
+    return dict(size=original.size, rgba_sha256=hashlib.sha256(rgba).hexdigest(),
+                sample=list(original.getpixel((0, 0))))
+
+
+def exercise(desk, folder, original, record):
+    run, control = desk.run, desk.control
+
+    def state():
+        return application.files_state(run)
+
+    def generation():
+        return control.request('metrics')['clipboard_generation']
+
+    def named(title):
+        return next((window for window in desk.state()['windows']
+                     if window['title'] == title and window['mapped'] and window['buffer']), None)
+
+    def activate(window):
+        activate_window_menu(control, run, window['id'], desk.send)
+
+    def preview_ready(name):
+        def ready():
+            value = state()
+            preview = value['preview']
+            if (value['ui']['previewOpened'] and value['ui']['previewImageStatus'] == 1
+                    and preview['name'] == name and preview['status'] == 'ready'):
+                return value
+        return wait(ready, 'rendered preview for '+name)
+
+    files = desk.open_app('Files', application.FILES)
+    application.expect_tabs(run, [folder.parent], 0)
+    application.navigate(desk, folder)
+    application.expect_tabs(run, [folder], 0)
+    desk.send('key', 'Home', 'space')
+    value = preview_ready('01-full-size.png')
+    assert value['preview']['render_width'] < original['size'][0]
+    before = generation()
+    desk.send('key', 'ctrl+c')
+    wait(lambda: state()['preview'].get('copy_message') == 'Image copied.' and generation() > before,
+         'real preview Ctrl+C publishes an image')
+    record('Qt preview Ctrl+C publishes an image while the rendered preview remains scaled')
+
+    gtk = wait(lambda: named('Luma GTK Probe'), 'native GTK window')
+    legacy = wait(lambda: named('Luma X11 Probe'), 'XWayland GTK window')
+    assert files['backend'] == gtk['backend'] == 'wayland' and legacy['backend'] == 'x11'
+
+    def paste_gtk(window, kind, count):
+        activate(window)
+        desk.send('key', 'ctrl+v')
+        wait(lambda: helpers.read(run/f'{kind}-state.json').get('image_pastes') == count,
+             'real GTK receives and decodes a clipboard image: '+kind)
+        with Image.open(run/f'{kind}-state.png') as image:
+            assert image.size == tuple(original['size'])
+            assert hashlib.sha256(image.convert('RGBA').tobytes()).hexdigest() == original['rgba_sha256']
+
+    paste_gtk(gtk, 'gtk', 1)
+    record('native GTK paste decodes all full-resolution RGBA pixels exactly')
+    paste_gtk(legacy, 'x11', 1)
+    record('XWayland GTK paste decodes all full-resolution RGBA pixels exactly')
+
+    chrome = wait(lambda: named('Luma Chromium Probe'), 'actual Chromium probe')
+    assert chrome['backend'] == 'wayland'
+    activate(chrome)
+    desk.click(chrome, dict(x=100, y=135, width=40, height=30))
+    desk.send('key', 'ctrl+v')
+    size = 'x'.join(map(str, original['size']))
+    sample = ','.join(map(str, original['sample']))
+    wait(lambda: named(f'Luma Chromium image | {size} | {sample}'), 'Chromium DOM paste, decode and canvas pixel')
+    record('actual Chromium paste decodes an image in the DOM and paints its translucent sample')
+
+    activate(legacy)
+    before = generation()
+    desk.send('key', 'ctrl+c')
+    wait(lambda: generation() > before, 'XWayland GTK republishes the decoded image')
+    paste_gtk(gtk, 'gtk', 2)
+    record('native GTK receives exact image pixels when the clipboard owner is XWayland GTK')
+
+    activate(files)
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: state()['ui'].get('scale') == 1.5 and not desk.window(application.FILES)['layout_pending'],
+             'narrow RFB output at 1.5×')
+    value = preview_ready('01-full-size.png')
+    active_files = desk.window(application.FILES)
+    desk.click(active_files, value['ui']['previewNext'])
+    value = preview_ready('02-over-limit.png')
+    assert value['ui']['previewCopyImage']['enabled']
+    before = generation()
+    desk.click(active_files, value['ui']['previewCopyImage'])
+    wait(lambda: 'exceeds the 4 MiB clipboard limit' in state()['preview'].get('copy_message', ''),
+         'the actual Copy Image button shows a bounded output error')
+    assert generation() == before
+    assert state()['ui']['previewImageStatus'] == 1
+    paste_gtk(gtk, 'gtk', 3)
+    record('oversized copy leaves the preview usable and keeps the previous image on the clipboard')
+
+    activate(files)
+    desk.click(desk.window(application.FILES), state()['ui']['previewPrevious'])
+    value = preview_ready('01-full-size.png')
+    before = generation()
+    desk.click(desk.window(application.FILES), value['ui']['previewCopyImage'])
+    wait(lambda: state()['preview']['copy_message'] == 'Image copied.' and generation() > before,
+         'the actual Copy Image button publishes the current preview')
+    paste_gtk(gtk, 'gtk', 4)
+    record('the Copy Image button publishes the valid image again after the failed copy')
+
+    activate(files)
+    for name in ('02-over-limit.png', '03-cancel.png'):
+        active_files = desk.window(application.FILES)
+        desk.click(active_files, state()['ui']['previewNext'])
+        value = preview_ready(name)
+    before = generation()
+    desk.click(active_files, value['ui']['previewCopyImage'])
+
+    def copying():
+        preview = state()['preview']
+        return preview['worker_pid'] if preview.get('copying') else None
+
+    worker = wait(copying, 'active full-resolution worker for the selected preview')
+    descriptor = os.pidfd_open(worker)
+    try:
+        signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+        def stopped():
+            return Path('/proc', str(worker), 'stat').read_text().rsplit(') ', 1)[1].startswith('T ')
+        wait(stopped, 'actual image clipboard worker suspended')
+        activate(gtk)
+        wait(lambda: state()['preview'].get('copy_message') == 'Image copy cancelled.'
+             and not Path('/proc', str(worker)).exists(), 'losing focus cancels and reaps the stopped clipboard worker')
+    finally:
+        os.close(descriptor)
+    assert generation() == before
+    paste_gtk(gtk, 'gtk', 5)
+    record('losing focus cancels a stopped copy worker, preserves the original offer, and still lets GTK paste')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = ROOT/'.local/verification'/f'image-clipboard-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    home, run = base/'home', base/'session'
+    home.mkdir(parents=True, mode=0o700)
+    folder = home/'Pictures'
+    original = images(folder)
+    paths = ('files/preview.py', 'files/preview_worker.py', 'files/file_clipboard.py',
+             'scripts/raster_image.py', 'scripts/validation_dock.py',
+             'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
+             str(Path(__file__).relative_to(ROOT)))
+    sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    reference_before = [path_identity(path) for path in references]
+    result = dict(passed=False, checks=[], source_sha256=sources, original=original,
+                  chromium_version=subprocess.check_output(['chromium','--version'], text=True).strip(),
+                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+
+    def record(name):
+        result['checks'].append(dict(name=name, passed=True))
+        print(name, flush=True)
+
+    try:
+        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                            extra_args=('--with-gtk', '--with-x11', '--with-chromium'),
+                            extra_env={'LUMA_GTK_IMAGE_CLIPBOARD': '1'}) as (_, session):
+            result['running_core_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(helpers.Desktop(run, session, control, remote), folder, original, record)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert [path_identity(path) for path in references] == reference_before
+        record('isolated session stops and leaves the reference display intact')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

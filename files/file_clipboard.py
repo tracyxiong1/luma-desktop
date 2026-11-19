@@ -38,6 +38,11 @@ class FileClipboard(QObject):
             raise ValueError('The list of copied file paths is too large.')
         self.clipboard.setMimeData(FileOffer(payload, items))
 
+    def copy_image(self, png):
+        offer = QMimeData()
+        offer.setData('image/png', png)
+        self.clipboard.setMimeData(offer)
+
     def items(self):
         offer = self.clipboard.mimeData()
         if not offer or not offer.hasFormat(URI_LIST):

@@ -6,7 +6,8 @@ import sys
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gio, GLib
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, Gtk, Gio, GLib
 
 
 class Probe(Gtk.Application):
@@ -42,8 +43,42 @@ class Probe(Gtk.Application):
         self.combo.set_active(0)
         self.combo.connect("changed", self.record)
         box.pack_start(self.combo, False, False, 0)
+        if os.environ.get('LUMA_GTK_IMAGE_CLIPBOARD') == '1':
+            self.image = Gtk.Image()
+            self.pasted_image = None
+            self.image_pastes = 0
+            box.pack_start(self.image, False, False, 0)
+            self.window.connect('key-press-event', self.image_clipboard_key)
         self.window.show_all()
         GLib.timeout_add(100, self.record_geometry)
+
+    def image_clipboard_key(self, window, event):
+        if not (event.state & Gdk.ModifierType.CONTROL_MASK):
+            return False
+        key = Gdk.keyval_to_lower(event.keyval)
+        clipboard = Gtk.Clipboard.get_for_display(window.get_display(), Gdk.SELECTION_CLIPBOARD)
+        if key == Gdk.KEY_v:
+            clipboard.request_image(self.paste_image)
+            return True
+        if key == Gdk.KEY_c and self.pasted_image is not None:
+            clipboard.set_image(self.pasted_image)
+            return True
+        return False
+
+    def paste_image(self, _clipboard, pixbuf):
+        if pixbuf is None:
+            return
+        self.pasted_image = pixbuf
+        destination = Path(os.environ['LUMA_GTK_STATE_LOG']).with_suffix('.png')
+        temporary = destination.with_suffix('.tmp')
+        pixbuf.savev(str(temporary), 'png', [], [])
+        temporary.replace(destination)
+        width, height = pixbuf.get_width(), pixbuf.get_height()
+        scale = min(220 / width, 105 / height, 1)
+        self.image.set_from_pixbuf(pixbuf.scale_simple(max(1, round(width*scale)), max(1, round(height*scale)),
+                                                      GdkPixbuf.InterpType.BILINEAR))
+        self.image_pastes += 1
+        self.record()
 
     def open_dialog(self, _button):
         self.dialog = Gtk.Dialog(title=self.title + " Dialog", transient_for=self.window, modal=True)
@@ -67,6 +102,8 @@ class Probe(Gtk.Application):
                 "dialog_text": self.dialog_entry.get_text() if self.dialog else ""}
         if hasattr(self, 'second_entry'):
             data['second_text'] = self.second_entry.get_text()
+        if hasattr(self, 'image'):
+            data['image_pastes'] = self.image_pastes
         destination = Path(os.environ["LUMA_GTK_STATE_LOG"])
         temporary = destination.with_suffix(".tmp")
         temporary.write_text(json.dumps(data))
