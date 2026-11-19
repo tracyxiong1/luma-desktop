@@ -8,6 +8,7 @@ use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Resource;
 
 use crate::{
+    overview::OverviewAction,
     remote_input::InputSource,
     shell_gestures::{GestureEdge, HOST_TTL},
     shell_input::InputOrigin,
@@ -73,6 +74,10 @@ enum Action {
     },
     OpenApplication(crate::launch_intents::LaunchTarget),
     Preview(Preview),
+    Overview {
+        revision: u64,
+        operation: OverviewAction,
+    },
     Workspace {
         revision: u64,
         operation: crate::workspaces::WorkspaceOperation,
@@ -292,6 +297,21 @@ impl Request {
                     previous_generation,
                     mode,
                 })
+            }
+            Some("overview") => {
+                let action = &value["action"];
+                fields(action, &["type", "revision", "operation"])?;
+                let operation = match action["operation"].as_str() {
+                    Some("previous") => OverviewAction::Previous,
+                    Some("next") => OverviewAction::Next,
+                    Some("activate") => OverviewAction::Activate,
+                    Some("cancel") => OverviewAction::Cancel,
+                    _ => return Err("unsupported_overview_operation"),
+                };
+                Action::Overview {
+                    revision: decimal(&action["revision"])?,
+                    operation,
+                }
             }
             Some("cycle_switcher") => {
                 fields(
@@ -712,6 +732,13 @@ impl Luma {
         }
         let target = match &request.action {
             Action::Preview(_) => None,
+            Action::Overview {
+                revision,
+                operation,
+            } => {
+                self.refresh_overview();
+                self.overview_action_target(*revision, *operation)?
+            }
             Action::Workspace {
                 operation: crate::workspaces::WorkspaceOperation::Move { window, .. },
                 ..
@@ -777,6 +804,7 @@ impl Luma {
                     Action::ActivateWindow(_)
                         | Action::SetWindowState { .. }
                         | Action::Preview(_)
+                        | Action::Overview { .. }
                         | Action::ConfirmSwitcher { .. }
                         | Action::OpenApplication(_)
                         | Action::Workspace { .. }
@@ -787,6 +815,16 @@ impl Luma {
                     self.shell_input
                         .inspect_pair(press, release, origin, &self.seat)?
                 };
+                if matches!(request.action, Action::Overview { .. })
+                    && !self.space.elements().any(|window| {
+                        self.is_overview_status(window)
+                            && window
+                                .toplevel()
+                                .is_some_and(|top| top.wl_surface() == &p.surface)
+                    })
+                {
+                    return Err("overview_surface_required");
+                }
                 if matches!(request.action, Action::OpenApplication(_)) {
                     if let Some(source) = &request.content_source {
                         self.validate_content_input(source, &p.surface)?;
@@ -848,6 +886,7 @@ impl Luma {
                 Action::ActivateWindow(_)
                     | Action::SetWindowState { .. }
                     | Action::Preview(_)
+                    | Action::Overview { .. }
                     | Action::ConfirmSwitcher { .. }
                     | Action::OpenApplication(_)
                     | Action::Workspace { .. }
@@ -873,6 +912,22 @@ impl Luma {
         }
         if let Actor::NativeAccessibility { invocation, .. } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
+        }
+        if let Action::Overview { operation, .. } = &request.action {
+            if *operation != OverviewAction::Activate {
+                self.overview_panel_action(*operation);
+                let id = request.id.clone();
+                self.shell_actions.results.push_back(ResultEntry {
+                    request,
+                    origin,
+                    accepted: Instant::now(),
+                    state: ActionState::Applied,
+                });
+                return Ok((id, ActionState::Applied, false));
+            }
+            self.cancel_overview();
+            self.discard_pending_ime_keys();
+            self.refresh_modal_pointer();
         }
         if let Action::Workspace { operation, .. } = &request.action {
             use crate::workspaces::WorkspaceOperation;

@@ -638,13 +638,11 @@ impl Luma {
     }
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
-        if self.overview.scene.is_some() {
-            return None;
-        }
         let output = self.output_at(pos)?;
         let fullscreen = self.foreground_fullscreen_on(output);
         let windows = self.space.elements().rev().filter(|w| {
             self.window_is_presented_on(w, output, fullscreen.as_ref())
+                && (self.overview.scene.is_none() || self.is_overview_status(w))
                 && !self.is_wallpaper(w)
                 // The X11 drag icon can follow the pointer across a native drop site.
                 && !w.x11_surface().is_some_and(|x11| x11.window_type() == Some(WmWindowType::Dnd))

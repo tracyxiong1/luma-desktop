@@ -359,9 +359,18 @@ fn perpendicular_overlap(start: i32, extent: i32, other: i32, other_extent: i32)
 #[derive(Default)]
 pub(crate) struct Overview {
     pub scene: Option<Scene>,
+    revision: u64,
     // Complete the original button sequence even if an Escape, workspace
     // switch, or client exit has already dismissed the scene.
     buttons: HashSet<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverviewAction {
+    Previous,
+    Next,
+    Activate,
+    Cancel,
 }
 
 impl Luma {
@@ -393,6 +402,7 @@ impl Luma {
 
     pub(crate) fn start_overview(&mut self, scope: Scope) -> bool {
         if self.overview.scene.is_some()
+            || self.overview.revision == u64::MAX
             || self.switcher.active
             || self.dock_keyboard_active()
             || !self.switcher_pointer_ready()
@@ -465,6 +475,7 @@ impl Luma {
         }
         self.release_popup_grab();
         self.discard_pending_ime_keys();
+        self.overview.revision += 1;
         self.overview.scene = Some(Scene {
             boards,
             slots: roots
@@ -512,15 +523,16 @@ impl Luma {
         let Some(mut scene) = self.overview.scene.take() else {
             return;
         };
-        if !self.sync_overview_outputs(&mut scene) {
+        let Some(mut changed) = self.sync_overview_outputs(&mut scene) else {
             return;
-        }
+        };
         for card in &mut scene.slots {
             if card
                 .as_ref()
                 .is_some_and(|card| !self.overview_window_available(&card.window))
             {
                 *card = None;
+                changed = true;
             }
         }
         if scene.press.as_ref().is_some_and(
@@ -543,15 +555,27 @@ impl Luma {
             }
         }
         self.overview.scene = Some(scene);
+        if changed {
+            self.overview_changed();
+        }
     }
 
-    fn sync_overview_outputs(&self, scene: &mut Scene) -> bool {
+    fn overview_changed(&mut self) {
+        if let Some(revision) = self.overview.revision.checked_add(1) {
+            self.overview.revision = revision;
+        } else {
+            self.cancel_overview();
+        }
+        self.needs_redraw = true;
+    }
+
+    fn sync_overview_outputs(&self, scene: &mut Scene) -> Option<bool> {
         if self.overview_viewports().eq(scene
             .boards
             .iter()
             .map(|board| (&board.output, board.viewport)))
         {
-            return !scene.boards.is_empty();
+            return (!scene.boards.is_empty()).then_some(false);
         }
         // Cancel both click and drag on any geometry change, including a
         // change to a different output than the one that received the press.
@@ -570,7 +594,7 @@ impl Luma {
             })
             .collect();
         if scene.boards.is_empty() {
-            return false;
+            return None;
         }
         for slot in retired.into_iter().flat_map(|board| board.slots) {
             if let Some(card) = scene.slots[slot].as_ref() {
@@ -578,7 +602,7 @@ impl Luma {
                 scene.boards[board].slots.push(slot);
             }
         }
-        true
+        Some(true)
     }
 
     fn overview_window(&self, slot: usize) -> Option<Window> {
@@ -589,6 +613,61 @@ impl Luma {
             .and_then(Option::as_ref)
             .filter(|card| self.overview_window_available(&card.window))
             .map(|card| card.window.clone())
+    }
+
+    pub(crate) fn overview_action_target(
+        &self,
+        revision: u64,
+        operation: OverviewAction,
+    ) -> Result<Option<Window>, &'static str> {
+        let scene = self
+            .overview
+            .scene
+            .as_ref()
+            .filter(|_| self.overview.revision == revision)
+            .ok_or("overview_changed")?;
+        if operation != OverviewAction::Cancel && scene.press.is_some() {
+            return Err("overview_pointer_busy");
+        }
+        let count = scene.slots.iter().flatten().count();
+        match operation {
+            OverviewAction::Activate => self
+                .overview_window(scene.selected)
+                .map(Some)
+                .ok_or("target_unavailable"),
+            OverviewAction::Previous | OverviewAction::Next if count < 2 => {
+                Err("target_unavailable")
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn overview_panel_action(&mut self, operation: OverviewAction) {
+        match operation {
+            OverviewAction::Previous | OverviewAction::Next => {
+                self.step_overview(23, operation == OverviewAction::Previous);
+            }
+            OverviewAction::Cancel => self.cancel_overview(),
+            OverviewAction::Activate => {
+                unreachable!("activation uses the common focus authority path")
+            }
+        }
+        self.refresh_modal_pointer();
+    }
+
+    fn step_overview(&mut self, code: u32, backwards: bool) {
+        if let Some(scene) = self
+            .overview
+            .scene
+            .as_mut()
+            .filter(|scene| !scene.slots.is_empty())
+        {
+            let previous = scene.selected;
+            scene.step(code, backwards);
+            if scene.selected != previous {
+                self.overview_changed();
+            }
+        }
     }
 
     fn accept_overview(&mut self, slot: usize) {
@@ -648,7 +727,7 @@ impl Luma {
             9 => self.cancel_overview(),
             36 | 104 => self.accept_overview(selected),
             23 | 111 | 113 | 114 | 116 if !scene.slots.is_empty() => {
-                scene.step(code, shift);
+                self.step_overview(code, shift);
             }
             _ if logo && Scope::shortcut(code).is_some() => self.cancel_overview(),
             _ => return,
@@ -667,9 +746,23 @@ impl Luma {
                 self.overview.buttons.remove(&button);
                 return false;
             }
+            if self.overview.buttons.is_empty()
+                && self.seat.get_pointer().is_some_and(|pointer| {
+                    !pointer.pressed_buttons().is_empty()
+                        || self
+                            .window_under(position)
+                            .is_some_and(|(window, _)| self.is_overview_status(window))
+                })
+            {
+                return false;
+            }
             self.overview.buttons.insert(button);
         } else if !self.overview.buttons.remove(&button) {
-            return self.overview.scene.is_some();
+            return self.overview.scene.is_some()
+                && self
+                    .seat
+                    .get_pointer()
+                    .is_none_or(|pointer| !pointer.pressed_buttons().contains(&button));
         }
         if button != PRIMARY_BUTTON {
             return true;
@@ -803,6 +896,7 @@ impl Luma {
             });
         Some(
             json!({"scope":if scene.scope == Scope::Workspace {"workspace"} else {"application"},
+            "revision": self.overview.revision.to_string(),
             "windows":count, "displays":scene.boards.len(), "selection":selection}),
         )
     }

@@ -111,6 +111,13 @@ def preview_operation(state, operation, mode, reverse):
         return tuple(dict(type='cancel_switcher', generation=generation).items())
     raise ActionError('unsupported_switcher_operation')
 
+def overview_operation(state, operation, revision):
+    if operation not in ('previous', 'next', 'activate', 'cancel'):
+        raise ActionError('unsupported_overview_operation')
+    if not canonical_u64(revision) or state.get('revision') != revision:
+        raise ActionError('overview_changed')
+    return tuple(dict(type='overview', operation=operation, revision=revision).items())
+
 
 class PreviewActions:
     def __init__(self, registration, clock=None):
@@ -139,8 +146,10 @@ class PreviewActions:
         self.last = dict(event='local_rejection', reason=str(error), sent=False)
 
     def begin(self, state, operation, mode, reverse, receipt):
+        return self.begin_operation(preview_operation(state, operation, mode, reverse), receipt)
+
+    def begin_operation(self, spec, receipt):
         self.ready()
-        spec = preview_operation(state, operation, mode, reverse)
         if not canonical_u64(receipt):
             raise ActionError('receipt_unavailable')
         if len(self.presses) >= PENDING_LIMIT:
@@ -153,7 +162,7 @@ class PreviewActions:
     def cancel(self, handle):
         self.presses.pop(handle, None)
 
-    def finish(self, handle, state, receipt):
+    def take_press(self, handle):
         self.prune()
         action = self.presses.pop(handle, None)
         if action is None:
@@ -161,17 +170,33 @@ class PreviewActions:
         self.ready()
         if (action.epoch, action.shell_generation) != (self.registration.epoch, self.registration.generation):
             raise ActionError('shell_generation_mismatch')
-        spec = dict(action.operation)
-        operation = {'start_switcher': 'start', 'cycle_switcher': 'cycle', 'cancel_switcher': 'cancel'}[spec['type']]
-        if action.operation != preview_operation(state, operation, spec.get('mode', ''), spec.get('reverse', False)):
-            raise ActionError('switcher_selection_changed')
+        return action
+
+    @staticmethod
+    def resolve_release(action, receipt):
         if not canonical_u64(receipt):
             raise ActionError('receipt_unavailable')
         return replace(action, release=receipt)
 
+    def finish(self, handle, state, receipt):
+        action = self.take_press(handle)
+        spec = dict(action.operation)
+        operation = {'start_switcher': 'start', 'cycle_switcher': 'cycle', 'cancel_switcher': 'cancel'}.get(spec['type'])
+        if not operation or action.operation != preview_operation(state, operation, spec.get('mode', ''), spec.get('reverse', False)):
+            raise ActionError('switcher_selection_changed')
+        return self.resolve_release(action, receipt)
+
+    def finish_overview(self, handle, state, receipt):
+        action = self.take_press(handle)
+        spec = dict(action.operation)
+        overview_operation(state, spec.get('operation'), spec.get('revision'))
+        return self.resolve_release(action, receipt)
+
     def accessible(self, state, operation, mode, reverse):
+        return self.accessible_operation(preview_operation(state, operation, mode, reverse))
+
+    def accessible_operation(self, spec):
         self.ready()
-        spec = preview_operation(state, operation, mode, reverse)
         if not self.registration.native_accessibility:
             raise ActionError('native_accessibility_unavailable')
         if self.registration.invocation == U64_MAX:

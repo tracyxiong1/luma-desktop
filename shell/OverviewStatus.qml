@@ -5,6 +5,7 @@ import QtQuick.Window
 
 Window {
     id: status
+    required property var bridge
     required property var model
     title: "Luma Overview"
     transientParent: null
@@ -30,25 +31,33 @@ Window {
     property bool notificationVisible: false
     property string publishedName: ""
     property string publishedAnnouncement: ""
+    property string publishedRevision: ""
 
     function publishNotification() {
         if (!visible || !presented) return
         publishedName = windowName
         publishedAnnouncement = announcement
+        publishedRevision = model.revision || ""
         notificationVisible = true
     }
     function refreshNotification() {
-        if (!presented || publishedAnnouncement === announcement) return
+        if (!presented) return
+        if (publishedAnnouncement === announcement) {
+            publishedRevision = model.revision || ""
+            return
+        }
         // Publish a real showing-state change with the complete text. Older
         // Orca versions consume notification visibility events.
         notificationVisible = false
         Qt.callLater(publishNotification)
     }
     onAnnouncementChanged: refreshNotification()
+    onModelChanged: Qt.callLater(refreshNotification)
     onVisibleChanged: if (!visible) {
         presented = false
         notificationVisible = false
         publishedAnnouncement = ""
+        publishedRevision = ""
     }
     onFrameSwapped: {
         if (visible && !presented) {
@@ -57,38 +66,94 @@ Window {
         }
     }
 
+    component OverviewButton: Button {
+        required property string operation
+        property string handle: ""
+        focusPolicy: Qt.NoFocus
+        Layout.preferredWidth: operation === "activate" ? 54 : 34
+        Layout.preferredHeight: 34
+        function cancelPress() {
+            if (handle.length) status.bridge.cancelSwitcherPreview(handle)
+            handle = ""
+        }
+        onPressed: {
+            cancelPress()
+            handle = status.bridge.beginOverviewAction(operation, status.publishedRevision,
+                                                       status.bridge.captureInput())
+        }
+        onClicked: {
+            const original = handle
+            handle = ""
+            if (original.length) status.bridge.completeOverviewAction(original, status.bridge.captureInput())
+        }
+        onCanceled: cancelPress()
+        onEnabledChanged: if (!enabled) cancelPress()
+        onVisibleChanged: if (!visible) cancelPress()
+        Component.onDestruction: cancelPress()
+        Accessible.onPressAction: status.bridge.overviewAccessible(operation, status.publishedRevision)
+    }
+
     Rectangle {
         anchors.fill: parent
         radius: theme.tokens.radius.panel
         color: theme.tokens.colors.panel
         border.color: theme.tokens.colors.border
-        ColumnLayout {
+        RowLayout {
             anchors.fill: parent
             anchors.leftMargin: theme.tokens.space.lg
             anchors.rightMargin: theme.tokens.space.lg
             anchors.topMargin: theme.tokens.space.xs
             anchors.bottomMargin: theme.tokens.space.xs
-            spacing: 0
-            Label {
+            spacing: theme.tokens.space.xs
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: status.details ? status.scopeName + " · " + status.details : status.scopeName
-                textFormat: Text.PlainText
-                color: theme.tokens.colors.muted
-                font.pixelSize: theme.tokens.font.caption
-                elide: Text.ElideRight
-                Accessible.ignored: true
+                Layout.minimumWidth: 0
+                spacing: 0
+                Label {
+                    Layout.fillWidth: true
+                    text: status.details ? status.scopeName + " · " + status.details : status.scopeName
+                    textFormat: Text.PlainText
+                    color: theme.tokens.colors.muted
+                    font.pixelSize: theme.tokens.font.caption
+                    elide: Text.ElideRight
+                    Accessible.ignored: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: status.notificationVisible
+                    text: status.publishedName
+                    textFormat: Text.PlainText
+                    color: theme.tokens.colors.text
+                    font.pixelSize: theme.tokens.font.subtitle
+                    elide: Text.ElideRight
+                    Accessible.name: status.publishedAnnouncement
+                    Accessible.role: Accessible.Notification
+                    Accessible.focusable: false
+                }
             }
-            Label {
-                Layout.fillWidth: true
-                visible: status.notificationVisible
-                text: status.publishedName
-                textFormat: Text.PlainText
-                color: theme.tokens.colors.text
-                font.pixelSize: theme.tokens.font.subtitle
-                elide: Text.ElideRight
-                Accessible.name: status.publishedAnnouncement
-                Accessible.role: Accessible.Notification
-                Accessible.focusable: false
+            OverviewButton {
+                text: "‹"
+                operation: "previous"
+                enabled: status.publishedRevision.length > 0 && status.model.windows > 1
+                Accessible.name: qsTr("Previous overview window")
+            }
+            OverviewButton {
+                text: "›"
+                operation: "next"
+                enabled: status.publishedRevision.length > 0 && status.model.windows > 1
+                Accessible.name: qsTr("Next overview window")
+            }
+            OverviewButton {
+                text: qsTr("Open")
+                operation: "activate"
+                enabled: status.publishedRevision.length > 0 && !!status.selection
+                Accessible.name: qsTr("Activate selected overview window")
+            }
+            OverviewButton {
+                text: "×"
+                operation: "cancel"
+                enabled: status.publishedRevision.length > 0
+                Accessible.name: qsTr("Close overview")
             }
         }
     }

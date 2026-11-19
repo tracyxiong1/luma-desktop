@@ -24,7 +24,7 @@ from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from catalog_search import ranked_entries
 from popup_authority import PopupAuthority
-from switcher_actions import PreviewActions, SwitcherConfirmations
+from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
 from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions,
                             tile_size_summary)
 from workspace_actions import WorkspaceActions
@@ -1629,6 +1629,36 @@ class Desktop(QObject):
     def switcherPreviewAccessible(self, operation, mode, reverse):
         try:
             return self.send_preview_action(self._preview_actions.accessible(self.switcher, operation, mode, reverse))
+        except ActionError as error:
+            self._preview_actions.reject(error)
+            self.record_state()
+            return False
+
+    @Slot(str, str, str, result=str)
+    def beginOverviewAction(self, operation, revision, receipt):
+        try:
+            spec = overview_operation(self.overview, operation, revision)
+            handle = self._preview_actions.begin_operation(spec, receipt)
+        except ActionError as error:
+            self._preview_actions.reject(error)
+            handle = ''
+        self.record_state()
+        return handle
+
+    @Slot(str, str, result=bool)
+    def completeOverviewAction(self, handle, receipt):
+        try:
+            return self.send_preview_action(self._preview_actions.finish_overview(handle, self.overview, receipt))
+        except ActionError as error:
+            self._preview_actions.reject(error)
+            self.record_state()
+            return False
+
+    @Slot(str, str, result=bool)
+    def overviewAccessible(self, operation, revision):
+        try:
+            spec = overview_operation(self.overview, operation, revision)
+            return self.send_preview_action(self._preview_actions.accessible_operation(spec))
         except ActionError as error:
             self._preview_actions.reject(error)
             self.record_state()
