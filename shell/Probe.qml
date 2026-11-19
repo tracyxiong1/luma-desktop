@@ -20,6 +20,55 @@ ApplicationWindow {
     readonly property bool canEditDocument: documentMode && !draftPending
     property string discardAction: ""
     property bool approvedClose: false
+    property bool applyingEditorView: false
+    property int editorViewGeneration: 0
+
+    function currentEditorView() {
+        const flick = noteScroll.contentItem
+        const cursor = editor.cursorPosition
+        const anchor = cursor === editor.selectionStart ? editor.selectionEnd : editor.selectionStart
+        const scrollY = flick ? Math.max(0, flick.contentY - flick.originY) : 0
+        return {anchor: anchor, cursor: cursor, scroll_y: scrollY}
+    }
+
+    function storeEditorView() {
+        if (documentMode && !applyingEditorView) {
+            const view = currentEditorView()
+            noteDocument.recordView(view.anchor, view.cursor, view.scroll_y)
+        }
+    }
+
+    function editorViewChanged() {
+        if (documentMode && !applyingEditorView)
+            Qt.callLater(root.storeEditorView)
+    }
+
+    function replaceEditorDocument(text, view, focusEditor) {
+        applyingEditorView = true
+        const generation = ++editorViewGeneration
+        editor.text = text
+        Qt.callLater(() => {
+            if (generation !== editorViewGeneration)
+                return
+            // Recover Draft also changes readOnly and removes the focused button.
+            if (focusEditor)
+                editor.forceActiveFocus()
+            const anchor = Math.min(view.anchor ?? 0, editor.length)
+            const cursor = Math.min(view.cursor ?? 0, editor.length)
+            editor.select(anchor, cursor)
+            const flick = noteScroll.contentItem
+            if (flick) {
+                const limit = Math.max(0, flick.contentHeight - flick.height)
+                flick.contentY = flick.originY + Math.min(view.scroll_y ?? 0, limit)
+            }
+            applyingEditorView = false
+        })
+    }
+
+    Component.onCompleted: {
+        if (documentMode)
+            replaceEditorDocument(noteDocument.initialText, noteDocument.initialView, false)
+    }
 
     function requestDocumentAction(action) {
         if (noteDocument.dirty) {
@@ -103,7 +152,7 @@ ApplicationWindow {
 
     Connections {
         target: noteDocument
-        function onReplaceText(text) { editor.text = text; editor.forceActiveFocus() }
+        function onReplaceText(text, view) { root.replaceEditorDocument(text, view, true) }
     }
 
     function buttonGeometry(button) {
@@ -128,8 +177,10 @@ ApplicationWindow {
                 state.newNoteWindow = buttonGeometry(newNoteWindow)
             if (notesWindows && notesWindows.hasOtherWindows)
                 state.recoverNoteWindows = buttonGeometry(recoverNoteWindows)
-            if (documentMode)
-                state.noteEditor = buttonGeometry(editor)
+            if (documentMode) {
+                state.noteEditor = buttonGeometry(noteScroll)
+                state.editorView = currentEditorView()
+            }
             probe.recordChrome(state)
         }
     }
@@ -187,9 +238,14 @@ ApplicationWindow {
             Accessible.role: Accessible.AlertMessage
         }
         ScrollView {
+            id: noteScroll
             focus: true
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Connections {
+                target: noteScroll.contentItem
+                function onContentYChanged() { root.editorViewChanged() }
+            }
             TextArea {
                 id: editor
                 objectName: "editor"
@@ -200,12 +256,22 @@ ApplicationWindow {
                 font: theme.editorFont
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
-                Component.onCompleted: if (root.documentMode) text = noteDocument.initialText
-                onTextChanged: probe.record(text)
+                persistentSelection: root.documentMode
+                onTextChanged: {
+                    probe.record(text)
+                    root.editorViewChanged()
+                }
                 onPreeditTextChanged: probe.preedit(preeditText)
                 onActiveFocusChanged: probe.focus(activeFocus)
-                onSelectionStartChanged: probe.selection(selectionStart, selectionEnd)
-                onSelectionEndChanged: probe.selection(selectionStart, selectionEnd)
+                onCursorPositionChanged: root.editorViewChanged()
+                onSelectionStartChanged: {
+                    probe.selection(selectionStart, selectionEnd)
+                    root.editorViewChanged()
+                }
+                onSelectionEndChanged: {
+                    probe.selection(selectionStart, selectionEnd)
+                    root.editorViewChanged()
+                }
             }
         }
     }

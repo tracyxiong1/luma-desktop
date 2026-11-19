@@ -12,7 +12,9 @@ from profile_record import read_private_json, write_private_json
 
 MAX_DOCUMENT_BYTES = 1024 * 1024
 MAX_RECORD_BYTES = 6 * MAX_DOCUMENT_BYTES + 32 * 1024
+MAX_SCROLL_Y = 100_000_000
 RECOVERY_FILENAME = re.compile(r'notes-(?:windows|document(?:\.[0-9a-f]{32})?)\.json')
+DIGEST = re.compile('[0-9a-f]{64}')
 
 
 def document_state(path):
@@ -38,21 +40,32 @@ def read_note_state(path):
         return document_state(None)
     version = value.get('version') if isinstance(value, dict) else None
     fields = {'version', 'document'}
-    if type(version) is not int or version not in (1, 2) or set(value) != (fields | {'draft'} if version == 2 else fields):
+    if (type(version) is not int or version not in (1, 2, 3)
+            or (version == 1 and set(value) != fields)
+            or (version == 2 and set(value) != fields | {'draft'})
+            or (version == 3 and set(value) not in (fields | {'view'}, fields | {'view', 'draft'}))):
         raise ValueError('Invalid Notes record')
     document = value['document']
     if document is not None:
         if not isinstance(document, str) or not document.startswith('/') or '\0' in document:
             raise ValueError('Invalid saved document')
         os.fsencode(document)
-    if version == 2:
+    if 'draft' in value:
         draft = value['draft']
         if not isinstance(draft, dict) or set(draft) != {'text', 'base_sha256'} or not isinstance(draft['text'], str):
             raise ValueError('Invalid Notes draft')
         base = draft['base_sha256']
-        if not isinstance(base, str) or len(base) != 64 or any(c not in '0123456789abcdef' for c in base):
+        if not isinstance(base, str) or not DIGEST.fullmatch(base):
             raise ValueError('Invalid Notes draft version')
         plain_text_bytes(draft['text'])
+    if version == 3:
+        view = value['view']
+        if (not isinstance(view, dict) or set(view) != {'anchor', 'cursor', 'scroll_y', 'text_sha256'}
+                or not isinstance(view['text_sha256'], str) or not DIGEST.fullmatch(view['text_sha256'])
+                or any(type(view[key]) is not int or not 0 <= view[key] <= MAX_DOCUMENT_BYTES
+                       for key in ('anchor', 'cursor'))
+                or type(view['scroll_y']) not in (int, float) or not 0 <= view['scroll_y'] <= MAX_SCROLL_Y):
+            raise ValueError('Invalid Notes editor position')
     return value
 
 
@@ -94,7 +107,7 @@ def file_path(url):
 
 class NoteDocument(QObject):
     changed = Signal()
-    replaceText = Signal(str)
+    replaceText = Signal(str, 'QVariantMap')
 
     def __init__(self, record, *, restore):
         super().__init__()
@@ -102,6 +115,8 @@ class NoteDocument(QObject):
         self.path = self.version = None
         self.original = self.editor_text = ''
         self.base_sha256 = text_digest('')
+        self.editor_view = {}
+        self.view_text = ''
         self.modified = self.conflict = self.reopened = self.ready = False
         self.error = self.record_error = self.recovery_notice = ''
         self.saved_state = document_state(None)
@@ -131,19 +146,26 @@ class NoteDocument(QObject):
                     self.error = 'The previous note could not be reopened.'
         self.editor_text = self.original
         self.base_sha256 = text_digest(self.original)
-        if (not draft or ((saved is None or self.version is not None) and draft['text'] == self.original)):
-            return
-        self.path = Path(saved) if saved is not None else None
-        self.editor_text = draft['text']
-        self.conflict = saved is not None and (self.version is None or self.base_sha256 != draft['base_sha256'])
-        self.base_sha256 = draft['base_sha256']
-        self.modified = self.reopened = True
-        self.recovery_notice = ('Recovered unsaved changes. The original file changed or is unavailable. Save a copy.'
-                                if self.conflict else 'Recovered unsaved changes.')
+        if draft and (self.editor_text != draft['text'] or (saved is not None and self.version is None)):
+            self.path = Path(saved) if saved is not None else None
+            self.editor_text = draft['text']
+            self.conflict = saved is not None and (self.version is None or self.base_sha256 != draft['base_sha256'])
+            self.base_sha256 = draft['base_sha256']
+            self.modified = self.reopened = True
+            self.recovery_notice = ('Recovered unsaved changes. The original file changed or is unavailable. Save a copy.'
+                                    if self.conflict else 'Recovered unsaved changes.')
+        view = self.saved_state.get('view')
+        if view and view['text_sha256'] == text_digest(self.editor_text):
+            self.editor_view = {key: view[key] for key in ('anchor', 'cursor', 'scroll_y')}
+            self.view_text = self.editor_text
 
     @Property(str, constant=True)
     def initialText(self):
         return self.editor_text
+
+    @Property('QVariantMap', constant=True)
+    def initialView(self):
+        return self.editor_view
 
     @Property(str, notify=changed)
     def name(self):
@@ -189,7 +211,7 @@ class NoteDocument(QObject):
     def start(self):
         self.ready = True
         if self.restore and not self.modified and self.saved_state.get('draft'):
-            self.remember(document_state(self.path))
+            self.write_checkpoint()
         elif not self.restore and not self.saved_state.get('draft'):
             self.remember(document_state(None))
         self.changed.emit()
@@ -204,6 +226,9 @@ class NoteDocument(QObject):
                 self.changed.emit()
                 return
             state.update(version=2, draft=dict(text=self.editor_text, base_sha256=self.base_sha256))
+        if self.editor_view and self.view_text == self.editor_text and (self.path is not None or self.modified):
+            digest = text_digest(self.editor_text) if self.modified else self.base_sha256
+            state.update(version=3, view=dict(self.editor_view, text_sha256=digest))
         self.remember(state)
         self.changed.emit()
 
@@ -224,8 +249,8 @@ class NoteDocument(QObject):
             self.pending = False
             self.restore_checkpoint()
             if not self.modified:
-                self.remember(document_state(self.path))
-            self.replaceText.emit(self.editor_text)
+                self.write_checkpoint()
+            self.replaceText.emit(self.editor_text, self.editor_view)
             self.changed.emit()
 
     @Slot()
@@ -239,10 +264,11 @@ class NoteDocument(QObject):
             return
         self.path, self.version = path, version
         self.original = self.editor_text = text
+        self.editor_view, self.view_text = {}, text
         self.base_sha256 = text_digest(text)
         self.modified = self.conflict = False
         self.error = self.recovery_notice = ''
-        self.replaceText.emit(text)
+        self.replaceText.emit(text, {})
         self.changed.emit()
 
     @Slot()
@@ -282,6 +308,18 @@ class NoteDocument(QObject):
         if self.modified != previously_dirty:
             self.changed.emit()
 
+    @Slot(int, int, float)
+    def recordView(self, anchor, cursor, scroll_y):
+        if (not self.ready or self.pending or not 0 <= scroll_y <= MAX_SCROLL_Y
+                or not 0 <= anchor <= MAX_DOCUMENT_BYTES or not 0 <= cursor <= MAX_DOCUMENT_BYTES):
+            return
+        scroll_y = round(scroll_y, 2)
+        view = dict(anchor=anchor, cursor=cursor, scroll_y=scroll_y) if anchor or cursor or scroll_y else {}
+        if view != self.editor_view or self.view_text != self.editor_text:
+            self.editor_view, self.view_text = view, self.editor_text
+            if (self.path is not None or self.modified) and not self.checkpoint.isActive():
+                self.checkpoint.start()
+
     def save_to(self, path, text):
         self.check_document_path(path)
         data = plain_text_bytes(text)
@@ -305,7 +343,7 @@ class NoteDocument(QObject):
         self.modified = self.conflict = False
         self.error = self.recovery_notice = ''
         self.checkpoint.stop()
-        self.remember(document_state(path))
+        self.write_checkpoint()
 
     @Slot(str)
     @Slot(str, QUrl)

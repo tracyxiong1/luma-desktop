@@ -79,6 +79,14 @@ def draft_state(path, text, base):
                 draft=dict(text=text, base_sha256=digest(base)))
 
 
+def document_checkpoint(path):
+    state = helpers.read(path)
+    if state.get('version') == 3:
+        state = {key: value for key, value in state.items() if key != 'view'}
+        state['version'] = 2 if 'draft' in state else 1
+    return state
+
+
 def click_button(desk, window, action, *, slot=1):
     button = wait(lambda: diagnostic(desk.run, window, slot)[1].get('chrome', {}).get(action),
                   f'{action} button on the real window')
@@ -118,18 +126,18 @@ def main():
                 save_dialog(desk, note)
                 wait(lambda: note.is_file() and note.read_bytes() == b'First saved version', 'atomic new note save')
                 note_state(run, window, 'First saved version', name=note.name)
-                assert helpers.read(pointer) == note_pointer and pointer.stat().st_mode & 0o777 == 0o600
+                assert document_checkpoint(pointer) == note_pointer and pointer.stat().st_mode & 0o777 == 0o600
                 record('real Save Note writes a UTF-8 file and stores its path in a private profile record')
 
                 desk.send('key', 'ctrl+n')
                 note_state(run, window, '', name='Untitled')
-                assert helpers.read(pointer) == dict(version=1, document=None)
+                assert document_checkpoint(pointer) == dict(version=1, document=None)
                 desk.send('key', 'ctrl+o')
                 dialog = wait(lambda: named_window(control, 'Open Note'), 'real Qt Quick Open Note dialog')
                 click_fraction(desk, dialog, .38, .135)
                 desk.send('key', 'Return')
                 note_state(run, window, 'First saved version', name=note.name)
-                assert helpers.read(pointer) == note_pointer
+                assert document_checkpoint(pointer) == note_pointer
                 record('New clears the recovery location and the real Open Note dialog records it again')
 
                 desk.send('key', 'ctrl+a')
@@ -147,16 +155,16 @@ def main():
                 desk.send('type', '--clearmodifiers', '--', draft)
                 note_state(run, window, draft, dirty=True)
                 checkpoint = draft_state(note, draft, 'Next saved version')
-                wait(lambda: helpers.read(pointer) == checkpoint, 'durable dirty draft before session failure')
+                wait(lambda: document_checkpoint(pointer) == checkpoint, 'durable dirty draft before session failure')
                 assert pointer.stat().st_mode & 0o777 == 0o600
                 desk.send('key', 'ctrl+s')
                 wait(lambda: 'changed on disk' in diagnostic(run, window)[1].get('note', {}).get('message', ''),
                      'Notes reports external modification')
-                assert note.read_text() == external and helpers.read(pointer) == checkpoint
+                assert note.read_text() == external and document_checkpoint(pointer) == checkpoint
                 wait(lambda: application.saved(intent, {DESKTOP}), 'Core-confirmed managed Notes recovery intent')
                 old_pid, old_epoch = window['pid'], control.epoch
                 application.stop_core(process, session)
-                assert note.read_text() == external and helpers.read(pointer) == checkpoint
+                assert note.read_text() == external and document_checkpoint(pointer) == checkpoint
                 record('a private draft survives Core SIGKILL while the externally modified document retains its disk bytes')
 
         run = base/'remote'
@@ -167,7 +175,7 @@ def main():
                 window = wait(lambda: named_window(control, 'Luma Notes'), 'automatically reopened Notes')
                 assert window['pid'] != old_pid
                 restored = note_state(run, window, draft, dirty=True, name=note.name, reopened=True)
-                assert 'Save a copy' in restored['message'] and helpers.read(pointer) == checkpoint
+                assert 'Save a copy' in restored['message'] and document_checkpoint(pointer) == checkpoint
                 assert note.read_text() == external
                 assert control.state()['state']['launch_intents']['total_accepted'] == '0'
                 record('new authenticated session restores the dirty draft before any input and reports the file conflict')
@@ -191,7 +199,7 @@ def main():
                     save_dialog(desk, copy)
                     note_state(run, window, draft, name=copy.name)
                     copied = dict(version=1, document=str(copy))
-                    assert copy.read_text() == draft and note.read_text() == external and helpers.read(pointer) == copied
+                    assert copy.read_text() == draft and note.read_text() == external and document_checkpoint(pointer) == copied
                     wait(lambda: diagnostic(run, window)[1].get('focused') is True, 'Save As returns focus to the editor')
                     record('Save As preserves the changed original and commits the recovered text to a new file')
 
@@ -200,13 +208,13 @@ def main():
                     note_state(run, window, 'remote edit', dirty=True)
                     desk.send('key', 'ctrl+s')
                     note_state(run, window, 'remote edit')
-                    assert copy.read_bytes() == b'remote edit' and helpers.read(pointer) == copied
+                    assert copy.read_bytes() == b'remote edit' and document_checkpoint(pointer) == copied
                     record('real authenticated keyboard edits and saves the reopened document')
                     unchanged = 'Draft for the same file'
                     desk.send('key', 'ctrl+a')
                     desk.send('type', '--clearmodifiers', '--', unchanged)
                     note_state(run, window, unchanged, dirty=True)
-                    wait(lambda: helpers.read(pointer) == draft_state(copy, unchanged, 'remote edit'),
+                    wait(lambda: document_checkpoint(pointer) == draft_state(copy, unchanged, 'remote edit'),
                          'durable draft with its unchanged base file')
                 finally:
                     remote.close(control)
@@ -223,7 +231,7 @@ def main():
                 activate_window_menu(control, run, window['id'], desk.send)
                 desk.send('key', 'ctrl+s')
                 note_state(run, window, unchanged)
-                assert copy.read_text() == unchanged and helpers.read(pointer) == copied
+                assert copy.read_text() == unchanged and document_checkpoint(pointer) == copied
                 record('recovered changes to an unchanged file still require an explicit Save and then clear the draft')
                 application.stop_core(process, session)
 
@@ -235,7 +243,7 @@ def main():
                 window = wait(lambda: named_window(control, 'Luma Notes'), 'Notes opens after the original file was removed')
                 state = note_state(run, window, '', name='Untitled', reopened=False)
                 assert 'could not be reopened' in state['message']
-                assert not copy.exists() and helpers.read(pointer) == copied
+                assert not copy.exists() and document_checkpoint(pointer) == copied
                 record('a missing document leaves an editable untitled note, a warning and the original location')
 
                 desk = helpers.Desktop(run, session, control)
@@ -243,7 +251,12 @@ def main():
                 untitled = 'My untitled draft'
                 desk.send('type', '--clearmodifiers', '--', untitled)
                 note_state(run, window, untitled, dirty=True, name='Untitled')
-                wait(lambda: helpers.read(pointer) == draft_state(None, untitled, ''), 'durable untitled draft')
+                desk.send('key', 'ctrl+Home')
+                desk.send('key', '--repeat', '5', 'Right')
+                desk.send('key', '--repeat', '2', 'shift+Right')
+                wait(lambda: document_checkpoint(pointer) == draft_state(None, untitled, ''), 'durable untitled draft')
+                untitled_view = wait(lambda: view if (view := helpers.read(pointer).get('view', {})).get('anchor') == 5
+                                     and view.get('cursor') == 7 else None, 'durable untitled selection')
                 application.stop_core(process, session)
 
         run = base/'untitled'
@@ -258,18 +271,20 @@ def main():
                 assert state['pending'] and 'previous session' in state['message']
                 desk.send('type', '--clearmodifiers', '--', 'attempted edit')
                 assert note_state(run, window, '', name='Untitled')['pending']
-                assert helpers.read(pointer) == draft_state(None, untitled, '')
+                assert document_checkpoint(pointer) == draft_state(None, untitled, '')
                 click_button(desk, window, 'recoverNote')
                 state = note_state(run, window, untitled, dirty=True, name='Untitled', reopened=True)
                 assert not state['pending'] and 'Recovered unsaved changes' in state['message']
+                wait(lambda: all(diagnostic(run, window)[1].get('chrome', {}).get('editorView', {}).get(key)
+                                 == untitled_view[key] for key in ('anchor', 'cursor')), 'manual recovery restores selection')
                 assert sorted(p.name for p in home.iterdir() if p.is_file()) == [note.name]
-                record('normal launch protects the untitled draft from edits until the user chooses Recover Draft')
+                record('normal launch protects the untitled draft and restores its selection after the user chooses Recover Draft')
 
                 activate_window_menu(control, run, window['id'], desk.send)
                 desk.send('key', 'ctrl+n')
                 click_button(desk, window, 'discardNote')
                 note_state(run, window, '', name='Untitled')
-                assert helpers.read(pointer) == dict(version=1, document=None)
+                assert document_checkpoint(pointer) == dict(version=1, document=None)
                 application.stop_core(process, session)
 
         run = base/'after-discard'
@@ -278,7 +293,7 @@ def main():
             with ControlClient(session['runtime']) as control:
                 window = wait(lambda: named_window(control, 'Luma Notes'), 'Notes after discarding a draft')
                 state = note_state(run, window, '', name='Untitled', reopened=False)
-                assert not state['message'] and helpers.read(pointer) == dict(version=1, document=None)
+                assert not state['message'] and document_checkpoint(pointer) == dict(version=1, document=None)
                 record('choosing Discard clears the checkpoint and the discarded text stays absent after another failure')
 
         assert len(set(result['core_builds'])) == 1 and references() == original_references

@@ -59,7 +59,7 @@ def keep_draft(desk, window, path, text, base, record, slot):
     desk.send('type', '--clearmodifiers', '--', text)
     notes.note_state(desk.run, window, text, dirty=True, name=path.name, slot=slot)
     expected = notes.draft_state(path, text, base)
-    wait(lambda: helpers.read(record) == expected, f'durable checkpoint for slot {slot}')
+    wait(lambda: notes.document_checkpoint(record) == expected, f'durable checkpoint for slot {slot}')
     return expected
 
 
@@ -111,7 +111,7 @@ def main():
                 second_record = profile/'state'/f'notes-document.{identity}.json'
                 alpha_draft = keep_draft(desk, first, alpha, 'draft Alpha', 'saved Alpha', first_record, 1)
                 beta_draft = keep_draft(desk, second, beta, 'draft Beta', 'saved Beta', second_record, 2)
-                assert helpers.read(first_record) == alpha_draft
+                assert notes.document_checkpoint(first_record) == alpha_draft
                 assert all(path.stat().st_mode & 0o777 == 0o600 for path in (list_path, first_record, second_record))
                 assert alpha.read_text() == 'saved Alpha' and beta.read_text() == 'saved Beta'
                 assert len({w['pid'] for w in roots(control)}) == len({w['application'] for w in roots(control)}) == 1
@@ -148,7 +148,7 @@ def main():
                 notes.click_button(desk, first, 'recoverNoteWindows')
                 second = wait(lambda: by_title(control, beta), 'manual Recover Other Windows reopens Beta')
                 notes.note_state(run, second, 'draft Beta', dirty=True, name=beta.name, slot=2)
-                assert helpers.read(plain/'state'/first_record.name) == alpha_draft
+                assert notes.document_checkpoint(plain/'state'/first_record.name) == alpha_draft
                 record('manual opening leaves the other checkpoint dormant until the user recovers other windows')
 
         run = base/'remote'
@@ -178,13 +178,13 @@ def main():
                     desk.send('key', 'Escape')
                     wait(lambda: not notes.diagnostic(run, first)[1].get('chrome', {}).get('discardNote'),
                          'cancel closes the first discard confirmation')
-                    assert helpers.read(list_path) == book and helpers.read(first_record) == alpha_draft
+                    assert helpers.read(list_path) == book and notes.document_checkpoint(first_record) == alpha_draft
                     desk.click(first, close)
                     notes.click_button(desk, first, 'discardNote')
                     wait(lambda: by_title(control, alpha) is None, 'actual discard and close removes Alpha')
                     assert helpers.read(list_path)['windows'] == [dict(slot=2, identity=identity)]
-                    assert helpers.read(second_record) == beta_draft and alpha.read_text() == 'saved Alpha'
-                    assert 'draft' not in helpers.read(first_record)
+                    assert notes.document_checkpoint(second_record) == beta_draft and alpha.read_text() == 'saved Alpha'
+                    assert 'draft' not in notes.document_checkpoint(first_record)
                     record('cancel keeps both checkpoints and confirmed closing discards only the selected draft')
                 finally:
                     remote.close(control)
@@ -202,7 +202,7 @@ def main():
                 desk.send('key', 'ctrl+s')
                 notes.note_state(run, second, 'draft Beta', name=beta.name, slot=2)
                 assert beta.read_text() == 'draft Beta' and alpha.read_text() == 'saved Alpha'
-                assert helpers.read(second_record) == dict(version=1, document=str(beta))
+                assert notes.document_checkpoint(second_record) == dict(version=1, document=str(beta))
                 record('the surviving Notes window has its own geometry and can save its recovered draft normally')
 
                 close = wait(lambda: notes.diagnostic(run, second, 2)[1].get('chrome', {}).get('chrome', {}).get('close'),
