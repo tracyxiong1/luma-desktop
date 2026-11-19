@@ -22,6 +22,8 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。点击实时缩略图，或用 Tab、方向键和 Enter 选窗。按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
+有多个工作区时，可在 `Super+F9` 总览中将窗口拖到顶部的工作区编号，或用 `Super+Shift+←/→` 移动所选窗口。点击编号切换工作区。[跨工作区拖拽验证](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
+
 ## 项目资料
 
 - [持续开发与交付 Handoff](HANDOFF.md)
