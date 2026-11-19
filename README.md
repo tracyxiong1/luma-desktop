@@ -289,7 +289,7 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 有前台启动授权时，Luma 通过 `XDG_ACTIVATION_TOKEN` 向 `Exec` 子进程交付启动令牌，通过 `activation-token` 参数向 D-Bus 应用交付。原生 Wayland 应用可以指定本次启动要激活的窗口，包括尚未映射的窗口。令牌只能使用一次，用户重新选择前台窗口后，旧令牌随即失去前台权限。[Wayland 启动令牌验证](docs/verification/2026-11-19-m1-launch-activation-token.md)
 
-原生 Wayland 前台应用也可以凭刚收到的键盘或鼠标事件申请一次性令牌，并将焦点交给当前工作区内的另一个应用窗口。接收窗口可以稍后映射。令牌从按下时起有效五秒，前台改选或远程输入租约结束会撤销授权。[客户端激活验证](docs/verification/2026-11-19-m1-client-activation.md)
+原生 Wayland 前台应用也可以凭刚收到的键盘或鼠标事件申请一次性令牌，并将焦点交给另一个应用的指定窗口。目标在其他工作区时，Luma 等窗口就绪后切换到它所在的工作区。令牌从按下时起有效五秒，前台改选或远程输入租约结束会撤销授权。[客户端激活验证](docs/verification/2026-11-19-m1-client-activation.md) · [跨工作区激活验证](docs/verification/2026-11-19-m1-client-workspace-activation.md)
 
 启用 XWayland 时，声明 `StartupNotify=true` 的普通应用会获得 X11 启动通知。`Exec` 子进程通过 `DESKTOP_STARTUP_ID` 接收 ID，D-Bus 应用通过 `desktop-startup-id` 接收。窗口通过归属确认后，Luma 优先激活启动 ID 匹配的窗口。窗口自身没有 `_NET_STARTUP_ID` 时，可以继承同一 X11 连接上仍有效的窗口组首领的 ID。[XWayland 启动通知验证](docs/verification/2026-11-19-m1-x11-startup.md) · [窗口组验证](docs/verification/2026-11-19-m1-x11-startup-groups.md)
 
