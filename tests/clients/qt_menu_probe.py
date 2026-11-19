@@ -4,9 +4,9 @@ from pathlib import Path
 import sys
 import time
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QApplication, QLabel, QMainWindow
+from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow
 
 
 def main():
@@ -15,7 +15,9 @@ def main():
     window = QMainWindow()
     window.setWindowTitle('Qt Widgets Menu Probe')
     window.resize(440, 260)
-    window.setCentralWidget(QLabel('Qt Widgets menu'))
+    entry = QLineEdit(placeholderText='Qt Widgets menu')
+    entry.setAccessibleName('Probe input')
+    window.setCentralWidget(entry)
     menubar = window.menuBar()
     if '--local' in sys.argv:
         menubar.setNativeMenuBar(False)
@@ -42,8 +44,10 @@ def main():
     grid.toggled.connect(toggle)
     finish.triggered.connect(complete)
     window.show()
+    entry.setFocus()
     path = Path(os.environ['LUMA_QT_MENU_TEST_DIR'])
     (path/'widget-state').write_text(f'{menubar.isNativeMenuBar()} {menubar.isVisible()}\n')
+    entry.textChanged.connect(lambda text: (path/'input').write_text(text))
 
     def populate_recent():
         if recent.isEmpty():
@@ -52,8 +56,10 @@ def main():
     def populate_delayed():
         if delayed.isEmpty():
             (path/'preparing').touch()
-            deadline = time.monotonic() + .75
+            deadline = time.monotonic() + 2.5
             while time.monotonic() < deadline and not (path/'finish-preparation').exists():
+                if os.environ.get('QT_LINUX_ACCESSIBILITY_ALWAYS_ON') == '1':
+                    app.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
                 time.sleep(.01)
             delayed.addAction('Open delayed').triggered.connect(complete)
 

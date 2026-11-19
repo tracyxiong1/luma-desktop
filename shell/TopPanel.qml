@@ -65,6 +65,7 @@ Window {
             application_menu: {visible: appMenuButton.visible, opened: appMenu.visible,
                 focused: bridge.windowMenuFocused(appMenu), window: bridge.gtkMenu.window,
                 entries: bridge.gtkMenu.entries, depth: appMenu.depth, title: appMenu.page.title, preparing: appMenu.preparing,
+                loading: appMenu.showLoading,
                 selection: appMenu.selection, button: {x: appMenuButton.x + appMenuButton.parent.x,
                     y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
@@ -350,6 +351,7 @@ Window {
                 onClosed: Qt.callLater(panel.record)
                 onDepthChanged: Qt.callLater(panel.record)
                 onPreparingChanged: Qt.callLater(panel.record)
+                onShowLoadingChanged: Qt.callLater(panel.record)
                 onSelectionChanged: Qt.callLater(panel.record)
             }
         }

@@ -15,6 +15,7 @@ PROPERTIES = ('label', 'type', 'enabled', 'visible', 'children-display', 'toggle
 MAX_DEPTH = 5
 MAX_ROWS = 96
 MAX_LAYOUT = 128 * 1024
+PREPARATION_TIMEOUT_MS = 3000
 
 
 def read_rows(children, commands, submenus, seen, depth=0):
@@ -66,10 +67,10 @@ class Export:
         self.layout = None
         self.commands, self.submenus = set(), set()
 
-    def call(self, name, signature, args, result=None):
+    def call(self, name, signature, args, result=None, *, timeout=1000):
         return self.connection.call_sync(self.endpoint['bus'], self.endpoint['menu'], INTERFACE, name,
                                          GLib.Variant(signature, args), GLib.VariantType.new(result) if result else None,
-                                         Gio.DBusCallFlags.NO_AUTO_START, 1000, None)
+                                         Gio.DBusCallFlags.NO_AUTO_START, timeout, None)
 
     def read_layout(self):
         reply = self.call('GetLayout', '(iias)', (0, MAX_DEPTH, PROPERTIES), '(u(ia{sv}av))')
@@ -114,7 +115,7 @@ class Export:
         accepted = False
         if current and identity in self.submenus:
             try:
-                self.call('AboutToShow', '(i)', (identity,), '(b)')
+                self.call('AboutToShow', '(i)', (identity,), '(b)', timeout=PREPARATION_TIMEOUT_MS)
             except GLib.Error as error:
                 if not error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_METHOD):
                     raise

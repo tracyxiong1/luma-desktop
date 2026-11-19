@@ -13,6 +13,7 @@ Popup {
     property var path: []
     property var pending: null
     readonly property bool preparing: pending !== null
+    property bool showLoading: false
     readonly property var page: {
         let rows = source.entries
         let title = ""
@@ -32,7 +33,7 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     width: Math.min(350, bridge.outputWidth - 24)
-    height: Math.min(rowCount * 32 + (depth ? 38 : 0) + (preparing ? 24 : 0) + padding * 2, 330)
+    height: Math.min(rowCount * 32 + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2, 330)
     padding: theme.tokens.space.sm
     Component.onCompleted: bridge.registerPopup(menu)
 
@@ -88,8 +89,12 @@ Popup {
         focusRow(0)
     }
     onClosed: pending = null
+    onPreparingChanged: if (!preparing) showLoading = false
     Connections {
         target: menu.source
+        function onPreparationSlow(token) {
+            if (menu.visible && menu.pending?.token === token) menu.showLoading = true
+        }
         function onChanged() {
             if (!menu.visible) return
             if (menu.originalWindow !== menu.source.window || !menu.source.entries.length) {
@@ -141,9 +146,12 @@ Popup {
             }
         }
         Label {
-            visible: menu.preparing
+            visible: menu.showLoading
             Layout.preferredHeight: 20
             text: qsTr("Loading menu…")
+            Accessible.name: text
+            Accessible.role: Accessible.Notification
+            Accessible.focusable: false
         }
         ListView {
             id: list

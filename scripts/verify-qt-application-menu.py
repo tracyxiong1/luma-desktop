@@ -15,6 +15,7 @@ from control_client import ControlClient
 from qt_runtime import prepare as prepare_qt
 from validation import path_identity, wait
 from validation_dock import activate_window
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 
@@ -24,7 +25,7 @@ COMPAT = ROOT/'.local/compat/usr/lib'
 
 
 @contextmanager
-def qt_probe(desk, xwayland, *, local=False):
+def qt_probe(desk, xwayland, *, local=False, accessible=False):
     run, session = desk.run, desk.session
     directory = run/('qt-local-probe' if local else 'qt-menu-probe')
     directory.mkdir(mode=0o700)
@@ -36,6 +37,8 @@ def qt_probe(desk, xwayland, *, local=False):
                        LIBGL_ALWAYS_SOFTWARE='1', LD_LIBRARY_PATH=str(libraries),
                        LUMA_QT_MENU_TEST_DIR=str(directory))
     environment, _ = prepare_qt(environment, 'upstream')
+    if accessible:
+        environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
     if xwayland:
         environment.update(QT_QPA_PLATFORM='xcb', DISPLAY=session['xwayland_display'],
                            XAUTHORITY=session['xwayland_authority'])
@@ -67,9 +70,12 @@ def qt_probe(desk, xwayland, *, local=False):
             process.wait(timeout=3)
 
 
-def exercise(desk, record, xwayland, local_only):
+def exercise(desk, record, xwayland, local_only, orca):
+    def panel():
+        return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
+
     def menu():
-        return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {}).get('application_menu', {})
+        return panel().get('application_menu', {})
 
     def window(identity):
         return next((w for w in desk.state()['windows'] if w['id'] == identity), {})
@@ -78,9 +84,16 @@ def exercise(desk, record, xwayland, local_only):
         if not window(w['id']).get('active'):
             activate_window(desk.control, desk.run, w['id'], desk.send)
 
-    def open_menu(*, await_preparation=True):
-        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
-        desk.click(bar, menu()['button'])
+    def open_menu(*, await_preparation=True, keyboard=False):
+        if keyboard:
+            desk.send('key', 'Super_L+F2')
+            wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'the menu bar gets focus')
+            desk.send('key', 'Left')
+            wait(lambda: panel().get('selected_menu') == 'application', 'App Menu is selected')
+            desk.send('key', 'Down')
+        else:
+            bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+            desk.click(bar, menu()['button'])
         wait(lambda: menu().get('opened') and menu().get('focused'), 'the App Menu receives focus')
         if await_preparation:
             wait(lambda: not menu().get('preparing'), 'the root menu is ready')
@@ -109,7 +122,7 @@ def exercise(desk, record, xwayland, local_only):
             'com.canonical.AppMenu.Registrar.GetMenuForWindow', f'uint32:{xid}',
         ], env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=desk.session['dbus_address']), timeout=3, text=True)
 
-    with qt_probe(desk, xwayland) as (qt, directory):
+    with qt_probe(desk, xwayland, accessible=bool(orca)) as (qt, directory):
         focus(qt)
         identity = qt['id']
         if local_only:
@@ -130,19 +143,104 @@ def exercise(desk, record, xwayland, local_only):
         assert rows()[1]['children'][0]['enabled'] is False
         record('an actual Qt QMenuBar publishes the hierarchy, disabled action and unchecked state')
 
-        open_menu()
+        checkpoint = orca.checkpoint() if orca else None
+        open_menu(keyboard=bool(orca))
+        if orca:
+            root = orca.hear(checkpoint, 'Tools, submenu')
+            checkpoint = orca.checkpoint()
         desk.send('key', 'Right')
         page('Tools')
+        if orca:
+            unchecked = orca.hear(checkpoint, 'Show grid check box not checked')
+            record('Orca speaks the Qt submenu name and the initial unchecked state', speech=[root, unchecked])
+            desk.send('key', 'Escape')
+            wait(lambda: not menu().get('opened') and panel().get('native_focused'),
+                 'the first Escape returns to the keyboard menu bar')
+            checkpoint = orca.checkpoint()
+            desk.send('key', 'Escape')
+            wait(lambda: not panel().get('native_focused'), 'the second Escape ends keyboard menu bar navigation')
+            returned = orca.hear(checkpoint, 'Probe input')
+            desk.send('key', 'm')
+            typed = directory/'input'
+            wait(lambda: typed.is_file() and typed.read_text() == 'm', 'the original Qt widget accepts text')
+            record('leaving the popup and then the menu bar restores speech and typing to the original widget',
+                   speech=returned)
+            open_menu()
+            desk.send('key', 'Right')
+            page('Tools')
         desk.send('key', 'Return')
         wait(lambda: window(identity).get('title') == 'Qt grid on' and not menu().get('opened'),
              'the original QAction receives the click event')
         wait(lambda: rows()[0]['checked'] and rows()[1]['children'][0]['enabled'], 'Qt publishes its updated states')
-        details()
+        if orca:
+            open_menu()
+            checkpoint = orca.checkpoint()
+            desk.send('key', 'Right')
+            page('Tools')
+            checked = orca.hear(checkpoint, 'Show grid check box checked')
+            checkpoint = orca.checkpoint()
+            desk.send('key', 'Down')
+            orca.hear(checkpoint, 'Details, submenu')
+            desk.send('key', 'Right')
+            page('Details')
+            record('Orca reads the checked state returned by the Qt window', speech=checked)
+        else:
+            details()
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'qt-menu.png', desk.session['host_window'])
         desk.send('key', 'Return')
         wait(lambda: window(identity).get('title') == 'Qt finished 1' and not menu().get('opened'),
              'the nested QAction runs on the original window')
         record('the Qt checkbox updates from the application and the newly enabled nested action executes')
+
+        def select_tools_item(index, *, speak=False):
+            open_menu()
+            checkpoint = orca.checkpoint() if orca and speak else None
+            desk.send('key', 'Right')
+            page('Tools')
+            if checkpoint is not None:
+                orca.hear(checkpoint, 'Show grid check box checked')
+                for position in range(1, index + 1):
+                    checkpoint = orca.checkpoint()
+                    label = rows()[position]['label']
+                    desk.send('key', 'Down')
+                    orca.hear(checkpoint, label+', submenu')
+            else:
+                desk.send('key', *(['Down'] * index))
+            checkpoint = orca.checkpoint() if orca else None
+            desk.send('key', 'Right')
+            return checkpoint
+
+        assert rows()[2]['label'] == 'Recent' and not rows()[2]['children']
+        checkpoint = select_tools_item(2, speak=True)
+        wait(lambda: menu().get('opened') and menu().get('title') == 'Recent'
+             and rows()[2]['children'] and menu().get('selection') == 0, 'the original lazy submenu opens with its new action')
+        if orca:
+            spoken = orca.hear(checkpoint, 'Open recent')
+            record('Orca reads the newly populated action on first entry', speech=spoken)
+        desk.send('key', 'Return')
+        wait(lambda: window(identity).get('title') == 'Qt finished 2' and not menu().get('opened'),
+             'the freshly populated action is usable from this opening')
+        record('AboutToShow populates the real Qt submenu before the first activation')
+
+        assert rows()[3]['label'] == 'Delayed' and not rows()[3]['children']
+        checkpoint = select_tools_item(3, speak=True)
+        wait(lambda: (directory/'preparing').is_file(), 'the real Qt delayed callback is running')
+        wait(lambda: menu().get('loading'), 'the pending popup displays its delayed status', 2)
+        if orca:
+            spoken = orca.hear(checkpoint, 'Loading menu', timeout=3)
+            record('Orca speaks the delayed preparation status', speech=spoken)
+        assert menu().get('preparing') and menu().get('title') == 'Tools'
+        try:
+            desk.send('key', 'Escape')
+            wait(lambda: not menu().get('opened'), 'Escape closes the pending popup')
+            open_menu(await_preparation=False)
+        finally:
+            (directory/'finish-preparation').touch()
+        wait(lambda: rows()[3]['children'] and not menu().get('preparing'), 'the original delayed reply has arrived')
+        assert menu()['opened'] and menu()['depth'] == 0 and window(identity)['title'] == 'Qt finished 2'
+        desk.send('key', 'Escape')
+        wait(lambda: not menu().get('opened'), 'the reopened root can be dismissed')
+        record('a delayed submenu reply cannot navigate or close the subsequent popup')
 
         details()
         desk.send('keydown', 'Return')
@@ -152,43 +250,12 @@ def exercise(desk, record, xwayland, local_only):
                  'Qt layout change retires the old popup')
         finally:
             desk.send('keyup', 'Return')
-        assert window(identity)['title'] == 'Qt finished 1'
+        assert window(identity)['title'] == 'Qt finished 2'
         details()
         desk.send('key', 'Return')
-        wait(lambda: window(identity).get('title') == 'Qt finished 2' and not menu().get('opened'),
+        wait(lambda: window(identity).get('title') == 'Qt finished 3' and not menu().get('opened'),
              'only a fresh confirmation reaches the replacement action')
         record('a live Qt layout change cancels a held click and allows a fresh activation')
-
-        def select_tools_item(index):
-            open_menu()
-            desk.send('key', 'Right')
-            page('Tools')
-            desk.send('key', *(['Down'] * index), 'Right')
-
-        assert rows()[2]['label'] == 'Recent' and not rows()[2]['children']
-        select_tools_item(2)
-        wait(lambda: menu().get('opened') and menu().get('title') == 'Recent'
-             and rows()[2]['children'] and menu().get('selection') == 0, 'the original lazy submenu opens with its new action')
-        desk.send('key', 'Return')
-        wait(lambda: window(identity).get('title') == 'Qt finished 3' and not menu().get('opened'),
-             'the freshly populated action is usable from this opening')
-        record('AboutToShow populates the real Qt submenu before the first activation')
-
-        assert rows()[3]['label'] == 'Delayed' and not rows()[3]['children']
-        select_tools_item(3)
-        wait(lambda: (directory/'preparing').is_file(), 'the real Qt delayed callback is running')
-        assert menu().get('preparing') and menu().get('title') == 'Tools'
-        try:
-            desk.send('key', 'Escape')
-            wait(lambda: not menu().get('opened'), 'Escape closes the pending popup')
-            open_menu(await_preparation=False)
-        finally:
-            (directory/'finish-preparation').touch()
-        wait(lambda: rows()[3]['children'] and not menu().get('preparing'), 'the original delayed reply has arrived')
-        assert menu()['opened'] and menu()['depth'] == 0 and window(identity)['title'] == 'Qt finished 3'
-        desk.send('key', 'Escape')
-        wait(lambda: not menu().get('opened'), 'the reopened root can be dismissed')
-        record('a delayed submenu reply cannot navigate or close the subsequent popup')
 
         select_tools_item(4)
         wait(lambda: not menu().get('opened') and rows()[0]['label'] == 'New sibling',
@@ -224,6 +291,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--local-only', action='store_true')
+    parser.add_argument('--orca-runtime', type=Path)
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='qt-appmenu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -234,27 +302,39 @@ def main():
                'scripts/gtk_menu_worker.py', 'scripts/verify-qt-application-menu.py', 'scripts/x11_client_identity.py',
                'shell/main.py', 'shell/gtk_menu.py', 'shell/GtkApplicationMenu.qml', 'shell/TopPanel.qml',
                'protocols/kde-appmenu.xml', 'crates/luma-compositor/src/qt_appmenu.rs', 'crates/luma-compositor/src/control.rs',
-               'dependencies/smithay/0025-x11-dbus-menu-address.patch', 'tests/clients/qt_menu_probe.py')
+               'dependencies/smithay/0025-x11-dbus-menu-address.patch', 'tests/clients/qt_menu_probe.py',
+               'scripts/validation_orca.py')
     result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, local_only=args.local_only,
-                  checks=[], source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
+                  orca=bool(args.orca_runtime), checks=[],
+                  source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
-    def record(name):
-        result['checks'].append(dict(name=name, passed=True))
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
     flags = [] if args.local_only else ['--with-qt-appmenu']
     if args.xwayland:
         flags.append('--with-x11')
     try:
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=flags) as (proc, session):
+        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', 'GSETTINGS_BACKEND': 'memory'} if args.orca_runtime else None
+        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=flags,
+                               extra_env=environment) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
+                orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), record, args.xwayland, args.local_only)
+                    if orca:
+                        record('the private Orca and eSpeak NG runtime synthesize audio', speech=orca.start())
+                    exercise(SESSION['Desktop'](run, session, control, remote), record, args.xwayland, args.local_only, orca)
                 finally:
-                    if remote:
-                        remote.close(control)
+                    try:
+                        if orca:
+                            result['orca_cleaned'] = orca.close()
+                    finally:
+                        if remote:
+                            remote.close(control)
+        assert result.get('orca_cleaned', True)
         assert proc.returncode == 0 and [path_identity(p) for p in reference] == prior
         record('the private session shuts down with the reference display untouched')
         result['passed'] = True

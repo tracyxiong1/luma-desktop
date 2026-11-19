@@ -10,10 +10,12 @@ GTK_WORKER = ROOT/'scripts/gtk_menu_worker.py'
 DBUS_WORKER = ROOT/'scripts/dbus_menu_worker.py'
 COMPAT = ROOT/'.local/compat/usr/lib'
 MAX_REPLY = 128 * 1024
+LOADING_NOTICE_DELAY_MS = 180
 
 
 class ApplicationMenu(QObject):
     changed = Signal()
+    preparationSlow = Signal(str)
 
     def __init__(self, desktop):
         super().__init__(desktop)
@@ -126,7 +128,10 @@ class ApplicationMenu(QObject):
             return ''
         self.next_preparation += 1
         token = str(self.next_preparation)
-        return token if self.send(index, prepare=token) else ''
+        if not self.send(index, prepare=token):
+            return ''
+        QTimer.singleShot(LOADING_NOTICE_DELAY_MS, self, lambda: self.preparationSlow.emit(token))
+        return token
 
     def send(self, index, *, prepare=''):
         if not self.process or self.process.state() != QProcess.Running:
