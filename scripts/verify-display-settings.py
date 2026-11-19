@@ -191,7 +191,9 @@ def main():
             activate_window_menu(control,run,note['id'],ev)
             scale=state()['outputs'][0]['scale']
             ev('mousemove',round((note['x']+100)*scale),round((note['y']+180)*scale),'click',1,'type','--clearmodifiers','settings-survived')
-            wait(lambda:(run/'input.txt').read_text()=='settings-survived','original Notes still accepts input')
+            input_log = run/'input.txt'
+            wait(lambda: input_log.is_file() and input_log.read_text() == 'settings-survived',
+                 'original Notes still accepts input')
             record('original editor still accepts real input after display changes and settings exit')
             if remote:result['remote_terminal']=remote.close(control)
             result['passed']=True

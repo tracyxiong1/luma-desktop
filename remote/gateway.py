@@ -106,10 +106,10 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(409, {'error': 'stale_connection'})
             try:
                 connection = self.lease_connection(lease)
-                output = self.server.input_owner.output(connection.lease)
+                topology = self.server.input_owner.output(connection.lease)
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
-            return self.json_response(200, {'output': output, 'scales': [1, 1.25, 1.5, 2]})
+            return self.json_response(200, {**topology, 'scales': [1, 1.25, 1.5, 2]})
         if path == '/session':
             authenticated = self.authenticated()
             input_state = self.server.input_owner.refresh() if authenticated else {}

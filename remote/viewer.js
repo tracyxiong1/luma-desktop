@@ -252,9 +252,10 @@ async function updateOutput(client, connectionLease) {
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
     const scale = capabilities.scales.find(value => value >= devicePixelRatio) ?? capabilities.scales.at(-1);
-    const maximum = capabilities.output.max_physical_size;
+    const target = capabilities.canvas ?? capabilities.output;
+    const maximum = target.max_physical_size;
     const bounds = desktop.getBoundingClientRect();
-    const width = Math.min(Math.max(640, Math.floor((resizeDesktop.checked ? bounds.width : 1280) / 4) * 4),
+    const width = Math.min(Math.max(target.min_width ?? 640, Math.floor((resizeDesktop.checked ? bounds.width : 1280) / 4) * 4),
       Math.floor(maximum[0] / scale / 4) * 4);
     const height = Math.min(Math.max(480, Math.floor((resizeDesktop.checked ? bounds.height : 800) / 4) * 4),
       Math.floor(maximum[1] / scale / 4) * 4);
@@ -264,10 +265,11 @@ async function updateOutput(client, connectionLease) {
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, width, height, scale }) });
     const deadline = performance.now() + 6000;
     while (current()) {
-      const { output } = await request(path);
+      const { canvas, output: primary } = await request(path);
+      const output = canvas ?? primary;
       if (output.configuration_id === applied.configuration_id && output.scale === scale &&
           output.width === width && output.height === height &&
-          client._fbWidth === width * scale && client._fbHeight === height * scale) {
+          client._fbWidth === output.physical_width && client._fbHeight === output.physical_height) {
         client.framebufferScale = scale;
         client._updateScale();
         if (!client.health.check()) return;

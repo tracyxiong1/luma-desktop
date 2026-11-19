@@ -366,11 +366,13 @@ class InputOwner:
             try:
                 if reply.get('status') != 'accepted':
                     raise KeyError()
-                output = self._snapshot['state']['outputs'][0]
+                state = self._snapshot['state']
+                outputs = state['outputs']
+                topology = {'output': outputs[0], 'outputs': outputs, 'canvas': state.get('output_canvas')}
             except (KeyError, TypeError, IndexError):
                 raise OwnerError('output_unavailable') from None
             self._active(lease)
-            return output
+            return topology
 
     def verify_target(self, target):
         try:

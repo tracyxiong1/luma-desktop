@@ -968,6 +968,24 @@ impl Luma {
                 )
             })
             .collect();
+        let output_canvas = if outputs.len() > 1 {
+            let primary = &outputs[0];
+            self.host_canvas_size().map(|size| {
+                let scale = primary["scale"].as_f64().unwrap_or(1.0);
+                json!({
+                    "width": (f64::from(size.w) / scale).ceil() as i32,
+                    "height": (f64::from(size.h) / scale).ceil() as i32,
+                    "physical_width": size.w,
+                    "physical_height": size.h,
+                    "min_width": crate::winit::MIN_DUAL_CANVAS_WIDTH,
+                    "scale": scale,
+                    "configuration_id": self.output_applied_serial,
+                    "max_physical_size": primary["max_physical_size"],
+                })
+            })
+        } else {
+            None
+        };
         let mut workspace_model = self.workspaces.model(outputs.len() > 1);
         if workspace_model["last_window"]
             .as_str()
@@ -982,6 +1000,7 @@ impl Luma {
             workspace_model["last_window"] = Value::Null;
         }
         let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "window_placement_storage":self.window_placements.model(), "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+            "output_canvas":output_canvas,
             "launch_intents":self.launch_intents.snapshot(),
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),

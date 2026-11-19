@@ -1,7 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -30,6 +30,8 @@ use smithay::{
 };
 
 use crate::{window_state::fit_window_origin, Luma};
+
+pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
 
 type CanvasSurface =
     RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
@@ -91,12 +93,17 @@ impl Luma {
     }
 
     pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
-        if self.space.outputs().nth(1).is_some() {
-            return None;
-        }
+        let min_width = if self.space.outputs().nth(1).is_some() {
+            if !self.remote_input.enabled() {
+                return None;
+            }
+            i64::from(MIN_DUAL_CANVAS_WIDTH)
+        } else {
+            640
+        };
         // Four logical pixels keep all supported quarter scales integral.
         if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
-            || !(640..=3200).contains(&width)
+            || !(min_width..=3200).contains(&width)
             || !(480..=2400).contains(&height)
             || width % 4 != 0
             || height % 4 != 0
@@ -135,19 +142,23 @@ impl Luma {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
-        let right = self.space.outputs().nth(1).cloned();
-        if let Some(right) = right {
-            let scale = right.current_scale().fractional_scale();
-            self.apply_virtual_modes(&output, &right, size, scale);
-            return;
-        }
         let scale = self.pending_output.map_or_else(
             || output.current_scale().fractional_scale(),
             |request| request.scale,
         );
         // Publish physical mode and scale together, then reposition surfaces
         // against the resulting logical geometry exactly once.
-        update_mode(&output, size, scale, 0);
+        let right = self.space.outputs().nth(1).cloned();
+        if let Some(right) = right {
+            let right_scale = if self.pending_output.is_some() {
+                self.fixed_remote_secondary_scale.unwrap_or(scale)
+            } else {
+                right.current_scale().fractional_scale()
+            };
+            self.apply_virtual_modes(&output, &right, size, scale, right_scale);
+        } else {
+            update_mode(&output, size, scale, 0);
+        }
         if let Some(request) = self.pending_output.take() {
             self.output_applied_serial = request.serial;
         }
@@ -170,7 +181,8 @@ impl Luma {
         size.w += right.current_mode()?.size.w;
         let serial = self.output_request_serial.checked_add(1)?;
         if right.current_scale().fractional_scale() != scale {
-            self.apply_virtual_modes(&left, &right, size, scale);
+            self.apply_virtual_modes(&left, &right, size, 1.0, scale);
+            self.refresh_output_surfaces();
         }
         self.output_request_serial = serial;
         self.output_applied_serial = serial;
@@ -182,62 +194,87 @@ impl Luma {
         left: &Output,
         right: &Output,
         size: Size<i32, Physical>,
+        left_scale: f64,
         right_scale: f64,
     ) {
-        let new_x = size.w / 2;
-        let scale_changed = right.current_scale().fractional_scale() != right_scale;
+        let left_width = size.w / 2;
+        let left_size: Size<i32, Physical> = (left_width, size.h).into();
+        let new_x = left_size.to_f64().to_logical(left_scale).to_i32_ceil().w;
         let old_x = self.space.output_geometry(right).unwrap().loc.x;
         let shift = new_x - old_x;
+        let left_scale_changed = left.current_scale().fractional_scale() != left_scale;
+        let right_scale_changed = right.current_scale().fractional_scale() != right_scale;
+        let remote = self.remote_input.enabled();
+        let track_output = |output: Option<&Output>| match output {
+            Some(output) if output == right => Some(true),
+            Some(output) if output == left && remote => Some(false),
+            _ => None,
+        };
         let relocate = self
             .space
             .elements()
-            .filter(|w| !self.is_shell(w) && self.window_output(w) == Some(right))
-            .filter_map(|w| self.space.element_location(w).map(|p| (w.clone(), p)))
+            .filter(|w| !self.is_shell(w))
+            .filter_map(|w| {
+                let use_right = track_output(self.window_output(w))?;
+                self.space
+                    .element_location(w)
+                    .map(|p| (w.clone(), p, use_right))
+            })
             .collect::<Vec<_>>();
         // Resolve retained rectangles against the old outputs. A window
         // spanning the seam follows the output with the larger overlap.
-        let retained_right: HashSet<_> = self
+        let retained_sides: HashMap<_, _> = self
             .minimized_windows
             .iter()
             .chain(self.unmapped_windows.iter())
             .chain(self.restoring_windows.iter())
-            .filter(|(window, position)| {
-                self.output_for_rect(Rectangle::new(**position, window.geometry().size))
-                    == Some(right)
+            .filter_map(|(window, position)| {
+                let output =
+                    self.output_for_rect(Rectangle::new(*position, window.geometry().size));
+                Some((*self.window_ids.get(window)?, track_output(output)?))
             })
-            .filter_map(|(window, _)| self.window_ids.get(window).copied())
             .collect();
-        let floating_right: HashSet<_> = self
+        let floating_sides: HashMap<_, _> = self
             .window_layouts
             .iter()
             .filter_map(|(window, layout)| {
                 let rect = layout.floating?;
-                (self.output_for_rect(rect) == Some(right))
-                    .then(|| self.window_ids.get(window).copied())
-                    .flatten()
+                Some((
+                    *self.window_ids.get(window)?,
+                    track_output(self.output_for_rect(rect))?,
+                ))
             })
             .collect();
-        update_mode(left, (new_x, size.h).into(), 1.0, 0);
-        if scale_changed {
-            for (window, _) in &relocate {
+        for (window, _, use_right) in &relocate {
+            if (*use_right && right_scale_changed) || (!*use_right && left_scale_changed) {
                 self.cancel_window_interactions(window);
             }
         }
-        update_mode(right, (size.w - new_x, size.h).into(), right_scale, new_x);
+        update_mode(left, left_size, left_scale, 0);
+        update_mode(
+            right,
+            (size.w - left_width, size.h).into(),
+            right_scale,
+            new_x,
+        );
         self.space.map_output(right, (new_x, 0));
+        let left_area = self.space.output_geometry(left).unwrap();
         let right_area = self.space.output_geometry(right).unwrap();
-        let adjust = |mut rect: Rectangle<i32, Logical>| {
-            rect.loc.x += shift;
-            if scale_changed {
-                fit_window_origin(rect, right_area)
+        let adjust = |mut rect: Rectangle<i32, Logical>, use_right: bool| {
+            if use_right {
+                rect.loc.x += shift;
+                if right_scale_changed || remote {
+                    return fit_window_origin(rect, right_area);
+                }
             } else {
-                rect.loc
+                return fit_window_origin(rect, left_area);
             }
+            rect.loc
         };
-        for (window, position) in relocate {
+        for (window, position, use_right) in relocate {
             self.relocate_window(
                 &window,
-                adjust(Rectangle::new(position, window.geometry().size)),
+                adjust(Rectangle::new(position, window.geometry().size), use_right),
             );
         }
         for (window, position) in self
@@ -246,24 +283,24 @@ impl Luma {
             .chain(self.unmapped_windows.iter_mut())
             .chain(self.restoring_windows.iter_mut())
         {
-            if self
+            if let Some(&use_right) = self
                 .window_ids
                 .get(window)
-                .is_some_and(|id| retained_right.contains(id))
+                .and_then(|id| retained_sides.get(id))
             {
-                *position = adjust(Rectangle::new(*position, window.geometry().size));
+                *position = adjust(Rectangle::new(*position, window.geometry().size), use_right);
             }
         }
         for (window, layout) in &mut self.window_layouts {
-            if let Some(rect) = layout.floating.as_mut().filter(|_| {
+            if let (Some(rect), Some(&use_right)) = (
+                layout.floating.as_mut(),
                 self.window_ids
                     .get(window)
-                    .is_some_and(|id| floating_right.contains(id))
-            }) {
-                rect.loc = adjust(*rect);
+                    .and_then(|id| floating_sides.get(id)),
+            ) {
+                rect.loc = adjust(*rect, use_right);
             }
         }
-        self.refresh_output_surfaces();
     }
 }
 
@@ -298,14 +335,17 @@ pub fn init_winit(
     }
 
     let dual_output = std::env::var_os("LUMA_VIRTUAL_DUAL_OUTPUT").is_some();
-    if dual_output && state.remote_input.enabled() {
-        return Err("Virtual dual output requires a native session".into());
-    }
     let secondary_scale = std::env::var("LUMA_VIRTUAL_SECONDARY_SCALE")
-        .map_or(Ok(1.0), |value| value.parse::<f64>())?;
-    if ![1.0, 1.25, 1.5, 2.0].contains(&secondary_scale) || (!dual_output && secondary_scale != 1.0)
-    {
+        .ok()
+        .map(|value| value.parse::<f64>())
+        .transpose()?;
+    if secondary_scale.is_some_and(|scale| {
+        ![1.0, 1.25, 1.5, 2.0].contains(&scale) || (!dual_output && scale != 1.0)
+    }) {
         return Err("Invalid virtual secondary output scale".into());
+    }
+    if state.remote_input.enabled() {
+        state.fixed_remote_secondary_scale = secondary_scale;
     }
     let mut attributes = smithay::reexports::winit::window::Window::default_attributes()
         .with_title("Luma Desktop")
@@ -313,8 +353,9 @@ pub fn init_winit(
             1280.0, 800.0,
         ));
     if dual_output {
-        attributes = attributes
-            .with_min_inner_size(smithay::reexports::winit::dpi::PhysicalSize::new(1280, 480));
+        attributes = attributes.with_min_inner_size(
+            smithay::reexports::winit::dpi::PhysicalSize::new(MIN_DUAL_CANVAS_WIDTH as u32, 480),
+        );
     }
     let (mut backend, mut winit) = winit::init_from_attributes::<GlesRenderer>(attributes)?;
 
@@ -353,7 +394,12 @@ pub fn init_winit(
     let split = if dual_output { size.w / 2 } else { size.w };
     for (name, x, width, scale) in [
         ("winit", 0, split, 1.0),
-        ("winit-right", split, size.w - split, secondary_scale),
+        (
+            "winit-right",
+            split,
+            size.w - split,
+            secondary_scale.unwrap_or(1.0),
+        ),
     ] {
         if width == 0 {
             continue;
