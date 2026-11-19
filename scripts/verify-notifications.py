@@ -254,16 +254,22 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     def click(name, role='push button'):
         send('mousemove', *point(name, role), 'click', 1)
 
-    def open_mouse():
+    def header_point():
         box = wait(lambda: panel().get('notification_button'), 'rendered Notifications button')
         scale = state()['outputs'][0]['scale']
-        send('mousemove', round((box['x']+box['width']/2)*scale), round((box['y']+box['height']/2)*scale), 'click', 1)
+        return round((box['x']+box['width']/2)*scale), round((box['y']+box['height']/2)*scale)
+
+    def wait_mouse_opening():
         try:
             wait(open_center, 'native notification center from the actual bar button')
         except AssertionError as error:
             shell = helpers.read(desk.run/'shell-state.json')
             core = desk.control.request('metrics')['shell_input']['popup_authority']
             raise AssertionError((center(), shell.get('popup_authority'), core, state()['dock_keyboard'])) from error
+
+    def open_mouse():
+        send('mousemove', *header_point(), 'click', 1)
+        wait_mouse_opening()
 
     def checked(value):
         node = a11y.find('Do Not Disturb', 'check box')
@@ -290,6 +296,18 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     send('key', 'a')
     wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'a', 'original Notes accepts text')
     record('real keyboard opening, empty center, focused switch and Escape restore the original editor')
+
+    withdrawing = await notify('Banner withdrawn during a held menu click')
+    shown('Banner withdrawn during a held menu click')
+    send('mousemove', *header_point(), 'mousedown', 1)
+    wait(lambda: captured_press(a11y, 'Notifications'), 'notification header holds the original press')
+    await close(withdrawing)
+    await event(('NotificationClosed', withdrawing, 3))
+    wait(lambda: banner() is None, 'the old banner really withdraws while the header remains held')
+    send('mouseup', 1)
+    wait_mouse_opening()
+    leave_center()
+    record('a withdrawing banner leaves the original held menu bar click usable')
 
     visible = await notify('Present before quiet')
     shown('Present before quiet')

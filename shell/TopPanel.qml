@@ -218,6 +218,7 @@ Window {
             hoverEnabled: true
             Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on") : ""
             PopupTrigger { id: notificationPress; bridge: panel.bridge }
+            Accessible.pressed: notificationPress.handle.length > 0
             onPressed: { panel.selectedMenu = 2; notificationPress.begin() }
             onClicked: notificationCenter.openPair(notificationPress.take(), panel.bridge.capturePopupInput())
             onCanceled: notificationPress.cancel()

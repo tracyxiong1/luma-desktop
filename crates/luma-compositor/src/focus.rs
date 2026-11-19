@@ -522,7 +522,13 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
-        if self.is_shell(window) {
+        if self.mapped_windows.contains(window) && self.is_notification(window) {
+            // A banner has no keyboard focus and cannot originate a popup.
+            // Its automatic close must preserve gestures on other Shell roots.
+            if let Some(surface) = window.wl_surface() {
+                self.shell_input.revoke_surface(&surface);
+            }
+        } else if self.mapped_windows.contains(window) && self.is_shell(window) {
             // A later remap of this same role cannot revive pre-withdraw input.
             self.launch_intents.revoke_foreground();
             self.shell_input.revoke();

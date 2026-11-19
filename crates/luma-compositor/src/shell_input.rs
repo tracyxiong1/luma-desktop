@@ -242,6 +242,14 @@ impl ShellInput {
         self.content_plans.clear();
     }
 
+    pub(crate) fn revoke_surface(&mut self, surface: &WlSurface) {
+        let before = self.receipts.len();
+        self.receipts.retain(|receipt| &receipt.surface != surface);
+        self.revoked = self
+            .revoked
+            .saturating_add((before - self.receipts.len()) as u64);
+    }
+
     fn prune(&mut self, current: Option<InputOrigin>, seat: &Seat<Luma>) {
         let now = Instant::now();
         self.gestures.prune(now);
