@@ -21,12 +21,12 @@ Window {
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
     property int selectedMenu: 0
     function selectMenu(direction) {
-        const count = desktopMenu.visible ? 2 : 3
+        const count = desktopMenu.visible ? 2 : 4
         selectedMenu = (selectedMenu + direction + count) % count
         if (desktopMenu.visible) {
             desktopMenu.alternatePage = selectedMenu === 1
         } else {
-            const button = [desktopButton, windowButton, notificationButton][selectedMenu]
+            const button = [desktopButton, windowButton, controlButton, notificationButton][selectedMenu]
             button.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         }
         record()
@@ -61,7 +61,7 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: ["desktops", "window", "notifications"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: ["desktops", "window", "controls", "notifications"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
             notification_button: {x: notificationButton.x + notificationButton.parent.x, y: notificationButton.y + notificationButton.parent.y,
@@ -69,6 +69,10 @@ Window {
             notification_center: {visible: notificationCenter.visible, native_focused: bridge.windowMenuFocused(notificationCenter),
                 opening: bridge.windowMenuOpening(notificationCenter), quiet: notifications.doNotDisturb, count: notificationCenter.recentCount,
                 x: notificationCenter.parentPosition.x, y: notificationCenter.parentPosition.y},
+            control_button: {x: controlButton.x + controlButton.parent.x, y: controlButton.y + controlButton.parent.y,
+                width: controlButton.width, height: controlButton.height, focused: controlButton.activeFocus},
+            control_center: {visible: controlCenter.visible, native_focused: bridge.windowMenuFocused(controlCenter),
+                opening: bridge.windowMenuOpening(controlCenter)},
             menu: {pointer_gesture: desktopMenu.pointerGestureActive, pointer_release: desktopMenu.lastPointerRelease, page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
                 opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
                 focused_action: desktopMenu.focusedAction}})
@@ -211,6 +215,44 @@ Window {
             onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
         }
         ToolButton {
+            id: controlButton
+            text: qsTr("Controls")
+            Accessible.name: qsTr("Control Center")
+            Layout.fillHeight: true
+            Layout.maximumHeight: panel.height
+            hoverEnabled: true
+            PopupTrigger { id: controlPress; bridge: panel.bridge }
+            onPressed: { panel.selectedMenu = 2; controlPress.begin() }
+            onClicked: controlCenter.openPair(controlPress.take(), panel.bridge.capturePopupInput())
+            onCanceled: controlPress.cancel()
+            onActiveFocusChanged: {
+                if (!activeFocus) controlPress.cancel()
+                else panel.selectedMenu = 2
+                panel.record()
+            }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            Keys.onDownPressed: event => { if (!event.isAutoRepeat) controlCenter.openKey() }
+            Accessible.onPressAction: { controlPress.cancel(); controlCenter.openAccessible() }
+            background: Rectangle {
+                radius: theme.tokens.radius.small
+                color: controlButton.down || controlButton.visualFocus || controlCenter.visible
+                    ? theme.tokens.colors.selection : controlButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
+            }
+            ControlCenter {
+                id: controlCenter
+                parent: controlButton
+                bridge: panel.bridge
+                audio: audioOutput
+                parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
+                    + controlButton.width - width), panel.height)
+                onOpened: Qt.callLater(panel.record)
+                onClosed: Qt.callLater(panel.record)
+            }
+        }
+        ToolButton {
             id: notificationButton
             text: qsTr("Notifications")
             Layout.fillHeight: true
@@ -219,12 +261,12 @@ Window {
             Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on") : ""
             PopupTrigger { id: notificationPress; bridge: panel.bridge }
             Accessible.pressed: notificationPress.handle.length > 0
-            onPressed: { panel.selectedMenu = 2; notificationPress.begin() }
+            onPressed: { panel.selectedMenu = 3; notificationPress.begin() }
             onClicked: notificationCenter.openPair(notificationPress.take(), panel.bridge.capturePopupInput())
             onCanceled: notificationPress.cancel()
             onActiveFocusChanged: {
                 if (!activeFocus) notificationPress.cancel()
-                else panel.selectedMenu = 2
+                else panel.selectedMenu = 3
                 panel.record()
             }
             Keys.onLeftPressed: panel.selectMenu(-1)

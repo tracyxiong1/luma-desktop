@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Exercise the actual panel against an isolated PulseAudio server and real output changes."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import tempfile
+import time
+
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+common = runpy.run_path(str(ROOT/'scripts/verify-overview-accessibility.py'))
+helpers = common['helpers']
+Accessibility = common['accessibility_helpers'].Accessibility
+
+
+class PulseFixture:
+    def __init__(self, bundle, directory, log):
+        self.bundle, self.directory, self.log = bundle.resolve(), directory, log
+        self.socket = directory/'native.sock'
+        self.server = f'unix:{self.socket}'
+        self.process = None
+
+    def start(self):
+        libraries = self.bundle/'usr/lib/x86_64-linux-gnu'
+        modules = next(self.bundle.rglob('module-null-sink.so')).parent
+        config = self.directory/'fixture.pa'
+        config.write_text(f'load-module module-native-protocol-unix socket={self.socket} auth-anonymous=true\n'
+                          'load-module module-null-sink sink_name=luma_a sink_properties=device.description=Luma_Speakers\n'
+                          'load-module module-null-sink sink_name=luma_b sink_properties=device.description=Luma_Headphones\n'
+                          'set-default-sink luma_a\n')
+        environment = dict(os.environ, HOME=str(self.directory), XDG_CONFIG_HOME=str(self.directory),
+                           XDG_RUNTIME_DIR=str(self.directory), PULSE_RUNTIME_PATH=str(self.directory),
+                           LD_LIBRARY_PATH=f'{libraries}:{libraries}/pulseaudio:{modules}')
+        environment.pop('DBUS_SESSION_BUS_ADDRESS', None)
+        with self.log.open('ab') as log:
+            self.process = subprocess.Popen([self.bundle/'usr/bin/pulseaudio', '-n', '-F', config,
+                                            '--daemonize=no', '--exit-idle-time=-1', '--use-pid-file=no',
+                                            '--fail=yes', f'--dl-search-path={modules}'],
+                                           env=environment, stdout=log, stderr=log)
+        wait(lambda: self.socket.is_socket() or self.process.poll() is not None, 'owned audio daemon', 8)
+        if self.process.poll() is not None:
+            raise RuntimeError(f'Owned audio daemon did not start. See {self.log}')
+        self.call('set-sink-volume', 'luma_a', '40%', '20%')
+        self.call('set-sink-volume', 'luma_b', '30%')
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            self.process.send_signal(signal.SIGCONT)
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+
+    def call(self, *args):
+        return subprocess.check_output(['pactl', '--server', self.server, '--format=json', *args], timeout=4)
+
+    def sink(self, name):
+        return next(row for row in json.loads(self.call('list', 'sinks')) if row['name'] == name)
+
+    def volumes(self, name):
+        return tuple(round(v['value']*100/65536, 2) for v in self.sink(name)['volume'].values())
+
+
+def exercise(desk, a11y, audio, record, configured):
+    run, state, send = desk.run, desk.state, desk.send
+
+    def panel():
+        return helpers.read(run/'shell-state.json').get('top_panel', {})
+
+    def center():
+        return panel().get('control_center', {})
+
+    def display():
+        o = state()['outputs'][0]
+        return f'Display 1 · {o["width"]} × {o["height"]} · {o["scale"]:g}×'
+
+    def point(name):
+        x, y, w, h = a11y.node(name, 'push button')['rect']
+        scale = state()['outputs'][0]['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def focus(name):
+        a11y.node(name, 'push button', focused=True)
+
+    def click(name):
+        send('mousemove', *point(name), 'click', 1)
+
+    def volume(value):
+        return a11y.node(f'Output volume {value} percent', 'label')
+
+    def activate_controls():
+        send('key', 'Super_L+F2')
+        wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'real menu bar focus')
+        send('key', 'Right', 'Right')
+        wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
+        send('key', 'Down')
+        wait(lambda: center().get('native_focused') and center().get('opening'), 'actual Controls popup is focused')
+
+    notes = wait(lambda: next((w for w in state()['windows'] if w['title'] == 'Luma Notes' and w['visible']), None),
+                 'Notes opens on the private display')
+    activate_window_menu(desk.control, run, notes['id'], send)
+    wait(lambda: helpers.read(run/'qt-ime.json').get('focused'), 'Notes has the original edit focus')
+    activate_controls()
+    a11y.node(display(), 'label')
+
+    if not configured:
+        a11y.node('Audio service is not configured for this session', 'label')
+        assert not a11y.find('Increase volume', 'push button') and audio.volumes('luma_a') == (40, 20)
+        record('a session with no audio device configured still shows real display state')
+        return
+
+    a11y.node('Luma_Speakers', 'label')
+    volume(40)
+    send('key', 'Tab')
+    focus('Decrease volume')
+    send('key', 'Tab')
+    focus('Increase volume')
+    send('key', 'space')
+    volume(45)
+    assert audio.volumes('luma_a') == (45, 22.5)
+    record('keyboard volume changes the actual default sink and preserves its channel balance')
+
+    audio.call('set-sink-volume', 'luma_a', '63%')
+    volume(63)
+    if desk.remote:
+        a11y.press('Mute', 'push button')
+        time.sleep(.2)
+        assert not audio.sink('luma_a')['mute']
+        click('Mute')
+    else:
+        a11y.press('Mute', 'push button')
+    a11y.node('Unmute', 'push button')
+    assert audio.sink('luma_a')['mute']
+    click('Unmute')
+    a11y.node('Mute', 'push button')
+    assert not audio.sink('luma_a')['mute']
+    record('external volume and mute are confirmed by the daemon and the live Controls panel')
+
+    send('mousemove', *point('Increase volume'), 'mousedown', 1)
+    wait(lambda: (button := a11y.find('Increase volume', 'push button')) and 'pressed' in button['states'],
+         'original audio button press captured by Qt')
+    audio.call('set-default-sink', 'luma_b')
+    a11y.node('Luma_Headphones', 'label')
+    volume(30)
+    send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'real release')
+    assert audio.volumes('luma_b') == (30, 30)
+    click('Increase volume')
+    volume(35)
+    assert audio.volumes('luma_b') == (35, 35) and audio.volumes('luma_a') == (63, 63)
+    record('changing the default device invalidates its held operation and a fresh click targets the new device')
+
+    audio.process.send_signal(signal.SIGSTOP)
+    try:
+        click('Increase volume')
+        a11y.node('Could not change audio. Try again.', 'label')
+    finally:
+        audio.process.send_signal(signal.SIGCONT)
+    volume(35)
+    assert audio.volumes('luma_b') == (35, 35)
+    click('Increase volume')
+    volume(40)
+    assert audio.volumes('luma_b') == (40, 40) and not a11y.find('Could not change audio. Try again.')
+    record('a stalled real write reports failure and a fresh request succeeds after the daemon resumes')
+
+    audio.stop()
+    a11y.node('Audio service unavailable', 'label')
+    assert not a11y.find('Increase volume', 'push button')
+    audio.start()
+    a11y.node('Luma_Speakers', 'label')
+    volume(40)
+    click('Decrease volume')
+    volume(35)
+    assert audio.volumes('luma_a') == (35, 17.5)
+    record('disconnect hides stale controls and the same open panel recovers when the service returns')
+
+    send('key', 'Escape')
+    wait(lambda: not center().get('visible') and panel().get('native_focused'), 'the borrowed bar focus returns')
+    send('key', 'Escape')
+    send('key', 'f')
+    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'f', 'the original Notes input works again')
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: state()['outputs'][0]['width'] == 640 and state()['outputs'][0]['scale'] == 1.5,
+             'actual remote fractional output')
+    else:
+        send('windowsize', '--sync', desk.session['host_window'], 900, 660)
+        wait(lambda: state()['outputs'][0]['width'] == 900, 'actual host output resize')
+    activate_controls()
+    a11y.node(display(), 'label')
+    assert panel()['control_button']['x'] + panel()['control_button']['width'] < panel()['clock_geometry']['x']
+    record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pulse-root', type=Path, required=True)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = ROOT/'.local/verification'/f'control-center-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    home = base/'home'
+    home.mkdir(parents=True, mode=0o700)
+    paths = [Path(__file__), *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
+                 'main.py', 'PopupTrigger.qml', 'popup_authority.py')],
+             *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
+                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py')],
+             ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+        str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
+        print(name, flush=True)
+
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    original = [path_identity(p) for p in references]
+    try:
+        with tempfile.TemporaryDirectory(prefix='luma-pulse-') as temporary:
+            audio = PulseFixture(args.pulse_root, Path(temporary), base/'pulse.log')
+            audio.start()
+            try:
+                for configured in (True, False):
+                    run = base/('session' if configured else 'unconfigured')
+                    extra = ('--audio-socket', str(audio.socket)) if configured else ()
+                    with helpers.launch(run, home, base/'profile', remote=args.remote_input,
+                                        extra_args=extra, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
+                                            'PULSE_SERVER': audio.server}) as (proc, session):
+                        result['running_core_sha256'] = session['compositor_build']['sha256']
+                        with ControlClient(session['runtime']) as control:
+                            remote = RemoteInput(session, run, control) if args.remote_input else None
+                            a11y = Accessibility(session, run)
+                            try:
+                                wait(lambda: a11y.request('locate'), 'real AT-SPI registration')
+                                exercise(helpers.Desktop(run, session, control, remote), a11y, audio, record, configured)
+                            finally:
+                                a11y.close()
+                                if remote:
+                                    remote.close(control)
+                    assert proc.returncode == 0
+                    if configured:
+                        audio.call('set-sink-volume', 'luma_a', '40%', '20%')
+            finally:
+                audio.stop()
+        assert not audio.socket.exists() and [path_identity(p) for p in references] == original
+        record('isolated sessions and owned PulseAudio daemon exit without touching the reference display')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

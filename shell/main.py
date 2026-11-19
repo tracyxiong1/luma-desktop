@@ -781,6 +781,11 @@ class Desktop(QObject):
         outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []
         return outputs[0]['height'] if outputs else 800
 
+    @Property('QVariantList', notify=changed)
+    def panelDisplays(self):
+        outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []
+        return [{key: output[key] for key in ('name', 'width', 'height', 'scale')} for output in outputs]
+
     @Property(bool, notify=changed)
     def ready(self):
         return self._connected and self._registered
@@ -1820,6 +1825,7 @@ def main():
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(health_channel)
     if desktop:
+        from audio_output import AudioOutput
         from wallpaper import Wallpapers
         from desktop_items import DesktopItems
         from desktop_calendar import DesktopCalendar
@@ -1834,6 +1840,7 @@ def main():
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
+        engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop))
         engine.rootContext().setContextProperty("notifications", notifications)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):
