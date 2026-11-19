@@ -1,12 +1,13 @@
-"""Recognize image-only PDFs in the resource-limited extraction process."""
+"""Recognize image-only PDF pages in the resource-limited extraction process."""
 from contextlib import closing
 import ctypes as C
+from functools import partial
 import math
 import os
 import re
 
 from ocr_runtime import LIBRARIES, MODELS, verify
-from pdf_search_extract import MAX_SCAN_PAGES, has_image, load_pdfium
+from pdf_search_extract import extract as extract_pdf
 
 
 MAX_EDGE = 1680
@@ -33,7 +34,7 @@ def tesseract(directory):
     return api
 
 
-def recognize(pdfium, page, api, engine):
+def recognize(api, engine, pdfium, page):
     width, height = page.get_size()
     if any(not math.isfinite(edge) or edge <= 0 for edge in (width, height)):
         raise ValueError('Invalid PDF page size')
@@ -52,30 +53,15 @@ def recognize(pdfium, page, api, engine):
 
 
 def extract(data, max_text):
-    pdfium = load_pdfium()
     directory, _ = verify()
-    with pdfium.PdfDocument(data) as document:
-        if pdfium.raw.FPDF_GetSecurityHandlerRevision(document) != -1:
-            return b'', False
-        if len(document) > MAX_SCAN_PAGES:
+    api = tesseract(directory)
+    engine = api.TessBaseAPICreate()
+    if not engine:
+        return b'', True
+    try:
+        if api.TessBaseAPIInit3(engine, os.fsencode(directory/MODELS), b'eng+chi_sim'):
             return b'', True
-        api = tesseract(directory)
-        engine = api.TessBaseAPICreate()
-        if not engine:
-            return b'', True
-        try:
-            if api.TessBaseAPIInit3(engine, os.fsencode(directory/MODELS), b'eng+chi_sim'):
-                return b'', True
-            body = bytearray()
-            for index in range(len(document)):
-                with closing(document[index]) as page:
-                    if not has_image(pdfium, page):
-                        continue
-                    block = recognize(pdfium, page, api, engine)
-                    if len(body) + len(block) + 1 > max_text:
-                        return b'', True
-                    body.extend(block)
-                    body.extend(b'\n')
-            return body, False
-        finally:
-            api.TessBaseAPIDelete(engine)
+        body, limited, _ = extract_pdf(data, max_text, recognize=partial(recognize, api, engine))
+        return body, limited
+    finally:
+        api.TessBaseAPIDelete(engine)

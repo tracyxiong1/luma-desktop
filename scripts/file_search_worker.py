@@ -16,7 +16,7 @@ import time
 from application_catalog_watch import ENTRY_EVENTS, EVENT, IN_IGNORED, IN_ONLYDIR, IN_Q_OVERFLOW, SELF_EVENTS
 from application_content import FIELDS, current_identity
 from document_search_extract import (DOCUMENT_MEMORY, FORMATS, LIMITED, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_TEXT,
-                                     OCR_MEMORY, SCANNED, UNSUPPORTED)
+                                     NEEDS_OCR, OCR_MEMORY, PARTIAL, UNSUPPORTED)
 from ocr_runtime import verify as verify_ocr
 from search_index_cache import SearchIndexCache
 from search_preferences import SearchPreferences
@@ -78,13 +78,13 @@ def extract_document(data, mode, timeout, environment):
                 [sys.executable, '-Es', str(Path(__file__).with_name('document_search_extract.py')),
                  str(os.getpid()), mode],
                 input=data, stdout=result, stderr=subprocess.DEVNULL, timeout=timeout, env=environment)
-            if child.returncode:
+            if child.returncode not in (0, NEEDS_OCR, PARTIAL):
                 return '', child.returncode
             result.seek(0)
             text = result.read(MAX_DOCUMENT_TEXT+1)
             if len(text) > MAX_DOCUMENT_TEXT:
                 return '', LIMITED
-            return search_text(text.decode('utf-8')), 0
+            return search_text(text.decode('utf-8')), child.returncode
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return '', LIMITED
 
@@ -106,8 +106,9 @@ def read_structured_document(data, mode, ocr=None):
     if mode == 'pdf' and ocr is not None:
         mode = 'pdf-detect-scan'
     body, status = extract_document(data, mode, DOCUMENT_TIMEOUT, {'LANG': 'C.UTF-8'})
-    if status == SCANNED:
-        body, status = ocr.extract(data)
+    if status == NEEDS_OCR:
+        recognized, status = ocr.extract(data)
+        return (recognized, False) if status == 0 else (body, True)
     return body, status not in (0, UNSUPPORTED)
 
 
@@ -162,7 +163,8 @@ class Contents:
         self.refresh = False
 
     def step(self, directory_fd):
-        (directory, name), identity = self.pending.popleft()
+        key, identity = self.pending.popleft()
+        directory, name = key
         mode = name.casefold().rpartition('.')[2]
         structured = mode in FORMATS
         data = b''
@@ -176,16 +178,17 @@ class Contents:
             pass
         if structured:
             body, limited = read_structured_document(data, mode, self.ocr)
-            if limited:
-                self.document_limits.add((directory, name))
         else:
-            body = read_text(data)
-        self.entries[directory, name] = identity, body
-        self.dirty |= bool(body)
+            body, limited = read_text(data), False
+        if limited:
+            self.document_limits.add(key)
+        self.entries[key] = identity, body
+        self.dirty |= bool(body) and not limited
 
     def flush(self):
         if self.cache is not None and self.dirty and not self.pending:
-            self.cache.save(self.entries)
+            # Keep incomplete bodies in memory so a fresh worker can retry their OCR.
+            self.cache.save({key: entry for key, entry in self.entries.items() if key not in self.document_limits})
             self.dirty = False
 
     def rank(self, key, identity, terms, exact):

@@ -17,7 +17,7 @@ def load_pdfium():
     return pdfium
 
 
-def extract(data, max_text, *, detect_scans):
+def extract(data, max_text, *, detect_scans=False, recognize=None):
     if not data.lstrip().startswith(b'%PDF-'):
         return b'', False, False
     pdfium = load_pdfium()
@@ -29,25 +29,29 @@ def extract(data, max_text, *, detect_scans):
             if pages > MAX_PDF_PAGES:
                 return b'', True, False
             body = bytearray()
+            scanned = 0
+            inspect_images = detect_scans or recognize is not None
             for index in range(pages):
-                with closing(document[index]) as page, closing(page.get_textpage()) as text:
-                    if text.count_chars() > max_text:
-                        return b'', True, False
-                    block = text.get_text_bounded().encode('utf-8', 'replace')
+                with closing(document[index]) as page:
+                    with closing(page.get_textpage()) as text:
+                        if text.count_chars() > max_text:
+                            return b'', True, False
+                        selectable = text.get_text_bounded()
+                    block = selectable.encode('utf-8', 'replace')
+                    if (inspect_images and scanned <= MAX_SCAN_PAGES
+                            and not selectable.strip() and has_image(pdfium, page)):
+                        scanned += 1
+                        if recognize is not None:
+                            if scanned > MAX_SCAN_PAGES:
+                                return b'', True, False
+                            block = recognize(pdfium, page)
                     if len(body) + len(block) + 1 > max_text:
                         return b'', True, False
                     body.extend(block)
                     body.extend(b'\n')
-            if detect_scans and not body.decode('utf-8').strip():
-                for index in range(pages):
-                    with closing(document[index]) as page:
-                        if has_image(pdfium, page):
-                            if pages > MAX_SCAN_PAGES:
-                                return b'', True, False
-                            return b'', False, True
     except pdfium.PdfiumError:
         return b'', False, False
-    return body, False, False
+    return body, scanned > MAX_SCAN_PAGES, detect_scans and 0 < scanned <= MAX_SCAN_PAGES
 
 
 def has_image(pdfium, page):
