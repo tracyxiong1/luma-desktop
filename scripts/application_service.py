@@ -1463,9 +1463,14 @@ class ApplicationService(NativeWindowOwners):
             item = next((launch for launch in reversed(launches) if launch['desktop_id'] == entry.desktop_id), None)
             applications = [app for app in self.core_state['applications']
                             if app['desktop_id'] == entry.desktop_id and app['mapped_window_ids']]
-            entries.append(dict(entry.public(), entry_fingerprint=self.entry_fingerprint(entry),
-                state=item['state'] if item else ('running' if applications else 'available'),
-                detail=item['detail'] if item else ('Running' if applications else entry.unsupported),
+            try:
+                fingerprint, _, _ = self.entry_plan(entry)
+                launch_error = ''
+            except EntryError as error:
+                fingerprint, launch_error = '', str(error)[:256]
+            entries.append(dict(entry.public(), entry_fingerprint=fingerprint, launch_blocked=bool(launch_error),
+                state=item['state'] if item else ('running' if applications else 'unavailable' if launch_error else 'available'),
+                detail=launch_error or (item['detail'] if item else 'Running' if applications else ''),
                 instance=item['instance'] if item else '',
                 application_ids=item['application_ids'] if item else [app['id'] for app in applications]))
         # Budget the complete wire envelope, including every diagnostic and

@@ -352,11 +352,19 @@ ApplicationWindow {
                             if (item) item.cancelActivation()
                         }
                     }
+                    function allowLaunch(item) {
+                        if (!item.launchError.length) return true
+                        actionError = ""
+                        item.announceLaunchError()
+                        desktop.directory.refresh()
+                        return false
+                    }
                     function beginCurrent(key) {
                         if (pendingAction.length) return
                         cancelKeyboard()
                         const item = applicationList.currentItem
                         if (!item || !opened || desktop.launchMenuOpening(applicationDirectory) !== openingKey) return
+                        if (!allowLaunch(item)) return
                         keyboardKey = key
                         keyboardHandle = desktop.beginLaunchActivation(applicationDirectory,
                             item, item.launchTarget, desktop.captureInput())
@@ -523,7 +531,9 @@ ApplicationWindow {
                                 id: applicationResult
                                 required property var catalogInfo
                                 required property int index
-                                readonly property string actionText: catalogInfo.state === "failed" ? "Retry"
+                                readonly property string launchError: catalogInfo.launch_blocked ? catalogInfo.detail : ""
+                                readonly property string actionText: launchError.length ? "Unavailable"
+                                    : catalogInfo.state === "failed" ? "Retry"
                                     : catalogInfo.state === "running" ? "Show"
                                     : catalogInfo.state === "starting" ? "Starting…"
                                     : catalogInfo.state === "running_no_window" ? "Running" : "Open"
@@ -546,6 +556,9 @@ ApplicationWindow {
                                 readonly property string launchOwnerKey: "catalog:" + catalogInfo.id + ":" + launchTarget
                                 property string activationHandle: ""
                                 property int activationKey: 0
+                                function announceLaunchError() {
+                                    Accessible.announce(catalogInfo.name + ". " + actionDescription, Accessible.Polite)
+                                }
                                 function cancelActivation() {
                                     if (activationHandle.length) desktop.cancelLaunchAction(activationHandle)
                                     activationHandle = ""
@@ -558,6 +571,7 @@ ApplicationWindow {
                                 function beginActivation(key) {
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
                                     cancelActivation()
+                                    if (!applicationDirectory.allowLaunch(applicationResult)) return
                                     activationKey = key
                                     activationHandle = desktop.beginLaunchActivation(applicationDirectory,
                                         applicationResult, launchTarget, desktop.captureInput())
@@ -576,6 +590,7 @@ ApplicationWindow {
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
                                     applicationList.currentIndex = index
                                     forceActiveFocus(Qt.OtherFocusReason)
+                                    if (!applicationDirectory.allowLaunch(applicationResult)) return
                                     applicationDirectory.pendingAction = desktop.launchAccessible(applicationDirectory,
                                         applicationResult, launchTarget)
                                     applicationDirectory.actionError = applicationDirectory.pendingAction.length ? "" : "Could not open this application."
@@ -626,7 +641,8 @@ ApplicationWindow {
                                             text: applicationResult.detailText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
-                                            color: catalogInfo.state === "failed" ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                            color: catalogInfo.state === "failed" || applicationResult.launchError.length
+                                                ? theme.tokens.colors.error : theme.tokens.colors.muted
                                             font.pixelSize: theme.tokens.font.small
                                             Accessible.ignored: true
                                         }
