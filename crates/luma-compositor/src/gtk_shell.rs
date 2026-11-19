@@ -15,6 +15,7 @@ use smithay::{
         compositor::with_states,
         shell::xdg::{SurfaceCachedState, ToplevelSurface},
     },
+    xwayland::X11Surface,
 };
 
 use crate::Luma;
@@ -59,6 +60,22 @@ pub struct MenuExport {
     application_actions: Option<String>,
 }
 
+impl MenuExport {
+    fn new(
+        menu: Option<String>,
+        bus: Option<String>,
+        window_actions: Option<String>,
+        application_actions: Option<String>,
+    ) -> Option<Self> {
+        Some(Self {
+            menu: menu.filter(|path| object_path(path))?,
+            bus: bus.filter(|name| unique_bus(name))?,
+            window_actions: window_actions.filter(|path| object_path(path)),
+            application_actions: application_actions.filter(|path| object_path(path)),
+        })
+    }
+}
+
 fn object_path(path: &str) -> bool {
     path.len() <= 512
         && path.strip_prefix('/').is_some_and(|suffix| {
@@ -87,6 +104,16 @@ pub fn menu_export(surface: &WlSurface) -> Option<MenuExport> {
         .iter()
         .rev()
         .find_map(|hint| hint.data::<GtkSurfaceData>()?.menu.lock().ok()?.clone())
+}
+
+pub fn x11_menu_export(surface: &X11Surface) -> Option<MenuExport> {
+    let properties = surface.gtk_menu_properties();
+    MenuExport::new(
+        properties.menubar.or(properties.app_menu),
+        properties.bus,
+        properties.window_actions,
+        properties.app_actions,
+    )
 }
 
 pub fn init(display: &DisplayHandle) {
@@ -266,16 +293,12 @@ impl Dispatch<GtkSurface1, GtkSurfaceData> for Luma {
                 application_object_path,
                 ..
             } => {
-                let menu = menubar_path
-                    .or(app_menu_path)
-                    .filter(|path| object_path(path));
-                let bus = unique_bus_name.filter(|name| unique_bus(name));
-                *data.menu.lock().unwrap() = menu.zip(bus).map(|(menu, bus)| MenuExport {
-                    bus,
-                    menu,
-                    window_actions: window_object_path.filter(|path| object_path(path)),
-                    application_actions: application_object_path.filter(|path| object_path(path)),
-                });
+                *data.menu.lock().unwrap() = MenuExport::new(
+                    menubar_path.or(app_menu_path),
+                    unique_bus_name,
+                    window_object_path,
+                    application_object_path,
+                );
             }
             gtk_surface1::Request::Present { .. } | gtk_surface1::Request::RequestFocus { .. } => {}
             _ => unreachable!(),

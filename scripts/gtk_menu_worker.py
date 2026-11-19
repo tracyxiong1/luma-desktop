@@ -6,6 +6,8 @@ import sys
 
 from gi.repository import Gio, GLib
 
+from x11_client_identity import X11IdentityError, process_start_ticks
+
 
 MAX_ITEMS = 32
 MAX_MODELS = 32
@@ -134,6 +136,12 @@ def main():
         GLib.Variant('(s)', (endpoint['bus'],)), GLib.VariantType.new('(u)'), Gio.DBusCallFlags.NONE, 1000, None)
     if pid.unpack()[0] != endpoint['pid']:
         return 2
+    if 'start_ticks' in endpoint:
+        try:
+            if process_start_ticks(endpoint['pid']) != endpoint['start_ticks']:
+                return 2
+        except X11IdentityError:
+            return 2
     Menu(connection, endpoint).run()
     return 0
 

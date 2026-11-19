@@ -46,7 +46,11 @@ class GtkMenu(QObject):
     def sync(self):
         current = self.desktop.menuInfo
         endpoint = current.get('gtk_menu')
-        target = dict(endpoint, pid=current['pid'], window=current['window']) if endpoint and current.get('pid') else None
+        owner = current.get('x11_owner')
+        pid = owner['pid'] if owner else current.get('pid')
+        target = dict(endpoint, pid=pid, window=current['window']) if endpoint and pid else None
+        if target and owner:
+            target.update(start_ticks=owner['start_ticks'], binding=owner['binding'])
         if target == self.target:
             return
         self.close()

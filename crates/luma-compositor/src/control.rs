@@ -1026,7 +1026,12 @@ impl Luma {
                 "tile_refusals":tile_refusals,
                 "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
                 "active":self.active_window.as_ref() == Some(window)});
-                if let Some(menu) = surface.as_deref().and_then(crate::gtk_shell::menu_export) {
+                let menu = match window.x11_surface() {
+                    Some(x11) if value["x11_owner"].is_object() => crate::gtk_shell::x11_menu_export(x11),
+                    Some(_) => None,
+                    None => surface.as_deref().and_then(crate::gtk_shell::menu_export),
+                };
+                if let Some(menu) = menu {
                     value["gtk_menu"] = json!(menu);
                 }
                 Some(value)

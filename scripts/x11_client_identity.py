@@ -79,7 +79,7 @@ def _request(display, xauthority, window_id, window_generation,
                 xwayland_generation=xwayland_generation, challenge=challenge)
 
 
-def _process_start_ticks(pid):
+def process_start_ticks(pid):
     """Read a live same-UID process, using an open proc directory throughout."""
     if type(pid) is not int or not 0 < pid <= 0x7fffffff:
         raise X11IdentityError('invalid_client_pid')
@@ -126,7 +126,7 @@ def _validate_reply(request, reply):
     if reply.get('destroy_observed') is not False:
         raise X11IdentityError('window_destroyed_during_query')
     _decimal(reply.get('start_ticks'), 'start_ticks')
-    if _process_start_ticks(reply.get('pid')) != reply['start_ticks']:
+    if process_start_ticks(reply.get('pid')) != reply['start_ticks']:
         raise X11IdentityError('client_process_changed')
     return reply
 
@@ -305,20 +305,20 @@ class _XlibQuery:
             self._check_window()
             self._check_events()
             base, pid = self._identity()
-            before = _process_start_ticks(pid)
+            before = process_start_ticks(pid)
             try:
                 pidfd = os.pidfd_open(pid)
             except (OSError, AttributeError):
                 raise X11IdentityError('client_pidfd_unavailable') from None
             if select.select([pidfd], [], [], 0)[0]:
                 raise X11IdentityError('client_exited')
-            if _process_start_ticks(pid) != before:
+            if process_start_ticks(pid) != before:
                 raise X11IdentityError('client_process_changed')
             if self._identity() != (base, pid):
                 raise X11IdentityError('xres_client_changed')
             self._check_window()
             self._check_events()
-            if select.select([pidfd], [], [], 0)[0] or _process_start_ticks(pid) != before:
+            if select.select([pidfd], [], [], 0)[0] or process_start_ticks(pid) != before:
                 raise X11IdentityError('client_process_changed')
             # One last round trip covers the second procfs check too.
             self._check_events()

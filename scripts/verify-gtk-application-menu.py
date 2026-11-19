@@ -20,16 +20,20 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
-def exercise(desk, session, record):
+def exercise(desk, session, record, xwayland):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
     def menu():
         return panel().get('application_menu', {})
 
+    initial_title = 'Luma X11 Probe' if xwayland else 'Luma GTK Probe'
     window = wait(lambda: next((w for w in desk.state()['windows']
-                                if w['mapped'] and w.get('gtk_menu') and w['title'] == 'Luma GTK Probe'), None),
-                  'GTK Wayland application exports its real per-surface menu')
+                                if w['mapped'] and w.get('gtk_menu') and w['title'] == initial_title), None),
+                  'the real GTK application exports its window menu')
+    assert window['backend'] == ('x11' if xwayland else 'wayland')
+    if xwayland:
+        assert window['x11_owner']['pid'] == session['x11_pid']
     notes = wait(lambda: next((w for w in desk.state()['windows']
                                if w['title'] == 'Luma Notes' and w['mapped'] and w['buffer']), None),
                  'the Notes window is ready as a focus target')
@@ -59,6 +63,26 @@ def exercise(desk, session, record):
                               env=env, capture_output=True, timeout=5)
     assert rejected.returncode == 2 and not rejected.stdout, rejected.stderr
     record('a different process cannot bind the GTK window to the real exporter bus name')
+    if xwayland:
+        owner = window['x11_owner']
+        stale = dict(endpoint, pid=owner['pid'], start_ticks=str(int(owner['start_ticks'])+1))
+        rejected = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/gtk_menu_worker.py'), json.dumps(stale)],
+                                  env=env, capture_output=True, timeout=5)
+        assert rejected.returncode == 2 and not rejected.stdout, rejected.stderr
+        record('the real D-Bus PID must also match the original XRes process start time')
+
+        def property_command(*args):
+            x11_env = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+            return subprocess.check_output(['xprop', '-id', str(window['x11_id']), *args],
+                                           env=x11_env, timeout=5, text=True)
+
+        # Exercise an ordinary property update on the owned GTK test window.
+        property_command('-f', '_NET_WM_PID', '32c', '-set', '_NET_WM_PID', str(os.getpid()))
+        claimed = wait(lambda: next((w for w in desk.state()['windows']
+                                     if w['id'] == window['id'] and w['pid'] == os.getpid()), None),
+                       'the X11 PID property really changed')
+        assert claimed['x11_owner'] == owner and finish_action()
+        record('a changed client PID property leaves the XRes-verified menu identity intact')
 
     def open_menu():
         if not panel().get('native_focused'):
@@ -93,7 +117,7 @@ def exercise(desk, session, record):
     advanced()
     desk.send('key', 'Return')
     level(2, 'Advanced')
-    assert any(w['id'] == window['id'] and w['title'] == 'Luma GTK Probe' for w in desk.state()['windows'])
+    assert any(w['id'] == window['id'] and w['title'] == initial_title for w in desk.state()['windows'])
     desk.send('key', 'Left')
     level(1, 'Tools')
     wait(lambda: menu().get('selection') == 1, 'the original submenu is reselected on return')
@@ -152,10 +176,31 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
                      for w in desk.state()['windows']), 'the replacement submenu action remains usable')
     record('a live structure change cancels a held action and the reopened menu dispatches the replacement')
 
+    if xwayland:
+        pointer_open()
+        advanced()
+        desk.send('keydown', 'Return')
+        try:
+            property_command('-remove', '_GTK_UNIQUE_BUS_NAME')
+            wait(lambda: not menu().get('opened') and not menu().get('visible'),
+                 'withdrawing the X11 property closes the original popup')
+        finally:
+            desk.send('keyup', 'Return')
+        assert any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 2' for w in desk.state()['windows'])
+        property_command('-f', '_GTK_UNIQUE_BUS_NAME', '8u', '-set', '_GTK_UNIQUE_BUS_NAME', endpoint['bus'])
+        wait(finish_action, 'the restored property republishes the original menu')
+        pointer_open()
+        advanced()
+        desk.send('key', 'Return')
+        wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 3'
+                         for w in desk.state()['windows']), 'the restored endpoint accepts fresh input')
+        record('removing an X11 address cancels the held action and restoring it allows a fresh activation')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--xwayland', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -165,8 +210,9 @@ def main():
     sources = ('scripts/verify-gtk-application-menu.py', 'scripts/gtk_menu_worker.py', 'tests/clients/gtk_probe.py',
                'shell/gtk_menu.py', 'shell/main.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
-               'protocols/gtk-shell.xml')
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+               'protocols/gtk-shell.xml', 'scripts/x11_client_identity.py', 'scripts/run-session.py',
+               'dependencies/smithay/source.json', 'dependencies/smithay/0024-x11-gtk-menu-properties.patch')
+    result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name):
@@ -174,13 +220,14 @@ def main():
         print(name, flush=True)
 
     try:
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=('--with-gtk',),
+        backend = '--with-x11' if args.xwayland else '--with-gtk'
+        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=(backend,),
                                extra_env={'LUMA_GTK_MENU_FIXTURE':'1'}) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), session, record)
+                    exercise(SESSION['Desktop'](run, session, control, remote), session, record, args.xwayland)
                 finally:
                     if remote:
                         remote.close(control)

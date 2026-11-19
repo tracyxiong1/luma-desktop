@@ -26,7 +26,7 @@ class IdentityBoundaryChecks(unittest.TestCase):
 
     def proof(self):
         return dict(ok=True, **{k: self.arguments[k] for k in identity._BINDING_FIELDS},
-                    pid=os.getpid(), start_ticks=identity._process_start_ticks(os.getpid()),
+                    pid=os.getpid(), start_ticks=identity.process_start_ticks(os.getpid()),
                     client_resource_base=0x200000, connection_nonce='a' * 32,
                     xres_version=[1, 2], destroy_observed=False)
 
@@ -35,11 +35,11 @@ class IdentityBoundaryChecks(unittest.TestCase):
         child.wait()
         for pid in (0, -1, True, child.pid):
             with self.subTest(pid=pid), self.assertRaises(identity.X11IdentityError):
-                identity._process_start_ticks(pid)
+                identity.process_start_ticks(pid)
 
     def test_live_process_start_identity(self):
         expected = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]
-        self.assertEqual(identity._process_start_ticks(os.getpid()), expected)
+        self.assertEqual(identity.process_start_ticks(os.getpid()), expected)
 
     def test_requests_require_explicit_local_private_display_identity(self):
         invalid = [('display', ''), ('display', 'localhost:1'), ('display', 'unix:1'),

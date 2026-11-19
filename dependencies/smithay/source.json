@@ -95,6 +95,10 @@
     {
       "path": "dependencies/smithay/0023-winit-pointer-leave.patch",
       "sha256": "a30b02d3c4b9f95c49d03e1f5373ff907cfc2d6964cc29072be90ffcd83690ab"
+    },
+    {
+      "path": "dependencies/smithay/0024-x11-gtk-menu-properties.patch",
+      "sha256": "cd70572c5d9c4a333f3272e5ac017f0f9f3f3315bf9ab0e6b47f29b50052126d"
     }
   ]
 }

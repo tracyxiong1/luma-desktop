@@ -806,9 +806,11 @@ class Desktop(QObject):
         if not window or not window['visible'] or window['minimized']:
             window = None
         application = next((a for a in state.get('applications', []) if window and a['id']==window['application']), None)
+        owner = window.get('x11_owner') if window else None
         return dict(name=(application['name'] if application else window['title']) if window else 'Desktop',
                     window=str(window['id']) if window else '',
                     pid=window.get('pid') if window else None,
+                    x11_owner=owner,
                     gtk_menu=window.get('gtk_menu') if window and not window.get('blocked_by') else None,
                     desktop=state.get('workspaces', {}).get('active', '1'))
 
