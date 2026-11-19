@@ -22,7 +22,7 @@ spec.loader.exec_module(application)
 helpers = application.helpers
 
 
-def exercise(desk, source, external, record, xwayland=False, xwayland_source=False):
+def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -158,6 +158,59 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         drag(gtk_point('file_drag_source'), list_point(), destination_accepts if accepts else None,
              lambda: gtk_state()['file_drags_started'] > started)
 
+    if x11_incremental is not None:
+        def select_destination(name):
+            destination = source.parent/name
+            destination.mkdir()
+            activate(files_id)
+            application.navigate(desk, destination)
+            application.expect_tabs(run, [destination], 0)
+            return destination
+
+        def uri_list(paths):
+            return ''.join(path.as_uri()+'\r\n' for path in paths).encode('ascii')
+
+        def submit(payload):
+            before = gtk_state()
+            x11_incremental.write_bytes(payload)
+            incoming()
+            desk.send('mouseup', 1)
+            wait(lambda: gtk_state()['file_drags_finished'] == before['file_drags_finished']+1,
+                 'the original GTK incremental drag ends')
+            assert gtk_state()['file_drag_reads'] == before['file_drag_reads']+1
+            assert control.request('metrics')['clipboard_generation'] == generation
+
+        bulk = external/'bulk'
+        bulk.mkdir()
+        originals = [bulk/f'{number:04d} {"file-"*38}.txt' for number in range(1000)]
+        for number, path in enumerate(originals):
+            path.write_bytes(number.to_bytes(4, 'big'))
+        payload = uri_list(originals)
+        assert 262144 < len(payload) < 4*1024*1024
+        destination = select_destination('incremental')
+        submit(payload)
+        wait(lambda: any(b['state'] == 'completed' and b['counts'] == {'completed': len(originals)}
+                         for b in files()['batches']), 'all incremental files are copied', timeout=60)
+        assert {path.name for path in destination.iterdir()} == {path.name for path in originals}
+        for path in originals:
+            assert (destination/path.name).read_bytes() == path.read_bytes()
+        record('the real GTK incremental transfer copies every file across multiple X11 chunks')
+
+        batch_ids = {b['id'] for b in files()['batches']}
+        destination = select_destination('over-limit')
+        small = uri_list(sorted(path for path in external.iterdir() if path.is_file()))
+        submit(small + (b'#'+b' '*4093+b'\r\n')*1024)
+        wait(lambda: 'did not provide a file list' in files().get('task_message', ''),
+             'an over-limit transfer supplies no partial file list')
+        assert not list(destination.iterdir()) and {b['id'] for b in files()['batches']} == batch_ids
+        record('an incremental transfer over 4 MiB cannot commit its valid URI prefix')
+
+        submit(small)
+        wait(lambda: {path.name for path in destination.iterdir()} == {
+            path.name for path in external.iterdir() if path.is_file()}, 'the same session accepts a fresh small drop')
+        record('the next drag into the same Files window succeeds after refusing an oversized transfer')
+        return
+
     finished = gtk_state()['file_drags_finished']
     incoming()
     desk.send('mouseup', 1)
@@ -282,8 +335,10 @@ def main():
     backend = parser.add_mutually_exclusive_group()
     backend.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
     backend.add_argument('--xwayland-source', action='store_true', help='exercise XWayland GTK to Files copy drags')
+    backend.add_argument('--xwayland-incremental', action='store_true', help='exercise large X11 source transfers into Files')
     args = parser.parse_args()
-    xwayland = args.xwayland or args.xwayland_source
+    xwayland_source = args.xwayland_source or args.xwayland_incremental
+    xwayland = args.xwayland or xwayland_source
     base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -295,6 +350,9 @@ def main():
         for name in names:
             (folder/name).write_bytes(b'isolated file drop\x00'+os.fsencode(name))
     payload = ''.join(path.as_uri()+'\r\n' for path in sorted(external.iterdir()))
+    x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
+    file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
+                     else {'LUMA_GTK_FILE_DRAG': payload})
     extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','scripts/validation_dock.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
@@ -304,7 +362,7 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
-                  xwayland_source=args.xwayland_source,
+                  xwayland_source=xwayland_source, incremental=args.xwayland_incremental,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -314,13 +372,13 @@ def main():
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=('--with-x11' if xwayland else '--with-gtk',),
-                            extra_env={'LUMA_GTK_FILE_DRAG': payload}) as (_, session):
+                            extra_env=file_drag_env) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(desk, source, external, record, xwayland, args.xwayland_source)
+                    exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

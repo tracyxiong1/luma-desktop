@@ -49,7 +49,7 @@ class Probe(Gtk.Application):
             self.image_pastes = 0
             box.pack_start(self.image, False, False, 0)
             self.window.connect('key-press-event', self.image_clipboard_key)
-        if os.environ.get('LUMA_GTK_FILE_DRAG'):
+        if os.environ.get('LUMA_GTK_FILE_DRAG') or os.environ.get('LUMA_GTK_FILE_DRAG_PATH'):
             self.setup_file_drag(box)
         self.window.show_all()
         GLib.timeout_add(100, self.record_geometry)
@@ -107,6 +107,9 @@ class Probe(Gtk.Application):
         self.file_drop_target.connect('drag-data-received', self.receive_files)
 
     def start_file_drag(self, _widget, context):
+        path = os.environ.get('LUMA_GTK_FILE_DRAG_PATH')
+        self.file_drag_payload = (Path(path).read_bytes() if path
+                                  else os.environ['LUMA_GTK_FILE_DRAG'].encode('ascii'))
         self.file_drags_started += 1
         self.file_drag_accepted = False
         context.connect('action-changed', self.file_drag_action_changed)
@@ -117,7 +120,7 @@ class Probe(Gtk.Application):
         self.record()
 
     def send_files(self, _widget, _context, selection, _info, _time):
-        selection.set(selection.get_target(), 8, os.environ['LUMA_GTK_FILE_DRAG'].encode('ascii'))
+        selection.set(selection.get_target(), 8, self.file_drag_payload)
         self.file_drag_reads += 1
         self.record()
 
