@@ -100,10 +100,10 @@ impl Luma {
     }
 
     pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
-        if self.virtual_secondary.is_some() {
+        if self.virtual_secondary.is_some() && !self.remote_input.enabled() {
             return None;
         }
-        let min_width = if self.space.outputs().nth(1).is_some() {
+        let min_width = if self.virtual_secondary.is_some() {
             i64::from(MIN_DUAL_CANVAS_WIDTH)
         } else {
             640
@@ -435,7 +435,7 @@ pub fn init_winit(
         let (output, global) =
             create_output(&display_handle, name, (width, size.h).into(), scale, x);
         state.space.map_output(&output, (x, 0));
-        if name == SECONDARY_NAME && !state.remote_input.enabled() {
+        if name == SECONDARY_NAME {
             state.virtual_secondary = Some(VirtualSecondary::new(global, scale));
         }
     }
@@ -589,6 +589,14 @@ pub fn init_winit(
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
+                    if state.virtual_secondary.is_some()
+                        && state.output_presented_serial != state.output_applied_serial
+                        && presented.iter().all(|window| {
+                            state.window_layouts.get(window).is_none_or(|layout| !layout.is_pending())
+                        })
+                    {
+                        state.output_presented_serial = state.output_applied_serial;
+                    }
                     let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;
                     state.presented_windows = presented

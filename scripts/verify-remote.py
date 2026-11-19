@@ -334,6 +334,7 @@ try:
         page.goto(link)
         page.locator('body[data-state="connected"]').wait_for()
         page.locator('canvas').wait_for()
+        assert page.locator('#secondary-display').is_hidden()
         focus_browser('Luma Desktop')
         result['browser_metrics'] = page.evaluate('({dpr: devicePixelRatio, width: innerWidth, height: innerHeight})')
         assert result['browser_metrics']['dpr'] == 1

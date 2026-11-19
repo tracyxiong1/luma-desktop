@@ -981,7 +981,7 @@ impl Luma {
                 )
             })
             .collect();
-        let output_canvas = if outputs.len() > 1 {
+        let output_canvas = if self.virtual_secondary.is_some() && !outputs.is_empty() {
             let primary = &outputs[0];
             self.host_canvas_size().map(|size| {
                 let scale = primary["scale"].as_f64().unwrap_or(1.0);
@@ -993,6 +993,7 @@ impl Luma {
                     "min_width": crate::winit::MIN_DUAL_CANVAS_WIDTH,
                     "scale": scale,
                     "configuration_id": self.output_applied_serial,
+                    "presented_configuration_id": self.output_presented_serial,
                     "max_physical_size": primary["max_physical_size"],
                 })
             })

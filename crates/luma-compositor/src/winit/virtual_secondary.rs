@@ -6,7 +6,7 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::backend::GlobalId,
     },
-    utils::{Point, Rectangle, SERIAL_COUNTER},
+    utils::{Physical, Point, Rectangle, Size, SERIAL_COUNTER},
 };
 
 use super::{create_output, update_mode, SECONDARY_NAME};
@@ -45,9 +45,11 @@ impl Luma {
         if secondary.connected() == connected {
             self.output_request_serial = serial;
             self.output_applied_serial = serial;
+            self.needs_redraw = true;
             return Some(serial);
         }
         let primary = self.space.outputs().next()?.clone();
+        let primary_scale = primary.current_scale().fractional_scale();
         let right = self.space.outputs().nth(1).cloned();
         let size = self.host_canvas_size()?.to_physical(1);
         let pointer = self.seat.get_pointer()?;
@@ -63,7 +65,11 @@ impl Luma {
             .as_ref()
             .and_then(|output| self.space.output_geometry(output))
             .map_or(0, |area| area.loc.x);
-        let scale = secondary.scale;
+        let scale = if self.remote_input.enabled() {
+            self.fixed_remote_secondary_scale.unwrap_or(primary_scale)
+        } else {
+            secondary.scale
+        };
         let retiring = secondary.global.clone();
         if let Some(global) = &retiring {
             if secondary.retired >= MAX_RETIRED_GLOBALS {
@@ -124,19 +130,21 @@ impl Luma {
             secondary.scale = right.current_scale().fractional_scale();
             secondary.retired += 1;
             self.space.unmap_output(right);
-            update_mode(&primary, size, 1.0, 0);
+            update_mode(&primary, size, primary_scale, 0);
             self.display_handle.disable_global::<Self>(global);
         } else {
             let half = size.w / 2;
-            update_mode(&primary, (half, size.h).into(), 1.0, 0);
+            let left: Size<i32, Physical> = (half, size.h).into();
+            let seam = left.to_f64().to_logical(primary_scale).to_i32_ceil().w;
+            update_mode(&primary, left, primary_scale, 0);
             let (output, global) = create_output(
                 &self.display_handle,
                 SECONDARY_NAME,
                 (size.w - half, size.h).into(),
                 scale,
-                half,
+                seam,
             );
-            self.space.map_output(&output, (half, 0));
+            self.space.map_output(&output, (seam, 0));
             secondary.global = Some(global);
         }
         let work_area = self.output_work_area(&primary).unwrap();

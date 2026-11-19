@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -100,16 +101,162 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale):
     return wait(matched, 'Chromium, framebuffer and actual Wayland output modes settle', 18)
 
 
-def exercise(desk, report, secondary_scale, record):
+def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record):
+    page = desk.page
+    toggle = page.locator('#secondary-display')
+    requests = []
+
+    def track(request):
+        path = urlsplit(request.url).path
+        if request.method == 'POST' and path in ('/output', '/output/secondary'):
+            requests.append((path, request.post_data_json))
+
+    def post(path, payload):
+        return page.evaluate('''async ([path, body]) => (await fetch(path, {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+        })).status''', [path, payload])
+
+    def wait_single(expected=None):
+        def ready():
+            state = desk.state()
+            canvas = state['output_canvas']
+            if state['virtual_secondary_connected'] is not False or len(state['outputs']) != 1:
+                return None
+            if canvas['presented_configuration_id'] != canvas['configuration_id']:
+                return None
+            if expected and (canvas['width'], canvas['height'], canvas['scale']) != expected:
+                return None
+            view = page.evaluate('''() => {
+                const canvas = document.querySelector('canvas');
+                return [document.body.dataset.state, canvas?.width, canvas?.height];
+            }''')
+            if view != ['connected', canvas['physical_width'], canvas['physical_height']]:
+                return None
+            return canvas, state['outputs'][0]
+        return wait(ready, 'browser returns to input after the actual detached output is drawn')
+
+    def fullscreen(output):
+        return wait(lambda: w if (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
+                    and dual.rect(w) == dual.rect(output) else None, 'actual probe fullscreen geometry is committed')
+
+    page.on('request', track)
+    initial = desk.state()
+    before, right = initial['output_canvas'], initial['outputs'][1]
+    original = desk.window(dual.APP)
+    page.keyboard.press('F11')
+    fullscreen(right)
+    assert toggle.is_visible() and toggle.inner_text() == '断开副屏'
+    assert desk.control.request('set_virtual_secondary_connected', connected=False)['status'] == 'rejected'
+    assert post('/output/secondary', dict(lease=leases[-1], sequence=300000, connected='false')) == 400
+
+    process = os.pidfd_open(original['pid'])
+    try:
+        signal.pidfd_send_signal(process, signal.SIGSTOP)
+        try:
+            with page.expect_response(lambda res: res.url.endswith('/output/secondary') and res.request.method == 'POST') as response:
+                toggle.click()
+            assert response.value.status == 202
+            serial = response.value.json()['configuration_id']
+            pending = wait(lambda: state if (state := desk.state())['output_canvas']['configuration_id'] == serial
+                           else None, 'gateway applies the actual topology request')
+            assert not pending['virtual_secondary_connected'] and len(pending['outputs']) == 1
+            assert pending['output_canvas']['presented_configuration_id'] < serial
+            assert desk.window(dual.APP)['layout_pending']
+            assert toggle.is_disabled() and page.evaluate('document.querySelector("#desktop").inert')
+            at_pause = len(input_frames)
+            page.mouse.click(*desk.point(110, 160))
+            page.keyboard.type('old geometry')
+            assert len(input_frames) == at_pause
+        finally:
+            signal.pidfd_send_signal(process, signal.SIGCONT)
+    finally:
+        os.close(process)
+    canvas, only = wait_single()
+    assert canvas['configuration_id'] == serial
+    assert [canvas[k] for k in ('physical_width', 'physical_height', 'scale')] == [
+        before[k] for k in ('physical_width', 'physical_height', 'scale')]
+    assert (only['width'], only['height']) == (canvas['width'], canvas['height'])
+    assert toggle.inner_text() == '连接副屏'
+    wait(lambda: len(helpers.read(report).get('screens', [])) == 1, 'same Wayland client sees the removed global')
+    restored = desk.window(dual.APP)
+    assert (restored['id'], restored['pid']) == (original['id'], original['pid']) and not restored['fullscreen']
+    primary_rgb = list(mixed.LEFT)
+    wait(lambda: desk.pixels((65, 65), (canvas['physical_width'] - 60, 65)) == [primary_rgb, primary_rgb],
+         'Chromium decodes the expanded primary wallpaper at the old seam')
+    rejected = next(body for path, body in requests if path == '/output/secondary' and body['connected'] is False)
+    assert post('/output/secondary', rejected) == 409
+    assert post('/output', dict(lease=rejected['lease'], sequence=rejected['sequence'],
+                               width=1280, height=800, scale=1.25)) == 409
+    record('browser hot-unplug preserves the canvas, pauses input until client commit and rejects a replay',
+           canvas=canvas, rect=dual.rect(restored))
+
+    viewport(1356, 900, 1.25)
+    box = page.locator('#desktop').bounding_box()
+    width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
+    detached, only = wait_single((width, height, 1.25))
+    former = leases[-1]
+    page.locator('#disconnect').click()
+    page.wait_for_selector('body[data-state=disconnected]', state='attached')
+    wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
+         'old browser lease is fenced while the secondary is detached')
+    page.locator('#reconnect').click()
+    wait_single((width, height, 1.25))
+    assert leases[-1] != former and toggle.inner_text() == '连接副屏'
+    assert post('/output/secondary', dict(lease=former, sequence=999, connected=True)) == 409
+    assert not desk.state()['virtual_secondary_connected']
+    record('browser resize and a fresh lease keep the secondary detached',
+           canvas=detached)
+
+    click_probe(only, 120, 138)
+    page.keyboard.press('F11')
+    fullscreen(only)
+    process = os.pidfd_open(original['pid'])
+    try:
+        signal.pidfd_send_signal(process, signal.SIGSTOP)
+        try:
+            count = len(requests)
+            toggle.click()
+            pending = wait(lambda: state if (state := desk.state())['virtual_secondary_connected'] else None,
+                           'real replug applies while the fullscreen client is paused')
+            assert pending['output_canvas']['presented_configuration_id'] < pending['output_canvas']['configuration_id']
+            assert pending['outputs'][1]['scale'] == (secondary_scale or 1.25)
+            viewport(1480, 900, 1.5)
+            box = page.locator('#desktop').bounding_box()
+            width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
+            page.wait_for_timeout(300)  # Allow the viewer's resize debounce to expire while replug is pending.
+            assert [path for path, _ in requests[count:]] == ['/output/secondary']
+        finally:
+            signal.pidfd_send_signal(process, signal.SIGCONT)
+    finally:
+        os.close(process)
+    final, left, right = wait_mode(desk, width, height, 1.5, secondary_scale or 1.5)
+    assert fullscreen(left)['id'] == original['id']
+    assert final['configuration_id'] > pending['output_canvas']['configuration_id']
+    assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output']
+    assert toggle.inner_text() == '断开副屏'
+    wait(lambda: len(helpers.read(report).get('screens', [])) == 2, 'same client sees the new right output')
+    colors = [list(dual.COLOR), list(mixed.RIGHT)]
+    wait(lambda: desk.pixels((65, 65), (final['physical_width'] - 60, 65)) == colors,
+         'decoded canvas shows the original fullscreen and restored right wallpaper')
+    position = click_probe(left, 101, 122)
+    record('browser reconnects the output before a queued viewport change, preserving layout and input',
+           canvas=final, outputs=[dual.rect(left), dual.rect(right)], click=position, pixels=colors)
+
+
+def exercise(desk, report, secondary_scale, record, hotplug=False):
     page = desk.page
     metrics = page.context.new_cdp_session(page)
     leases = []
     errors = []
+    input_frames = []
 
     def socket_opened(socket):
         lease = parse_qs(urlsplit(socket.url).query).get('lease')
         if lease:
             leases.append(lease[0])
+            if hotplug:
+                socket.on('framesent', lambda frame: input_frames.append(frame[0])
+                          if isinstance(frame, bytes) and frame and frame[0] in (4, 5, 255) else None)
 
     def viewport(width, height, scale):
         metrics.send('Emulation.setDeviceMetricsOverride', dict(width=width, height=height,
@@ -123,7 +270,8 @@ def exercise(desk, report, secondary_scale, record):
     assert len(leases) == 1
     assert desk.control.request('configure_output', width=1280, height=800, scale=1)['status'] == 'rejected'
     topology = page.evaluate('async lease => (await fetch("/output?lease=" + lease)).json()', leases[0])
-    assert topology['output'] == left and topology['outputs'] == [left, right] and topology['canvas'] == canvas
+    assert topology['output'] == left and topology['outputs'] == [left, right] and topology['secondary_connected'] is True
+    assert topology['canvas']['configuration_id'] == canvas['configuration_id']
     record('authenticated viewer negotiates the complete canvas and two individual output modes',
            canvas=canvas, outputs=[dual.rect(left), dual.rect(right)])
 
@@ -220,11 +368,15 @@ def exercise(desk, report, secondary_scale, record):
     assert not errors, errors
     record('a fresh authenticated lease preserves both outputs and the original window',
            click=position, rect=dual.rect(restored))
+    if hotplug:
+        exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record)
+        assert not errors, errors
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
+    parser.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -258,7 +410,8 @@ def main():
             with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
                 browser = BrowserFixture(run, playwright, (1520, 1020))
                 try:
-                    exercise(Viewer(run, session, control, browser.page), report, args.secondary_scale, record)
+                    exercise(Viewer(run, session, control, browser.page), report, args.secondary_scale, record,
+                             hotplug=args.hotplug)
                 finally:
                     browser.close()
         result['passed'] = True

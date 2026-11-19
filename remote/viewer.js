@@ -8,11 +8,17 @@ import { ConnectionHealth } from '/connection-health.js';
 class ClearRFB extends RFB {
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
-    if (complete) this.health?.frameDecoded();
+    if (complete) {
+      this.decodedFrames = (this.decodedFrames ?? 0) + 1;
+      this.health?.frameDecoded();
+    }
     return complete;
   }
   requestHealthFrame() {
     RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, 1, 1);
+  }
+  requestOutputFrame() {
+    RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
   }
   _updateScale() {
     const native = 1 / (this.framebufferScale || 1);
@@ -68,6 +74,7 @@ const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
+const secondaryDisplay = document.querySelector('#secondary-display');
 const desktop = document.querySelector('#desktop');
 let rfb = null;
 let lease = null;
@@ -86,6 +93,7 @@ function state(name, text) {
   connected = name === 'connected';
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
+  secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
 }
@@ -115,6 +123,7 @@ function connectionLost(client, connectionLease, reason) {
   outputGeneration++;
   outputAbort?.abort();
   clearTimeout(outputTimer);
+  outputTimer = null;
   stopClient(client);
   document.body.dataset.healthReason = reason;
   state('lost', reason === 'graphics_timeout'
@@ -137,6 +146,7 @@ async function connect(token = null) {
   outputGeneration++;
   outputAbort?.abort();
   clearTimeout(outputTimer);
+  outputTimer = null;
   reconnect.disabled = true;
   delete document.body.dataset.healthReason;
   state('connecting', '正在连接…');
@@ -215,6 +225,8 @@ async function connect(token = null) {
       client.transportConnected = false;
       outputGeneration++;
       outputAbort?.abort();
+      clearTimeout(outputTimer);
+      outputTimer = null;
       state('disconnected', '已断开，桌面应用继续运行。');
       reconnect.disabled = false;
       rfb = null;
@@ -229,8 +241,15 @@ async function connect(token = null) {
   }
 }
 
-async function updateOutput(client, connectionLease) {
+async function updateOutput(client, connectionLease, secondaryConnected = null) {
   if (rfb !== client || !client.transportConnected) return;
+  const topologyChange = secondaryConnected !== null;
+  if (topologyChange) {
+    client.changingTopology = true;
+    client.resizeAfterTopology = outputTimer !== null;
+    clearTimeout(outputTimer);
+    outputTimer = null;
+  }
   const generation = ++outputGeneration;
   outputAbort?.abort();
   const controller = new AbortController();
@@ -251,29 +270,47 @@ async function updateOutput(client, connectionLease) {
   try {
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
-    const scale = capabilities.scales.find(value => value >= devicePixelRatio) ?? capabilities.scales.at(-1);
     const target = capabilities.canvas ?? capabilities.output;
+    const scale = topologyChange ? target.scale
+      : (capabilities.scales.find(value => value >= devicePixelRatio) ?? capabilities.scales.at(-1));
     const maximum = target.max_physical_size;
     const bounds = desktop.getBoundingClientRect();
-    const width = Math.min(Math.max(target.min_width ?? 640, Math.floor((resizeDesktop.checked ? bounds.width : 1280) / 4) * 4),
-      Math.floor(maximum[0] / scale / 4) * 4);
-    const height = Math.min(Math.max(480, Math.floor((resizeDesktop.checked ? bounds.height : 800) / 4) * 4),
-      Math.floor(maximum[1] / scale / 4) * 4);
+    const width = topologyChange ? target.width
+      : Math.min(Math.max(target.min_width ?? 640, Math.floor((resizeDesktop.checked ? bounds.width : 1280) / 4) * 4),
+          Math.floor(maximum[0] / scale / 4) * 4);
+    const height = topologyChange ? target.height
+      : Math.min(Math.max(480, Math.floor((resizeDesktop.checked ? bounds.height : 800) / 4) * 4),
+          Math.floor(maximum[1] / scale / 4) * 4);
     client.framebufferScale = scale;
     client._updateScale();
-    const applied = await request('/output', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, width, height, scale }) });
+    const change = topologyChange ? { connected: secondaryConnected } : { width, height, scale };
+    const applied = await request(topologyChange ? '/output/secondary' : '/output', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
+    });
     const deadline = performance.now() + 6000;
+    let framesBeforeRefresh = null;
     while (current()) {
-      const { canvas, output: primary } = await request(path);
+      const { canvas, output: primary, secondary_connected: secondary } = await request(path);
       const output = canvas ?? primary;
-      if (output.configuration_id === applied.configuration_id && output.scale === scale &&
+      const hasExpectedGeometry = output.configuration_id === applied.configuration_id && output.scale === scale &&
           output.width === width && output.height === height &&
-          client._fbWidth === output.physical_width && client._fbHeight === output.physical_height) {
+          client._fbWidth === output.physical_width && client._fbHeight === output.physical_height;
+      const topologyPresented = topologyChange && secondary === secondaryConnected &&
+        canvas?.presented_configuration_id === applied.configuration_id;
+      if (hasExpectedGeometry && topologyPresented && framesBeforeRefresh === null) {
+        framesBeforeRefresh = client.decodedFrames ?? 0;
+        client.requestOutputFrame();
+      }
+      if (hasExpectedGeometry && (!topologyChange || (topologyPresented &&
+          client.decodedFrames > framesBeforeRefresh && !client._display.pending()))) {
         client.framebufferScale = scale;
         client._updateScale();
         if (!client.health.check()) return;
         client.viewOnly = false;
+        client.secondaryConnected = secondary;
+        secondaryDisplay.hidden = typeof secondary !== 'boolean';
+        secondaryDisplay.textContent = secondary ? '断开副屏' : '连接副屏';
         state('connected', '已连接');
         reconnect.disabled = false;
         client.focus();
@@ -289,16 +326,28 @@ async function updateOutput(client, connectionLease) {
     if (!current()) return;
     state('failed', '无法调整桌面，请重新连接。');
     reconnect.disabled = false;
+  } finally {
+    if (topologyChange) {
+      client.changingTopology = false;
+      if (current() && connected && client.resizeAfterTopology) scheduleOutput(true);
+    }
   }
 }
 
 function scheduleOutput(force = false) {
   if (!force && !resizeDesktop.checked) return;
-  clearTimeout(outputTimer);
   const client = rfb;
   const connectionLease = lease;
   if (!client?.transportConnected) return;
-  outputTimer = setTimeout(() => updateOutput(client, connectionLease), 200);
+  if (client.changingTopology) {
+    client.resizeAfterTopology = true;
+    return;
+  }
+  clearTimeout(outputTimer);
+  outputTimer = setTimeout(() => {
+    outputTimer = null;
+    updateOutput(client, connectionLease);
+  }, 200);
 }
 
 function watchPixelRatio() {
@@ -322,12 +371,20 @@ disconnect.addEventListener('click', () => {
   stopClient(rfb);
   outputGeneration++;
   outputAbort?.abort();
+  clearTimeout(outputTimer);
+  outputTimer = null;
   state('disconnected', '已断开，桌面应用继续运行。');
   reconnect.disabled = false;
   void retireLease(lease);
 });
 fit.addEventListener('change', () => { if (rfb) rfb.scaleViewport = fit.checked; });
 resizeDesktop.addEventListener('change', () => scheduleOutput(true));
+secondaryDisplay.addEventListener('click', () => {
+  const client = rfb;
+  if (connected && typeof client?.secondaryConnected === 'boolean') {
+    updateOutput(client, lease, !client.secondaryConnected);
+  }
+});
 ime.addEventListener('click', () => {
   const client = rfb;
   if (!connected || !client?.health.check()) return;

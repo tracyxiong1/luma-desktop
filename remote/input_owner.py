@@ -341,14 +341,21 @@ class InputOwner:
             raise OwnerError('stale_connection', 409)
 
     def configure_output(self, lease, sequence, width, height, scale):
+        return self._change_output(lease, sequence, 'configure_output', width=width, height=height, scale=scale)
+
+    def set_virtual_secondary_connected(self, lease, sequence, connected):
+        if type(connected) is not bool:
+            raise OwnerError('unsupported_output_configuration', 400)
+        return self._change_output(lease, sequence, 'set_virtual_secondary_connected', connected=connected)
+
+    def _change_output(self, lease, sequence, command, **configuration):
         if type(sequence) is not int or not 0 < sequence < 2**53:
             raise OwnerError('sequence', 400)
         with self._serial() as deadline:
             self._active(lease)
             if sequence <= self._output_sequence:
                 raise OwnerError('stale_configuration', 409)
-            reply = self._rpc('configure_output', deadline, **lease.command_fields(),
-                              width=width, height=height, scale=scale)
+            reply = self._rpc(command, deadline, **lease.command_fields(), **configuration)
             if reply.get('status') != 'accepted':
                 reason = reply.get('reason', 'unsupported_output_configuration')
                 raise OwnerError(reason, 400 if reason == 'unsupported_output_configuration' else 409)
@@ -368,7 +375,8 @@ class InputOwner:
                     raise KeyError()
                 state = self._snapshot['state']
                 outputs = state['outputs']
-                topology = {'output': outputs[0], 'outputs': outputs, 'canvas': state.get('output_canvas')}
+                topology = {'output': outputs[0], 'outputs': outputs, 'canvas': state.get('output_canvas'),
+                            'secondary_connected': state.get('virtual_secondary_connected')}
             except (KeyError, TypeError, IndexError):
                 raise OwnerError('output_unavailable') from None
             self._active(lease)

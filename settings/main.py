@@ -223,7 +223,7 @@ class Displays(QObject):
                  and 480 <= self.draft['height'] <= maximum_height and self.draft['height'] % 4 == 0)
         multiple = len(self.outputs) > 1
         controls_ready = self.ready and self.remote is False and self.pending is None
-        virtual_secondary_available = self.virtual_secondary_connected is not None
+        virtual_secondary_available = self.remote is False and self.virtual_secondary_connected is not None
         can_edit = controls_ready and not multiple and not virtual_secondary_available
         can_edit_virtual_scale = controls_ready and bool(self.virtual_scale_output)
         message = self.message or ('Resize the host window to change the virtual displays’ pixel dimensions.'
