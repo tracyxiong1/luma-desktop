@@ -146,6 +146,13 @@ class CatalogModel(WindowModel):
         return {self.WindowRole: b"catalogInfo"}
 
 
+class NotificationHistoryModel(WindowModel):
+    sort_by_identity = False
+
+    def roleNames(self):
+        return {self.WindowRole: b"notificationInfo"}
+
+
 class ApplicationDirectory(QObject):
     changed = Signal()
     requestFinished = Signal(str, str, object, object)
@@ -422,6 +429,7 @@ class PanelEntryReceiver(QObject):
 class Desktop(QObject):
     changed = Signal()
     rootFocusChanged = Signal()
+    nativeFocusChanged = Signal()
     dockRootEntered = Signal()
     panelRootEntered = Signal(QObject)
     popupPointerReleased = Signal(QObject, float, float, str)
@@ -691,6 +699,7 @@ class Desktop(QObject):
         if self._root_focused != root_focused:
             self._root_focused = root_focused
             self.rootFocusChanged.emit()
+        self.nativeFocusChanged.emit()
         self.record_state()
         if (os.environ.get('LUMA_SHELL_STATE_LOG') and self._root_window is not None
                 and shiboken6.isValid(self._root_window)):
@@ -1815,7 +1824,7 @@ def main():
             desktop.last_snapshot['state']['outputs'] if desktop.last_snapshot else []))
         desktop_items = DesktopItems(desktop)
         desktop_calendar = DesktopCalendar(desktop)
-        notifications = Notifications(desktop, desktop)
+        notifications = Notifications(desktop, NotificationHistoryModel(desktop), desktop)
         app.aboutToQuit.connect(notifications.close)
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)

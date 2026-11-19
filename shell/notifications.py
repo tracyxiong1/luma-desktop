@@ -24,6 +24,7 @@ XML = f'''<node><interface name="{INTERFACE}">
 </interface></node>'''
 MAX_QUEUE = 32
 MAX_PER_SENDER = 8
+MAX_HISTORY = 64
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Notice:
     body: str
     actions: tuple
     timeout: int
+    transient: bool
 
     def view(self):
         return dict(ticket=self.ticket, application=self.application, title=self.title, body=self.body,
@@ -43,13 +45,16 @@ class Notice:
 
 
 class NotificationService:
-    """All bus and queue operations execute on one asyncio loop."""
+    """Serialize banner, history, and D-Bus changes on the bus loop."""
 
     def __init__(self, bus, dbus, publish, loop):
         self.bus, self.dbus, self.publish, self.loop = bus, dbus, publish, loop
-        self.queue = {}
+        self.active = {}
+        self.pending = {}
+        self.recent = {}
+        self.quiet = False
         self.next_id = secrets.randbelow(2**32-1) + 1
-        self.expiry = None
+        self.expiry = {}
 
     def request(self, message):
         if message.message_type != self.dbus.MessageType.METHOD_CALL or message.path != PATH:
@@ -66,7 +71,7 @@ class NotificationService:
             return self.notify(message)
         if message.member == 'CloseNotification' and message.signature == 'u':
             identity, = message.body
-            notice = self.queue.get(identity)
+            notice = self.active.get(identity)
             if notice is None or notice.sender != message.sender:
                 return self.error(message, 'UnknownNotification')
             self.remove(notice, 3)
@@ -77,7 +82,7 @@ class NotificationService:
         return self.dbus.Message.new_error(message, f'{INTERFACE}.Error.{reason}', reason)
 
     def notify(self, message):
-        app, identity, _, title, body, actions, _, timeout = message.body
+        app, identity, _, title, body, actions, hints, timeout = message.body
         if timeout < -1 or len(actions) % 2 or len(actions) > 6:
             return self.error(message, 'InvalidRequest')
         if len(app) > 256 or len(title) > 512 or len(body) > 4096:
@@ -87,42 +92,98 @@ class NotificationService:
             return self.error(message, 'InvalidRequest')
         if any(len(label) > 128 for label in actions[1::2]):
             return self.error(message, 'LimitsExceeded')
-        if identity:
-            existing = self.queue.get(identity)
+        replacing = identity != 0
+        if replacing:
+            existing = self.active.get(identity)
             if existing is None or existing.sender != message.sender:
                 return self.error(message, 'UnknownNotification')
+            self.cancel_timeout(identity)
         else:
-            if len(self.queue) >= MAX_QUEUE or sum(n.sender == message.sender for n in self.queue.values()) >= MAX_PER_SENDER:
+            if (len(self.active) >= MAX_QUEUE
+                    or sum(n.sender == message.sender for n in self.active.values()) >= MAX_PER_SENDER):
                 return self.error(message, 'LimitsExceeded')
-            while self.next_id in self.queue:
+            while self.next_id in self.recent:
                 self.next_id = self.next_id % (2**32 - 1) + 1
             identity = self.next_id
             self.next_id = self.next_id % (2**32 - 1) + 1
+        transient = hints.get('transient')
         notice = Notice(message.sender, identity, secrets.token_hex(16), app, title, body,
-                        tuple(zip(keys, actions[1::2])), 6000 if timeout == -1 else timeout)
-        self.queue[identity] = notice
-        if self.current() is notice:
-            self.update_view()
+                        tuple(zip(keys, actions[1::2])), 6000 if timeout == -1 else timeout,
+                        bool(transient and transient.signature == 'b' and transient.value))
+        self.active[identity] = notice
+        # An update keeps its place in the banner queue. A suppressed ID
+        # remains suppressed even if the sender updates it after Quiet ends.
+        if not replacing and not self.quiet:
+            self.pending[identity] = None
+        if identity not in self.pending:
+            self.start_timeout(notice)
+        self.recent.pop(identity, None)
+        self.recent[identity] = notice
+        self.update_view()
         return self.dbus.Message.new_method_return(message, 'u', [identity])
 
     def current(self):
-        return next(iter(self.queue.values()), None)
+        return self.active.get(next(iter(self.pending), None))
 
     def update_view(self):
-        if self.expiry is not None:
-            self.expiry.cancel()
-            self.expiry = None
-        self.publish(self.current())
+        groups = {}
+        for identity, notice in reversed(self.recent.items()):
+            active = identity in self.active
+            row = notice.view()
+            if not active:
+                row['actions'] = []
+            rows = groups.setdefault(notice.application, [])
+            rows.append(dict(row, id=identity, heading=not rows))
+        history = [row for rows in groups.values() for row in rows]
+        self.publish((self.current(), history, self.quiet, len(self.recent) > len(self.active)))
+
+    def set_quiet(self, enabled):
+        if enabled == self.quiet:
+            return
+        self.quiet = enabled
+        if enabled:
+            for identity in self.pending:
+                self.start_timeout(self.active[identity])
+            self.pending.clear()
+        self.update_view()
+
+    def clear_history(self):
+        self.recent = {identity: notice for identity, notice in self.recent.items() if identity in self.active}
+        self.update_view()
+
+    def start_timeout(self, notice):
+        if notice.timeout and notice.identity not in self.expiry:
+            self.expiry[notice.identity] = self.loop.call_later(notice.timeout / 1000, self.remove, notice, 1)
+
+    def cancel_timeout(self, identity):
+        timer = self.expiry.pop(identity, None)
+        if timer:
+            timer.cancel()
 
     def presented(self, ticket):
         notice = self.current()
-        if notice and ticket == notice.ticket and notice.timeout and self.expiry is None:
-            self.expiry = self.loop.call_later(notice.timeout / 1000, self.remove, notice, 1)
+        if notice and ticket == notice.ticket:
+            self.start_timeout(notice)
 
     def invoke(self, ticket, key):
         notice = self.current()
-        if not notice or notice.ticket != ticket:
-            return
+        if notice and notice.ticket == ticket:
+            self.act(notice, key)
+
+    def act_from_center(self, ticket, key):
+        notice = next((row for row in self.recent.values() if row.ticket == ticket), None)
+        if notice:
+            if key is not None:
+                if self.active.get(notice.identity) is notice:
+                    self.act(notice, key)
+            else:
+                del self.recent[notice.identity]
+                if self.active.get(notice.identity) is notice:
+                    self.remove(notice, 2)
+                else:
+                    self.update_view()
+
+    def act(self, notice, key):
         if key is not None:
             if not any(key == action for action, _ in notice.actions):
                 return
@@ -130,13 +191,21 @@ class NotificationService:
         self.remove(notice, 2)
 
     def remove(self, notice, reason):
-        if self.queue.get(notice.identity) is not notice:
+        identity = notice.identity
+        if self.active.get(identity) is not notice:
             return
-        visible = self.current() is notice
-        del self.queue[notice.identity]
-        self.signal(notice, 'NotificationClosed', 'uu', [notice.identity, reason])
-        if visible:
-            self.update_view()
+        del self.active[identity]
+        self.pending.pop(identity, None)
+        self.cancel_timeout(identity)
+        if notice.transient:
+            self.recent.pop(identity, None)
+        # Keep all live rows and at most MAX_HISTORY closed notices, evicting
+        # the oldest closed row by arrival or replacement time.
+        if len(self.recent) - len(self.active) > MAX_HISTORY:
+            oldest = next(identity for identity in self.recent if identity not in self.active)
+            del self.recent[oldest]
+        self.signal(notice, 'NotificationClosed', 'uu', [identity, reason])
+        self.update_view()
 
     def signal(self, notice, member, signature, body):
         self.bus.send(self.dbus.Message(destination=notice.sender, path=PATH, interface=INTERFACE,
@@ -146,17 +215,23 @@ class NotificationService:
 
 class Notifications(QObject):
     changed = Signal()
-    noticeReceived = Signal(object)
+    centerChanged = Signal()
+    viewReady = Signal()
 
-    def __init__(self, desktop, parent=None):
+    def __init__(self, desktop, history, parent=None):
         super().__init__(parent)
         self.desktop = desktop
+        self.history = history
         self.current = None
+        self.quiet = self.has_closed = self.available = False
         self.loop = None
         self.service = None
         self.stop_event = None
         self.stopping = threading.Event()
-        self.noticeReceived.connect(self.set_notice)
+        self.view_lock = threading.Lock()
+        self.pending_view = None
+        self.view_queued = False
+        self.viewReady.connect(self.set_view)
         self.thread = None
         self.started = False
 
@@ -181,7 +256,7 @@ class Notifications(QObject):
         except Exception as error:
             print(f'Luma notifications unavailable: {error}', file=sys.stderr)
         finally:
-            self.noticeReceived.emit(None)
+            self.queue_view(None)
 
     async def serve(self, address):
         import dbus_next as dbus
@@ -191,11 +266,12 @@ class Notifications(QObject):
         try:
             loop = asyncio.get_running_loop()
             stop = asyncio.Event()
-            service = NotificationService(bus, dbus, self.noticeReceived.emit, loop)
+            service = NotificationService(bus, dbus, self.queue_view, loop)
             bus.add_message_handler(service.request)
             if await bus.request_name(INTERFACE, dbus.NameFlag.DO_NOT_QUEUE) != dbus.RequestNameReply.PRIMARY_OWNER:
                 raise RuntimeError('the notification name is already owned on the session bus')
             self.service, self.stop_event, self.loop = service, stop, loop
+            service.update_view()
             if not self.stopping.is_set():
                 quitting = asyncio.create_task(stop.wait())
                 disconnected = asyncio.create_task(bus.wait_for_disconnect())
@@ -225,14 +301,51 @@ class Notifications(QObject):
             except RuntimeError:
                 pass  # Session bus loop has already exited.
 
-    @Slot(object)
-    def set_notice(self, notice):
-        self.current = notice
-        self.changed.emit()
+    def queue_view(self, snapshot):
+        # A rapid Notify/Close burst can supersede UI snapshots before Qt
+        # handles them. The service keeps every active ID and close signal.
+        with self.view_lock:
+            self.pending_view = snapshot
+            if self.view_queued:
+                return
+            self.view_queued = True
+        self.viewReady.emit()
+
+    @Slot()
+    def set_view(self):
+        with self.view_lock:
+            snapshot = self.pending_view
+            self.pending_view = None
+            self.view_queued = False
+        notice, history, quiet, has_closed = snapshot or (None, [], False, False)
+        if notice is not self.current:
+            self.current = notice
+            self.changed.emit()
+        self.history.update(history)
+        state = (quiet, has_closed, snapshot is not None)
+        if state != (self.quiet, self.has_closed, self.available):
+            self.quiet, self.has_closed, self.available = state
+            self.centerChanged.emit()
 
     @Property('QVariantMap', notify=changed)
     def banner(self):
         return self.current.view() if self.current else {}
+
+    @Property(QObject, constant=True)
+    def historyModel(self):
+        return self.history
+
+    @Property(bool, notify=centerChanged)
+    def doNotDisturb(self):
+        return self.quiet
+
+    @Property(bool, notify=centerChanged)
+    def hasHistory(self):
+        return self.has_closed
+
+    @Property(bool, notify=centerChanged)
+    def centerAvailable(self):
+        return self.available
 
     @Slot(str)
     def presented(self, ticket):
@@ -241,11 +354,23 @@ class Notifications(QObject):
 
     @Slot(str, str, bool, bool)
     def invoke(self, ticket, key, dismiss, accessible):
-        if not self.service or not self.desktop.ready:
-            return
+        if self.can_act(accessible):
+            self.submit(self.service.invoke, ticket, None if dismiss else key)
+
+    def can_act(self, accessible):
+        if not self.available or not self.service or not self.desktop.ready:
+            return False
         if accessible:
-            if not self.desktop._dock_actions.native_accessibility:
-                return
-        elif not self.desktop.captureInput():
+            return self.desktop._dock_actions.native_accessibility
+        return bool(self.desktop.captureInput())
+
+    @Slot(QObject, str, str, str, bool)
+    def centerAction(self, popup, operation, ticket, key, accessible):
+        if not self.can_act(accessible) or not self.desktop.windowMenuFocused(popup):
             return
-        self.submit(self.service.invoke, ticket, None if dismiss else key)
+        if operation in ('quiet', 'resume'):
+            self.submit(self.service.set_quiet, operation == 'quiet')
+        elif operation == 'clear':
+            self.submit(self.service.clear_history)
+        elif operation in ('dismiss', 'invoke'):
+            self.submit(self.service.act_from_center, ticket, key if operation == 'invoke' else None)

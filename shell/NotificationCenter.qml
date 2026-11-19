@@ -1,0 +1,261 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Window
+
+Popup {
+    id: center
+    required property var bridge
+    required property var controller
+    readonly property bool explicitPosition: true
+    required property point parentPosition
+    readonly property var nativeMenuWindow: centerContent.Window.window
+    readonly property int recentCount: history.count
+    property bool historyMounted: false
+    signal diagnosticsChanged()
+    popupType: Popup.Window
+    focus: true
+    width: Math.min(420, bridge.outputWidth - 24)
+    height: Math.min(500, bridge.outputHeight - 48)
+    padding: theme.tokens.space.lg
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    Component.onCompleted: bridge.registerPopup(center)
+
+    function openPair(press, release) {
+        if (bridge.beginPopupInput(center, 0, press, release)) open()
+    }
+    function openKey() {
+        if (bridge.beginPopupInput(center, 1, bridge.capturePopupInput(), "")) open()
+    }
+    function openAccessible() {
+        if (bridge.beginPopupAccessible(center)) open()
+    }
+    function mountHistory() {
+        if (!opened || historyMounted || !bridge.windowMenuFocused(center)) return
+        // Building the history delegates must not delay the native popup grab.
+        historyMounted = true
+        if (scroll.contentItem) scroll.contentItem.contentY = scroll.contentItem.originY
+    }
+    Connections {
+        target: center.bridge
+        function onNativeFocusChanged() { Qt.callLater(center.mountHistory) }
+    }
+    onOpened: {
+        if (quietButton.enabled) quietButton.forceActiveFocus(Qt.TabFocusReason)
+        else centerContent.forceActiveFocus()
+        Qt.callLater(mountHistory)
+        diagnosticsChanged()
+    }
+    onClosed: {
+        historyMounted = false
+        diagnosticsChanged()
+    }
+
+    function reveal(item) {
+        if (!opened || !item.activeFocus) return
+        const flick = scroll.contentItem
+        const position = item.mapToItem(flick.contentItem, 0, 0)
+        const margin = theme.tokens.space.xs
+        let top = flick.contentY
+        if (position.y < top + margin) top = position.y - margin
+        else if (position.y + item.height > top + flick.height - margin)
+            top = position.y + item.height + margin - flick.height
+        flick.cancelFlick()
+        flick.contentY = Math.max(flick.originY, Math.min(top,
+            flick.originY + Math.max(0, flick.contentHeight - flick.height)))
+    }
+
+    function restoreFocus() {
+        if (!opened || !quietButton.enabled || !nativeMenuWindow) return
+        const item = nativeMenuWindow.activeFocusItem
+        if (!item || item === centerContent || item === scroll.contentItem) quietButton.forceActiveFocus()
+    }
+
+    component CenterButton: Button {
+        id: button
+        required property string operation
+        property string ticket: ""
+        property string key: ""
+        property bool inHistory: false
+        property string opening: ""
+        property var pressedIntent: null
+        enabled: center.controller.centerAvailable
+        Accessible.pressed: pressedIntent !== null
+        onPressed: {
+            opening = center.bridge.captureInput() ? center.bridge.windowMenuOpening(center) : ""
+            pressedIntent = opening.length ? [operation, ticket, key] : null
+        }
+        onCanceled: { opening = ""; pressedIntent = null }
+        onClicked: {
+            const intent = pressedIntent
+            const original = opening
+            opening = ""
+            pressedIntent = null
+            if (intent && original === center.bridge.windowMenuOpening(center)
+                    && intent[0] === operation && intent[1] === ticket && intent[2] === key)
+                center.controller.centerAction(center, operation, ticket, key, false)
+        }
+        Accessible.onPressAction: {
+            if (enabled) center.controller.centerAction(center, operation, ticket, key, true)
+        }
+        onActiveFocusChanged: {
+            if (activeFocus && inHistory) Qt.callLater(center.reveal, button)
+            if (!activeFocus) Qt.callLater(center.restoreFocus)
+        }
+        background: Rectangle {
+            radius: theme.tokens.radius.small
+            color: button.down || button.visualFocus ? theme.tokens.colors.selection : theme.tokens.colors.header
+            border.color: button.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+        contentItem: Label {
+            text: button.text
+            textFormat: Text.PlainText
+            color: button.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    background: Rectangle {
+        radius: theme.tokens.radius.panel
+        color: theme.tokens.colors.panel
+        border.color: theme.tokens.colors.border
+    }
+    contentItem: ColumnLayout {
+        id: centerContent
+        spacing: theme.tokens.space.sm
+        Label {
+            text: qsTr("Notifications")
+            Accessible.role: Accessible.Heading
+            color: theme.tokens.colors.text
+            font.pixelSize: theme.tokens.font.subtitle
+            font.bold: true
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: theme.tokens.space.sm
+            CenterButton {
+                id: quietButton
+                text: center.controller.doNotDisturb ? qsTr("Do Not Disturb: On") : qsTr("Do Not Disturb: Off")
+                Accessible.name: qsTr("Do Not Disturb")
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: center.controller.doNotDisturb
+                operation: center.controller.doNotDisturb ? "resume" : "quiet"
+            }
+            Item { Layout.fillWidth: true }
+            CenterButton {
+                text: qsTr("Clear history")
+                operation: "clear"
+                enabled: center.controller.centerAvailable && center.controller.hasHistory
+                onEnabledChanged: if (!enabled && activeFocus && quietButton.enabled) quietButton.forceActiveFocus()
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            Layout.fillHeight: visible
+            visible: !center.controller.centerAvailable || (center.historyMounted && history.count === 0)
+            text: center.controller.centerAvailable ? qsTr("No notifications") : qsTr("Notifications unavailable")
+            color: theme.tokens.colors.muted
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        ScrollView {
+            id: scroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: center.controller.centerAvailable && history.count > 0
+            clip: true
+            focusPolicy: Qt.NoFocus
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                width: scroll.availableWidth
+                spacing: theme.tokens.space.xs
+                Repeater {
+                    id: history
+                    model: center.historyMounted ? center.controller.historyModel : null
+                    onCountChanged: center.diagnosticsChanged()
+                    delegate: ColumnLayout {
+                        id: row
+                        width: parent.width
+                        spacing: theme.tokens.space.xs
+                        required property var notificationInfo
+                        readonly property string title: notificationInfo.title || qsTr("Untitled notification")
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: theme.tokens.space.sm
+                            visible: row.notificationInfo.heading
+                            text: row.notificationInfo.application || qsTr("Unknown application")
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            Accessible.role: Accessible.Heading
+                            color: theme.tokens.colors.muted
+                            font.bold: true
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: message.implicitHeight + 2 * theme.tokens.space.sm
+                            radius: theme.tokens.radius.small
+                            color: theme.tokens.colors.header
+                            ColumnLayout {
+                                id: message
+                                anchors.fill: parent
+                                anchors.margins: theme.tokens.space.sm
+                                spacing: theme.tokens.space.xs
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: row.title
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        font.bold: true
+                                        color: theme.tokens.colors.text
+                                    }
+                                    CenterButton {
+                                        text: "×"
+                                        Layout.preferredWidth: 28
+                                        Layout.preferredHeight: 26
+                                        Accessible.name: qsTr("Remove %1").arg(row.title)
+                                        inHistory: true
+                                        operation: "dismiss"
+                                        ticket: row.notificationInfo.ticket
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: text.length > 0
+                                    text: row.notificationInfo.body
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: theme.tokens.colors.text
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: noticeActions.count > 0
+                                    Repeater {
+                                        id: noticeActions
+                                        model: row.notificationInfo.actions
+                                        CenterButton {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            Layout.preferredWidth: 100
+                                            text: modelData.label || qsTr("Open")
+                                            inHistory: true
+                                            operation: "invoke"
+                                            ticket: row.notificationInfo.ticket
+                                            key: modelData.key
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

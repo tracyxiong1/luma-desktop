@@ -23,14 +23,19 @@ common = runpy.run_path(str(ROOT/'scripts/verify-overview-accessibility.py'))
 helpers = common['helpers']
 Accessibility = common['accessibility_helpers'].Accessibility
 sys.path.insert(0, str(verify()))
-from dbus_next import Message, MessageType
+from dbus_next import Message, MessageType, Variant
 from dbus_next.aio import MessageBus
 
 NAME = 'org.freedesktop.Notifications'
 PATH = '/org/freedesktop/Notifications'
 
 
-async def exercise(desk, a11y, record):
+def captured_press(a11y, name):
+    node = a11y.find(name, 'push button')
+    return node and 'pressed' in node['states']
+
+
+async def exercise(desk, a11y, record, center=False):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -59,9 +64,10 @@ async def exercise(desk, a11y, record):
             assert response.message_type == MessageType.METHOD_RETURN, response.body
         return response
 
-    async def notify(title, timeout=0, replaces=0, actions=None, bus=None, error=None, body='Literal <b>body</b>'):
+    async def notify(title, timeout=0, replaces=0, actions=None, bus=None, error=None,
+                     body='Literal <b>body</b>', app='Luma fixture', hints=None):
         response = await call(bus or owner, 'Notify', 'susssasa{sv}i',
-                              ['Luma fixture', replaces, '', title, body, actions or [], {}, timeout], error=error)
+                              [app, replaces, '', title, body, actions or [], hints or {}, timeout], error=error)
         if error is None:
             assert response.signature == 'u' and response.body[0] > 0, response.body
             return response.body[0]
@@ -110,6 +116,13 @@ async def exercise(desk, a11y, record):
                      'test Notes application is mapped')
         activate_window_menu(desk.control, run, notes['id'], send)
         wait(lambda: note() and helpers.read(run/'qt-ime.json').get('focused'), 'Notes owns real keyboard focus')
+        if center:
+            async def close(identity):
+                await call(owner, 'CloseNotification', 'u', [identity])
+
+            await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
+            assert not other_signals
+            return
         pin = await notify('Notification alpha')
         panel = shown('Notification alpha')
         a11y.node('Literal <b>body</b>', 'notification')
@@ -143,7 +156,7 @@ async def exercise(desk, a11y, record):
         original = await notify('Held dismissal')
         shown('Held dismissal')
         send('mousemove', *point('Dismiss notification'), 'mousedown', 1)
-        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'actual primary press is held')
+        wait(lambda: captured_press(a11y, 'Dismiss notification'), 'Shell captures the press for the rendered banner')
         assert await notify('Replacement during press', replaces=original) == original
         shown('Replacement during press')
         send('mouseup', 1)
@@ -207,19 +220,206 @@ async def exercise(desk, a11y, record):
         await asyncio.gather(owner.wait_for_disconnect(), stranger.wait_for_disconnect())
 
 
+async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note):
+    state, send = desk.state, desk.send
+
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    def center():
+        return panel().get('notification_center', {})
+
+    def open_center():
+        view = center()
+        return view.get('visible') and view.get('native_focused') and view.get('opening')
+
+    def point(name, role):
+        x, y, w, h = a11y.node(name, role)['rect']
+        scale = state()['outputs'][0]['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def click(name, role='push button'):
+        send('mousemove', *point(name, role), 'click', 1)
+
+    def open_mouse():
+        box = wait(lambda: panel().get('notification_button'), 'rendered Notifications button')
+        scale = state()['outputs'][0]['scale']
+        send('mousemove', round((box['x']+box['width']/2)*scale), round((box['y']+box['height']/2)*scale), 'click', 1)
+        try:
+            wait(open_center, 'native notification center from the actual bar button')
+        except AssertionError as error:
+            shell = helpers.read(desk.run/'shell-state.json')
+            core = desk.control.request('metrics')['shell_input']['popup_authority']
+            raise AssertionError((center(), shell.get('popup_authority'), core, state()['dock_keyboard'])) from error
+
+    def checked(value):
+        node = a11y.find('Do Not Disturb', 'check box')
+        return node and ('checked' in node['states']) == value
+
+    def leave_center(*, borrowed=False):
+        send('key', 'Escape')
+        wait(lambda: not center().get('visible'), 'Escape closes the center')
+        if borrowed:
+            wait(lambda: panel().get('native_focused') and state()['dock_keyboard']['panel'] == 'menu_bar',
+                 'first Escape returns actual focus to the borrowed menu bar')
+            send('key', 'Escape')
+        wait(note, 'Notes owns focus after leaving the center')
+
+    send('key', 'Super_L+F2')
+    wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'borrowed focus on the bar')
+    send('key', 'Left')
+    wait(lambda: panel().get('notification_button', {}).get('focused'), 'keyboard focuses Notifications')
+    send('key', 'Down')
+    wait(open_center, 'keyboard opens the authorized native notification center')
+    a11y.node('No notifications', 'label')
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    leave_center(borrowed=True)
+    send('key', 'a')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'a', 'original Notes accepts text')
+    record('real keyboard opening, empty center, focused switch and Escape restore the original editor')
+
+    visible = await notify('Present before quiet')
+    shown('Present before quiet')
+    queued = await notify('Queued before quiet', timeout=950)
+    assert note() and ('NotificationClosed', queued, 1) not in signals
+    open_mouse()
+    wait(lambda: banner() is None, 'center never sits underneath a banner')
+    a11y.node('Present before quiet', 'label')
+    leave_center()
+    shown('Present before quiet')
+    record('opening the center removes the overlapping banner and closing it restores the still-live banner')
+    open_mouse()
+    send('key', 'space')
+    wait(lambda: checked(True), 'keyboard toggles the visible Do Not Disturb switch')
+    wait(lambda: banner() is None and center().get('quiet'), 'Quiet immediately withdraws the real banner')
+    await event(('NotificationClosed', queued, 1))
+    a11y.node('Present before quiet', 'label')
+    a11y.node('Queued before quiet', 'label')
+    assert ('NotificationClosed', visible, 1) not in signals
+    record('Quiet stops current and queued banners, starts queued expiry, and retains both entries')
+
+    pin = await notify('Quiet source A', actions=['review', 'Review suppressed'], app='Fixture A')
+    second = await notify('Quiet source B', timeout=900, app='Fixture B')
+    latest = await notify('Quiet source A latest', app='Fixture A')
+    a11y.node('Quiet source A latest', 'label')
+    grouped = [node for node in a11y.snapshot() if 'visible' in node.get('states', [])
+               and node.get('name') in ('Fixture A', 'Fixture B', 'Quiet source A latest', 'Quiet source A', 'Quiet source B')]
+    order = [(node['role'], node['name']) for node in sorted(grouped, key=lambda node: node['rect'][1])]
+    assert order == [('heading', 'Fixture A'), ('label', 'Quiet source A latest'), ('label', 'Quiet source A'),
+                     ('heading', 'Fixture B'), ('label', 'Quiet source B')], grouped
+    await event(('NotificationClosed', second, 1))
+    assert banner() is None
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'notification-center.png',
+            desk.session['host_window'])
+    record('quiet notices are grouped by application and an expired notice remains readable', order=order)
+
+    click('Review suppressed')
+    await event(('ActionInvoked', pin, 'review'))
+    await event(('NotificationClosed', pin, 2))
+    a11y.node('Quiet source A', 'label')
+    wait(lambda: not a11y.find('Review suppressed'), 'expired action disappears from history')
+    assert open_center() and banner() is None
+    record('real pointer invokes a suppressed notification and its historical copy has no stale action')
+
+    transient = await notify('Transient quiet notice', timeout=900, hints={'transient': Variant('b', True)})
+    a11y.node('Transient quiet notice', 'label')
+    await event(('NotificationClosed', transient, 1))
+    wait(lambda: not a11y.find('Transient quiet notice'), 'transient notice leaves no history after expiry')
+    record('transient quiet notification is usable while live and omitted from history after expiry')
+
+    if desk.remote:
+        a11y.press('Do Not Disturb', 'check box')
+        await asyncio.sleep(.15)
+        assert checked(True)
+        click('Do Not Disturb', 'check box')
+    else:
+        a11y.press('Do Not Disturb', 'check box')
+    wait(lambda: checked(False), 'Quiet ends via the allowed input channel')
+    assert banner() is None
+    assert await notify('Suppressed ID replacement', replaces=visible) == visible
+    a11y.node('Suppressed ID replacement', 'label')
+    assert banner() is None and not a11y.find('Present before quiet', 'label')
+    new = await notify('New banner after quiet', timeout=850)
+    a11y.node('New banner after quiet', 'label')
+    await asyncio.sleep(.95)
+    assert banner() is None and ('NotificationClosed', new, 1) not in signals
+    leave_center()
+    shown('New banner after quiet')
+    assert note()
+    await event(('NotificationClosed', new, 1))
+    wait(lambda: banner() is None, 'normal banner expires again')
+    record('disabling Quiet leaves old IDs suppressed and presents fresh notifications without a focus steal')
+
+    if desk.remote:
+        open_mouse()
+    else:
+        a11y.press('Notifications', 'push button')
+        wait(open_center, 'native AT-SPI opens center from the panel')
+    click('Clear history')
+    wait(lambda: not a11y.find('Quiet source A', 'label') and not a11y.find('Quiet source B', 'label'),
+         'clear history removes expired records')
+    a11y.node('Suppressed ID replacement', 'label')
+    a11y.node('Quiet source A latest', 'label')
+    click('Remove Suppressed ID replacement')
+    await event(('NotificationClosed', visible, 2))
+    wait(lambda: not a11y.find('Suppressed ID replacement', 'label'), 'explicit removal deletes the live record')
+    send('mousemove', *point('Remove Quiet source A latest', 'push button'), 'mousedown', 1)
+    wait(lambda: captured_press(a11y, 'Remove Quiet source A latest'), 'Shell captures the original history button press')
+    assert await notify('Updated while held', replaces=latest, app='Fixture A') == latest
+    a11y.node('Remove Updated while held', 'push button')
+    send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'original history release drains')
+    await asyncio.sleep(.1)
+    assert ('NotificationClosed', latest, 2) not in signals
+    await close(latest)
+    await event(('NotificationClosed', latest, 3))
+    assert a11y.node('Updated while held', 'label')
+    click('Clear history')
+    a11y.node('No notifications', 'label')
+    leave_center()
+    record('history clear preserves live IDs, removal closes its ID, and a held action cannot dismiss a replacement')
+
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: next((output for output in state()['outputs'] if output['width'] == 640
+                          and output['height'] == 480 and output['scale'] == 1.5), None), 'actual 640x480 output at 1.5x')
+    for index in range(66):
+        identity = await notify(f'Archive sample {index}', body='Archive witness')
+        await close(identity)
+    open_mouse()
+    wait(lambda: center().get('count') == 64, 'bounded closed history contains 64 records')
+    a11y.node('Archive sample 65', 'label')
+    assert not a11y.find('Archive sample 0', 'label') and not a11y.find('Archive sample 1', 'label')
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    send('key', 'Tab')
+    a11y.node('Clear history', 'push button', focused=True)
+    for index in range(65, 55, -1):
+        send('key', 'Tab')
+        item = a11y.node(f'Remove Archive sample {index}', 'push button', focused=True)
+    output = state()['outputs'][0]
+    _, y, _, h = item['rect']
+    assert center()['y'] < y and y + h <= output['height'], item
+    leave_center()
+    record('closed history evicts its oldest entries and keyboard navigation scrolls the focused row into view',
+           output={key: output[key] for key in ('width', 'height', 'scale')}, focused_button=item['rect'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
     args = parser.parse_args()
-    base = ROOT/'.local/verification'/f'notifications-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    feature = 'notification-center' if args.center else 'notifications'
+    base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), *[ROOT/'shell'/name for name in ('NotificationBanner.qml', 'notifications.py',
-              'Shell.qml', 'main.py')], ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
+    sources = [Path(__file__), *[ROOT/'shell'/name for name in ('NotificationBanner.qml', 'NotificationCenter.qml',
+              'notifications.py', 'TopPanel.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
+              ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
               ('verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
                'portal_runtime.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
               *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], remote=args.remote_input, source_sha256={
+    result = dict(passed=False, checks=[], remote=args.remote_input, feature=feature, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -238,7 +438,7 @@ def main():
                 a11y = Accessibility(session, run)
                 try:
                     wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-                    asyncio.run(exercise(desk, a11y, record))
+                    asyncio.run(exercise(desk, a11y, record, center=args.center))
                 finally:
                     a11y.close()
                     if remote:

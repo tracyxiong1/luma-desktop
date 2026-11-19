@@ -7,13 +7,14 @@ Window {
     id: bannerWindow
     required property var bridge
     required property var controller
+    required property bool centerOpen
     readonly property var notice: controller.banner
     readonly property string ticket: notice.ticket || ""
     property string presentedTicket: ""
     title: "Luma Notification"
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
-    visible: bridge.ready && !!ticket
+    visible: bridge.ready && !!ticket && !centerOpen
     width: 380
     height: 156
     color: theme.tokens.colors.transparent
@@ -29,7 +30,11 @@ Window {
         property bool dismiss: false
         property string original: ""
         focusPolicy: Qt.NoFocus
-        onPressed: original = bannerWindow.bridge.captureInput() ? bannerWindow.ticket : ""
+        Accessible.pressed: original.length > 0
+        onPressed: {
+            original = bannerWindow.bridge.captureInput() && bannerWindow.presentedTicket === bannerWindow.ticket
+                ? bannerWindow.ticket : ""
+        }
         onCanceled: original = ""
         onClicked: {
             const ticket = original

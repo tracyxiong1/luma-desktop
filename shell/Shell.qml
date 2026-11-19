@@ -15,9 +15,9 @@ ApplicationWindow {
         }
     }
     DesktopItemsWindow { bridge: desktop }
-    TopPanel { bridge: desktop }
+    TopPanel { id: topPanel; bridge: desktop }
     OverviewStatus { bridge: desktop; model: desktop.overview }
-    NotificationBanner { bridge: desktop; controller: notifications }
+    NotificationBanner { bridge: desktop; controller: notifications; centerOpen: topPanel.notificationCenterOpen }
     ContentOpenWindow { controller: desktop.contentOpen }
     visible: desktop.ready
     width: 520

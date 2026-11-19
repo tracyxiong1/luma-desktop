@@ -14,17 +14,19 @@ Window {
     flags: Qt.FramelessWindowHint
     Component.onCompleted: bridge.bindPanelRoot(panel)
     color: theme.tokens.colors.header
+    readonly property bool notificationCenterOpen: notificationCenter.visible
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
     function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm") }
     onWidthChanged: refreshClock()
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
     property int selectedMenu: 0
     function selectMenu(direction) {
-        selectedMenu = (selectedMenu + direction + 2) % 2
+        const count = desktopMenu.visible ? 2 : 3
+        selectedMenu = (selectedMenu + direction + count) % count
         if (desktopMenu.visible) {
             desktopMenu.alternatePage = selectedMenu === 1
         } else {
-            const button = selectedMenu === 0 ? desktopButton : windowButton
+            const button = [desktopButton, windowButton, notificationButton][selectedMenu]
             button.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         }
         record()
@@ -58,9 +60,15 @@ Window {
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
-            active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus, selected_menu: selectedMenu === 0 ? "desktops" : "window", input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
+            selected_menu: ["desktops", "window", "notifications"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
+            notification_button: {x: notificationButton.x + notificationButton.parent.x, y: notificationButton.y + notificationButton.parent.y,
+                width: notificationButton.width, height: notificationButton.height, focused: notificationButton.activeFocus},
+            notification_center: {visible: notificationCenter.visible, native_focused: bridge.windowMenuFocused(notificationCenter),
+                opening: bridge.windowMenuOpening(notificationCenter), quiet: notifications.doNotDisturb, count: notificationCenter.recentCount,
+                x: notificationCenter.parentPosition.x, y: notificationCenter.parentPosition.y},
             menu: {pointer_gesture: desktopMenu.pointerGestureActive, pointer_release: desktopMenu.lastPointerRelease, page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
                 opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
                 focused_action: desktopMenu.focusedAction}})
@@ -201,6 +209,53 @@ Window {
             Accessible.focusable: false
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
             onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
+        }
+        ToolButton {
+            id: notificationButton
+            text: qsTr("Notifications")
+            Layout.fillHeight: true
+            Layout.maximumHeight: panel.height
+            hoverEnabled: true
+            Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on") : ""
+            PopupTrigger { id: notificationPress; bridge: panel.bridge }
+            onPressed: { panel.selectedMenu = 2; notificationPress.begin() }
+            onClicked: notificationCenter.openPair(notificationPress.take(), panel.bridge.capturePopupInput())
+            onCanceled: notificationPress.cancel()
+            onActiveFocusChanged: {
+                if (!activeFocus) notificationPress.cancel()
+                else panel.selectedMenu = 2
+                panel.record()
+            }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            Keys.onDownPressed: event => { if (!event.isAutoRepeat) notificationCenter.openKey() }
+            Accessible.onPressAction: { notificationPress.cancel(); notificationCenter.openAccessible() }
+            background: Rectangle {
+                radius: theme.tokens.radius.small
+                color: notificationButton.down || notificationButton.visualFocus || notificationCenter.visible
+                    ? theme.tokens.colors.selection : notificationButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
+                Rectangle {
+                    visible: notifications.doNotDisturb
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 3
+                    width: 5
+                    height: width
+                    radius: width / 2
+                    color: theme.tokens.colors.accent
+                }
+            }
+            NotificationCenter {
+                id: notificationCenter
+                parent: notificationButton
+                bridge: panel.bridge
+                controller: notifications
+                parentPosition: Qt.point(Math.max(0, notificationButton.x + notificationButton.parent.x
+                    + notificationButton.width - width), panel.height)
+                onDiagnosticsChanged: Qt.callLater(panel.record)
+            }
         }
         Label {
             id: timeLabel
