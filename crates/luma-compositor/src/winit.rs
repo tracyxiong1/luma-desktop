@@ -758,7 +758,9 @@ pub fn init_winit(
                     };
                     state.presented_windows = if locked {
                         for output in state.space.outputs() {
-                            if let Some(surface) = state.lock_surface(output) {
+                            // The protected fallback frame also gives the locker
+                            // a chance to replace a buffer from the old mode.
+                            if let Some(surface) = state.lock_role_surface(output) {
                                 smithay::desktop::utils::send_frames_surface_tree(
                                     surface,
                                     output,

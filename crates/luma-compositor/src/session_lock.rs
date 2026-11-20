@@ -276,9 +276,10 @@ impl Luma {
             self.launch_session_locker();
         }
         let surface_count = self.session_lock.surfaces.len();
+        let space = &self.space;
         self.session_lock
             .surfaces
-            .retain(|(_, surface)| surface.alive());
+            .retain(|(output, surface)| surface.alive() && space.output_geometry(output).is_some());
         self.needs_redraw |= self.session_lock.surfaces.len() != surface_count;
         if !self.session_locked() {
             return;
@@ -313,13 +314,16 @@ impl Luma {
         self.session_lock.frame_hint.submitted(locked);
     }
 
-    pub(crate) fn lock_surface(&self, output: &Output) -> Option<&WlSurface> {
-        let (_, lock) = self
-            .session_lock
+    pub(crate) fn lock_role_surface(&self, output: &Output) -> Option<&WlSurface> {
+        self.session_lock
             .surfaces
             .iter()
-            .find(|(candidate, lock)| candidate == output && lock.alive())?;
-        let surface = lock.wl_surface();
+            .find(|(candidate, lock)| candidate == output && lock.alive())
+            .map(|(_, lock)| lock.wl_surface())
+    }
+
+    pub(crate) fn lock_surface(&self, output: &Output) -> Option<&WlSurface> {
+        let surface = self.lock_role_surface(output)?;
         let actual =
             with_renderer_surface_state(surface, |state| state.surface_size()).flatten()?;
         (actual == self.space.output_geometry(output)?.size).then_some(surface)
@@ -359,10 +363,13 @@ impl Luma {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        // A release from the pre-lock seat must not enter the new lock surface.
-        if self.lock_keyboard_surface().is_some()
-            && (state == KeyState::Pressed || keyboard.pressed_keys().contains(&key))
-        {
+        // Accept presses only for a ready locker. Still retire keys pressed in
+        // this lock seat when resizing leaves it temporarily without a focus.
+        let deliver = match state {
+            KeyState::Pressed => keyboard.current_focus().is_some(),
+            KeyState::Released => keyboard.pressed_keys().contains(&key),
+        };
+        if deliver {
             keyboard.input::<(), _>(
                 self,
                 key,
@@ -442,10 +449,11 @@ impl SessionLockHandler for Luma {
         if !self.session_locked() || self.session_lock.owner.is_none() {
             return;
         }
-        if let Some(geometry) = self.space.output_geometry(&output) {
-            output.enter(surface.wl_surface());
-            configure(&surface, geometry.size);
-        }
+        let Some(geometry) = self.space.output_geometry(&output) else {
+            return;
+        };
+        output.enter(surface.wl_surface());
+        configure(&surface, geometry.size);
         self.session_lock.surfaces.push((output, surface));
         self.needs_redraw = true;
     }
