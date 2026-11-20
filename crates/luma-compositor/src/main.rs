@@ -39,6 +39,7 @@ mod shell_actions;
 mod shell_gestures;
 mod shell_identity;
 mod shell_input;
+mod shell_tap;
 mod state;
 mod switcher;
 mod switcher_input;

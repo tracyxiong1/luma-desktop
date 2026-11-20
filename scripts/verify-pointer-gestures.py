@@ -11,10 +11,12 @@ import secrets
 import shlex
 import subprocess
 import tempfile
+import time
 
 from application_model import process_start
 from control_client import ControlClient
 from display_lease import DisplayLease, cleanup_xserver_paths, snapshot_xserver_paths, wait_xserver
+from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
 
@@ -205,9 +207,10 @@ def main():
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
+    parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
     core = ROOT/'target/debug/luma-compositor'
     args = parser.parse_args()
-    args.touch |= args.screen_keyboard
+    args.touch |= args.screen_keyboard or args.shell_touch
     run = Path(tempfile.mkdtemp(prefix='pointer-gestures-', dir=ROOT/'.local/verification'))
     print(run, flush=True)
     probe = build_probe(run)
@@ -221,12 +224,16 @@ def main():
         sources.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
     if args.screen_keyboard:
         sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py', 'shell/ScreenKeyboard.qml'))
-    result = dict(passed=False, gpu_validation=False, direct_touch=args.touch, checks=[],
+    if args.shell_touch:
+        sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/TopPanel.qml', 'shell/main.py', 'shell/ControlCenter.qml')
+                       if ROOT/path not in sources)
+    result = dict(passed=False, gpu_validation=False, direct_touch=args.touch, shell_touch=args.shell_touch, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in sources},
                   binaries={name: digest(path) for name, path in
                             [('outer_fixture', args.host), ('product_core', core), ('probe', probe)]})
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
+    result['reference_before'] = before
 
     def record(name):
         result['checks'].append(name)
@@ -462,6 +469,125 @@ def main():
                     subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
                                    env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True)
 
+                if args.shell_touch:
+                    def shell_state():
+                        try:
+                            return json.loads((session_path/'shell-state.json').read_text())
+                        except (FileNotFoundError, json.JSONDecodeError):
+                            return {}
+
+                    def shell_root(role):
+                        return next((w for w in guest_control.state()['state']['windows']
+                                     if w.get('shell_panel') == role and w['visible'] and w['buffer']), None)
+
+                    def center(box, window=None):
+                        x, y = box['x']+box['width']/2, box['y']+box['height']/2
+                        if window:
+                            x += window['x']-window['geometry_offset']['x']
+                            y += window['y']-window['geometry_offset']['y']
+                        return x, y
+
+                    def contact(operation, ident, point):
+                        offset = host_target['geometry_offset']
+                        send(operation, id=ident, x=host_target['x']-offset['x']+point[0],
+                             y=host_target['y']-offset['y']+point[1])
+
+                    def tap(ident, point):
+                        contact('touch_down', ident, point)
+                        send('touch_up', id=ident)
+
+                    dock = wait(lambda: shell_root('dock'), 'actual Dock window')
+                    launcher = wait(lambda: shell_state().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
+                                    'Apps geometry')
+                    launcher_point = center(launcher, dock)
+                    tap(51, launcher_point)
+                    wait(lambda: shell_state().get('switcher_ui', {}).get('catalog_popup_native_focused'),
+                         'a Wayland tap opens the actual authenticated launcher')
+                    native_keyboard('key', 'Escape')
+                    wait(lambda: not shell_state().get('catalog_popup_visible'), 'launcher closes')
+                    record('native touch opens the Dock Apps popup through the original Shell gesture path')
+
+                    shell_log = session_path/'shell.log'
+                    def pointer_buttons():
+                        return [line for line in shell_log.read_text().splitlines()
+                                if 'wl_pointer@' in line and '.button(' in line]
+
+                    pointer_count = len(pointer_buttons())
+                    contact('touch_down', 54, launcher_point)
+                    contact('touch_motion', 54, (launcher_point[0]+50, launcher_point[1]))
+                    contact('touch_motion', 54, launcher_point)
+                    send('touch_up', id=54)
+                    contact('touch_down', 55, launcher_point)
+                    send('touch_cancel')
+                    contact('touch_down', 56, launcher_point)
+                    contact('touch_down', 57, launcher_point)
+                    send('touch_up', id=57)
+                    send('touch_up', id=56)
+                    contact('touch_down', 58, launcher_point)
+                    time.sleep(.8)  # Exceed the compositor's 700 ms tap limit with a live contact.
+                    send('touch_up', id=58)
+                    contact('touch_down', 59, launcher_point)
+                    move(8, 150)
+                    desktop_swipe([(-120, 3)])
+                    wait(lambda: state()['active'] == '2' and not visible_notes(), 'workspace changes with tap held')
+                    desktop_swipe([(120, 3)])
+                    wait(lambda: state()['active'] == '1' and visible_notes(), 'origin workspace returns')
+                    send('touch_up', id=59)
+                    contact('touch_down', 62, launcher_point)
+                    start = time.monotonic()
+                    guest_log = session_path/'compositor.log'
+                    wait(lambda: any(', 62,' in line for line in touch_wire(guest_log, '.down(')),
+                         'guest receives the held tap before the repaint')
+                    shell_pid = model['shell_pid']
+                    appearance_log = session_path/'appearance'/f'{shell_pid}.json'
+                    preference = profile/'config/luma/appearance.json'
+                    preference.parent.mkdir(parents=True, exist_ok=True)
+                    commits = shell_log.read_text().count('.commit()')
+                    write_private_json(preference, {'version': 1, 'scheme': 'dark'})
+
+                    def repainted():
+                        try:
+                            appearance = json.loads(appearance_log.read_text())
+                        except (FileNotFoundError, json.JSONDecodeError):
+                            return False
+                        return appearance['scheme'] == 'dark' and shell_log.read_text().count('.commit()') > commits
+
+                    wait(repainted, 'real Shell repaints during the held touch', .5)
+                    assert time.monotonic()-start < .6
+                    send('touch_up', id=62)
+                    tap(60, launcher_point)
+                    wait(lambda: shell_state().get('switcher_ui', {}).get('catalog_popup_native_focused'),
+                         'fresh tap still opens the launcher')
+                    wait(lambda: len(pointer_buttons()) >= pointer_count+2, 'Qt receives fresh pointer pair')
+                    assert len(pointer_buttons()) == pointer_count+2
+                    native_keyboard('key', 'Escape')
+                    wait(lambda: not shell_state().get('catalog_popup_visible'), 'fresh launcher closes')
+                    record('dragging, cancellation, multi-touch, long hold, workspace changes and repaint emit no Shell button edges')
+
+                    def top():
+                        return shell_state().get('top_panel', {})
+
+                    panel = wait(lambda: shell_root('menu_bar'), 'actual menu bar')
+                    controls = wait(lambda: top().get('control_button'), 'Controls geometry')
+                    tap(52, center(controls, panel))
+                    wait(lambda: (v := top().get('control_center', {})).get('native_focused') and v.get('opening'),
+                         'real Control Center opens for touch')
+                    entry = wait(lambda: top().get('control_center', {}).get('clipboard', {}).get('entry'),
+                                 'clipboard entry geometry inside popup')
+                    entry_point = center(entry)
+                    move(*entry_point)
+                    wait(lambda: guest_control.request('metrics')['pointer_window'] == panel['id'],
+                         'the committed popup includes the actual Clipboard History entry')
+                    tap(53, entry_point)
+                    wait(lambda: top().get('control_center', {}).get('clipboard', {}).get('open'),
+                         'touch selects a control inside the admitted popup')
+                    demo_log = session_path/'demo.log'
+                    before_dismiss = len(touch_wire(demo_log, '.down('))
+                    tap(61, (note['x']+120, note['y']+180))
+                    wait(lambda: not top().get('control_center', {}).get('visible'), 'outside touch dismisses Control Center')
+                    assert len(touch_wire(demo_log, '.down(')) == before_dismiss
+                    record('native touch opens the menu bar Controls and selects Clipboard History inside its popup')
+
                 demo_log = session_path/'demo.log'
                 tap_notes(40)
                 send('touch_up', id=40)
@@ -518,7 +644,8 @@ def main():
                 assert (session_path/'input.txt').read_text() == expected_text
                 record('session lock cancels the held Qt stream and blocks later touch from the same host')
 
-        assert before == [path_identity(path) for path in reference]
+        result['reference_after'] = [path_identity(path) for path in reference]
+        assert before == result['reference_after'], 'reference display paths changed during the isolated run'
         assert all(digest(ROOT/name) == value for name, value in result['source_sha256'].items())
         result['passed'] = True
     except Exception as error:

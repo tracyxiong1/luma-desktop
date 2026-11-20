@@ -146,173 +146,13 @@ impl Luma {
                 self.needs_redraw |= self.host_cursor_icon() != cursor_before_motion;
             }
             InputEvent::PointerButton { event, .. } => {
-                let pointer = self.seat.get_pointer().unwrap();
-
-                let serial = SERIAL_COUNTER.next_serial();
-
-                let button = event.button_code();
-
-                let button_state = event.state();
-                if button == 0x110
-                    && self.screen_keyboard_pointer(
-                        button_state,
-                        pointer.current_location(),
-                        event.time_msec(),
-                    )
-                {
-                    return;
-                }
-                let gesture = self.shell_input.observe(
+                self.cancel_shell_tap();
+                self.route_pointer_button(
+                    event.button_code(),
+                    event.state(),
+                    event.time_msec(),
                     origin,
-                    crate::shell_gestures::GestureKind::Button,
-                    button,
-                    button_state == ButtonState::Pressed,
                 );
-                if button_state == ButtonState::Pressed {
-                    self.pressed_pointer_buttons.insert(button);
-                } else {
-                    self.pressed_pointer_buttons.remove(&button);
-                }
-
-                if self.overview_pointer(button, button_state, pointer.current_location()) {
-                    self.refresh_modal_pointer();
-                    return;
-                }
-
-                let shell_target = self
-                    .window_under(pointer.current_location())
-                    .is_some_and(|(window, _)| self.is_shell(window));
-                if button_state == ButtonState::Pressed && !shell_target {
-                    if let Some((window, _)) = self
-                        .window_under(pointer.current_location())
-                        .map(|(w, p)| (w.clone(), p))
-                    {
-                        self.claim_window_workspace(&window);
-                    }
-                    self.note_host_pointer_focus_choice();
-                }
-                if button_state == ButtonState::Pressed
-                    && !shell_target
-                    && self.has_shell_popup_grab()
-                    && self
-                        .popup_grab
-                        .as_ref()
-                        .is_some_and(|grab| pointer.has_grab(grab.serial()))
-                {
-                    // A click outside the Shell is a new focus choice. End the
-                    // borrowed grab before routing this press to that target.
-                    self.popup_grab
-                        .as_mut()
-                        .unwrap()
-                        .ungrab(smithay::desktop::PopupUngrabStrategy::All);
-                    self.release_popup_grab();
-                }
-                if button_state == ButtonState::Pressed && !shell_target {
-                    self.cancel_ime_gate_for_pointer();
-                    self.flush_system_prefix();
-                    self.cancel_switcher_input();
-                } else if button_state == ButtonState::Pressed && !self.switcher.active {
-                    self.cancel_switcher_input();
-                }
-
-                if button_state == ButtonState::Pressed
-                    && pointer.pressed_buttons().is_empty()
-                    && self
-                        .popup_grab
-                        .as_ref()
-                        .is_some_and(|grab| pointer.has_grab(grab.serial()))
-                {
-                    // A keyboard-opened popup can replace the surface below a
-                    // stationary pointer. Refresh through its existing grab
-                    // before delivering this first press. An ongoing button
-                    // sequence keeps its original implicit-grab target.
-                    let location = pointer.current_location();
-                    let under = self.surface_under(location);
-                    pointer.motion(
-                        self,
-                        under,
-                        &MotionEvent {
-                            location,
-                            serial,
-                            time: event.time_msec(),
-                        },
-                    );
-                }
-
-                if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
-                    // Resolve before raising anything: a blocked parent click
-                    // must not become a click in the dialog newly placed above it.
-                    let location = pointer.current_location();
-                    let under = self.surface_under(location);
-                    if let Some((window, _loc)) = self
-                        .window_under(pointer.current_location())
-                        .map(|(w, l)| (w.clone(), l))
-                    {
-                        // Dock buttons send activation intent explicitly. Keeping
-                        // keyboard focus here also preserves composition during
-                        // switcher preview; native popups obtain their own grab.
-                        if !self.is_shell(&window) {
-                            self.activate(&window);
-                        }
-                    } else {
-                        self.seat
-                            .get_keyboard()
-                            .unwrap()
-                            .set_focus(self, None, serial);
-                        self.cancel_pending_activation();
-                    }
-                    pointer.motion(
-                        self,
-                        under,
-                        &MotionEvent {
-                            location,
-                            serial,
-                            time: event.time_msec(),
-                        },
-                    );
-                };
-
-                let dismiss_menu = if button_state == ButtonState::Released && button == 0x110 {
-                    self.release_xwayland_file_drag(pointer.current_location());
-                    let physical = self
-                        .surface_under(pointer.current_location())
-                        .map(|(focus, _)| focus.0);
-                    gesture.is_some_and(|edge| self.observe_menu_primary_release(edge, physical))
-                } else {
-                    false
-                };
-                self.with_shell_input_delivery(
-                    crate::shell_input::InputDelivery {
-                        origin,
-                        gesture,
-                        event: crate::shell_input::InputEvent {
-                            kind: crate::shell_input::InputKind::Button,
-                            serial: serial.into(),
-                            code: button,
-                            state: u32::from(button_state == ButtonState::Pressed),
-                            time: event.time_msec(),
-                        },
-                    },
-                    |state| {
-                        pointer.button(
-                            state,
-                            &ButtonEvent {
-                                button,
-                                state: button_state,
-                                serial,
-                                time: event.time_msec(),
-                            },
-                        )
-                    },
-                );
-                pointer.frame(self);
-                if dismiss_menu {
-                    if let Some(grab) = self.popup_grab.as_mut() {
-                        grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
-                    }
-                    self.cleanup_popup_grab();
-                }
-                self.refresh_modal_pointer();
             }
             InputEvent::PointerAxis { event, .. } => {
                 if self.overview.scene.is_some() {
@@ -376,6 +216,175 @@ impl Luma {
             InputEvent::TouchCancel { .. } => self.cancel_touch_sequence(),
             _ => {}
         }
+    }
+
+    pub(crate) fn route_pointer_button(
+        &mut self,
+        button: u32,
+        button_state: ButtonState,
+        time: u32,
+        origin: Option<crate::shell_input::InputOrigin>,
+    ) {
+        let pointer = self.seat.get_pointer().unwrap();
+
+        let serial = SERIAL_COUNTER.next_serial();
+
+        if button == 0x110
+            && self.screen_keyboard_pointer(button_state, pointer.current_location(), time)
+        {
+            return;
+        }
+        let gesture = self.shell_input.observe(
+            origin,
+            crate::shell_gestures::GestureKind::Button,
+            button,
+            button_state == ButtonState::Pressed,
+        );
+        if button_state == ButtonState::Pressed {
+            self.pressed_pointer_buttons.insert(button);
+        } else {
+            self.pressed_pointer_buttons.remove(&button);
+        }
+
+        if self.overview_pointer(button, button_state, pointer.current_location()) {
+            self.refresh_modal_pointer();
+            return;
+        }
+
+        let shell_target = self
+            .window_under(pointer.current_location())
+            .is_some_and(|(window, _)| self.is_shell(window));
+        if button_state == ButtonState::Pressed && !shell_target {
+            if let Some((window, _)) = self
+                .window_under(pointer.current_location())
+                .map(|(w, p)| (w.clone(), p))
+            {
+                self.claim_window_workspace(&window);
+            }
+            self.note_host_pointer_focus_choice();
+        }
+        if button_state == ButtonState::Pressed
+            && !shell_target
+            && self.has_shell_popup_grab()
+            && self
+                .popup_grab
+                .as_ref()
+                .is_some_and(|grab| pointer.has_grab(grab.serial()))
+        {
+            // A click outside the Shell is a new focus choice. End the
+            // borrowed grab before routing this press to that target.
+            self.popup_grab
+                .as_mut()
+                .unwrap()
+                .ungrab(smithay::desktop::PopupUngrabStrategy::All);
+            self.release_popup_grab();
+        }
+        if button_state == ButtonState::Pressed && !shell_target {
+            self.cancel_ime_gate_for_pointer();
+            self.flush_system_prefix();
+            self.cancel_switcher_input();
+        } else if button_state == ButtonState::Pressed && !self.switcher.active {
+            self.cancel_switcher_input();
+        }
+
+        if button_state == ButtonState::Pressed
+            && pointer.pressed_buttons().is_empty()
+            && self
+                .popup_grab
+                .as_ref()
+                .is_some_and(|grab| pointer.has_grab(grab.serial()))
+        {
+            // A keyboard-opened popup can replace the surface below a
+            // stationary pointer. Refresh through its existing grab
+            // before delivering this first press. An ongoing button
+            // sequence keeps its original implicit-grab target.
+            let location = pointer.current_location();
+            let under = self.surface_under(location);
+            pointer.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+        }
+
+        if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+            // Resolve before raising anything: a blocked parent click
+            // must not become a click in the dialog newly placed above it.
+            let location = pointer.current_location();
+            let under = self.surface_under(location);
+            if let Some((window, _loc)) = self
+                .window_under(pointer.current_location())
+                .map(|(w, l)| (w.clone(), l))
+            {
+                // Dock buttons send activation intent explicitly. Keeping
+                // keyboard focus here also preserves composition during
+                // switcher preview; native popups obtain their own grab.
+                if !self.is_shell(&window) {
+                    self.activate(&window);
+                }
+            } else {
+                self.seat
+                    .get_keyboard()
+                    .unwrap()
+                    .set_focus(self, None, serial);
+                self.cancel_pending_activation();
+            }
+            pointer.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+        };
+
+        let dismiss_menu = if button_state == ButtonState::Released && button == 0x110 {
+            self.release_xwayland_file_drag(pointer.current_location());
+            let physical = self
+                .surface_under(pointer.current_location())
+                .map(|(focus, _)| focus.0);
+            gesture.is_some_and(|edge| self.observe_menu_primary_release(edge, physical))
+        } else {
+            false
+        };
+        self.with_shell_input_delivery(
+            crate::shell_input::InputDelivery {
+                origin,
+                gesture,
+                event: crate::shell_input::InputEvent {
+                    kind: crate::shell_input::InputKind::Button,
+                    serial: serial.into(),
+                    code: button,
+                    state: u32::from(button_state == ButtonState::Pressed),
+                    time,
+                },
+            },
+            |state| {
+                pointer.button(
+                    state,
+                    &ButtonEvent {
+                        button,
+                        state: button_state,
+                        serial,
+                        time,
+                    },
+                )
+            },
+        );
+        pointer.frame(self);
+        if dismiss_menu {
+            if let Some(grab) = self.popup_grab.as_mut() {
+                grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+            }
+            self.cleanup_popup_grab();
+        }
+        self.refresh_modal_pointer();
     }
 }
 

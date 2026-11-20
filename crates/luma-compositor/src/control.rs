@@ -123,6 +123,10 @@ pub struct Control {
 }
 
 impl Control {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let path = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR")?).join("control.sock");
         let token = std::env::var("LUMA_CONTROL_TOKEN")?;
