@@ -24,7 +24,7 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 应用传入 `interactive=true` 时，用户可在快照里拖拽框选，也可用键盘移动和调整选区。门户返回所选区域的 PNG。[区域截图验证](docs/verification/2026-11-20-m1-portal-screenshot-region.md)
 
-用 `--with-screen-text` 启动后，可从启动器打开 **Screen Text**，授权并选择屏幕区域，在本机识别文字。结果可随时清除，锁屏或 60 秒到期也会清除。此流程只向请求方返回文字，截图留在临时内存。[屏幕文字用法与验证](docs/verification/2026-11-20-m5-screen-text.md)
+用 `--with-screen-text` 启动后，可从启动器打开 **Screen Text**，授权并选择单个显示器、全部显示器或自定义区域，在本机识别文字。结果可随时清除，锁屏或 60 秒到期也会清除。此流程只向请求方返回文字，截图留在临时内存。[屏幕文字用法](docs/verification/2026-11-20-m5-screen-text.md) · [显示器选择验证](docs/verification/2026-11-20-m5-screen-text-displays.md)
 
 在 `--with-document-portal` 会话中，沙箱应用可通过自己的 FUSE 视图读取经确认的整屏或区域截图。跨应用访问、撤销和取消已经实测。[沙箱截图验证](docs/verification/2026-11-20-m1-sandbox-screenshot.md)
 
