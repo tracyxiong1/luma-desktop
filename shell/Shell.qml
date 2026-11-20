@@ -6,6 +6,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: shellWindow
+    palette: Luma.ControlPalette { appearance: theme }
     Instantiator {
         model: wallpapers.displays
         delegate: WallpaperWindow {

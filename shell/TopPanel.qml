@@ -2,10 +2,12 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 Window {
     id: panel
     required property var bridge
+    palette: Luma.ControlPalette { appearance: theme }
     visible: bridge.ready
     transientParent: null
     width: bridge.outputWidth

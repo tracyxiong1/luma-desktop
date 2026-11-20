@@ -6,6 +6,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
+    palette: Luma.ControlPalette { appearance: theme }
     visible: false
     width: 940
     height: 620
