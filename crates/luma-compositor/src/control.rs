@@ -1162,6 +1162,7 @@ impl Luma {
             })
             .collect();
         self.applications.refresh(&windows);
+        self.prune_grouped_work();
         for window in &mut windows {
             window["application"] = json!(window["id"]
                 .as_u64()

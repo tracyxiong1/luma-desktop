@@ -154,6 +154,83 @@ def exercise(desk, record):
     assert notes_text() == 'ab'
     record('leaving grouped work restores the ordinary desktop including exact original tiling and editor contents')
 
+    files = desk.open_app('Files', 'org.luma.Files')['id']
+    activate_window_menu(desk.control, run, note, desk.send)
+    wait(lambda: window(note)['active'], 'Notes receives focus before manual grouping')
+    original[files] = layout(window(files))
+    toggle()
+
+    def card_for(identities):
+        current = mode()
+        return next((entry for entry in current['cards'] if entry['window'] in identities), None) if current else None
+
+    def shift_click(box):
+        desk.send('keydown', 'Shift_L')
+        try:
+            click(box)
+        finally:
+            desk.send('keyup', 'Shift_L')
+
+    def visible(identities):
+        return all(window(identity)['visible'] for identity in identities)
+
+    other = wait(lambda: card_for(probe_ids), 'original app group in the manual grouping scene')
+    wait(lambda: card_for({files}), 'Files is a separate background group')
+    desk.send('mousemove', *point(other), 'keydown', 'Shift_L', 'mousedown', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'card press held with Shift')
+    desk.send('keyup', 'Shift_L', 'mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'discarded card press releases')
+    assert window(note)['active'] and not any(window(identity)['visible'] for identity in probe_ids)
+    record('changing Shift during a card click cancels the edit and preserves the focused application')
+
+    shift_click(other)
+    wait(lambda: visible(probe_ids | {note}) and window(note)['active'] and not window(files)['visible'],
+         'Shift-click combines Notes and both roots of the other app')
+    screenshot('04-manual-group.png')
+    shift_click(wait(lambda: card_for({files}), 'third group remains reachable in the rail'))
+    wait(lambda: visible(original) and mode()['cards'] == [], 'three application identities share the current group')
+    record('Shift-click adds successive applications to the foreground group without moving or refocusing windows')
+
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: desk.state()['workspaces']['active'] == '2' and mode()['cards'] == [],
+         'a second workspace has no cards from the manually grouped desktop')
+    desk.send('key', 'Super_L+Left')
+    wait(lambda: desk.state()['workspaces']['active'] == '1' and visible(original) and window(note)['active'],
+         'manual grouping is retained on the original workspace')
+    toggle()
+    wait(lambda: mode() is None and visible(original), 'exit restores the regular desktop')
+    assert all(layout(window(identity)) == previous for identity, previous in original.items())
+    toggle()
+    wait(lambda: mode() and mode()['cards'] == [] and visible(original), 'reopening preserves the session grouping')
+    record('manual membership survives switching desktops and toggling the mode with exact original geometry')
+
+    desk.send('key', 'Super_L+F11')
+    wait(lambda: window(note)['active'] and not any(window(identity)['visible'] for identity in probe_ids | {files}),
+         'the focused Notes app splits from the compound group')
+    remainder = wait(card, 'the other applications remain one group')
+    assert remainder['window'] in probe_ids | {files}
+    click(remainder)
+    wait(lambda: visible(probe_ids | {files}) and not window(note)['visible'],
+         'switching to the remaining compound group brings its original windows forward')
+    record('splitting the focused app preserves the other applications as a single selectable group')
+
+    activate_window_menu(desk.control, run, files, desk.send)
+    wait(lambda: window(files)['active'], 'Files is focused before its workspace move')
+    desk.send('key', 'Super_L+Shift_L+Right')
+    wait(lambda: (w := window(files))['workspace'] == '2' and not w['visible'],
+         'move Files outside the compound group')
+    assert desk.state()['workspaces']['active'] == '1'
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: window(files)['active'] and visible({files}) and mode()['cards'] == [], 'Files is alone on Desktop 2')
+    desk.send('key', 'Super_L+Shift_L+Left')
+    wait(lambda: window(files)['workspace'] == '1', 'move the same Files window back')
+    desk.send('key', 'Super_L+Left')
+    wait(lambda: desk.state()['workspaces']['active'] == '1' and len(mode()['cards']) == 2,
+         'the returned Files window has no stale manual membership')
+    assert all(window(identity)['workspace'] == '1' for identity in original)
+    assert notes_text() == 'ab'
+    record('moving an application out and back does not revive a stale compound group')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

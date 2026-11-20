@@ -7,6 +7,7 @@ use crate::{dock_keyboard::ShellEntryTarget, ime_gate::KeyEvent, Luma};
 
 const PREFIX_LIMIT: usize = 32;
 const SHOW_DESKTOP_KEY: u32 = 40; // D on the current US host mapping.
+const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
 
 fn logo(key: Keycode) -> bool {
@@ -49,6 +50,10 @@ impl Default for SystemKeys {
 impl SystemKeys {
     pub(crate) fn physical_idle(&self) -> bool {
         self.physical.is_empty()
+    }
+
+    pub(crate) fn shift_held(&self) -> bool {
+        self.physical.iter().any(|&key| shift(key))
     }
 
     pub(crate) fn is_cancel_marker(&self, key: Keycode) -> bool {
@@ -143,7 +148,7 @@ impl Luma {
             .physical
             .iter()
             .any(|key| prefix_modifier(*key));
-        let reverse = self.system_keys.physical.iter().any(|key| shift(*key));
+        let reverse = self.system_keys.shift_held();
 
         if self.system_keys.consumed.contains(&event.code) {
             if !pressed {
@@ -339,7 +344,10 @@ impl Luma {
             && logo_down
             && !self.system_keys.prefix.is_empty()
             && (matches!(event.code.raw(), 113 | 114)
-                || (matches!(event.code.raw(), SHOW_DESKTOP_KEY | GROUPED_WORK_KEY) && !reverse))
+                || (!reverse
+                    && (matches!(event.code.raw(), SHOW_DESKTOP_KEY | GROUPED_WORK_KEY)
+                        || (event.code.raw() == SEPARATE_WORK_APP_KEY
+                            && self.grouped_work.enabled))))
             && self.switcher_pointer_ready()
             && self
                 .system_keys
@@ -358,7 +366,9 @@ impl Luma {
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
             self.note_input_focus_choice(event.gesture);
-            if event.code.raw() == GROUPED_WORK_KEY {
+            if event.code.raw() == SEPARATE_WORK_APP_KEY {
+                self.separate_focused_work_group();
+            } else if event.code.raw() == GROUPED_WORK_KEY {
                 self.toggle_grouped_work();
             } else if event.code.raw() == SHOW_DESKTOP_KEY {
                 self.show_desktop(!self.workspaces.desktop_shown);

@@ -1,5 +1,5 @@
 //! An optional presentation filter over the ordinary workspace and window layouts.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 use smithay::{
@@ -24,11 +24,78 @@ enum Group {
     Root(u64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum WorkGroup {
+    Automatic(Group),
+    Manual(u64),
+}
+
+#[derive(Default)]
+struct Membership {
+    desktops: HashMap<u64, HashMap<Group, u64>>,
+    next_group: u64,
+}
+
+impl Membership {
+    fn group(&self, workspace: u64, member: Group) -> WorkGroup {
+        self.desktops
+            .get(&workspace)
+            .and_then(|groups| groups.get(&member))
+            .map_or(WorkGroup::Automatic(member), |&id| WorkGroup::Manual(id))
+    }
+
+    fn combine(&mut self, workspace: u64, foreground: Group, background: Group) {
+        let groups = self.desktops.entry(workspace).or_default();
+        let target = groups.get(&foreground).copied();
+        let source = groups.get(&background).copied();
+        let id = match (target, source) {
+            (Some(target), Some(source)) if target != source => {
+                for id in groups.values_mut().filter(|id| **id == source) {
+                    *id = target;
+                }
+                target
+            }
+            (Some(id), _) | (_, Some(id)) => id,
+            (None, None) => {
+                let Some(id) = self.next_group.checked_add(1) else {
+                    return;
+                };
+                self.next_group = id;
+                id
+            }
+        };
+        groups.insert(foreground, id);
+        groups.insert(background, id);
+    }
+
+    fn separate(&mut self, workspace: u64, member: Group) -> bool {
+        let Some(groups) = self.desktops.get_mut(&workspace) else {
+            return false;
+        };
+        if groups.remove(&member).is_none() {
+            return false;
+        }
+        Self::prune_singletons(groups);
+        if groups.is_empty() {
+            self.desktops.remove(&workspace);
+        }
+        true
+    }
+
+    fn prune_singletons(groups: &mut HashMap<Group, u64>) {
+        let mut counts = HashMap::new();
+        for &id in groups.values() {
+            *counts.entry(id).or_insert(0) += 1;
+        }
+        groups.retain(|_, id| counts[id] >= 2);
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Card {
     pub(crate) window: Window,
     pub(crate) rect: Rectangle<i32, Logical>,
-    group: Group,
+    group: WorkGroup,
 }
 
 struct Press {
@@ -36,6 +103,7 @@ struct Press {
     workspace: u64,
     output_revision: u64,
     focus_epoch: u64,
+    combine: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +112,7 @@ pub(crate) struct GroupedWork {
     pub(crate) anchor: Option<Window>,
     swallowed: HashSet<u32>,
     press: Option<Press>,
+    membership: Membership,
 }
 
 impl GroupedWork {
@@ -71,7 +140,7 @@ impl Luma {
             && self.window_has_buffer(window)
     }
 
-    fn work_group(&self, window: &Window) -> Option<Group> {
+    fn automatic_work_group(&self, window: &Window) -> Option<Group> {
         let root = self.window_group_root(window);
         let id = *self.window_ids.get(&root)?;
         Some(match self.applications.application_for(id) {
@@ -80,11 +149,23 @@ impl Luma {
         })
     }
 
-    fn foreground_work_group(&self) -> Option<Group> {
+    fn work_group(&self, window: &Window) -> Option<WorkGroup> {
+        self.automatic_work_group(window).map(|member| {
+            self.grouped_work
+                .membership
+                .group(self.workspaces.active, member)
+        })
+    }
+
+    fn foreground_work_window(&self) -> Option<&Window> {
         self.grouped_work
             .anchor
             .as_ref()
             .filter(|window| self.grouped_work_window(window))
+    }
+
+    fn foreground_work_group(&self) -> Option<WorkGroup> {
+        self.foreground_work_window()
             .and_then(|window| self.work_group(window))
     }
 
@@ -116,6 +197,66 @@ impl Luma {
             None
         };
         self.restore_workspace_focus();
+    }
+
+    fn combine_work_groups(&mut self, window: &Window) {
+        let Some(foreground) = self
+            .foreground_work_window()
+            .and_then(|window| self.automatic_work_group(window))
+        else {
+            return;
+        };
+        let Some(background) = self.automatic_work_group(window) else {
+            return;
+        };
+        self.grouped_work
+            .membership
+            .combine(self.workspaces.active, foreground, background);
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn separate_focused_work_group(&mut self) {
+        let Some(member) = self
+            .active_window
+            .as_ref()
+            .filter(|window| self.grouped_work_window(window))
+            .and_then(|window| self.automatic_work_group(window))
+        else {
+            return;
+        };
+        if self
+            .grouped_work
+            .membership
+            .separate(self.workspaces.active, member)
+        {
+            self.workspace_input_boundary();
+            self.restore_workspace_focus();
+        }
+    }
+
+    pub(crate) fn prune_grouped_work(&mut self) {
+        if self.grouped_work.membership.desktops.is_empty() {
+            return;
+        }
+        let live: HashSet<_> = self
+            .window_ids
+            .keys()
+            .filter_map(|window| {
+                let workspace = self.window_workspace(window)?;
+                Some((workspace, self.automatic_work_group(window)?))
+            })
+            .collect();
+        self.grouped_work
+            .membership
+            .desktops
+            .retain(|workspace, groups| {
+                let count = groups.len();
+                groups.retain(|member, _| live.contains(&(*workspace, *member)));
+                if groups.len() != count {
+                    Membership::prune_singletons(groups);
+                }
+                !groups.is_empty()
+            });
     }
 
     fn work_rail_area(&self, output: &Output) -> Option<Rectangle<i32, Logical>> {
@@ -214,11 +355,16 @@ impl Luma {
                     press.workspace == self.workspaces.active
                         && press.output_revision == self.output_applied_serial
                         && press.focus_epoch == self.ime_gate.focus_epoch()
+                        && press.combine == self.system_keys.shift_held()
                         && self.grouped_work_card_at(point).as_ref() == Some(&press.card)
                 }) {
                     self.note_host_pointer_focus_choice();
                     self.cancel_touch_sequence();
-                    self.activate(&press.card.window);
+                    if press.combine {
+                        self.combine_work_groups(&press.card.window);
+                    } else {
+                        self.activate(&press.card.window);
+                    }
                 }
             }
             return true;
@@ -240,6 +386,7 @@ impl Luma {
                 workspace: self.workspaces.active,
                 output_revision: self.output_applied_serial,
                 focus_epoch: self.ime_gate.focus_epoch(),
+                combine: self.system_keys.shift_held(),
             });
         }
         true
@@ -259,5 +406,32 @@ impl Luma {
                 "width": card.rect.size.w, "height": card.rect.size.h
             })).collect::<Vec<_>>()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combining_compound_groups_and_splitting_members_stays_on_one_workspace() {
+        let mut membership = Membership::default();
+        let [a, b, c, d] = [1, 2, 3, 4].map(Group::Application);
+        membership.combine(1, a, b);
+        membership.combine(1, c, d);
+        assert_ne!(membership.group(1, a), membership.group(1, c));
+        membership.combine(1, a, c);
+        for member in [b, c, d] {
+            assert_eq!(membership.group(1, a), membership.group(1, member));
+            assert_eq!(membership.group(2, member), WorkGroup::Automatic(member));
+        }
+        assert!(membership.separate(1, a));
+        assert_eq!(membership.group(1, a), WorkGroup::Automatic(a));
+        assert_eq!(membership.group(1, b), membership.group(1, d));
+        assert!(!membership.separate(1, a));
+        assert!(membership.separate(1, c));
+        assert!(membership.separate(1, d));
+        assert_eq!(membership.group(1, b), WorkGroup::Automatic(b));
+        assert!(membership.desktops.is_empty());
     }
 }
