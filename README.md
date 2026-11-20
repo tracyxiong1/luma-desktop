@@ -36,6 +36,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 用 `--with-continuity --session-profile …` 启动后，从 Launcher 打开 **Luma Transfer**。双方核对公钥指纹后，可交换经签名和加密的文本或文件包。接收端先显示发送设备，再由用户复制文本或保存文件。[跨设备传输](docs/verification/2026-11-20-m5-device-transfer.md)
 
+**System Settings → Displays** 显示嵌套输出的 SDR sRGB 编码和虚拟模式刷新率。Wayland 客户端可读取并提交相同的 sRGB 描述。[SDR 色彩验证](docs/verification/2026-11-20-m5-sdr-color.md)
+
 在 `--with-document-portal` 会话中，沙箱应用可通过自己的 FUSE 视图读取经确认的整屏或区域截图。跨应用访问、撤销和取消已经实测。[沙箱截图验证](docs/verification/2026-11-20-m1-sandbox-screenshot.md)
 
 确认截图后，文档导出失败会返回标准失败状态。已用真实隔离应用在本地和认证 RFB 验证整屏和区域请求。[导出失败验证](docs/verification/2026-11-20-m1-screenshot-export-failure.md)
