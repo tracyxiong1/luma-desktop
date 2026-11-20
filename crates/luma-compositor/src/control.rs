@@ -298,6 +298,10 @@ impl Control {
                                 Self::snapshot(&self.epoch, self.revision, &self.model)
                             }));
                         }
+                        "usage_foreground" => {
+                            reply["status"] = json!("accepted");
+                            reply["foreground"] = state.usage_foreground().unwrap_or(Value::Null);
+                        }
                         "register_shell" => {
                             let fresh = state.shell_identity.current().is_none();
                             match state.shell_identity.register(peer.id, peer.pid) {
@@ -746,6 +750,26 @@ impl Control {
 }
 
 impl Luma {
+    fn usage_foreground(&self) -> Option<Value> {
+        if self.session_locked() || !self.remote_input.allows_input() {
+            return None;
+        }
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        let window = self.window_for_keyboard_focus(&focus)?;
+        if !self.popup_return_target_valid(&window) || !self.window_is_presented(&window) {
+            return None;
+        }
+        let application = self
+            .window_ids
+            .get(&window)
+            .and_then(|id| self.applications.application_for(*id))
+            .and_then(|id| self.applications.model.iter().find(|app| app.id == id));
+        Some(match application {
+            Some(app) if app.desktop_id.is_some() => json!({"id":app.desktop_id, "name":app.name}),
+            _ => json!({"id":"unidentified", "name":"Unidentified apps"}),
+        })
+    }
+
     pub fn window_pid(&self, window: &Window) -> Option<i32> {
         if let Some(x11) = window.x11_surface() {
             return x11.pid().and_then(|pid| i32::try_from(pid).ok());

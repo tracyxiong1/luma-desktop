@@ -215,6 +215,8 @@ def main():
                         help="enable local OCR of a user-approved screen selection; implies --with-portal")
     parser.add_argument("--with-context-assistant", action="store_true",
                         help="register the offline Context Assistant in the Launcher")
+    parser.add_argument("--with-usage-time", action="store_true",
+                        help="enable the opt-in foreground usage page in System Settings")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
@@ -516,6 +518,8 @@ def main():
             except (OSError, RuntimeError) as error:
                 parser.error(f'Cannot use session profile: {error}')
             env.update(session_profile.environment())
+        if args.with_usage_time:
+            Path(env['XDG_STATE_HOME']).mkdir(mode=0o700, exist_ok=True)
         if args.with_widget_manager:
             from widget_registry import ManagedWidgetHost
             widget_config = Path(env['XDG_CONFIG_HOME'])
@@ -788,6 +792,7 @@ def main():
             if key in qt_base_environment
         ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
             'LUMA_WIDGET_MANAGER=' + ('1' if args.with_widget_manager else '0'),
+            'LUMA_USAGE_TIME=' + ('1' if args.with_usage_time else '0'),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
             settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'],
@@ -1047,10 +1052,14 @@ def main():
                 else:
                     initial_remote_status = 'restart_limited'
                 print(f'Remote startup failed; preserving applications: {error}', file=sys.stderr)
+        usage_process = (launch(['/usr/bin/python3', 'scripts/usage_time.py'], 'usage-time',
+                                {key: value for key, value in env.items() if key != 'LUMA_CONTROL_TOKEN'})
+                         if args.with_usage_time else None)
         manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
                     "host_backend": "wayland" if args.host_wayland is not None else "x11",
                     "session_status": "running", "session_failure": None,
                     "session_profile": str(session_profile.path) if session_profile else None,
+                    "usage_time_pid": usage_process.pid if usage_process else None,
                     "host_window": int(host_window) if host_window is not None else None,
                     "max_output_size": maximum_output,
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
@@ -1113,6 +1122,10 @@ def main():
         core_probe_sent_ns = None
         next_core_probe_ns = time.monotonic_ns()
         while True:
+            if usage_process and manifest['usage_time_pid'] is not None and usage_process.poll() is not None:
+                (runtime/'usage-time.ready').unlink(missing_ok=True)
+                manifest['usage_time_pid'] = None
+                save_manifest()
             if portal_documents and portal_documents.poll()is not None and manifest['portal_documents']!='failed':
                 manifest['portal_documents']='failed'
                 # A dead store must not turn later sandbox requests into a

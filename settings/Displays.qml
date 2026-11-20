@@ -26,6 +26,7 @@ ApplicationWindow {
         case "wallpaper": return wallpaperPage
         case "search": return searchPage
         case "widgets": return widgetsPage
+        case "usage": return usagePage
         default: return page
         }
     }
@@ -80,6 +81,7 @@ ApplicationWindow {
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
                 : section === "widgets" ? widgetsPage.focusControls()
+                : section === "usage" ? usagePage.focusControls
                 : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
@@ -119,6 +121,7 @@ ApplicationWindow {
             wallpaper_navigation: box(wallpaperNavigation), wallpaper: wallpaperPage.diagnostics(),
             search_navigation: box(searchNavigation), search: searchPage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
+            usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
             display_output_lines: outputLines,
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
@@ -133,7 +136,8 @@ ApplicationWindow {
             color: theme.tokens.colors.sidebar
             ColumnLayout {
                 anchors { fill: parent; margins: theme.tokens.space.section }
-                spacing: height < (widgetSettings.available ? 375 : 300) ? theme.tokens.space.xs : theme.tokens.space.xl
+                spacing: height < (300 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
+                    ? theme.tokens.space.xs : theme.tokens.space.xl
                 Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
                 ToolButton {
                     id: displayNavigation
@@ -192,6 +196,14 @@ ApplicationWindow {
                     onClicked: window.section = "widgets"
                     background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "widgets" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: widgetsNavigation.visualFocus ? 2 : 0 }
                 }
+                ToolButton {
+                    id: usageNavigation
+                    Layout.fillWidth: true
+                    visible: usageTime.available
+                    text: "Usage Time"
+                    onClicked: window.section = "usage"
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "usage" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: usageNavigation.visualFocus ? 2 : 0 }
+                }
                 Item { Layout.fillHeight: true }
             }
         }
@@ -226,6 +238,13 @@ ApplicationWindow {
             id: widgetsPage
             settingsWindow: window
             visible: window.section === "widgets"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        UsageTime {
+            id: usagePage
+            settingsWindow: window
+            visible: window.section === "usage"
             Layout.fillWidth: true
             Layout.fillHeight: true
         }

@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Exercise the usage collector and profile controls in a real desktop."""
+import argparse
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import runpy
+import shlex
+import signal
+import tempfile
+import time
+
+from capture import capture
+from control_client import ControlClient
+from session_profile import SessionProfile
+from usage_store import UsageStore
+from usage_time import Collector, FLUSH_MS, foreground
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+SETTINGS = 'org.luma.Settings.desktop'
+FILES = 'org.luma.Files.desktop'
+
+
+def store_cases(base, record):
+    state = base/'storage-check'
+    reader = UsageStore(state)
+    collector_store = UsageStore(state)
+    try:
+        assert reader.mode() == (False, 0)
+        reader.enable(True)
+        collector = Collector(collector_store)
+        assert collector.read_consent()
+        midnight = int(datetime.combine(date.today(), datetime.min.time()).timestamp() * 1000)
+        app = (FILES, 'Files')
+        collector.sample(app, 1000, midnight - 300)
+        collector.sample(app, 1600, midnight + 300)
+        collector.sample(app, 2100, midnight + 7200)
+        collector.flush(2100)
+        today, last_week = reader.report(1), reader.report(7)
+        assert today[0]['milliseconds'] == 300 and last_week[0]['milliseconds'] == 600
+        record('continuous samples split at local midnight and a wall clock jump adds no time')
+
+        generation = reader.mode()[1]
+        late = [(date.today().isoformat(), FILES, 'Files', 345)]
+        reader.clear()
+        collector_store.record(generation, late)
+        assert not reader.report(7)
+        generation = reader.mode()[1]
+        reader.enable(False)
+        reader.enable(True)
+        collector_store.record(generation, late)
+        assert not reader.report(7)
+        record('independent connections cannot restore cleared or pre-disable samples')
+
+        old = (date.today() - timedelta(days=31)).isoformat()
+        collector_store.record(reader.mode()[1], [(old, FILES, 'Files', 1000), *late])
+        reader.prune(date.today())
+        assert collector_store.db.execute('SELECT day FROM durations').fetchall() == [(date.today().isoformat(),)]
+        record('retention removes old persisted days and leaves the current day')
+    finally:
+        collector_store.close()
+        reader.close()
+
+
+@contextmanager
+def desktop(run, home, profile, *, remote, options):
+    with HELPERS['launch'](run, home, profile, demo=False, remote=remote, extra_args=options) as (proc, session):
+        with ControlClient(session['runtime']) as control:
+            input_device = RemoteInput(session, run, control) if remote else None
+            try:
+                yield HELPERS['Desktop'](run, session, control, input_device)
+            finally:
+                if input_device:
+                    input_device.close(control)
+    assert proc.returncode == 0
+
+
+def current_usage(desk):
+    return HELPERS['read'](desk.run/'display-settings.json').get('ui', {}).get('usage', {})
+
+
+def observed_app(desk, identity):
+    return wait(lambda: (value if (value := foreground(desk.control)) and value[0] == identity else None),
+                f'actual foreground {identity}')
+
+
+def settings_page(desk):
+    desk.open_app('System Settings', 'org.luma.Settings')
+    observed_app(desk, SETTINGS)
+    desk.control_click('display-settings.json', 'org.luma.Settings', 'usage_navigation')
+    wait(lambda: current_usage(desk).get('ready') and
+         HELPERS['read'](desk.run/'display-settings.json').get('ui', {}).get('section') == 'usage',
+         'actual Usage Time settings page')
+
+
+def settings_click(desk, key):
+    def target():
+        window = desk.window('org.luma.Settings')
+        box = current_usage(desk).get(key, {})
+        return (window, box) if window and box.get('visible') and box.get('enabled', True) else None
+
+    desk.click(*wait(target, f'actual Usage Time {key} control'))
+
+
+def durations(store):
+    return {row['id']: row['milliseconds'] for row in store.report(7)}
+
+
+def settle():
+    time.sleep(FLUSH_MS / 1000 + 1)
+
+
+def first_session(desk, store, locker, record):
+    settings_page(desk)
+    assert not current_usage(desk)['tracking'] and not durations(store)
+    time.sleep(1.2)
+    assert not durations(store)
+    record('real settings show recording off by default, including while an app has focus')
+
+    settings_click(desk, 'track')
+    wait(lambda: store.mode()[0] and current_usage(desk)['tracking'], 'explicit real recording opt-in')
+    wait(lambda: durations(store).get(SETTINGS, 0) >= 1000, 'foreground Settings time is persisted')
+    desk.open_app('Files', 'org.luma.Files')
+    observed_app(desk, FILES)
+    wait(lambda: durations(store).get(FILES, 0) >= 1000, 'foreground Files time is persisted')
+    assert set(durations(store)) == {SETTINGS, FILES}
+    record('the actual Launcher apps accumulate durations under two distinct verified desktop IDs')
+
+    def launcher_button():
+        return HELPERS['read'](desk.run/'shell-state.json').get('switcher_ui', {}).get('buttons', {}).get('launcher')
+
+    dock = wait(lambda: next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock'
+                             and w.get('visible')), None), 'real Dock')
+    desk.click(dock, wait(launcher_button, 'Launcher entry'))
+    wait(lambda: HELPERS['read'](desk.run/'shell-state.json').get('catalog_popup_visible')
+         and foreground(desk.control) is None, 'a Shell popup stops application attribution')
+    settle()
+    paused = durations(store)
+    time.sleep(1.2)
+    assert durations(store) == paused
+    desk.send('key', 'Escape')
+    observed_app(desk, FILES)
+    record('using the Launcher pauses counting for the previously focused application')
+
+    desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+    metric = lambda: desk.control.request('metrics')['session_lock']
+    wait(lambda: metric() == 'locked', 'actual session locks')
+    assert foreground(desk.control) is None
+    settle()
+    paused = durations(store)
+    settle()
+    assert durations(store) == paused
+    (locker/'draw').touch()
+    wait((locker/'keyboard').exists, 'lock fixture has keyboard focus')
+    desk.send('key', 'a', 'Return')
+    wait(lambda: metric() == 'unlocked', 'actual session unlocks')
+    observed_app(desk, FILES)
+    wait(lambda: durations(store)[FILES] > paused[FILES], 'unlocked foreground usage resumes')
+    record('real lock and unlock pause and resume the same application without charging locked time')
+
+
+def second_session(desk, store, before, record):
+    settings_page(desk)
+    assert current_usage(desk)['tracking'] and durations(store)[FILES] == before[FILES]
+    assert current_usage(desk)['total'] >= sum(before.values())
+    settings_click(desk, 'period')
+    desk.send('key', 'End', 'Return')
+    wait(lambda: current_usage(desk).get('days') == 7, 'visible weekly period selection')
+    time.sleep(.25)
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'usage-time.png',
+            desk.session['host_window'])
+    record('the same profile restores consent and application totals and exposes the seven-day view')
+
+    settings_click(desk, 'track')
+    wait(lambda: not store.mode()[0] and not current_usage(desk)['tracking'], 'recording disabled')
+    disabled = durations(store)
+    settle()
+    assert durations(store) == disabled
+    settings_click(desk, 'clear')
+    wait(lambda: current_usage(desk)['confirming'], 'clear requires a second real confirmation')
+    assert durations(store) == disabled
+    settings_click(desk, 'confirm')
+    wait(lambda: not durations(store) and current_usage(desk)['total'] == 0, 'all usage records cleared')
+    settle()
+    assert not durations(store)
+    record('disable preserves saved readings and confirmed clear removes the history without replay')
+
+
+def fresh_session(desk, profile, original, record):
+    settings_page(desk)
+    separate = UsageStore(profile/'state')
+    try:
+        assert not current_usage(desk)['tracking'] and not durations(separate) and durations(original)
+        record('an independent profile starts with its own disabled consent and no exposure of the first profile')
+        pid = desk.session['usage_time_pid']
+        assert pid and pid != desk.session['compositor_pid'] and os.getpgid(pid) == pid
+        handle = os.pidfd_open(pid)
+        try:
+            shell_args = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+            assert b'scripts/usage_time.py' in shell_args
+            signal.pidfd_send_signal(handle, signal.SIGKILL)
+        finally:
+            os.close(handle)
+        wait(lambda: HELPERS['read'](desk.run/'session.json').get('usage_time_pid') is None
+             and not current_usage(desk).get('ready'), 'usage service retired from actual live session')
+        observed_app(desk, SETTINGS)
+        assert desk.state()['outputs'] and desk.window('org.luma.Settings')
+        record('collector failure is reported while the existing Settings and compositor keep working')
+    finally:
+        separate.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='usage-time-', dir=ROOT/'.local/verification'))
+    home, profile, locker = base/'home', base/'profile', base/'lock-commands'
+    home.mkdir(mode=0o700)
+    locker.mkdir(mode=0o700)
+    SessionProfile(profile).close()
+    binary, _ = LOCK['build_fixture'](base)
+    wrapper = base/'locker'
+    wrapper.write_text('#!/bin/sh\nexec ' + shlex.join([str(binary), str(locker)]) + '\n')
+    wrapper.chmod(0o700)
+    sources = [Path(__file__), *(ROOT/name for name in (
+        'scripts/usage_time.py', 'scripts/usage_store.py', 'scripts/run-session.py',
+        'settings/UsageTime.qml', 'settings/usage_settings.py', 'settings/main.py', 'settings/Displays.qml',
+        'crates/luma-compositor/src/control.rs', 'tests/clients/session-lock.c'))]
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+        str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sources})
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    reference = [path_identity(path) for path in refs]
+
+    def record(check):
+        result['checks'].append(check)
+        print(check, flush=True)
+
+    store = None
+    try:
+        store_cases(base, record)
+        flags = ['--with-usage-time', '--session-locker', wrapper]
+        with desktop(base/'live', home, profile, remote=args.remote_input, options=flags) as desk:
+            result['compositor_sha256'] = desk.session['compositor_build']['sha256']
+            store = UsageStore(profile/'state')
+            first_session(desk, store, locker, record)
+        before = durations(store)
+        independent = base/'independent-profile'
+        SessionProfile(independent).close()
+        with desktop(base/'independent', home, independent, remote=args.remote_input, options=flags) as desk:
+            assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
+            fresh_session(desk, independent, store, record)
+        with desktop(base/'reopen', home, profile, remote=args.remote_input, options=flags) as desk:
+            assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
+            second_session(desk, store, before, record)
+        assert [path_identity(path) for path in refs] == reference
+        record('all three actual isolated sessions retire with the reference display untouched')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        if store is not None:
+            store.close()
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

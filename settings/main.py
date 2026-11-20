@@ -17,6 +17,7 @@ from session_recovery import SessionRecovery
 from wallpaper import Wallpapers
 from desktop_preferences import DesktopVisibilityPreference
 from search_locations import SearchLocations
+from usage_settings import UsageTime
 from widget_extensions import WidgetExtensions
 
 from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
@@ -404,12 +405,15 @@ def main():
     engine.rootContext().setContextProperty('desktopCalendarPreference', desktop_calendar)
     engine.rootContext().setContextProperty('searchLocations', search_locations)
     engine.rootContext().setContextProperty('widgetSettings', WidgetExtensions(displays))
+    usage = UsageTime(displays)
+    engine.rootContext().setContextProperty('usageTime', usage)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1
     try:
         return app.exec()
     finally:
+        usage.close()
         displays.wallpapers.close()
 
 
