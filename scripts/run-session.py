@@ -213,6 +213,8 @@ def main():
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
     parser.add_argument("--with-screen-text", action="store_true",
                         help="enable local OCR of a user-approved screen selection; implies --with-portal")
+    parser.add_argument("--with-context-assistant", action="store_true",
+                        help="register the offline Context Assistant in the Launcher")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
@@ -799,16 +801,21 @@ def main():
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
             files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'],
             keywords=['file manager', '文件', 'wenjian'], icon=ROOT/'ui/icons/files.png')
-        if args.with_screen_text:
+        if args.with_screen_text or args.with_context_assistant:
             text_command = ['/usr/bin/env', *[
                 key + '=' + qt_base_environment[key]
                 for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                             'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
                 if key in qt_base_environment
             ], str(ROOT/'.local/venv/bin/python'), str(ROOT/'screen_text/main.py')]
+        if args.with_screen_text:
             install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.ScreenText.desktop', 'Screen Text',
                                   text_command, visible=True, app_ids=['org.luma.ScreenText'],
                                   keywords=['OCR', '屏幕文字', 'pingmuwenzi'])
+        if args.with_context_assistant:
+            install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.ContextAssistant.desktop', 'Context Assistant',
+                                  [*text_command, '--assistant'], visible=True, app_ids=['org.luma.ContextAssistant'],
+                                  keywords=['offline assistant', '上下文助手', 'shangxiawenzhushou'])
         install_terminal(run, env)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)

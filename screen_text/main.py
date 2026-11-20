@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'scripts'))
+sys.path[:0] = [str(ROOT/'scripts'), str(ROOT/'shell')]
 from qt_runtime import preload_python_gui
 
 preload_python_gui()
@@ -132,20 +132,30 @@ class ScreenText(QObject):
 
 
 def main():
-    app = QGuiApplication(sys.argv)
-    app.setApplicationName('Screen Text')
-    app.setDesktopFileName('org.luma.ScreenText')
+    for_assistant = sys.argv[1:] == ['--assistant']
+    app = QGuiApplication(sys.argv[:1] if for_assistant else sys.argv)
+    app.setApplicationName('Context Assistant' if for_assistant else 'Screen Text')
+    app.setDesktopFileName('org.luma.ContextAssistant' if for_assistant else 'org.luma.ScreenText')
     reader = ScreenText(app)
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty('reader', reader)
     engine.rootContext().setContextProperty('theme', Appearance(app))
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('ScreenText.qml'))))
+    assistant = None
+    if for_assistant:
+        from context_assistant import ContextAssistant
+        assistant = ContextAssistant(reader, app)
+        engine.rootContext().setContextProperty('assistant', assistant)
+    view = 'ContextAssistant.qml' if for_assistant else 'ScreenText.qml'
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name(view))))
     if not engine.rootObjects():
         return 1
     try:
         return app.exec()
     finally:
-        reader.detach()
+        if assistant:
+            assistant.close()
+        else:
+            reader.detach()
 
 
 if __name__ == '__main__':
