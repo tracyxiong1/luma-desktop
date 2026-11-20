@@ -217,6 +217,8 @@ def main():
                         help="register the offline Context Assistant in the Launcher")
     parser.add_argument("--with-usage-time", action="store_true",
                         help="enable the opt-in foreground usage page in System Settings")
+    parser.add_argument("--with-continuity", action="store_true",
+                        help="register Luma Transfer for paired device exchange")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
@@ -292,6 +294,11 @@ def main():
         parser.error('--restore-apps requires --session-profile')
     if args.restore_documents and args.session_profile is None:
         parser.error('--restore-documents requires --session-profile')
+    if args.with_continuity:
+        if args.session_profile is None:
+            parser.error('--with-continuity requires --session-profile')
+        if not all(os.access(f'/usr/bin/{command}', os.X_OK) for command in ('gpg', 'gpgconf')):
+            parser.error('--with-continuity requires GnuPG')
     if args.with_screen_text:
         from ocr_runtime import verify as verify_ocr
         try:
@@ -821,6 +828,16 @@ def main():
             install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.ContextAssistant.desktop', 'Context Assistant',
                                   [*text_command, '--assistant'], visible=True, app_ids=['org.luma.ContextAssistant'],
                                   keywords=['offline assistant', '上下文助手', 'shangxiawenzhushou'])
+        if args.with_continuity:
+            transfer_command = ['/usr/bin/env', *[
+                key + '=' + qt_base_environment[key]
+                for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
+                            'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
+                if key in qt_base_environment
+            ], str(ROOT/'.local/venv/bin/python'), str(ROOT/'continuity/main.py')]
+            install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Continuity.desktop', 'Luma Transfer',
+                                  transfer_command, visible=True, app_ids=['org.luma.Continuity'],
+                                  keywords=['pair devices', 'continuity', '跨设备', '传输'])
         install_terminal(run, env)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)
