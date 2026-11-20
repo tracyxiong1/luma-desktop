@@ -134,10 +134,15 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
 当前启动方式用于隔离功能验证，浏览器入口可按下文单独启用。
 
-在隔离会话里可用 `scripts/run-session.sh --session-locker /path/to/locker` 启用 **Super+L**。
-指定的可信程序必须在前台运行，通过继承的 `WAYLAND_SOCKET` 使用 `ext-session-lock-v1`，并负责验证解锁凭证。
-锁定后键盘只交给锁屏界面，鼠标输入暂停。锁屏程序退出或断线时，合成器保持黑屏，直到停止这一隔离会话。
-当前版本的系统级认证界面和登录会话集成仍在开发。[锁屏验证](docs/verification/2026-11-20-m1-session-lock.md)
+在隔离会话里可用 `scripts/run-session.sh --with-lock-screen` 启用内置 **Super+L** 锁屏。
+键入当前系统账号的密码并按 Enter，或按 Esc 清空。认证使用管理员配置的
+`/etc/pam.d/luma-lock`。构建和启动脚本保留宿主机的 PAM 配置。
+[内置锁屏配置与验证](docs/verification/2026-11-20-m1-pam-lock-screen.md)
+
+也可用 `--session-locker /path/to/locker` 指定可信的前台程序，让它通过继承的
+`WAYLAND_SOCKET` 使用 `ext-session-lock-v1` 并验证解锁凭证。锁定后键盘只交给锁屏界面，
+鼠标输入暂停。锁屏程序退出或断线时，合成器保持黑屏，直到停止这一隔离会话。
+[锁屏协议验证](docs/verification/2026-11-20-m1-session-lock.md)
 
 原生验证需要较大画布时，可添加 `--max-output-size 3200x2400`；默认仍为1280×800。
 该选项与 `--with-remote` 互斥，远程会话自行预留3200×2400并要求建立真实远程输入租约。
