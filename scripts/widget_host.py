@@ -1,4 +1,4 @@
-"""Session supervision and the fixed, declarative desktop widget provider."""
+"""Session supervision and bounded data exchange for desktop widgets."""
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,8 @@ DEFAULT_WIDGETS = [
     {'id': 'uptime', 'type': 'uptime', 'label': 'System uptime', 'permissions': ['read_uptime']},
 ]
 MAX_MANIFEST = 4096
+MAX_EXTENSION_SOURCE = 32_768
+MAX_EXTENSION_FRAME = 512
 MAX_FRAME = 96
 MAX_VALUE = 253402300799
 MAX_RESTARTS = 2
@@ -32,13 +34,21 @@ def unique_fields(pairs):
     return fields
 
 
-def load_widgets(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as source:
+def read_regular(path, limit, description, *, nofollow=False):
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if nofollow:
+        flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags), 'rb') as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise ValueError('Widget manifest must be a regular file')
-        data = source.read(MAX_MANIFEST + 1)
-    if len(data) > MAX_MANIFEST:
-        raise ValueError('Widget manifest must fit in 4096 bytes')
+            raise ValueError(f'{description} must be a regular file')
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f'{description} must fit in {limit} bytes')
+    return data
+
+
+def load_widgets(path, *, allow_extensions=False):
+    data = read_regular(path, MAX_MANIFEST, 'Widget manifest')
     document = json.loads(data.decode('utf-8'), object_pairs_hook=unique_fields)
     if (not isinstance(document, dict) or document.keys() != {'version', 'widgets'}
             or type(document['version']) is not int or document['version'] != 1):
@@ -48,34 +58,70 @@ def load_widgets(path):
         raise ValueError('Widget manifest must contain one to four widgets')
     ids = set()
     for widget in widgets:
-        if not isinstance(widget, dict) or widget.keys() != {'id', 'type', 'label', 'permissions'}:
+        if not isinstance(widget, dict):
             raise ValueError('Widget fields must be id, type, label and permissions')
+        extension = widget.get('type') == 'extension'
+        keys = {'id', 'type', 'label', 'permissions'}
+        if extension:
+            keys.add('program')
+        if widget.keys() != keys:
+            raise ValueError('Widget fields do not match the widget type')
         identifier, kind, label = (widget[name] for name in ('id', 'type', 'label'))
         if (not isinstance(identifier, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,23}', identifier)
                 or identifier in ids):
             raise ValueError('Widget ids must be unique lowercase identifiers')
-        if not isinstance(kind, str) or kind not in CAPABILITIES:
-            raise ValueError('Unknown widget type')
-        if widget['permissions'] != [CAPABILITIES[kind]]:
-            raise ValueError(f'Widget {identifier} requires exactly {CAPABILITIES[kind]}')
+        if extension:
+            load_extension(widget, path, allow_extensions)
+        else:
+            if not isinstance(kind, str) or kind not in CAPABILITIES:
+                raise ValueError('Unknown widget type')
+            if widget['permissions'] != [CAPABILITIES[kind]]:
+                raise ValueError(f'Widget {identifier} requires exactly {CAPABILITIES[kind]}')
         if not isinstance(label, str) or not 1 <= len(label) <= 32 or not label.strip() or not label.isprintable():
             raise ValueError('Widget labels must contain 1 to 32 printable characters')
         ids.add(identifier)
     return widgets
 
 
-class WidgetHost:
-    """Bound a provider to one value packet and publish only validated data."""
+def load_extension(widget, manifest, allowed):
+    if not allowed:
+        raise ValueError('Executable widgets require --allow-widget-extensions')
+    permissions = widget['permissions']
+    if (not isinstance(permissions, list) or len(permissions) > len(CAPABILITIES)
+            or any(permission not in CAPABILITIES.values() for permission in permissions)
+            or len(set(permissions)) != len(permissions)):
+        raise ValueError('Extension permissions must use distinct supported read permissions')
+    name = widget['program']
+    if not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}\.py', name):
+        raise ValueError('Extension program must be a Python filename next to its manifest')
+    source = read_regular(manifest.parent / name, MAX_EXTENSION_SOURCE, 'Extension program', nofollow=True)
+    source.decode('utf-8')
+    widget['source'] = source
 
-    def __init__(self, runtime, widgets):
-        self.path = runtime / SNAPSHOT_NAME
-        self.pending_path = self.path.with_suffix('.tmp')
+
+def readings(kinds):
+    readers = {
+        'clock': lambda: int(time.time()),
+        'uptime': lambda: int(time.clock_gettime(time.CLOCK_BOOTTIME)),
+    }
+    return {kind: readers[kind]() for kind in kinds}
+
+
+class WidgetProvider:
+    """Bound one provider to validated packets with its own restart budget."""
+
+    def __init__(self, widgets, *, sandbox=None):
         self.widgets = widgets
         self.process = self.channel = None
         self.status = 'starting'
         self.restarts = 0
         self.failure = None
-        self.started_ns = self.published_ns = 0
+        self.started_ns = self.published_ns = self.request_ns = 0
+        self.rows = []
+        self.sandbox = sandbox
+        self.extension = widgets[0] if widgets[0]['type'] == 'extension' else None
+        self.grants = tuple(kind for kind, permission in CAPABILITIES.items()
+                            if self.extension and permission in self.extension['permissions'])
 
     def state(self):
         return dict(status=self.status, pid=self.process.pid if self.process else None,
@@ -86,30 +132,28 @@ class WidgetHost:
         with child:
             try:
                 parent.setblocking(False)
-                self.process = subprocess.Popen(
-                    [sys.executable, '-IB', str(Path(__file__).resolve()),
-                     *(widget['type'] for widget in self.widgets)],
-                    cwd='/', env={'LANG': 'C.UTF-8'}, stdin=subprocess.DEVNULL,
-                    stdout=child, stderr=subprocess.DEVNULL, start_new_session=True,
-                )
+                self.process = self.spawn(child)
             except BaseException:
                 parent.close()
                 raise
         self.channel = parent
         self.started_ns = now_ns
-        self.published_ns = 0
+        self.published_ns = self.request_ns = 0
         self.status = 'starting'
 
-    def clear(self):
-        for path in (self.path, self.pending_path):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                # The Shell also expires old data independently.
-                pass
+    def spawn(self, channel):
+        if self.extension:
+            from widget_sandbox import spawn
+            return spawn(self.sandbox, self.extension['source'], channel)
+        return subprocess.Popen(
+            [sys.executable, '-IBS', str(Path(__file__).resolve()),
+             *(widget['type'] for widget in self.widgets)],
+            cwd='/', env={'LANG': 'C.UTF-8'}, stdin=subprocess.DEVNULL,
+            stdout=channel, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
 
     def stop_provider(self):
-        self.clear()
+        self.rows = []
         if self.channel is not None:
             self.channel.close()
             self.channel = None
@@ -127,11 +171,14 @@ class WidgetHost:
             self.status = 'restarting'
 
     def receive(self, now_ns):
+        limit = MAX_EXTENSION_FRAME if self.extension else MAX_FRAME
         try:
-            packet = self.channel.recv(MAX_FRAME + 1)
+            packet = self.channel.recv(limit + 1)
         except BlockingIOError:
             if now_ns - (self.published_ns or self.started_ns) >= STALE_NS:
                 self.fail('no_snapshot')
+            elif self.extension and not self.request_ns and now_ns - self.published_ns >= 1_000_000_000:
+                self.send_context(now_ns)
             return
         except OSError:
             self.fail('channel_closed')
@@ -142,25 +189,40 @@ class WidgetHost:
         if self.published_ns and now_ns - self.published_ns < MIN_FRAME_INTERVAL_NS:
             self.fail('frame_rate')
             return
+        if self.extension and not self.request_ns:
+            self.fail('unexpected_snapshot')
+            return
         try:
-            values = json.loads(packet) if len(packet) <= MAX_FRAME else None
-            if (not isinstance(values, list) or len(values) != len(self.widgets)
-                    or any(type(value) is not int or not 0 <= value <= MAX_VALUE for value in values)):
+            if len(packet) > limit:
                 raise ValueError('Invalid values')
+            values = self.decode(packet)
         except (ValueError, RecursionError):
             self.fail('invalid_snapshot')
             return
-        rows = [dict(id=widget['id'], type=widget['type'], label=widget['label'], value=value)
-                for widget, value in zip(self.widgets, values)]
-        try:
-            with self.pending_path.open('w', encoding='utf-8') as target:
-                json.dump(dict(received_ns=now_ns, rows=rows), target)
-            self.pending_path.replace(self.path)
-        except OSError:
-            self.fail('snapshot_unavailable', retry=False)
-            return
+        self.rows = [dict(id=widget['id'], type=widget['type'], label=widget['label'], value=value)
+                     for widget, value in zip(self.widgets, values)]
         self.published_ns = now_ns
+        self.request_ns = 0
         self.status = 'running'
+
+    def decode(self, packet):
+        values = json.loads(packet)
+        if self.extension:
+            if not isinstance(values, str) or not 1 <= len(values) <= 40 or not values.isprintable():
+                raise ValueError('Extension values must be short printable text')
+            return [values]
+        if (not isinstance(values, list) or len(values) != len(self.widgets)
+                or any(type(value) is not int or not 0 <= value <= MAX_VALUE for value in values)):
+            raise ValueError('Invalid values')
+        return values
+
+    def send_context(self, now_ns):
+        try:
+            self.channel.send(json.dumps(readings(self.grants)).encode('ascii'))
+        except OSError:
+            self.fail('channel_closed')
+            return
+        self.request_ns = now_ns
 
     def poll(self, now_ns):
         if self.process is not None and self.process.poll() is not None:
@@ -187,6 +249,61 @@ class WidgetHost:
         self.status = 'stopped'
 
 
+class WidgetHost:
+    """Publish a stable display order while isolating each extension's lifecycle."""
+
+    def __init__(self, runtime, widgets, *, sandbox=None):
+        self.path = runtime / SNAPSHOT_NAME
+        self.pending_path = self.path.with_suffix('.tmp')
+        self.ids = [row['id'] for row in widgets]
+        builtins = [row for row in widgets if row['type'] != 'extension']
+        self.builtins = WidgetProvider(builtins) if builtins else None
+        self.extensions = {row['id']: WidgetProvider([row], sandbox=sandbox)
+                           for row in widgets if row['type'] == 'extension'}
+        self.providers = ([self.builtins] if self.builtins else []) + list(self.extensions.values())
+        self.published = ()
+
+    def state(self):
+        state = self.builtins.state() if self.builtins else {'status': 'disabled'}
+        if self.extensions:
+            state['extensions'] = {identifier: provider.state() for identifier, provider in self.extensions.items()}
+        return state
+
+    def clear(self):
+        for path in (self.path, self.pending_path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # The Shell also expires old data independently.
+                pass
+
+    def poll(self, now_ns):
+        for provider in self.providers:
+            provider.poll(now_ns)
+        signature = tuple(provider.published_ns if provider.rows else None for provider in self.providers)
+        if signature == self.published:
+            return
+        self.published = signature
+        rows = {row['id']: row for provider in self.providers for row in provider.rows}
+        if not rows:
+            self.clear()
+            return
+        try:
+            with self.pending_path.open('w', encoding='utf-8') as target:
+                ordered = [rows[identifier] for identifier in self.ids if identifier in rows]
+                json.dump(dict(received_ns=now_ns, rows=ordered), target, ensure_ascii=False)
+            self.pending_path.replace(self.path)
+        except OSError:
+            self.clear()
+            for provider in self.providers:
+                provider.fail('snapshot_unavailable', retry=False)
+
+    def close(self):
+        for provider in self.providers:
+            provider.close()
+        self.clear()
+
+
 def run_provider(kinds):
     if not 1 <= len(kinds) <= 4 or any(kind not in CAPABILITIES for kind in kinds):
         return 2
@@ -194,12 +311,9 @@ def run_provider(kinds):
     resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (3, 3))
-    readers = {
-        'clock': lambda: int(time.time()),
-        'uptime': lambda: int(time.clock_gettime(time.CLOCK_BOOTTIME)),
-    }
     while True:
-        data = json.dumps([readers[kind]() for kind in kinds]).encode('ascii')
+        values = readings(kinds)
+        data = json.dumps([values[kind] for kind in kinds]).encode('ascii')
         try:
             os.write(1, data)
         except BrokenPipeError:

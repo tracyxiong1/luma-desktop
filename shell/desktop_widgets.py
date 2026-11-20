@@ -44,9 +44,10 @@ class DesktopWidgets(QObject):
     @staticmethod
     def display_row(row):
         value = row['value']
-        if row['type'] == 'clock':
+        kind = row['type']
+        if kind == 'clock':
             value = QLocale().toString(QDateTime.fromSecsSinceEpoch(value).time(), QLocale.LongFormat)
-        else:
+        elif kind == 'uptime':
             hours, seconds = divmod(value, 3600)
             minutes, seconds = divmod(seconds, 60)
             value = f'{hours:d}:{minutes:02d}:{seconds:02d}'

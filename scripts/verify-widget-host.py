@@ -20,7 +20,7 @@ from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
-from widget_host import DEFAULT_WIDGETS, MAX_FRAME, MAX_MANIFEST, SNAPSHOT_NAME, WidgetHost
+from widget_host import DEFAULT_WIDGETS, MAX_FRAME, MAX_MANIFEST, SNAPSHOT_NAME, WidgetProvider
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,22 +63,22 @@ def reject(base, manifest, expected):
     assert not run.exists()
 
 
-def packet_cases(base):
+def packet_cases():
     cases = [(b'[true,2]', 'invalid_snapshot'), (b'x'*(MAX_FRAME+1), 'invalid_snapshot'),
              (b'[1,2]', 'frame_rate')]
     for packet, expected in cases:
-        host = WidgetHost(base, DEFAULT_WIDGETS)
+        host = WidgetProvider(DEFAULT_WIDGETS)
         host.channel, provider = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with provider:
             try:
                 provider.send(b'[1,2]')
                 host.receive(time.monotonic_ns())
-                assert host.status == 'running' and host.path.is_file()
+                assert host.status == 'running' and host.rows
                 # Non-rate checks model a frame after a full polling interval.
                 age = 0 if expected == 'frame_rate' else 1_000_000_000
                 provider.send(packet)
                 host.receive(time.monotonic_ns() + age)
-                assert host.failure == expected and not host.path.exists()
+                assert host.failure == expected and not host.rows
             finally:
                 host.close()
     return [reason for _, reason in cases]
@@ -266,7 +266,7 @@ def main():
     home.mkdir(mode=0o700)
     try:
         record('invalid manifests are rejected before opening a session', cases=manifest_cases(base))
-        record('the broker drops invalid, oversized and over-rate packets', cases=packet_cases(base))
+        record('the broker drops invalid, oversized and over-rate packets', cases=packet_cases())
         run = base/'disabled'
         with HELPERS['launch'](run, home, None, demo=False) as (_, session):
             assert read(run/'session.json')['widgets'] == {'status': 'disabled'}

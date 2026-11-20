@@ -197,6 +197,8 @@ def main():
     widgets = parser.add_mutually_exclusive_group()
     widgets.add_argument("--with-widgets", action="store_true", help="show built-in clock and uptime widgets")
     widgets.add_argument("--widget-manifest", type=Path, help="show widgets declared in a version 1 JSON manifest")
+    parser.add_argument("--allow-widget-extensions", action="store_true",
+                        help="allow explicitly declared programs in the isolated widget sandbox")
     parser.add_argument("--with-gtk", action="store_true")
     gtk4_backend = parser.add_mutually_exclusive_group()
     gtk4_backend.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
@@ -232,11 +234,20 @@ def main():
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
     args = parser.parse_args()
     widget_rows = DEFAULT_WIDGETS if args.with_widgets else None
+    widget_sandbox = None
+    if args.allow_widget_extensions and args.widget_manifest is None:
+        parser.error('--allow-widget-extensions requires --widget-manifest')
     if args.widget_manifest is not None:
         try:
-            widget_rows = load_widgets(args.widget_manifest.expanduser())
-        except (OSError, ValueError, RecursionError) as error:
+            widget_rows = load_widgets(args.widget_manifest.expanduser(), allow_extensions=args.allow_widget_extensions)
+        except (OSError, ValueError, RuntimeError) as error:
             parser.error(f'--widget-manifest: {error}')
+        if any(row['type'] == 'extension' for row in widget_rows):
+            from widget_sandbox import checked_tool
+            try:
+                widget_sandbox = checked_tool()
+            except (OSError, ValueError) as error:
+                parser.error(f'Prepare the pinned widget sandbox with scripts/portal_sandbox.py ({error})')
     if args.with_remote_clipboard and not args.with_remote:
         parser.error("--with-remote-clipboard requires --with-remote")
     if args.with_remote_audio and (not args.with_remote or args.audio_socket):
@@ -409,7 +420,7 @@ def main():
     shell_health = None
     shell_started_ns = None
     shell_stop_reason = None
-    widget_host = WidgetHost(runtime, widget_rows) if widget_rows else None
+    widget_host = WidgetHost(runtime, widget_rows, sandbox=widget_sandbox) if widget_rows else None
 
     def save_manifest():
         temporary = run / "session.json.tmp"
