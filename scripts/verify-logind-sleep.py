@@ -74,12 +74,20 @@ class SleepService:
         self.inhibitors.clear()
 
 
-def exercise(bus, service, session, run, commands, control, remote_input, record):
+def exercise(bus, service, session, run, commands, control, remote_input, record, hints):
     pid = session['compositor_pid']
     assert f'PPid:\t{session["session_pid"]}\n' in Path(f'/proc/{pid}/status').read_text()
-    owner = bus.add(handler=service.receive)
-    bus.bindings[(owner.unique_name, pid)] = FIRST
-    bus.claim(owner)
+    def claim(sleeper, hint):
+        def receive(peer, message):
+            result = sleeper.receive(peer, message)
+            return hint.receive(peer, message) if result is None and hint else result
+        peer = bus.add(handler=receive)
+        bus.bindings[(peer.unique_name, pid)] = FIRST
+        bus.claim(peer)
+        return peer
+
+    initial_hint = hints(FIRST) if hints else None
+    owner = claim(service, initial_hint)
 
     def status():
         return READ(run/'logind-lock.json')
@@ -99,6 +107,9 @@ def exercise(bus, service, session, run, commands, control, remote_input, record
         return control.request('metrics')
 
     first_fd = arm(1)
+    if initial_hint:
+        wait(lambda: status().get('hint') == 'reported', 'initial normal frame hint')
+        assert initial_hint.values() == [False]
     assert metrics()['session_lock'] == 'unlocked'
     assert not black('00-before-sleep')
     outsider = bus.add()
@@ -124,6 +135,9 @@ def exercise(bus, service, session, run, commands, control, remote_input, record
     assert metrics()['sleep_lock'] == 'covered' and metrics()['session_lock'] == 'sleep_protected'
     assert metrics()['presented_windows'] == []
     wait(lambda: black('01-covered'), 'whole canvas covered')
+    if initial_hint:
+        wait(lambda: status().get('locked_hint') is True, 'matching protected frame hint')
+        assert initial_hint.values() == [False, True]
     assert not (commands/'pid').exists()
     if remote_input:
         assert control.request('remote_input_status')['remote_input']['phase'] != 'active'
@@ -152,8 +166,14 @@ def exercise(bus, service, session, run, commands, control, remote_input, record
         service.signal(bus, owner, False)
         second_fd = arm(2)
         original_locker = locker()
+        if initial_hint:
+            assert initial_hint.values() == [False, True]
         desktop.send('key', 'a', 'Return')
         wait(lambda: metrics()['session_lock'] == 'unlocked', 'legitimate credentials after wake')
+        if initial_hint:
+            wait(lambda: status().get('locked_hint') is False, 'unlocked frame hint after wake')
+            assert initial_hint.values() == [False, True, False]
+            record('sleep frame acknowledgements and LockedHint share the channel and wake keeps the true hint until authentication')
         record('wake rearms the delay FD and desktop access requires authentication in a new locker')
 
         for entry in commands.iterdir():
@@ -188,9 +208,7 @@ def exercise(bus, service, session, run, commands, control, remote_input, record
         assert black('04-owner-loss')
         replacement = SleepService(deny=True)
         try:
-            successor = bus.add(handler=replacement.receive)
-            bus.bindings[(successor.unique_name, pid)] = FIRST
-            bus.claim(successor)
+            successor = claim(replacement, hints(FIRST) if hints else None)
             wait(lambda: status().get('owner') == successor.unique_name
                  and status().get('sleep') == 'inhibitor_unavailable', 'successor awake property reconciled')
             assert locker() != prior
@@ -216,15 +234,16 @@ def exercise(bus, service, session, run, commands, control, remote_input, record
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--with-hint', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='logind-sleep-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     files = [Path(__file__).resolve(), *(ROOT/'scripts'/name for name in (
-        'run-session.py', 'logind-lock.py', 'verify-logind-lock.py', 'verify-session-lock.py')),
+        'run-session.py', 'logind-lock.py', 'verify-logind-lock.py', 'verify-logind-hint.py', 'verify-session-lock.py')),
         *(ROOT/'crates/luma-compositor/src'/name for name in (
         'logind_lock.rs', 'session_lock.rs', 'control.rs', 'winit.rs')),
         ROOT/'tests/clients/session-lock.c']
-    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+    result = dict(passed=False, remote_input=args.remote_input, hint=args.with_hint, checks=[],
                   compositor_sha256=LOCK['digest'](LOCK['CORE']),
                   source_sha256={str(path.relative_to(ROOT)): LOCK['digest'](path) for path in files})
     reference = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock', '/run/dbus/system_bus_socket')))
@@ -241,12 +260,14 @@ def main():
         with tempfile.TemporaryDirectory(prefix='luma-sleep-bus-') as shared:
             bus = FixtureBus(Path(shared))
             service = SleepService()
+            hints = (runpy.run_path(str(ROOT/'scripts/verify-logind-hint.py'))['HintService']
+                     if args.with_hint else None)
             try:
                 bus.start_daemon()
                 bus.thread.start()
-                with launch(base/'fixture', binary, args.remote_input, bus, sleep=True) as (
+                with launch(base/'fixture', binary, args.remote_input, bus, sleep=True, hint=args.with_hint) as (
                         session, run, commands, control):
-                    exercise(bus, service, session, run, commands, control, args.remote_input, record)
+                    exercise(bus, service, session, run, commands, control, args.remote_input, record, hints)
             finally:
                 bus.close()
                 service.close()

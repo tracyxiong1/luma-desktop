@@ -38,11 +38,16 @@ class Report:
         self.write_failed = False
         self.sleep_state = None
         self.sleep_sequence = 0
+        self.hint_state = None
+        self.locked_hint = None
+        self.hint_generation = 0
 
     def publish(self, state, **values):
         result = dict(state=state, lock_requests=self.requests, **values)
         if self.sleep_state is not None:
             result.update(sleep=self.sleep_state, sleep_sequence=self.sleep_sequence)
+        if self.hint_state is not None:
+            result.update(hint=self.hint_state, locked_hint=self.locked_hint)
         if result == self.last:
             return
         temporary = self.path.with_suffix('.tmp')
@@ -106,17 +111,60 @@ async def until_signal(events, expected):
         pass
 
 
-async def wait_frame(channel, packet):
+class CoreReplies:
+    """One reader for correlated frame acknowledgements and lock state packets."""
+    def __init__(self, channel, generation):
+        self.channel = channel
+        self.generation = generation
+        self.frame = None
+        self.frame_changed = asyncio.Event()
+        self.locked = None
+        self.hint_changed = asyncio.Event()
+
+    async def read(self):
+        loop = asyncio.get_running_loop()
+        while True:
+            reply = await loop.sock_recv(self.channel, 16)
+            if not reply:
+                raise ConnectionError('Core lock socket closed')
+            if len(reply) == 9 and reply[0] == ord('F'):
+                self.frame = reply[1:]
+                self.frame_changed.set()
+            if len(reply) == 10 and reply[:9] == b'H'+self.generation and reply[9] <= 1:
+                self.locked = bool(reply[9])
+                self.hint_changed.set()
+
+    async def wait_frame(self, token):
+        while self.frame != token:
+            await self.frame_changed.wait()
+            self.frame_changed.clear()
+
+    async def next_hint(self):
+        await self.hint_changed.wait()
+        self.hint_changed.clear()
+        return self.locked
+
+
+async def publish_hints(bus, owner, path, changed, replies, report, publish):
     loop = asyncio.get_running_loop()
+    await loop.sock_sendall(replies.channel, b'H'+replies.generation)
     while True:
-        reply = await loop.sock_recv(channel, 16)
-        if not reply:
-            raise ConnectionError('Core lock socket closed')
-        if reply == packet:
+        locked = await replies.next_hint()
+        if changed.is_set():
             return
+        try:
+            await call(bus, owner, path, SESSION, 'SetLockedHint', 'b', [locked], '')
+        except (Unavailable, TimeoutError):
+            report.hint_state = 'unavailable'
+            report.locked_hint = None
+        else:
+            report.hint_state = 'reported'
+            report.locked_hint = locked
+        if not changed.is_set():
+            publish()
 
 
-async def sleep_cycles(bus, owner, events, channel, report, publish):
+async def sleep_cycles(bus, owner, events, channel, replies, report, publish):
     loop = asyncio.get_running_loop()
     inhibitor = None
 
@@ -155,7 +203,7 @@ async def sleep_cycles(bus, owner, events, channel, report, publish):
             await loop.sock_sendall(channel, b'S'+token)
             update('preparing')
             awake = asyncio.create_task(until_signal(events, False))
-            frame = asyncio.create_task(wait_frame(channel, b'F'+token))
+            frame = asyncio.create_task(replies.wait_frame(token))
             tasks = (awake, frame)
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -172,7 +220,7 @@ async def sleep_cycles(bus, owner, events, channel, report, publish):
         release_inhibitor()
 
 
-async def watch(address, pid, channel, report, sleep_enabled):
+async def watch(address, pid, channel, report, sleep_enabled, hint_enabled):
     bus = MessageBus(bus_address=address, negotiate_unix_fd=sleep_enabled)
     changed = asyncio.Event()
     sleep_events = asyncio.Queue(maxsize=32) if sleep_enabled else None
@@ -237,14 +285,25 @@ async def watch(address, pid, channel, report, sleep_enabled):
         if changed.is_set():
             return
         report.sleep_state = 'waiting' if sleep_enabled else None
+        report.hint_state = 'waiting' if hint_enabled else None
+        report.locked_hint = None
         publish()
         tasks = [asyncio.create_task(bus.wait_for_disconnect()), asyncio.create_task(changed.wait())]
+        if sleep_enabled or hint_enabled:
+            report.hint_generation += 1
+            replies = CoreReplies(channel, report.hint_generation.to_bytes(8, 'big'))
+            tasks.append(asyncio.create_task(replies.read()))
         if sleep_enabled:
-            tasks.append(asyncio.create_task(sleep_cycles(bus, owner, sleep_events, channel, report, publish)))
+            tasks.append(asyncio.create_task(sleep_cycles(
+                bus, owner, sleep_events, channel, replies, report, publish)))
+        if hint_enabled:
+            tasks.append(asyncio.create_task(publish_hints(bus, owner, path, changed, replies, report, publish)))
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
         report.sleep_state = 'waiting' if sleep_enabled else None
+        report.hint_state = 'waiting' if hint_enabled else None
+        report.locked_hint = None
         report.publish('waiting', reason='logind_binding_changed')
     finally:
         await cancel_tasks(tasks)
@@ -253,20 +312,22 @@ async def watch(address, pid, channel, report, sleep_enabled):
             bus.disconnect()
 
 
-async def monitor(bus_socket, pid, channel, report, sleep_enabled):
+async def monitor(bus_socket, pid, channel, report, sleep_enabled, hint_enabled):
     address = 'unix:path=' + quote_from_bytes(os.fsencode(bus_socket), safe='/')
     while True:
         try:
-            await watch(address, pid, channel, report, sleep_enabled)
+            await watch(address, pid, channel, report, sleep_enabled, hint_enabled)
         except (AuthError, InvalidMessageError, OSError, EOFError, TimeoutError, Unavailable) as error:
             report.sleep_state = 'waiting' if sleep_enabled else None
+            report.hint_state = 'waiting' if hint_enabled else None
+            report.locked_hint = None
             report.publish('waiting', reason=(str(error) if isinstance(error, Unavailable)
                                              else type(error).__name__))
         await asyncio.sleep(0.5)
 
 
 if __name__ == '__main__':
-    fd, pid, bus_socket, status, mode = sys.argv[1:]
+    fd, pid, bus_socket, status, *features = sys.argv[1:]
     with socket.socket(fileno=int(fd)) as channel:
         channel.setblocking(False)
-        asyncio.run(monitor(bus_socket, int(pid), channel, Report(Path(status)), mode == 'sleep'))
+        asyncio.run(monitor(bus_socket, int(pid), channel, Report(Path(status)), 'sleep' in features, 'hint' in features))

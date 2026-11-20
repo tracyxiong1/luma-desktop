@@ -714,7 +714,7 @@ pub fn init_winit(
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
-                    state.confirm_session_lock_frame();
+                    state.confirm_session_lock_frame(locked);
                     if state.virtual_secondary.is_some()
                         && state.output_presented_serial != state.output_applied_serial
                         && presented.iter().all(|window| {

@@ -48,6 +48,7 @@ enum SleepProtection {
 }
 
 pub(crate) struct SessionProtection {
+    pub(crate) frame_hint: crate::logind_lock::FrameHint,
     manager: SessionLockManagerState,
     executable: Option<PathBuf>,
     child: Option<Child>,
@@ -63,6 +64,7 @@ pub(crate) struct SessionProtection {
 impl SessionProtection {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
+            frame_hint: Default::default(),
             manager: SessionLockManagerState::new::<Luma, _>(display, |client| {
                 client
                     .get_data::<ClientState>()
@@ -232,6 +234,8 @@ impl Luma {
     }
 
     pub(crate) fn refresh_session_lock(&mut self) {
+        let locked = self.session_locked();
+        self.session_lock.frame_hint.publish(locked);
         let exited = self
             .session_lock
             .child
@@ -280,7 +284,7 @@ impl Luma {
         }
     }
 
-    pub(crate) fn confirm_session_lock_frame(&mut self) {
+    pub(crate) fn confirm_session_lock_frame(&mut self, locked: bool) {
         if let SleepProtection::WaitingFrame { socket, packet } = &self.session_lock.sleep {
             match rustix::io::write(socket, packet) {
                 Err(rustix::io::Errno::AGAIN) => self.needs_redraw = true,
@@ -300,6 +304,7 @@ impl Luma {
         if self.session_locked() {
             self.focus_locker();
         }
+        self.session_lock.frame_hint.submitted(locked);
     }
 
     pub(crate) fn lock_surface(&self, output: &Output) -> Option<&WlSurface> {

@@ -8,6 +8,51 @@ use smithay::reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, 
 
 use crate::Luma;
 
+#[derive(Default)]
+pub(crate) struct FrameHint {
+    presented: Option<bool>,
+    subscriber: Option<(OwnedFd, [u8; 8])>,
+    sent: Option<bool>,
+}
+
+impl FrameHint {
+    pub(crate) fn subscribe(&mut self, socket: OwnedFd, generation: [u8; 8], locked: bool) {
+        self.subscriber = Some((socket, generation));
+        self.sent = None;
+        self.publish(locked);
+    }
+
+    pub(crate) fn disconnected(&mut self) {
+        self.subscriber = None;
+    }
+
+    pub(crate) fn submitted(&mut self, locked: bool) {
+        self.presented = Some(locked);
+        self.publish(locked);
+    }
+
+    pub(crate) fn publish(&mut self, locked: bool) {
+        if self.presented != Some(locked) || self.sent == Some(locked) {
+            return;
+        }
+        let Some((socket, generation)) = &self.subscriber else {
+            return;
+        };
+        let mut packet = [0; 10];
+        packet[0] = b'H';
+        packet[1..9].copy_from_slice(generation);
+        packet[9] = u8::from(locked);
+        match rustix::io::write(socket, &packet) {
+            Ok(length) if length == packet.len() => self.sent = Some(locked),
+            Err(rustix::io::Errno::AGAIN) => {}
+            result => {
+                tracing::warn!(?result, "Logind frame hint channel closed");
+                self.disconnected();
+            }
+        }
+    }
+}
+
 pub(crate) fn install(
     handle: &LoopHandle<'static, Luma>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -34,7 +79,10 @@ pub(crate) fn install(
         |_, socket, state| {
             let mut request = [0; 16];
             match rustix::io::read(socket.as_fd(), &mut request) {
-                Ok(0) => Ok(PostAction::Remove),
+                Ok(0) => {
+                    state.session_lock.frame_hint.disconnected();
+                    Ok(PostAction::Remove)
+                }
                 Ok(length) => {
                     match &request[..length] {
                         [b'L'] => {
@@ -48,6 +96,14 @@ pub(crate) fn install(
                             state.prepare_session_sleep(socket, reply);
                         }
                         [b'W'] => state.resume_session_from_sleep(),
+                        [b'H', generation @ ..] if generation.len() == 8 => {
+                            let locked = state.session_locked();
+                            state.session_lock.frame_hint.subscribe(
+                                socket.as_fd().try_clone_to_owned()?,
+                                generation.try_into().unwrap(),
+                                locked,
+                            );
+                        }
                         _ => {}
                     }
                     Ok(PostAction::Continue)
@@ -55,6 +111,7 @@ pub(crate) fn install(
                 Err(rustix::io::Errno::AGAIN) => Ok(PostAction::Continue),
                 Err(error) => {
                     tracing::warn!(%error, "Logind lock channel closed");
+                    state.session_lock.frame_hint.disconnected();
                     Ok(PostAction::Remove)
                 }
             }
