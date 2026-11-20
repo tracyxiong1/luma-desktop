@@ -9,8 +9,19 @@ body[data-state="lost"] #status, body[data-state="failed"] #status { color: #a33
 .actions { margin-left: auto; display: flex; align-items: center; gap: 12px; }
 button, select { font: inherit; background: white; border: 1px solid #cdd4e0; border-radius: 7px; padding: 7px 12px; cursor: pointer; }
 button:disabled, select:disabled { opacity: .4; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #5364e8; outline-offset: 3px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #5364e8; outline-offset: 3px; }
 #secondary-orientation { white-space: nowrap; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }
 footer { padding: 7px 24px; color: #657087; font-size: 12px; }
 @media (max-width: 1080px) { header { flex-wrap: wrap; gap: 8px; padding: 10px; } .actions { margin-left: 0; flex-wrap: wrap; } footer { padding: 7px 10px; } }
+
+#clipboard-panel { width: min(480px, calc(100% - 32px)); padding: 20px; border: 1px solid #cdd4e0;
+  border-radius: 14px; background: #fafbfe; color: #263047; }
+#clipboard-panel::backdrop { background: rgb(24 29 44 / 55%); }
+.clipboard-heading, .clipboard-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.clipboard-heading { justify-content: space-between; margin-bottom: 14px; }
+.clipboard-heading h2 { margin: 0; font-size: 18px; }
+#clipboard-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
+  font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; resize: vertical; }
+#clipboard-limit, #clipboard-status { color: #526079; font-size: 13px; }
+#clipboard-status { min-height: 1.25em; margin-bottom: 0; }

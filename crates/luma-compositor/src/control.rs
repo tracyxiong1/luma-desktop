@@ -239,7 +239,7 @@ impl Control {
                         | "set_virtual_secondary_connected"
                         | "set_virtual_secondary_rotation"
                 );
-                let remote_authorization = if output_command {
+                let remote_authorization = if output_command || command == "remote_clipboard" {
                     state
                         .remote_input
                         .authorize_owner(peer.id, peer.pid, &request)
@@ -335,6 +335,13 @@ impl Control {
                                 reply["reason"] = json!("invalid_application_material");
                             }
                         }
+                        "remote_clipboard" => match state.remote_clipboard_command(&request) {
+                            Ok(value) => {
+                                reply["status"] = json!("accepted");
+                                reply["clipboard"] = value;
+                            }
+                            Err(reason) => reply["reason"] = json!(reason),
+                        },
                         "clipboard_history" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");

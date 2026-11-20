@@ -22,7 +22,7 @@ if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.
 sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
-from input_owner import InputOwner, OwnerError
+from input_owner import CLIPBOARD_MAX_BYTES, InputOwner, OwnerError
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 
 
@@ -72,11 +72,14 @@ class Handler(ProxyRequestHandler):
         except (KeyError, ValueError, CookieError):
             return False
 
-    def json_response(self, code, value, cookie=None):
+    def json_response(self, code, value, cookie=None, *, close=False):
         body = json.dumps(value).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
+        if close:
+            self.close_connection = True
+            self.send_header('Connection', 'close')
         if cookie:
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
@@ -118,6 +121,7 @@ class Handler(ProxyRequestHandler):
                          'ime': self.server.ime}
                 if authenticated:
                     state.update(input_state)
+                    state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES} if self.server.clipboard else None
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
@@ -127,11 +131,19 @@ class Handler(ProxyRequestHandler):
 
     def do_POST(self):
         if not self.allowed_origin():
-            return self.json_response(403, {'error': 'origin'})
+            return self.json_response(403, {'error': 'origin'}, close=True)
+        clipboard = self.path == '/clipboard'
+        if clipboard and not self.authenticated():
+            return self.json_response(403, {'error': 'authentication'}, close=True)
+        if clipboard and not self.server.clipboard:
+            return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 2048:
-                return self.json_response(413, {'error': 'size'})
+        except ValueError:
+            return self.json_response(400, {'error': 'request'}, close=True)
+        if self.headers.get('Transfer-Encoding') or not 0 < size <= (20480 if clipboard else 2048):
+            return self.json_response(413, {'error': 'size'}, close=True)
+        try:
             data = json.loads(self.rfile.read(size))
         except (ValueError, RecursionError):
             return self.json_response(400, {'error': 'request'})
@@ -157,6 +169,14 @@ class Handler(ProxyRequestHandler):
             # This is an intent ACK. The pump alone retires and closes target;
             # /session distinguishes browser closure from a completed fence.
             return self.json_response(202, {'disconnecting': True, **self.server.input_owner.status()})
+        if clipboard:
+            try:
+                connection = self.lease_connection(data.get('lease'))
+                result = self.server.input_owner.clipboard(connection.lease, data.get('sequence'),
+                                                           data.get('operation'), data.get('text'))
+            except OwnerError as error:
+                return self.json_response(error.status, {'error': error.reason})
+            return self.json_response(200, result)
         if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.authenticated():
             try:
                 connection = self.lease_connection(data.get('lease'))
@@ -289,6 +309,7 @@ def main():
     parser.add_argument('--exporter-pid', type=int, required=True)
     parser.add_argument('--exporter-start-ticks', required=True)
     parser.add_argument('--ime', action='store_true')
+    parser.add_argument('--clipboard', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
         parser.error('Invalid remote source or exporter process identity')
@@ -305,6 +326,7 @@ def main():
     server.run = args.run
     server.runtime = os.environ['XDG_RUNTIME_DIR']
     server.ime = args.ime
+    server.clipboard = args.clipboard
     record_lock = threading.Lock()
     def record(name, **values):
         entry = dict(values)

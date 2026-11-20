@@ -205,6 +205,8 @@ def main():
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
     remote_mode.add_argument("--with-remote", action="store_true")
+    parser.add_argument("--with-remote-clipboard", action="store_true",
+                        help="allow manual text clipboard transfer with the active browser")
     remote_mode.add_argument("--host-wayland", type=Path,
                              help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
@@ -218,6 +220,8 @@ def main():
     parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
     args = parser.parse_args()
+    if args.with_remote_clipboard and not args.with_remote:
+        parser.error("--with-remote-clipboard requires --with-remote")
     if args.host_wayland is not None:
         args.host_wayland = args.host_wayland.expanduser().resolve()
         if not args.host_wayland.is_socket():
@@ -312,6 +316,7 @@ def main():
     env.pop('LUMA_LOGIND_LOCK_FD', None)
     env.pop('LUMA_SCREENSHOT_FD', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
+    env.pop('LUMA_REMOTE_CLIPBOARD', None)
     env.pop('LUMA_WINDOW_PLACEMENT_PATH', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
     # Resolve once for this session, including future Shell/worker restarts.
@@ -514,6 +519,8 @@ def main():
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        if args.with_remote_clipboard:
+            compositor_env['LUMA_REMOTE_CLIPBOARD'] = '1'
         if args.session_locker is not None:
             compositor_env['LUMA_SESSION_LOCKER'] = str(args.session_locker)
         if args.with_lock_screen:
@@ -891,7 +898,8 @@ def main():
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
-                              *(['--ime'] if args.with_ime else [])],
+                              *(['--ime'] if args.with_ime else []),
+                              *(['--clipboard'] if args.with_remote_clipboard else [])],
                              f'remote-gateway-{remote_generation}', remote_environment)
             gateway_pids.add(gateway.pid)
             # This is HTTP readiness only. The core may still be draining an

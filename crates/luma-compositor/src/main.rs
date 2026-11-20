@@ -28,6 +28,7 @@ mod pointer_focus;
 mod pointer_gestures;
 mod profile_storage;
 mod qt_appmenu;
+mod remote_clipboard;
 mod remote_input;
 mod remote_seat;
 mod screenshot;
@@ -113,6 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_keyboard_grab();
         data.refresh_ime_gate();
         data.refresh_clipboard_history();
+        data.remote_clipboard.expire_read();
         data.maintain_window_owner_tracking();
         data.apply_cached_x11_layouts();
         if let Some(mut control) = data.control.take() {

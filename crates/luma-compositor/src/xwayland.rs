@@ -430,11 +430,15 @@ impl XwmHandler for Luma {
         fd: std::os::fd::OwnedFd,
     ) {
         if target == SelectionTarget::Clipboard {
+            if let Some(id) = self.remote_clipboard_id() {
+                self.deliver_remote_clipboard_text(id, &mime_type, fd);
+                return;
+            }
             let history =
                 data_device::current_data_device_selection_userdata(&self.seat).and_then(|owner| {
                     match &*owner {
                         SelectionOwner::History(id) => Some(*id),
-                        SelectionOwner::Xwayland(_) => None,
+                        SelectionOwner::Xwayland(_) | SelectionOwner::Remote(_) => None,
                     }
                 });
             if let Some(id) = history {
@@ -462,6 +466,7 @@ impl XwmHandler for Luma {
                 SelectionTarget::Clipboard => {
                     self.clipboard_generation += 1;
                     self.observe_history_selection(None);
+                    self.observe_remote_clipboard_selection(None);
                     data_device::set_data_device_selection(
                         &self.display_handle,
                         &self.seat,

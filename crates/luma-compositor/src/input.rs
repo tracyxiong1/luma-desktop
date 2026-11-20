@@ -43,6 +43,10 @@ impl Luma {
             let origin = self.capture_shell_input_origin();
             match event {
                 InputEvent::Keyboard { event, .. } => {
+                    // Browser focus changes can send the private cancellation marker.
+                    if self.system_keys.is_cancel_marker(event.key_code()) {
+                        return;
+                    }
                     if event.state() == KeyState::Released {
                         // Retire pre-lock gesture slots without issuing any new presses.
                         self.shell_input.observe(

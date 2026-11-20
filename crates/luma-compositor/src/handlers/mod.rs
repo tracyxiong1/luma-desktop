@@ -84,6 +84,7 @@ impl SelectionHandler for Luma {
             SelectionTarget::Clipboard => {
                 self.clipboard_generation += 1;
                 self.observe_history_selection(mimes.as_deref());
+                self.observe_remote_clipboard_selection(mimes.as_deref());
             }
             SelectionTarget::Primary => self.primary_generation += 1,
         }
@@ -114,7 +115,10 @@ impl SelectionHandler for Luma {
             SelectionOwner::History(id) if target == SelectionTarget::Clipboard => {
                 self.deliver_history_text(*id, &mime_type, fd);
             }
-            SelectionOwner::History(_) => {}
+            SelectionOwner::Remote(id) if target == SelectionTarget::Clipboard => {
+                self.deliver_remote_clipboard_text(*id, &mime_type, fd);
+            }
+            SelectionOwner::History(_) | SelectionOwner::Remote(_) => {}
         }
     }
 }

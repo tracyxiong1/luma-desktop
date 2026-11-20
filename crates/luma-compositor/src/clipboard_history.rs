@@ -19,12 +19,13 @@ const MAX_BYTES: usize = 64 * 1024;
 const RETENTION: Duration = Duration::from_secs(3600);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_WRITES: usize = 8;
-const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
+pub(crate) const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
 #[derive(Clone, Debug)]
 pub enum SelectionOwner {
     Xwayland(XwmId),
     History(u64),
+    Remote(u64),
 }
 
 struct Entry {
@@ -33,10 +34,11 @@ struct Entry {
     text: Arc<str>,
 }
 
-struct Capture {
+pub(crate) struct TextCapture {
     fd: OwnedFd,
     deadline: Instant,
     data: Vec<u8>,
+    limit: usize,
 }
 
 struct Delivery {
@@ -52,11 +54,11 @@ pub(crate) struct ClipboardHistory {
     consent_generation: u64,
     next_id: u64,
     entries: VecDeque<Entry>,
-    capture: Option<Capture>,
+    capture: Option<TextCapture>,
     deliveries: Vec<Delivery>,
 }
 
-fn history_format(mimes: &[String]) -> Option<&str> {
+pub(crate) fn clipboard_text_mime(mimes: &[String]) -> Option<&str> {
     if mimes.iter().any(|mime| {
         let mime = mime.trim().to_ascii_lowercase();
         matches!(
@@ -84,23 +86,39 @@ fn try_nonblocking(fd: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-impl Capture {
-    fn ready(&mut self, now: Instant) -> Result<Option<String>, ()> {
+impl TextCapture {
+    pub(crate) fn open(limit: usize) -> io::Result<(Self, OwnedFd)> {
+        let (fd, write) = pipe::pipe_with(pipe::PipeFlags::CLOEXEC)?;
+        try_nonblocking(&fd)?;
+        let read = Self {
+            fd,
+            data: Vec::new(),
+            deadline: Instant::now() + TRANSFER_TIMEOUT,
+            limit,
+        };
+        Ok((read, write))
+    }
+
+    pub(crate) fn expired(&self, now: Instant) -> bool {
+        now >= self.deadline
+    }
+
+    pub(crate) fn ready(&mut self, now: Instant) -> Result<Option<String>, ()> {
         let mut block = [0u8; 4096];
-        if now >= self.deadline {
+        if self.expired(now) {
             return Err(());
         }
         loop {
             match fd_io::read(&self.fd, &mut block) {
                 Ok(0) => {
                     let text = String::from_utf8(std::mem::take(&mut self.data)).map_err(|_| ())?;
-                    return if text.trim().is_empty() || text.contains('\0') {
+                    return if text.is_empty() || text.contains('\0') {
                         Err(())
                     } else {
                         Ok(Some(text))
                     };
                 }
-                Ok(len) if self.data.len() + len <= MAX_BYTES => {
+                Ok(len) if self.data.len() + len <= self.limit => {
                     self.data.extend_from_slice(&block[..len])
                 }
                 Err(fd_io::Errno::AGAIN) => return Ok(None),
@@ -202,7 +220,7 @@ impl Luma {
         if !self.clipboard_history.enabled || !self.clipboard_history_available() {
             return;
         }
-        let Some(mime) = mimes.and_then(history_format).map(str::to_owned) else {
+        let Some(mime) = mimes.and_then(clipboard_text_mime).map(str::to_owned) else {
             return;
         };
         let selection = self.clipboard_generation;
@@ -219,19 +237,20 @@ impl Luma {
     }
 
     fn capture_history_text(&mut self, mime: &str) {
-        let Ok((read, write)) = pipe::pipe_with(pipe::PipeFlags::CLOEXEC) else {
-            return;
-        };
-        if try_nonblocking(&read).is_ok()
-            && data_device::request_data_device_client_selection(&self.seat, mime.into(), write)
-                .is_ok()
-        {
-            self.clipboard_history.capture = Some(Capture {
-                fd: read,
-                deadline: Instant::now() + TRANSFER_TIMEOUT,
-                data: Vec::new(),
-            });
+        if let Ok(read) = self.request_clipboard_text(mime, MAX_BYTES) {
+            self.clipboard_history.capture = Some(read);
         }
+    }
+
+    pub(crate) fn request_clipboard_text(
+        &self,
+        mime: &str,
+        limit: usize,
+    ) -> Result<TextCapture, &'static str> {
+        let (read, write) = TextCapture::open(limit).map_err(|_| "clipboard_unavailable")?;
+        data_device::request_data_device_client_selection(&self.seat, mime.into(), write)
+            .map_err(|_| "clipboard_unavailable")?;
+        Ok(read)
     }
 
     pub(crate) fn refresh_clipboard_history(&mut self) {
@@ -242,12 +261,12 @@ impl Luma {
             if let Some(capture) = self.clipboard_history.capture.as_mut() {
                 match capture.ready(now) {
                     Ok(None) => {}
-                    Ok(Some(text)) => {
+                    Ok(Some(text)) if !text.trim().is_empty() => {
                         self.clipboard_history.capture = None;
                         self.clipboard_history.remember(now, text);
                         completed = true;
                     }
-                    Err(()) => self.clipboard_history.capture = None,
+                    Ok(Some(_)) | Err(()) => self.clipboard_history.capture = None,
                 }
             }
             self.clipboard_history.prune(now);
@@ -284,7 +303,6 @@ impl Luma {
         if !self.clipboard_history_available()
             || !self.clipboard_history.enabled
             || !TEXT_TYPES.contains(&mime)
-            || self.clipboard_history.deliveries.len() >= MAX_WRITES
         {
             return;
         }
@@ -302,12 +320,20 @@ impl Luma {
         else {
             return;
         };
-        if try_nonblocking(&fd).is_err() {
+        self.queue_clipboard_text(fd, entry.text.clone(), now);
+    }
+
+    pub(crate) fn cancel_clipboard_deliveries(&mut self) {
+        self.clipboard_history.deliveries.clear();
+    }
+
+    pub(crate) fn queue_clipboard_text(&mut self, fd: OwnedFd, text: Arc<str>, now: Instant) {
+        if self.clipboard_history.deliveries.len() >= MAX_WRITES || try_nonblocking(&fd).is_err() {
             return;
         }
         let mut delivery = Delivery {
             fd,
-            text: entry.text.clone(),
+            text,
             offset: 0,
             deadline: now + TRANSFER_TIMEOUT,
         };
@@ -389,13 +415,13 @@ mod tests {
                 .map(|mime| (*mime).to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(history_format(&mimes(&["image/png"])), None);
+        assert_eq!(clipboard_text_mime(&mimes(&["image/png"])), None);
         assert_eq!(
-            history_format(&mimes(&["text/plain", "X-KDE-passwordManagerHint"])),
+            clipboard_text_mime(&mimes(&["text/plain", "X-KDE-passwordManagerHint"])),
             None
         );
         assert_eq!(
-            history_format(&mimes(&["text/plain", "text/plain;charset=utf-8"])),
+            clipboard_text_mime(&mimes(&["text/plain", "text/plain;charset=utf-8"])),
             Some(TEXT_TYPES[0])
         );
     }

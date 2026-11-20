@@ -78,6 +78,14 @@ const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
 const desktop = document.querySelector('#desktop');
+const clipboardOpen = document.querySelector('#clipboard-open');
+const clipboardPanel = document.querySelector('#clipboard-panel');
+const clipboardText = document.querySelector('#clipboard-text');
+const clipboardSend = document.querySelector('#clipboard-send');
+const clipboardReceive = document.querySelector('#clipboard-receive');
+const clipboardCopy = document.querySelector('#clipboard-copy');
+const clipboardStatus = document.querySelector('#clipboard-status');
+const clipboardLimit = document.querySelector('#clipboard-limit');
 let rfb = null;
 let lease = null;
 let connected = false;
@@ -88,6 +96,9 @@ let outputSequence = 0;
 let outputTimer = null;
 let outputAbort = null;
 let connectAbort = null;
+let clipboardMax = 0;
+let clipboardSequence = 0;
+let clipboardAbort = null;
 
 function state(name, text) {
   document.body.dataset.state = name;
@@ -97,6 +108,8 @@ function state(name, text) {
   ime.disabled = !connected || !imeEnabled;
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
+  clipboardOpen.disabled = !connected || !clipboardMax;
+  if (!connected) clearClipboardPanel();
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
 }
@@ -200,6 +213,9 @@ async function connect(token = null) {
       return;
     }
     imeEnabled = session.ime;
+    clipboardMax = session.clipboard?.max_bytes || 0;
+    clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
+    clipboardSequence = 0;
     document.querySelector('footer').textContent = imeEnabled
       ? '清晰模式 · 默认按原始画面尺寸显示。中文输入请使用桌面输入法：点击“中 / 英”后输入拼音。'
       : '清晰模式 · 默认按原始画面尺寸显示。此会话未启用中文输入法。';
@@ -371,6 +387,90 @@ function release() {
     rfb.releaseInput();
   }
 }
+
+function updateClipboardButtons() {
+  const bytes = new TextEncoder().encode(clipboardText.value).byteLength;
+  clipboardLimit.textContent = `${bytes} / ${clipboardMax} 字节`;
+  clipboardText.readOnly = clipboardAbort !== null;
+  clipboardSend.disabled = clipboardAbort !== null || !bytes || bytes > clipboardMax;
+  clipboardReceive.disabled = clipboardAbort !== null;
+  clipboardCopy.disabled = clipboardAbort !== null || !bytes;
+}
+
+function clearClipboardPanel() {
+  clipboardAbort?.abort();
+  clipboardAbort = null;
+  clipboardText.value = '';
+  clipboardStatus.textContent = '';
+  if (clipboardPanel.open) clipboardPanel.close();
+}
+
+async function transferClipboard(operation) {
+  if (!connected || !clipboardPanel.open || !clipboardMax || clipboardAbort || !rfb?.health.check()) return;
+  const connection = lease;
+  const controller = new AbortController();
+  clipboardAbort = controller;
+  const current = () => connected && lease === connection && clipboardPanel.open && clipboardAbort === controller;
+  const body = { lease: connection, sequence: ++clipboardSequence, operation };
+  if (operation === 'send') body.text = clipboardText.value;
+  clipboardStatus.textContent = '正在传输…';
+  updateClipboardButtons();
+  try {
+    const response = await fetch('/clipboard', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]),
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!current()) return;
+    if (!response.ok) {
+      const errors = {
+        clipboard_locked: '桌面已锁定，解锁后可重试。',
+        clipboard_text: '请输入限额内的纯文本。',
+        clipboard_unavailable: '远端没有可传输的文本。请在远端重新复制。',
+        clipboard_read_expired: '读取未完成。请在远端重新复制后重试。',
+      };
+      clipboardStatus.textContent = errors[result.error] ?? '传输未完成，请重试。';
+    } else if (operation === 'receive' && typeof result.text === 'string') {
+      clipboardText.value = result.text;
+      clipboardStatus.textContent = '已读取，可选择复制到本机。';
+    } else if (operation === 'send') {
+      clipboardText.value = '';
+      clipboardStatus.textContent = '已发送。在远端应用中粘贴即可。';
+    }
+  } catch {
+    if (current()) clipboardStatus.textContent = '传输未完成，请重试。';
+  } finally {
+    if (current()) {
+      clipboardAbort = null;
+      updateClipboardButtons();
+    }
+  }
+}
+
+clipboardOpen.addEventListener('click', () => {
+  if (!connected || !clipboardMax || clipboardPanel.open) return;
+  release();
+  updateClipboardButtons();
+  clipboardPanel.showModal();
+  clipboardText.focus();
+});
+clipboardPanel.addEventListener('close', clearClipboardPanel);
+clipboardText.addEventListener('input', updateClipboardButtons);
+clipboardSend.addEventListener('click', () => transferClipboard('send'));
+clipboardReceive.addEventListener('click', () => transferClipboard('receive'));
+clipboardCopy.addEventListener('click', async () => {
+  if (!clipboardPanel.open || !clipboardText.value) return;
+  const text = clipboardText.value;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (clipboardPanel.open && clipboardText.value === text) clipboardStatus.textContent = '已复制到本机。';
+  } catch {
+    if (!clipboardPanel.open || clipboardText.value !== text) return;
+    clipboardText.select();
+    clipboardStatus.textContent = '已选中文本，可用系统快捷键复制。';
+  }
+});
 
 reconnect.addEventListener('click', () => connect());
 disconnect.addEventListener('click', () => {

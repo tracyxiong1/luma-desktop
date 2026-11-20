@@ -46,6 +46,10 @@ impl Default for SystemKeys {
 }
 
 impl SystemKeys {
+    pub(crate) fn is_cancel_marker(&self, key: Keycode) -> bool {
+        self.cancel_key == Some(key.raw())
+    }
+
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
             "physical_keys": self.physical.len(),
@@ -110,7 +114,7 @@ impl Luma {
 
     fn system_key(&mut self, event: KeyEvent) -> bool {
         let pressed = event.state == KeyState::Pressed;
-        if self.system_keys.cancel_key == Some(event.code.raw()) {
+        if self.system_keys.is_cancel_marker(event.code) {
             if pressed {
                 self.cancel_switcher_input();
                 self.cancel_overview();

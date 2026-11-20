@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Verify manual text transfer in an isolated authenticated Chromium session."""
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import shlex
+import tempfile
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_fixture import BrowserFixture
+from control_client import ControlClient
+from selection_fixture import SelectionFixture, build_client
+from validation import wait
+from validation_dock import activate_window_menu
+from x11_selection_client import X11Selection
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+LAUNCH = LOCK['HELPERS']['launch']
+READ = LOCK['HELPERS']['read']
+MIME = 'text/plain;charset=utf-8'
+UPLOADED = '浏览器 → 桌面\nManual clipboard'
+NATIVE = 'Text copied from Notes'
+
+
+class Viewer:
+    def __init__(self, page, run, session, control):
+        self.page = page
+        self.run = run
+        self.session = session
+        self.control = control
+        self.base = session['remote']['url'].rstrip('/')
+        self.leases = []
+        self.errors = []
+        self.panel = page.locator('#clipboard-panel')
+        self.field = page.locator('#clipboard-text')
+        self.status = page.locator('#clipboard-status')
+        self.button = page.locator('#clipboard-open')
+        page.on('websocket', self.socket_opened)
+        page.on('pageerror', lambda error: self.errors.append(str(error)))
+
+    def socket_opened(self, socket):
+        leases = parse_qs(urlsplit(socket.url).query).get('lease')
+        if leases:
+            self.leases.append(leases[0])
+
+    def owner(self):
+        return self.control.request('remote_input_status')['remote_input']
+
+    def ready(self):
+        self.page.wait_for_selector('body[data-state=connected] canvas', timeout=15000)
+        assert self.leases
+        return wait(lambda: self.owner()['phase'] == 'active' and
+                    self.owner()['browser_lease'] == self.leases[-1], 'real browser lease')
+
+    def post(self, sequence, operation='receive', text=None, lease=None, origin=None, client=None):
+        response = (client or self.page.request).post(self.base+'/clipboard', data=dict(
+            lease=lease or self.leases[-1], sequence=sequence, operation=operation, text=text),
+            headers={'Origin': origin or self.base})
+        return response.status, response.json()
+
+    def generation(self):
+        return self.control.request('metrics')['clipboard_generation']
+
+    def window(self, name):
+        return wait(lambda: next((w for w in self.control.state()['state']['windows']
+                                 if name in (w['app_id'],w['title']) and w['visible'] and w['buffer']), None),
+                    'visible window '+name)
+
+    def click_window(self, name, x, y):
+        window = self.window(name)
+        state = self.control.state()['state']
+        output = state['outputs'][0]
+        scale = output['scale']
+        offset = window['geometry_offset']
+        canvas = self.page.locator('canvas')
+        box = canvas.bounding_box()
+        width, height = canvas.evaluate('c => [c.width, c.height]')
+        self.page.mouse.click(box['x'] + (window['x']-offset['x']+x)*scale*box['width']/width,
+                              box['y'] + (window['y']-offset['y']+y)*scale*box['height']/height)
+
+    def focus_window(self, name):
+        window = self.window(name)
+        self.page.locator('canvas').focus()
+        if window['active']:
+            return
+
+        def dock_key(*args):
+            if args == ('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L'):
+                self.page.keyboard.press('Meta+F6')
+                return
+            action, key = args
+            assert action == 'key'
+            self.page.keyboard.press({'Right':'ArrowRight', 'Down':'ArrowDown', 'Return':'Enter'}[key])
+
+        activate_window_menu(self.control, self.run, window['id'], dock_key)
+
+    def close_panel(self):
+        self.panel.get_by_role('button', name='关闭').click()
+        expect(self.panel).to_be_hidden()
+        expect(self.field).to_have_value('')
+
+    def send_text(self, text, message='已发送'):
+        self.button.click()
+        self.field.fill(text)
+        self.panel.locator('#clipboard-send').click()
+        expect(self.status).to_contain_text(message)
+
+    def receive_text(self, message='已读取'):
+        self.button.click()
+        self.panel.locator('#clipboard-receive').click()
+        expect(self.status).to_contain_text(message)
+        return self.field.input_value()
+
+
+def default_session(root, playwright, record):
+    home, run = root/'home', root/'session'
+    home.mkdir(parents=True)
+    with LAUNCH(run, home, None, remote=True) as (_, session), ControlClient(session['runtime']) as control:
+        browser = BrowserFixture(run, playwright)
+        try:
+            desk = Viewer(browser.page, run, session, control)
+            desk.page.goto((run/'remote-url').read_text().strip())
+            desk.ready()
+            expect(desk.button).to_be_disabled()
+            assert desk.page.request.get(desk.base+'/session').json()['clipboard'] is None
+            assert desk.post(1, 'send', 'fixture') == (403, {'error':'clipboard_disabled'})
+            assert not desk.errors
+            record('default browser toolbar and HTTP route keep text transfer disabled')
+        finally:
+            browser.close()
+
+
+def exercise(desk, browser, playwright, commands, fixture_binary, record):
+    page, run, control = desk.page, desk.run, desk.control
+    browser.focus()
+    desk.ready()
+    expect(desk.button).to_be_enabled()
+    assert page.request.get(desk.base+'/session').json()['clipboard'] == {'max_bytes':3072}
+    anonymous = playwright.request.new_context()
+    try:
+        assert desk.post(1, client=anonymous) == (403, {'error':'authentication'})
+    finally:
+        anonymous.dispose()
+    assert desk.post(1, origin='http://localhost:1') == (403, {'error':'origin'})
+    assert desk.post(0) == (400, {'error':'sequence'})
+    assert desk.post(1, 'send', '中文'*513) == (400, {'error':'clipboard_text'})
+    assert desk.post(1, 'send', '\0') == (400, {'error':'clipboard_text'})
+    direct = control.request('remote_clipboard', operation='receive', **{
+        k:desk.owner()[k] for k in ('source_epoch','owner_generation','lease_generation','browser_lease')})
+    assert direct['status'] == 'rejected' and direct['reason'] == 'remote_owner_mismatch', direct
+    record('clipboard capability requires consent, same origin, authenticated browser lease and validated text')
+
+    def notes():
+        text = run/'input.txt'
+        return text.read_text() if text.exists() else ''
+
+    def focus_notes():
+        desk.focus_window('org.luma.Probe')
+        desk.click_window('org.luma.Probe', 100, 180)
+        wait(lambda: READ(run/'qt-ime.json').get('focused'), 'Notes text editor focus')
+
+    desk.send_text(UPLOADED)
+    expect(desk.field).to_have_value('')
+    desk.close_panel()
+    assert not notes()
+    focus_notes()
+    page.keyboard.press('Control+v')
+    try:
+        wait(lambda: notes() == UPLOADED, 'real Wayland Notes pastes UTF-8 text from browser')
+    except AssertionError:
+        page.screenshot(path=str(run/'clipboard-paste-failure.png'))
+        print('paste diagnostics', page.evaluate('document.activeElement.tagName'),
+              repr(notes()), desk.generation(), flush=True)
+        raise
+    record('browser send publishes the text without typing and Wayland Notes can explicitly paste it')
+
+    focus_notes()
+    page.keyboard.press('Control+a')
+    for character in NATIVE:
+        page.keyboard.press(character)
+    wait(lambda: notes() == NATIVE, 'replacement native text entered via RFB')
+    before = desk.generation()
+    page.keyboard.press('Control+a')
+    page.keyboard.press('Control+c')
+    wait(lambda: desk.generation() > before, 'ordinary application Ctrl+C')
+    assert desk.receive_text() == NATIVE
+    page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=desk.base)
+    assert page.evaluate('navigator.clipboard.readText()') == ''
+    desk.panel.locator('#clipboard-copy').click()
+    expect(desk.status).to_have_text('已复制到本机。')
+    assert page.evaluate('navigator.clipboard.readText()') == NATIVE
+    page.screenshot(path=str(run/'clipboard-panel.png'))
+    desk.close_panel()
+    assert NATIVE not in json.dumps(control.state())
+    record('ordinary native copy is read on request and only an explicit Copy writes the browser system clipboard')
+
+    with SelectionFixture(fixture_binary, desk.session, run) as fixture:
+        def offer(text, *markers):
+            desk.focus_window('org.luma.SelectionProtocol')
+            focused = fixture.wait(lambda v:v if v.get('keyboard_focus') else None,
+                                   'focused Wayland foreground clipboard owner')
+            page.keyboard.press('Shift')
+            fixture.wait(lambda v:v.get('input_serial') not in (0, focused['input_serial']),
+                         'fresh RFB input serial for clipboard owner')
+            item = run/'wayland-source.txt'
+            item.write_bytes(text.encode())
+            before = desk.generation()
+            fixture.command('offer', MIME, item, *markers)
+            wait(lambda: desk.generation() > before, 'published Wayland clipboard selection')
+            fixture.command('sync')
+        offer('sensitive fixture', 'x-kde-passwordManagerHint')
+        assert desk.receive_text('没有可传输') == ''
+        desk.close_panel()
+        focus_notes()
+        page.keyboard.press('Control+a')
+        page.keyboard.press('Control+v')
+        wait(lambda: notes() == 'sensitive fixture', 'sensitive clipboard still pastes locally')
+        offer('a' * 3073)
+        assert desk.receive_text('没有可传输') == ''
+        desk.close_panel()
+        offer(' \n\t')
+        assert desk.receive_text() == ' \n\t'
+        desk.close_panel()
+        record('sensitive offers remain session-local, oversized offers fail and whitespace transfers byte for byte')
+
+        desk.send_text('lock revokes this import')
+        desk.close_panel()
+        fixture.wait(lambda v: MIME in v.get('mimes', []), 'fixture receives browser clipboard offer')
+        fixture.command('hold-offer')
+        before = desk.generation()
+        desk.focus_window('org.luma.SelectionProtocol')
+        page.keyboard.press('Meta+l')
+        wait(lambda: (commands/'locked').exists(), 'session lock confirmed')
+        wait(lambda: desk.generation() > before, 'lock withdraws imported clipboard')
+        (commands/'draw').touch()
+        wait(lambda: (commands/'painted').exists() and (commands/'keyboard').exists(),
+             'locker paints and receives keyboard focus')
+        assert desk.receive_text('桌面已锁定') == ''
+        desk.close_panel()
+        desk.send_text('blocked during lock', '桌面已锁定')
+        desk.close_panel()
+        page.locator('canvas').focus()
+        page.keyboard.press('a')
+        page.keyboard.press('Enter')
+        wait(lambda: (commands/'unlocked').exists(), 'locker confirms unlock')
+        wait(lambda: control.request('metrics')['session_lock']=='unlocked', 'desktop resumes')
+        assert desk.receive_text('没有可传输') == ''
+        desk.close_panel()
+        desk.focus_window('org.luma.SelectionProtocol')
+        stale = run/'stale-offer.txt'
+        fixture.command('receive-held', MIME, stale, '0')
+        fixture.wait(lambda v: v['receive']['eof'], 'stale Wayland offer completes without data')
+        assert stale.read_bytes() == b''
+        record('lock blocks both transfer directions and revokes the live and previously retained imported offer')
+
+        max_text = '中文' * 512
+        assert desk.post(100, 'send', max_text) == (200, {})
+        assert desk.post(100) == (409, {'error':'stale_clipboard_request'})
+        assert desk.post(101) == (200, {'text':max_text})
+        assert desk.post(102, 'send', '\n' * 3072) == (200, {})
+        assert desk.post(103) == (200, {'text':'\n' * 3072})
+        record('3 KiB of UTF-8 and JSON-escaped text fit the control channel, and replay is rejected')
+
+        former = desk.leases[-1]
+        before = desk.generation()
+        page.locator('#disconnect').click()
+        wait(lambda: desk.owner()['phase'] == 'fenced', 'gateway retires browser lease')
+        wait(lambda: desk.generation() > before, 'disconnect withdraws imported text')
+        page.locator('#reconnect').click()
+        desk.ready()
+        assert desk.leases[-1] != former
+        assert desk.post(104, lease=former) == (409, {'error':'stale_connection'})
+        assert desk.receive_text('没有可传输') == ''
+        desk.close_panel()
+        desk.send_text('new lease owns this')
+        desk.close_panel()
+        fixture.wait(lambda v: MIME in v.get('mimes', []), 'new lease Clipboard offer')
+        record('disconnect revokes imported text and a fresh browser lease cannot recover it')
+
+        offer('native clipboard survives reconnect')
+        page.locator('#disconnect').click()
+        wait(lambda: desk.owner()['phase'] == 'fenced', 'native selection owner session fenced')
+        page.locator('#reconnect').click()
+        desk.ready()
+        assert desk.receive_text('没有可传输') == ''
+        desk.close_panel()
+        focus_notes()
+        page.keyboard.press('Control+a')
+        page.keyboard.press('Control+v')
+        wait(lambda: notes() == 'native clipboard survives reconnect', 'ordinary clipboard still pastes')
+        record('new browser lease cannot read the earlier native selection, which still pastes inside the desktop')
+
+    assert not desk.errors, desk.errors
+
+
+def enabled_session(root, playwright, record):
+    home, run, commands = root/'home', root/'session', root/'commands'
+    home.mkdir(parents=True)
+    commands.mkdir()
+    locker, _ = LOCK['build_fixture'](root)
+    launcher = root/'locker'
+    launcher.write_text('#!/bin/sh\nexec '+shlex.join([str(locker),str(commands)])+'\n')
+    launcher.chmod(0o700)
+    fixture = build_client(root/'fixture')
+    flags = ['--with-remote-clipboard', '--session-locker', str(launcher)]
+    with LAUNCH(run, home, None, remote=True, extra_args=flags) as (_, session), ControlClient(session['runtime']) as control:
+        browser = BrowserFixture(run, playwright)
+        try:
+            desk = Viewer(browser.page, run, session, control)
+            desk.page.goto((run/'remote-url').read_text().strip())
+            exercise(desk, browser, playwright, commands, fixture, record)
+            return session['compositor_build']['sha256']
+        finally:
+            browser.close()
+
+
+def xwayland_session(root, playwright, record):
+    home, run = root/'home', root/'session'
+    home.mkdir(parents=True)
+    flags = ['--with-remote-clipboard', '--with-x11']
+    with LAUNCH(run, home, None, remote=True, demo=False, extra_args=flags) as (_, session):
+        with ControlClient(session['runtime']) as control:
+            browser = BrowserFixture(run, playwright)
+            try:
+                desk = Viewer(browser.page, run, session, control)
+                desk.page.goto((run/'remote-url').read_text().strip())
+                desk.ready()
+                desk.send_text(UPLOADED)
+                desk.close_panel()
+                desk.focus_window('Luma X11 Probe')
+                wait(lambda: desk.window('Luma X11 Probe')['active'], 'actual XWayland client focus')
+                client = X11Selection(session['xwayland_display'], session['xwayland_authority'])
+                try:
+                    requestor = client.create('Remote clipboard requestor')
+                    client.convert(requestor, 'UTF8_STRING')
+                    reply = wait(lambda: client.take(31, lambda e: e.requestor == requestor
+                                         and e.target == client.atom('UTF8_STRING')), 'real X11 selection conversion')
+                    assert reply.property
+                    assert client.property_value(requestor, reply.property)[2] == UPLOADED.encode()
+                finally:
+                    client.close()
+                assert not desk.errors, desk.errors
+                record('a real XWayland client receives browser text through the X11 selection bridge')
+            finally:
+                browser.close()
+
+
+def main():
+    base = Path(tempfile.mkdtemp(prefix='remote-clipboard-', dir=ROOT/'.local'))
+    print(base, flush=True)
+    result = {'checks':[], 'passed':False}
+    def record(message):
+        result['checks'].append(message)
+        print(message, flush=True)
+    try:
+        with sync_playwright() as playwright:
+            default_session(base/'default', playwright, record)
+            result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record)
+            xwayland_session(base/'xwayland', playwright, record)
+        result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

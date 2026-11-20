@@ -21,11 +21,27 @@
       </select>
     </label>
     <button id="ime" disabled>中 / 英</button>
+    <button id="clipboard-open" disabled title="此会话未启用剪贴板传输">剪贴板</button>
     <button id="reconnect">重新连接</button>
     <button id="disconnect" disabled>断开</button>
   </div>
 </header>
 <main id="desktop" aria-label="Luma 桌面"></main>
+<dialog id="clipboard-panel" aria-labelledby="clipboard-title">
+  <div class="clipboard-heading">
+    <h2 id="clipboard-title">剪贴板</h2>
+    <form method="dialog"><button>关闭</button></form>
+  </div>
+  <label for="clipboard-text">文本</label>
+  <textarea id="clipboard-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+  <p id="clipboard-limit"></p>
+  <div class="clipboard-actions">
+    <button id="clipboard-send" type="button">发送到远端</button>
+    <button id="clipboard-receive" type="button">读取远端</button>
+    <button id="clipboard-copy" type="button">复制到本机</button>
+  </div>
+  <p id="clipboard-status" role="status"></p>
+</dialog>
 <footer>清晰模式 · 默认按原始画面尺寸显示。</footer>
 <script type="module" src="/viewer.js"></script>
 </html>

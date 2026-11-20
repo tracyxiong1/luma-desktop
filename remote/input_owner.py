@@ -19,6 +19,8 @@ import time
 CONTROL_TIMEOUT = 3.0
 TERMINAL_WAIT = 3.0
 MAX_REPLY = 65536
+CLIPBOARD_MAX_BYTES = 3072
+CLIPBOARD_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
 class OwnerError(Exception):
@@ -75,6 +77,7 @@ class InputOwner:
         self._failure = None
         self._closing = False
         self._output_sequence = 0
+        self._clipboard_sequence = 0
         try:
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self._socket = connection
@@ -149,7 +152,7 @@ class InputOwner:
                     raise TimeoutError()
                 connection.settimeout(left)
             budget()
-            connection.sendall((json.dumps(request, separators=(',', ':')) + '\n').encode())
+            connection.sendall((json.dumps(request, separators=(',', ':'), ensure_ascii=False) + '\n').encode())
             while True:
                 while b'\n' not in self._buffer:
                     if len(self._buffer) > MAX_REPLY:
@@ -296,6 +299,7 @@ class InputOwner:
                 with self._state_lock:
                     self._lease = lease
                     self._output_sequence = 0
+                    self._clipboard_sequence = 0
                     self._retire_reason = None
             finally:
                 with self._state_lock:
@@ -369,6 +373,49 @@ class InputOwner:
             self._active(lease)
             self._output_sequence = sequence
             return reply
+
+    def clipboard(self, lease, sequence, operation, text):
+        if type(sequence) is not int or not 0 < sequence < 2**53:
+            raise OwnerError('sequence', 400)
+        if operation not in ('send', 'receive'):
+            raise OwnerError('clipboard_operation', 400)
+        if operation == 'send':
+            try:
+                valid = (isinstance(text, str) and 0 < len(text.encode()) <= CLIPBOARD_MAX_BYTES
+                         and not CLIPBOARD_INVALID.search(text))
+            except UnicodeEncodeError:
+                valid = False
+            if not valid:
+                raise OwnerError('clipboard_text', 400)
+        arguments = dict(text=text) if operation == 'send' else {}
+        with self._serial() as deadline:
+            self._active(lease)
+            if sequence <= self._clipboard_sequence:
+                raise OwnerError('stale_clipboard_request', 409)
+            self._clipboard_sequence = sequence
+            result = self._clipboard_rpc(lease, deadline, operation, sequence, **arguments)
+        limit = time.monotonic() + 1.1
+        while result.get('pending') is True:
+            if time.monotonic() >= limit:
+                raise OwnerError('clipboard_read_expired', 409)
+            time.sleep(.025)
+            with self._serial() as deadline:
+                self._active(lease)
+                if self._clipboard_sequence != sequence:
+                    raise OwnerError('stale_clipboard_request', 409)
+                result = self._clipboard_rpc(lease, deadline, 'poll', sequence)
+        return result
+
+    def _clipboard_rpc(self, lease, deadline, operation, ticket, **arguments):
+        reply = self._rpc('remote_clipboard', deadline, **lease.command_fields(),
+                          operation=operation, ticket=ticket, **arguments)
+        self._active(lease)
+        if reply.get('status') != 'accepted':
+            raise OwnerError(reply.get('reason', 'clipboard_unavailable'), 409)
+        result = reply.get('clipboard')
+        if not isinstance(result, dict):
+            raise OwnerError('clipboard_unavailable', 409)
+        return result
 
     def output(self, lease):
         with self._serial() as deadline:
