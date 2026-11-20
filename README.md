@@ -424,6 +424,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 清单可声明 Python 小组件。启动时加上 `--allow-widget-extensions`，每个扩展会在独立沙箱内运行，按清单接收数据并返回一段卡片文字。可执行扩展需要锁定版本的 Bubblewrap 和系统 libseccomp。[扩展清单、示例与验证](docs/verification/2026-11-20-m5-widget-extensions.md)
 
+用 `--with-widget-manager --session-profile <目录>` 启动，可在 **System Settings → Widgets** 导入单扩展清单、确认权限、停用或移除。设置即时生效，同一会话配置重开后继续使用已审阅的源码副本和授权。[图形化扩展管理](docs/verification/2026-11-20-m5-widget-manager.md)
+
 运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
 运行脚本新建的私有 Xvfb 会话已验证窗口外松键后首次恢复。[原生输入验证](docs/verification/2026-11-06-m1-native-host-keys.md)

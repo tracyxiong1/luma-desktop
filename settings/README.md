@@ -6,6 +6,10 @@
 
 查看当前会话尝试重开的应用和文档。页面在打开时持续更新，显示恢复中、已恢复、已关闭或跳过，并区分文件缺失、文件已修改和应用命令变化。没有启用自动恢复或读不到保存记录时，页面也会说明状态。[恢复结果页面](../docs/verification/2026-11-19-m3-recovery-results.md)
 
+## Widgets
+
+用 `--with-widget-manager` 启动会话后，可在 **Widgets** 导入单扩展清单并确认该扩展可以读取的字段。使用 **Manage** 更新权限、停用卡片或移除扩展。使用同一 `--session-profile` 重开时恢复已保存的授权和开关。[用法与验证](../docs/verification/2026-11-20-m5-widget-manager.md)
+
 ## Default Apps
 
 搜索文件类型名称（如 PDF）或 MIME 名称（如 `text/plain`），选择类型后，在应用下拉框中选择处理器，再点击 **Set as Default**。方向键/Home/End 可选择文件类型，Tab 在控件间移动；窄屏会将焦点控件和保存／错误反馈滚入可视区。名称按 PlainText 显示。
