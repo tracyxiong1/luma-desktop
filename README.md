@@ -8,6 +8,8 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](dependencies/fonts/README.md)。字体与文本的实际混排、彩色 emoji、组合字符选区及缩放验证见[字体记录](docs/verification/2026-11-16-m1-typography.md)。[加载成本与编辑记录](docs/verification/2026-11-16-m1-text-editing.md)补充可变字重、RTL/双向选区、换行滚动及局部资源对照。
 
+System Settings、Notes、文件选择器和链接选择器从已保存的深色配置启动时，输入框和导航控件直接使用对应配色。选中处理器的文字色与高亮背景成对取自调色板。[深色窗口验证](docs/verification/2026-11-20-m1-window-control-palette.md)
+
 Notes、Files、System Settings 和文件选择器使用共享标题栏。拖动标题可移动窗口，拖动四边或角落可调整尺寸。支持全屏的应用可用 F11 切换，双击标题在工作区填满与原尺寸之间切换。文件选择器标题栏提供关闭，审阅期间暂停标题栏动作。组件接入方式与验证见[共享窗口装饰](docs/verification/2026-11-19-m1-window-chrome.md)。
 
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)
