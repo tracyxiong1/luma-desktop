@@ -15,15 +15,26 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 footer { padding: 7px 24px; color: #657087; font-size: 12px; }
 @media (max-width: 1080px) { header { flex-wrap: wrap; gap: 8px; padding: 10px; } .actions { margin-left: 0; flex-wrap: wrap; } footer { padding: 7px 10px; } }
 
-#clipboard-panel { width: min(480px, calc(100% - 32px)); padding: 20px; border: 1px solid #cdd4e0;
+#clipboard-panel, #files-panel { width: min(480px, calc(100% - 32px)); padding: 20px; border: 1px solid #cdd4e0;
   border-radius: 14px; background: #fafbfe; color: #263047; }
-#clipboard-panel::backdrop { background: rgb(24 29 44 / 55%); }
-.clipboard-heading, .clipboard-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.clipboard-heading { justify-content: space-between; margin-bottom: 14px; }
-.clipboard-heading h2 { margin: 0; font-size: 18px; }
+#clipboard-panel::backdrop, #files-panel::backdrop { background: rgb(24 29 44 / 55%); }
+.dialog-heading, .clipboard-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dialog-heading { justify-content: space-between; margin-bottom: 14px; }
+.dialog-heading h2 { margin: 0; font-size: 18px; }
 #clipboard-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
   font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; resize: vertical; }
 #clipboard-limit, #clipboard-status { color: #526079; font-size: 13px; }
 #clipboard-status { min-height: 1.25em; margin-bottom: 0; }
+.files-upload-row, .files-section, #files-outbox li { display: flex; align-items: center; gap: 8px; }
+.files-upload-row { margin-top: 6px; flex-wrap: wrap; }
+#files-input { max-width: 100%; }
+.files-section { justify-content: space-between; margin-top: 18px; }
+.files-section h3 { margin: 0; font-size: 14px; }
+#files-limit, #files-status, #files-outbox span { color: #526079; font-size: 13px; }
+#files-outbox { max-height: 26vh; overflow: auto; margin: 8px 0; padding: 0; list-style: none; }
+#files-outbox li { padding: 4px 0; justify-content: space-between; }
+#files-outbox button { text-align: left; min-width: 0; overflow-wrap: anywhere; }
+#files-outbox span { white-space: nowrap; }
+#files-status { min-height: 1.25em; margin-bottom: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

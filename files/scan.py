@@ -39,6 +39,12 @@ def places(initial):
         path = str(Path(home) / label)
         if os.path.isdir(path):
             result.append(dict(label=label, path=path, mount=False))
+    remote = os.environ.get('LUMA_REMOTE_FILE_ROOT')
+    if remote:
+        for label in ('Inbox', 'Outbox'):
+            path = str(Path(remote) / label)
+            if os.path.isdir(path):
+                result.append(dict(label='Remote ' + label, path=path, mount=False))
     if initial != home:
         result.append(dict(label=Path(initial).name or '/', path=initial, mount=False))
     root_place = dict(label='Filesystem', path='/', mount=True, read_only=False)

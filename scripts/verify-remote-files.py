@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Verify fixed-directory file exchange using Chromium and the actual Files app."""
+from contextlib import contextmanager
+import hashlib
+from http.client import HTTPConnection, IncompleteRead
+import json
+import os
+from pathlib import Path
+import runpy
+import shlex
+import signal
+import socket
+import tempfile
+from urllib.parse import parse_qs, quote, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_fixture import BrowserFixture
+from control_client import ControlClient
+from remote_files import CAPABILITY, MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+DESKTOP = runpy.run_path(str(ROOT/'scripts/verify-remote-dual-output.py'))['Viewer']
+LAUNCH = LOCK['HELPERS']['launch']
+READ = LOCK['HELPERS']['read']
+APP = 'org.luma.Files'
+FILENAME = '远程 文件.bin'
+PAYLOAD = bytes(range(256)) * 400
+
+
+class Viewer(DESKTOP):
+    def __init__(self, run, session, control, page):
+        super().__init__(run, session, control, page)
+        self.base = session['remote']['url'].rstrip('/')
+        self.leases = []
+        self.errors = []
+        self.button = page.locator('#files-open')
+        self.panel = page.locator('#files-panel')
+        self.status = page.locator('#files-status')
+        page.on('websocket', self.socket_opened)
+        page.on('pageerror', lambda error: self.errors.append(str(error)))
+        page.goto((run/'remote-url').read_text().strip())
+        self.ready()
+
+    def socket_opened(self, socket):
+        lease = parse_qs(urlsplit(socket.url).query).get('lease')
+        if lease:
+            self.leases.append(lease[0])
+
+    def owner(self):
+        return self.control.request('remote_input_status')['remote_input']
+
+    def ready(self):
+        self.page.wait_for_selector('body[data-state=connected] canvas', timeout=15000)
+        assert self.leases
+        wait(lambda: self.owner()['phase']=='active' and self.owner()['browser_lease']==self.leases[-1],
+             'actual authenticated browser lease')
+
+    def post(self, path, fields=None, *, lease=None, client=None, origin=None):
+        response = (client or self.page.request).post(self.base+path,
+            data={'lease':lease or self.leases[-1], **(fields or {})},
+            headers={'Origin':origin or self.base}, timeout=10000)
+        return response.status, response.json()
+
+    @contextmanager
+    def raw(self, receive_buffer=None):
+        url = urlsplit(self.base)
+        connection = HTTPConnection(url.hostname, url.port, timeout=12)
+        connection.connect()
+        if receive_buffer:
+            connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive_buffer)
+        cookies = self.page.context.cookies(self.base)
+        cookie = '; '.join(f"{entry['name']}={entry['value']}" for entry in cookies)
+        headers = {'Origin':self.base,'Cookie':cookie,'Content-Type':'application/octet-stream',
+                   'X-Luma-Lease':self.leases[-1]}
+        try:
+            yield connection, headers
+        finally:
+            connection.close()
+
+    @staticmethod
+    def response(connection):
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    def upload_bytes(self, name, payload):
+        with self.raw() as (connection, headers):
+            connection.request('POST', '/files/upload', body=payload,
+                               headers=dict(headers, **{'X-Luma-Name':quote(name, safe='')}))
+            return self.response(connection)
+
+    @staticmethod
+    def upload_begin(connection, headers, name, total, prefix=b''):
+        connection.putrequest('POST','/files/upload')
+        for key,value in dict(headers, **{'X-Luma-Name':quote(name,safe=''),
+                                          'Content-Length':str(total)}).items():
+            connection.putheader(key,value)
+        connection.endheaders(prefix)
+
+    def close_panel(self):
+        self.panel.get_by_role('button', name='关闭').click()
+        expect(self.panel).to_be_hidden()
+
+    def files_ui(self):
+        return READ(self.run/'files-state.json')
+
+    def place(self, path):
+        location = wait(lambda:next((item for item in self.files_ui().get('ui',{}).get('visiblePlaces',[])
+                                    if item['path']==str(path)),None), 'actual Files sidebar destination')
+        self.click(self.window(APP),location['geometry'])
+        try:
+            wait(lambda:self.files_ui().get('path')==str(path) and
+                 not self.files_ui()['ui'].get('busy'),'Files navigates the selected sidebar destination')
+        except AssertionError:
+            self.page.screenshot(path=str(self.run/'files-navigation-failure.png'))
+            print('Files navigation',path.name,self.files_ui().get('path'),location,flush=True)
+            raise
+
+    def ui_button(self, name):
+        box = wait(lambda: b if (b:=self.files_ui().get('ui',{}).get(name,{})).get('enabled') else None,
+                   'enabled Files button '+name)
+        self.click(self.window(APP),box)
+
+
+def default_session(root, playwright, record):
+    home, run = root/'home', root/'session'
+    home.mkdir(parents=True)
+    with LAUNCH(run, home, None, remote=True) as (_, session), ControlClient(session['runtime']) as control:
+        browser = BrowserFixture(run, playwright)
+        try:
+            desk = Viewer(run, session, control, browser.page)
+            expect(desk.button).to_be_disabled()
+            assert desk.page.request.get(desk.base+'/session').json()['files'] is None
+            assert desk.post('/files/list') == (403, {'error':'files_disabled'})
+            assert not (run/'remote-files').exists()
+            assert not desk.errors
+            record('default viewer disables file exchange and creates no exchange directories')
+        finally:
+            browser.close()
+
+
+def exercise(desk, commands, downloads, playwright, record):
+    page, run, control = desk.page, desk.run, desk.control
+    directories = run/'remote-files'
+    inbox, outbox, staging = (directories/name for name in ('Inbox','Outbox','.staging'))
+    assert page.request.get(desk.base+'/session').json()['files'] == CAPABILITY
+    assert desk.post('/files/list',origin='http://localhost:1') == (403, {'error':'origin'})
+    anonymous = playwright.request.new_context()
+    try:
+        assert desk.post('/files/list',client=anonymous) == (403, {'error':'authentication'})
+    finally:
+        anonymous.dispose()
+    authorization = {k:desk.owner()[k] for k in ('source_epoch','owner_generation','lease_generation','browser_lease')}
+    rejected = control.request('remote_files',**authorization)
+    assert rejected['status']=='rejected' and rejected['reason']=='remote_owner_mismatch'
+    for name in ('../outside','/absolute','nested/path','a\\b','.hidden','bad\nname','x'*241):
+        assert desk.upload_bytes(name,b'x') == (400, {'error':'file_name'})
+    assert not list(inbox.iterdir()) and not list(staging.iterdir())
+    record('file exchange checks same-origin browser lease and rejects non-leaf or unsupported names')
+
+    desk.button.click()
+    expect(desk.status).to_contain_text('没有可下载')
+    picker = page.locator('#files-input')
+    picker.set_input_files({'name':FILENAME,'mimeType':'application/octet-stream','buffer':PAYLOAD})
+    page.locator('#files-upload').click()
+    expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+    assert (inbox/FILENAME).read_bytes()==PAYLOAD
+    picker.set_input_files({'name':FILENAME,'mimeType':'application/octet-stream','buffer':b'replacement'})
+    page.locator('#files-upload').click()
+    expect(desk.status).to_contain_text('已有同名文件')
+    assert (inbox/FILENAME).read_bytes()==PAYLOAD and not list(staging.iterdir())
+    desk.close_panel()
+
+    desk.open_app('Files', APP)
+    wait(lambda:desk.files_ui().get('places'),'Files publishes its real locations')
+    assert {(entry['label'],entry['path']) for entry in desk.files_ui()['places']} >= {
+        ('Remote Inbox',str(inbox)),('Remote Outbox',str(outbox))}
+    desk.place(inbox)
+    row = wait(lambda:next((item for item in desk.files_ui()['ui']['visibleRows']
+                           if desk.files_ui()['rows'][item['index']]['name']==FILENAME),None),
+               'Files lists the uploaded file')
+    desk.click(desk.window(APP),row['geometry'])
+    desk.ui_button('copyFiles')
+    wait(lambda:desk.files_ui().get('task_message')=='Copied 1 item.'
+         and desk.files_ui()['ui']['pasteFiles']['enabled'],'ordinary Files clipboard is ready')
+    desk.place(outbox)
+    desk.ui_button('pasteFiles')
+    wait(lambda:(outbox/FILENAME).exists() and (outbox/FILENAME).read_bytes()==PAYLOAD,
+         'Files copies the actual Inbox file into Outbox')
+    record('Chromium uploads binary UTF-8 file without overwriting and Files exposes normal copy and paste between both locations')
+
+    external = run/'outside.txt'
+    external.write_bytes(b'private outside marker')
+    (outbox/'linked.txt').symlink_to(external)
+    (outbox/'hardlink.txt').hardlink_to(external)
+    (outbox/'directory').mkdir()
+    os.mkfifo(outbox/'fifo')
+    (outbox/'.hidden').touch()
+    with (outbox/'large.bin').open('wb') as large:
+        large.truncate(MAX_FILE_BYTES+1)
+    page.locator('#files-open').click()
+    download = page.locator('#files-outbox').get_by_role('button',name=FILENAME)
+    expect(download).to_be_enabled()
+    assert page.locator('#files-outbox button').all_text_contents()==[FILENAME]
+    page.screenshot(path=str(run/'remote-files.png'))
+    download.click()
+    actual = downloads/FILENAME
+    wait(lambda:actual.is_file() and actual.read_bytes()==PAYLOAD,
+         'real Chromium saves the named binary file in its isolated download directory')
+    desk.close_panel()
+    assert external.read_bytes()==b'private outside marker'
+    record('an actual browser download preserves UTF-8 name and bytes, and Outbox omits directories, links, FIFOs and oversized files')
+
+    _,listing = desk.post('/files/list')
+    offer = listing['files'][0]
+    assert desk.post('/files/download',{'name':'linked.txt','revision':offer['revision']}) == (409,{'error':'file_changed'})
+    (outbox/FILENAME).write_bytes(b'new version')
+    assert desk.post('/files/download',{'name':FILENAME,'revision':offer['revision']}) == (409,{'error':'file_changed'})
+    with desk.raw() as (connection, headers):
+        desk.upload_begin(connection,headers,'limit.bin',MAX_FILE_BYTES+1)
+        assert desk.response(connection)==(413,{'error':'file_size'})
+    assert desk.upload_bytes('empty.bin',b'') == (201,{'name':'empty.bin'})
+    assert (inbox/'empty.bin').stat().st_size==0
+    payload = bytes(range(256)) * (MAX_FILE_BYTES//256)
+    assert desk.upload_bytes('limit.bin',payload)==(201,{'name':'limit.bin'})
+    assert hashlib.sha256((inbox/'limit.bin').read_bytes()).digest()==hashlib.sha256(payload).digest()
+    record('stale download selection and over-limit upload are rejected, with byte-identical 32 MiB and empty upload boundaries')
+
+    with (inbox/'usage.bin').open('wb') as large:
+        large.truncate(MAX_INBOX_BYTES)
+    assert desk.upload_bytes('retry.bin',b'try') == (409,{'error':'inbox_full'})
+    (inbox/'usage.bin').unlink()
+    extras = [inbox/f'quota-{number}' for number in range(MAX_ITEMS - len(list(inbox.iterdir())))]
+    for path in extras:
+        path.touch()
+    assert desk.upload_bytes('retry.bin',b'try') == (409,{'error':'inbox_full'})
+    for path in extras:
+        path.unlink()
+    assert desk.upload_bytes('retry.bin',b'try') == (201,{'name':'retry.bin'})
+    record('byte and entry quotas reject extra files and allow retry after space is restored')
+
+    changing = outbox/'changing.bin'
+    changing.write_bytes(payload)
+    _,listing = desk.post('/files/list')
+    info = next(row for row in listing['files'] if row['name']==changing.name)
+    with desk.raw(receive_buffer=32768) as (connection, headers):
+        request = json.dumps({'lease':desk.leases[-1],'name':info['name'],'revision':info['revision']}).encode()
+        connection.request('POST','/files/download',body=request,
+                           headers=dict(headers,**{'Content-Type':'application/json'}))
+        response = connection.getresponse()
+        assert response.status==200
+        assert response.read(4096)==payload[:4096]
+        with changing.open('r+b') as target:
+            target.seek(-4,os.SEEK_END)
+            target.write(b'diff')
+        try:
+            response.read()
+        except IncompleteRead as error:
+            assert len(error.partial)+4096 < MAX_FILE_BYTES
+        else:
+            raise AssertionError('modified download completed with a stale identity')
+    record('a file modified during real streaming closes the response before the advertised size')
+
+    page.locator('canvas').focus()
+    with desk.raw() as (connection, headers):
+        desk.upload_begin(connection,headers,'locked.bin',len(PAYLOAD),PAYLOAD[:4096])
+        wait(lambda:list(staging.iterdir()),'first chunk staged but invisible')
+        assert not (inbox/'locked.bin').exists()
+        assert desk.post('/files/list')==(409,{'error':'files_busy'})
+        page.keyboard.press('Meta+l')
+        wait(lambda:(commands/'locked').exists(),'real session lock')
+        (commands/'draw').touch()
+        wait(lambda:(commands/'keyboard').exists(),'lockscreen owns the actual keyboard')
+        connection.send(PAYLOAD[4096:])
+        assert desk.response(connection)==(409,{'error':'files_locked'})
+    assert not (inbox/'locked.bin').exists() and not list(staging.iterdir())
+    assert desk.post('/files/list')==(409,{'error':'files_locked'})
+    page.locator('canvas').focus()
+    page.keyboard.press('a')
+    page.keyboard.press('Enter')
+    wait(lambda:(commands/'unlocked').exists(),'real session unlock')
+    assert desk.upload_bytes('locked.bin',PAYLOAD)==(201,{'name':'locked.bin'})
+    record('lock cancels an incomplete upload before publication and normal retry works after unlock')
+
+    former = desk.leases[-1]
+    with desk.raw() as (connection, headers):
+        desk.upload_begin(connection,headers,'disconnected.bin',len(PAYLOAD),PAYLOAD[:4096])
+        wait(lambda:list(staging.iterdir()),'old lease has a partial upload')
+        page.locator('#disconnect').click()
+        wait(lambda:desk.owner()['phase']=='fenced','old browser retired')
+        connection.send(PAYLOAD[4096:])
+        assert desk.response(connection)==(409,{'error':'stale_connection'})
+    assert not (inbox/'disconnected.bin').exists() and not list(staging.iterdir())
+    page.locator('#reconnect').click()
+    desk.ready()
+    assert desk.leases[-1]!=former and desk.post('/files/list',lease=former)==(409,{'error':'stale_connection'})
+    record('disconnect discards pending bytes and a new lease cannot act under the old identity')
+
+    old_gateway = READ(run/'remote.json')
+    command = Path('/proc',str(old_gateway['pid']),'cmdline').read_bytes().split(b'\0')
+    assert b'remote/gateway.py' in command and str(run).encode() in command
+    with desk.raw() as (connection, headers):
+        desk.upload_begin(connection,headers,'gateway-died.bin',len(PAYLOAD),PAYLOAD[:4096])
+        wait(lambda:list(staging.iterdir()),'gateway owns an uncommitted upload')
+        os.kill(old_gateway['pid'],signal.SIGKILL)
+    def replacement():
+        current = READ(run/'remote.json')
+        return current if current and current['pid']!=old_gateway['pid'] else None
+    new_gateway = wait(replacement,'new supervised gateway URL')
+    assert new_gateway['source_epoch']==old_gateway['source_epoch']
+    assert not (inbox/'gateway-died.bin').exists() and not list(staging.iterdir())
+    assert (inbox/FILENAME).read_bytes()==PAYLOAD
+    replacement_view = Viewer(run,dict(desk.session,remote=new_gateway),control,page)
+    assert replacement_view.upload_bytes('gateway-died.bin',PAYLOAD)==(201,{'name':'gateway-died.bin'})
+    assert not desk.errors and not replacement_view.errors
+    record('gateway death cleans its staged upload, preserves complete Inbox files and allows reauthentication and retry')
+    return replacement_view
+
+
+def enabled_session(root, playwright, record):
+    run, home, commands = root/'session',root/'home',root/'commands'
+    home.mkdir(parents=True)
+    commands.mkdir()
+    binary, _ = LOCK['build_fixture'](root)
+    locker = root/'locker'
+    locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary),str(commands)])+'\n')
+    locker.chmod(0o700)
+    options = ['--with-remote-files','--session-locker',str(locker)]
+    browser_home = root/'browser-home'
+    downloads = browser_home/'Downloads'
+    browser_home.mkdir(mode=0o700)
+    downloads.mkdir(mode=0o700)
+    with LAUNCH(run,home,None,remote=True,extra_args=options) as (_,session), ControlClient(session['runtime']) as control:
+        browser = BrowserFixture(run,playwright,environment={'HOME':str(browser_home)})
+        try:
+            desk = Viewer(run,session,control,browser.page)
+            browser.focus()
+            desk = exercise(desk,commands,downloads,playwright,record)
+            digest = hashlib.sha256(Path('/proc',str(session['compositor_pid']),'exe').read_bytes()).hexdigest()
+            assert digest==session['compositor_build']['sha256']
+            with desk.raw() as (connection,headers):
+                desk.upload_begin(connection,headers,'session-stop.bin',len(PAYLOAD),PAYLOAD[:4096])
+                inbox = run/'remote-files/Inbox'
+                staging = run/'remote-files/.staging'
+                wait(lambda:list(staging.iterdir()),'upload staged before full session stop')
+                assert LOCK['HELPERS']['command'](run,'stop').returncode==0
+                wait(lambda:READ(run/'session.json').get('session_status')=='stopped','entire session exits')
+                assert not (inbox/'session-stop.bin').exists() and not list(staging.iterdir())
+                assert (inbox/FILENAME).read_bytes()==PAYLOAD
+            record('ending the entire session discards staging and keeps published Inbox files')
+            return digest
+        finally:
+            browser.close()
+
+
+def main():
+    base = Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-files-'))
+    print(base,flush=True)
+    result = {'passed':False,'checks':[]}
+
+    def record(message):
+        result['checks'].append(message)
+        print(message,flush=True)
+
+    try:
+        with sync_playwright() as playwright:
+            default_session(base/'default',playwright,record)
+            result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record)
+        result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+
+
+if __name__=='__main__':
+    main()

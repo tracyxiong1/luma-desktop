@@ -23,6 +23,7 @@
     <button id="ime" disabled>中 / 英</button>
     <button id="audio" disabled aria-pressed="false" aria-describedby="audio-status">播放声音</button>
     <button id="clipboard-open" disabled title="此会话未启用剪贴板传输">剪贴板</button>
+    <button id="files-open" disabled title="此会话未启用文件传输">文件</button>
     <button id="reconnect">重新连接</button>
     <button id="disconnect" disabled>断开</button>
   </div>
@@ -30,7 +31,7 @@
 <span id="audio-status" role="status" class="visually-hidden"></span>
 <main id="desktop" aria-label="Luma 桌面"></main>
 <dialog id="clipboard-panel" aria-labelledby="clipboard-title">
-  <div class="clipboard-heading">
+  <div class="dialog-heading">
     <h2 id="clipboard-title">剪贴板</h2>
     <form method="dialog"><button>关闭</button></form>
   </div>
@@ -43,6 +44,24 @@
     <button id="clipboard-copy" type="button">复制到本机</button>
   </div>
   <p id="clipboard-status" role="status"></p>
+</dialog>
+<dialog id="files-panel" aria-labelledby="files-title">
+  <div class="dialog-heading">
+    <h2 id="files-title">文件传输</h2>
+    <form method="dialog"><button>关闭</button></form>
+  </div>
+  <label for="files-input">上传到远端 Remote Inbox</label>
+  <div class="files-upload-row">
+    <input id="files-input" type="file">
+    <button id="files-upload" type="button">上传</button>
+  </div>
+  <p id="files-limit"></p>
+  <div class="files-section">
+    <h3>从远端 Remote Outbox 下载</h3>
+    <button id="files-refresh" type="button">刷新</button>
+  </div>
+  <ul id="files-outbox"></ul>
+  <p id="files-status" role="status"></p>
 </dialog>
 <footer>清晰模式 · 默认按原始画面尺寸显示。</footer>
 <script type="module" src="/viewer.js"></script>

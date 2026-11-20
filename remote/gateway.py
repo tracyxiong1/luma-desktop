@@ -14,7 +14,7 @@ import socket
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.py').is_file():
@@ -24,7 +24,10 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_owner import CLIPBOARD_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
+from remote_files import BLOCK_BYTES, CAPABILITY, MAX_FILE_BYTES, MAX_NAME_BYTES, FileError, FileTransfer, check_name
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
+
+FILE_ROUTES = ('/files/list', '/files/upload', '/files/download')
 
 
 @dataclass
@@ -124,24 +127,31 @@ class Handler(ProxyRequestHandler):
                     state.update(input_state)
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES} if self.server.clipboard else None
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
+                    state['files'] = CAPABILITY if self.server.files else None
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/style.css') and not path.startswith('/novnc/'):
+        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/files.js',
+                        '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)
         super().do_GET()
 
     def do_POST(self):
         if not self.allowed_origin():
             return self.json_response(403, {'error': 'origin'}, close=True)
+        files = self.path in FILE_ROUTES
         clipboard = self.path == '/clipboard'
         audio = self.path == '/audio'
-        if (clipboard or audio) and not self.authenticated():
+        if (files or clipboard or audio) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
+        if files and self.server.files is None:
+            return self.json_response(403, {'error': 'files_disabled'}, close=True)
         if clipboard and not self.server.clipboard:
             return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
         if audio and self.server.audio is None:
             return self.json_response(403, {'error': 'audio_disabled'}, close=True)
+        if self.path == '/files/upload':
+            return self.file_operation(self.headers.get('X-Luma-Lease'), {})
         try:
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
@@ -184,6 +194,8 @@ class Handler(ProxyRequestHandler):
             return self.json_response(200, result)
         if audio:
             return self.stream_audio(data.get('lease'))
+        if files:
+            return self.file_operation(data.get('lease'), data)
         if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.authenticated():
             try:
                 connection = self.lease_connection(data.get('lease'))
@@ -202,6 +214,104 @@ class Handler(ProxyRequestHandler):
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
 
+    def file_operation(self, browser_lease, data):
+        owner = self.server.input_owner
+        store = self.server.files
+        try:
+            connection = self.lease_connection(browser_lease)
+        except OwnerError as error:
+            return self.json_response(error.status, {'error': error.reason}, close=True)
+        if not store.lock.acquire(blocking=False):
+            return self.json_response(409, {'error': 'files_busy'}, close=True)
+        self.close_connection = True
+        started = False
+        try:
+            lease = connection.lease
+            generation = owner.transfer_generation(lease, 'files')
+            deadline = time.monotonic() + 90
+            next_check = 0
+            self.connection.settimeout(2)
+
+            def authorize(force=False):
+                nonlocal next_check
+                now = time.monotonic()
+                if now >= deadline:
+                    raise FileError('file_timeout', 408)
+                if connection.stop.is_set() or self.server.stopping.is_set() or not owner.pump_allowed(lease):
+                    raise FileError('stale_connection')
+                if force or now >= next_check:
+                    if owner.transfer_generation(lease, 'files') != generation:
+                        raise FileError('stale_connection')
+                    next_check = now + .05
+
+            if self.path == '/files/list':
+                result = store.list_outbox()
+                authorize(force=True)
+                return self.json_response(200, result, close=True)
+            if self.path == '/files/upload':
+                name, size = self.file_upload_header()
+                store.upload(name, size, self.rfile.read1, authorize)
+                return self.json_response(201, {'name': name}, close=True)
+
+            name = check_name(data.get('name'))
+            expected = data.get('revision')
+            if not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected):
+                raise FileError('file_changed')
+            with store.download(name, expected) as (source, size):
+                authorize(force=True)
+                # Send the last block only after revalidating the file and lease.
+                # A stopped response is rejected by fetch when shorter than Content-Length.
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Length', str(size))
+                self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(name, safe=''))
+                self.send_header('Connection', 'close')
+                started = True
+                self.end_headers()
+                remaining = size
+                while remaining:
+                    authorize()
+                    block = source.read(min(remaining, BLOCK_BYTES))
+                    if not block:
+                        raise FileError('file_changed')
+                    remaining -= len(block)
+                    if not remaining:
+                        store.check_download(source, expected)
+                        authorize(force=True)
+                    self.wfile.write(block)
+        except (FileError, OwnerError, OSError) as error:
+            if not started:
+                if isinstance(error, (FileError, OwnerError)):
+                    status, reason = error.status, error.reason
+                elif isinstance(error, TimeoutError):
+                    status, reason = 408, 'file_timeout'
+                else:
+                    status, reason = 503, 'file_unavailable'
+                try:
+                    self.json_response(status, {'error': reason}, close=True)
+                except OSError:
+                    pass
+        finally:
+            store.lock.release()
+
+    def file_upload_header(self):
+        encoded = self.headers.get('X-Luma-Name', '')
+        if not encoded.isascii() or len(encoded) > MAX_NAME_BYTES * 3:
+            raise FileError('file_name', 400)
+        try:
+            name = check_name(unquote(encoded, errors='strict'))
+        except UnicodeError:
+            raise FileError('file_name', 400) from None
+        length = self.headers.get('Content-Length', '')
+        if (self.headers.get('Transfer-Encoding') or self.headers.get('Content-Encoding')
+                or self.headers.get('Content-Type') != 'application/octet-stream'
+                or not re.fullmatch(r'[0-9]{1,10}', length)):
+            raise FileError('file_request', 400)
+        size = int(length)
+        if size > MAX_FILE_BYTES:
+            raise FileError('file_size', 413)
+        return name, size
+
     def stream_audio(self, browser_lease):
         owner = self.server.input_owner
         try:
@@ -219,13 +329,13 @@ class Handler(ProxyRequestHandler):
                     and owner.pump_allowed(connection.lease))
 
         try:
-            generation = owner.audio_generation(connection.lease)
+            generation = owner.transfer_generation(connection.lease, 'audio')
             peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
             peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             peer.settimeout(.2)
             with self.server.audio.capture() as capture:
                 while (frame := read_frame(capture, peer, active)) is not None:
-                    if owner.audio_generation(connection.lease) != generation or not active():
+                    if owner.transfer_generation(connection.lease, 'audio') != generation or not active():
                         break
                     if not started:
                         self.send_response(200)
@@ -369,6 +479,7 @@ def main():
     parser.add_argument('--ime', action='store_true')
     parser.add_argument('--clipboard', action='store_true')
     parser.add_argument('--audio', action='store_true')
+    parser.add_argument('--files', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
         parser.error('Invalid remote source or exporter process identity')
@@ -388,6 +499,13 @@ def main():
     server.clipboard = args.clipboard
     server.audio = AudioRuntime(server.runtime) if args.audio else None
     server.audio_lock = threading.Lock()
+    server.files = FileTransfer(args.run / 'remote-files') if args.files else None
+    if server.files:
+        try:
+            server.files.cleanup_staging()
+        except OSError:
+            print('Remote file staging unavailable', file=sys.stderr, flush=True)
+            server.files = None
     record_lock = threading.Lock()
     def record(name, **values):
         entry = dict(values)

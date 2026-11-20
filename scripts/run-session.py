@@ -29,6 +29,7 @@ from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
 from remote_audio import AudioRuntime, AudioUnavailable
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
+from remote_files import FileTransfer
 from session_profile import SessionProfile
 from terminal_session import install_terminal
 from application_recovery import ApplicationRecovery
@@ -210,6 +211,8 @@ def main():
                         help="allow manual text clipboard transfer with the active browser")
     parser.add_argument("--with-remote-audio", action="store_true",
                         help="route desktop sound to the active browser from a private audio server")
+    parser.add_argument("--with-remote-files", action="store_true",
+                        help="enable browser exchange with the session's Remote Inbox and Outbox")
     remote_mode.add_argument("--host-wayland", type=Path,
                              help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
@@ -227,6 +230,8 @@ def main():
         parser.error("--with-remote-clipboard requires --with-remote")
     if args.with_remote_audio and (not args.with_remote or args.audio_socket):
         parser.error("--with-remote-audio requires --with-remote and owns its audio server")
+    if args.with_remote_files and not args.with_remote:
+        parser.error("--with-remote-files requires --with-remote")
     if args.host_wayland is not None:
         args.host_wayland = args.host_wayland.expanduser().resolve()
         if not args.host_wayland.is_socket():
@@ -306,6 +311,7 @@ def main():
     runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-"))
     env = os.environ.copy()
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
+    env.pop('LUMA_REMOTE_FILE_ROOT', None)
     env.pop('LUMA_QT_GUI_LIBRARY', None)
     env.pop('LUMA_QT_GUI_LIBRARY_SHA256', None)
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN', None)
@@ -365,6 +371,7 @@ def main():
     supervisor_metadata = None
     remote_source_failed = False
     exporter = gateway = None
+    remote_files = None
     exporter_identity = None
     manifest = None
     xwayland_paths = {}
@@ -462,6 +469,10 @@ def main():
     signal.signal(signal.SIGUSR2, request_ime_restart)
     signal.signal(signal.SIGRTMIN, request_remote_restart)
     try:
+        if args.with_remote_files:
+            remote_files = FileTransfer(run / 'remote-files')
+            remote_files.prepare()
+            env['LUMA_REMOTE_FILE_ROOT'] = str(remote_files.path)
         if args.session_profile:
             try:
                 session_profile = SessionProfile(args.session_profile)
@@ -914,6 +925,7 @@ def main():
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
                               *(['--ime'] if args.with_ime else []),
                               *(['--audio'] if args.with_remote_audio else []),
+                              *(['--files'] if args.with_remote_files else []),
                               *(['--clipboard'] if args.with_remote_clipboard else [])],
                              f'remote-gateway-{remote_generation}', remote_environment)
             gateway_pids.add(gateway.pid)
@@ -1308,6 +1320,11 @@ def main():
                 stop_gateway()
             except OSError as error:
                 print(f'Cannot close remote gateway during shutdown: {error}', file=sys.stderr)
+        if remote_files is not None and gateway is None:
+            try:
+                remote_files.cleanup_staging()
+            except OSError:
+                print('Cannot clean staged remote uploads during shutdown', file=sys.stderr)
         application_model_stop.set()
         if application_model_worker is not None:
             application_model_worker.join(timeout=7)
