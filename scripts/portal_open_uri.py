@@ -219,7 +219,7 @@ class OpenURI:
             try:
                 path = resolve_entry_path(desktop_id, backend.environment)
                 entry = read_entry(desktop_id, path, backend.environment, for_handlers=True) if path else None
-                if entry is None or entry.dbus_name or (identity is not None and entry.isolated):
+                if entry is None or (identity is not None and entry.isolated):
                     continue
                 fingerprint, _, _ = entry_plan(entry, backend.environment, content)
             except (OSError, ValueError, ConfigError):

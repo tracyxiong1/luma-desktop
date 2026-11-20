@@ -1187,6 +1187,16 @@ impl Luma {
                 }
                 Ok(json!({"completed":true}))
             }
+            "worker_portal_lock_generation" => {
+                fields(v, &["worker_generation", "lock_generation"])?;
+                if self.session_locked()
+                    || v.get("lock_generation").is_some()
+                        && decimal(&v["lock_generation"])? != self.session_lock.generation
+                {
+                    return Err("session_locked");
+                }
+                Ok(json!({"lock_generation":self.session_lock.generation.to_string()}))
+            }
             "worker_register_portal_instance" => {
                 fields(
                     v,
@@ -1197,10 +1207,26 @@ impl Luma {
                         "pid",
                         "start_ticks",
                         "process_handle_generation",
+                        "bus_app_id",
+                        "lock_generation",
                     ],
                 )?;
                 let sequence = decimal(&v["portal_sequence"])?;
                 let desktop = text(&v["desktop_id"], 512)?;
+                let bus_app_id = v
+                    .get("bus_app_id")
+                    .map(|value| text(value, 248))
+                    .transpose()?;
+                if let Some(app_id) = bus_app_id.as_ref() {
+                    if desktop.strip_suffix(".desktop") != Some(app_id.as_str()) {
+                        return Err("invalid_launch_request");
+                    }
+                    if decimal(&v["lock_generation"])? != self.session_lock.generation {
+                        return Err("session_locked");
+                    }
+                } else if v.get("lock_generation").is_some() {
+                    return Err("invalid_launch_request");
+                }
                 let process = Process {
                     pid: v["pid"]
                         .as_i64()
@@ -1232,7 +1258,7 @@ impl Luma {
                         fingerprint: String::new(),
                         worker,
                         process: Some(process),
-                        bus_app_id: None,
+                        bus_app_id,
                         profile_window_slots: false,
                         document_window_profile: None,
                         restore_layout: false,

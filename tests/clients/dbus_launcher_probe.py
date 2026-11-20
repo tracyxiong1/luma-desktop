@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from urllib.parse import unquote_to_bytes, urlsplit
 
 from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError
@@ -24,6 +25,7 @@ class LauncherProbe(ServiceInterface):
         self.actions = []
         self.tokens = []
         self.startup_ids = []
+        self.files = []
         self.native = None
         self.show_native = False
         if mode == 'native-token':
@@ -39,10 +41,11 @@ class LauncherProbe(ServiceInterface):
 
     def publish(self):
         temporary = self.output.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(pid=os.getpid(), calls=self.calls, opens=self.opens, actions=self.actions,
-                                             tokens=self.tokens,
-                                             startup_ids=self.startup_ids,
-                                             text=self.window.text())))
+        state = dict(pid=os.getpid(), calls=self.calls, opens=self.opens, actions=self.actions,
+                     tokens=self.tokens, startup_ids=self.startup_ids, text=self.window.text())
+        if self.mode.startswith('portal'):
+            state['files'] = self.files
+        temporary.write_text(json.dumps(state))
         temporary.replace(self.output)
 
     @method()
@@ -68,6 +71,12 @@ class LauncherProbe(ServiceInterface):
     async def Open(self, uris: 'as', platform_data: 'a{sv}'):
         if any(uri.endswith('/refuse.txt') for uri in uris):
             raise DBusError('org.luma.Probe.OpenRefused', 'The probe refused this file')
+        if self.mode.startswith('portal'):
+            for uri in uris:
+                parts = urlsplit(uri)
+                if parts.scheme == 'file':
+                    path = Path(os.fsdecode(unquote_to_bytes(parts.path)))
+                    self.files.append(dict(uri=uri, sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
         self.record_token('Open', platform_data)
         self.opens.append(uris)
         self.window.show()
@@ -108,6 +117,11 @@ async def main(name, output, warm):
         probe.publish()
     bus = await MessageBus(bus_address=os.environ['DBUS_STARTER_ADDRESS']).connect()
     bus.export('/'+name.replace('.', '/').replace('-', '_'), probe)
+    if warm == 'portal-delayed':
+        Path(output).with_suffix('.starting').touch()
+        ready = Path(output).with_suffix('.ready')
+        while not ready.exists():
+            await asyncio.sleep(.02)
     await bus.request_name(name)
     disconnected = asyncio.create_task(bus.wait_for_disconnect())
     while not disconnected.done():

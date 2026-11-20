@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Drive real portal URI and file calls to D-Bus-activatable applications."""
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shlex
+import subprocess
+import tempfile
+from uuid import uuid4
+
+from capture import capture
+from control_client import ControlClient
+from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from portal_runtime import verify
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+PORTAL = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
+HELPERS = PORTAL['HELPERS']
+FRONTEND, OBJECT = PORTAL['FRONTEND'], PORTAL['OBJECT']
+INTERFACE = 'org.freedesktop.portal.OpenURI'
+DOCUMENTS = 'org.freedesktop.portal.Documents'
+DOC_PATH = '/org/freedesktop/portal/documents'
+PRIMARY, ALTERNATE, DELAYED = ('org.luma.PortalBus'+name for name in ('Primary', 'Alternate', 'Delayed'))
+MIME = 'application/x-luma-bus-file'
+PROBE = ROOT/'tests/clients/dbus_launcher_probe.py'
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def install(profile, base):
+    SessionProfile(profile).close()
+    data = profile/'data'
+    apps = data/'applications'
+    services = data/'dbus-1/services'
+    packages = data/'mime/packages'
+    for path in (apps, services, packages):
+        path.mkdir(parents=True)
+    (packages/'luma-bus-file.xml').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="{MIME}"><glob pattern="*.luma-bus"/></mime-type>
+</mime-info>
+''')
+    subprocess.run(['/usr/bin/update-mime-database', str(data/'mime')], check=True,
+                   capture_output=True, timeout=10, env=dict(os.environ, XDG_DATA_HOME=str(data)))
+    entries = ((PRIMARY, f'x-scheme-handler/https;{MIME};'),
+               (ALTERNATE, 'x-scheme-handler/https;'), (DELAYED, 'x-scheme-handler/mailto;'))
+    for app_id, content_types in entries:
+        (apps/(app_id+'.desktop')).write_text(
+            f'[Desktop Entry]\nType=Application\nName={app_id}\nDBusActivatable=true\nMimeType={content_types}\n')
+        mode = 'portal-delayed' if app_id == DELAYED else 'portal'
+        program = ' '.join('"'+str(arg)+'"' for arg in (ROOT/'.local/venv/bin/python', PROBE,
+                                                       app_id, base/(app_id+'.json'), mode))
+        (services/(app_id+'.service')).write_text(f'[D-BUS Service]\nName={app_id}\nExec={program}\n')
+    associations = (f'x-scheme-handler/https={PRIMARY}.desktop;{ALTERNATE}.desktop;\n'
+                    f'x-scheme-handler/mailto={DELAYED}.desktop;\n{MIME}={PRIMARY}.desktop;\n')
+    (apps/'mimeinfo.cache').write_text('[MIME Cache]\n'+associations)
+    (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+associations)
+
+
+async def exercise(desk, base, sandbox, result, record):
+    Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
+    bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
+    caller = PORTAL['PortalClient'](bus)
+    await caller.init()
+
+    async def request(uri, *, ask=False):
+        if sandbox:
+            seq = sandbox.a.send('open-uri', uri=uri, ask=ask)
+            return sandbox.event(sandbox.a, 'request', seq)['handle']
+        handle, = await caller.call(FRONTEND, OBJECT, INTERFACE, 'OpenURI', 'ssa{sv}',
+                                    ['', uri, {'handle_token': Variant('s', 'uri_'+uuid4().hex),
+                                               'ask': Variant('b', ask)}])
+        return handle
+
+    async def response(handle, code=0):
+        if sandbox:
+            event = sandbox.event(sandbox.a, 'response', handle=handle)
+            actual = [event['response'], event['results']]
+        else:
+            actual = await caller.response(handle)
+        assert actual == [code, {}], (handle, actual)
+
+    async def request_file(path, *, ask=False):
+        if sandbox:
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            try:
+                added = await bus.call(Message(destination=DOCUMENTS, path=DOC_PATH, interface=DOCUMENTS,
+                    member='Add', signature='hbb', unix_fds=[fd], body=[0, False, False]))
+                assert added.message_type == Kind.METHOD_RETURN, added.body
+                document, = added.body
+            finally:
+                os.close(fd)
+            await caller.call(DOCUMENTS, DOC_PATH, DOCUMENTS, 'GrantPermissions', 'ssas',
+                              [document, sandbox.a.app_id, ['read']])
+            runtime = Path(desk.session['runtime'])
+            alias = runtime/'doc'/document/path.name
+            authorised = runtime/'doc/by-app'/sandbox.a.app_id/document/path.name
+            assert not sandbox.access(sandbox.a, 'digest', str(path))['allowed']
+            assert sandbox.access(sandbox.a, 'digest', str(alias))['sha256'] == sha(path)
+            assert not sandbox.access(sandbox.b, 'digest', str(alias))['allowed']
+            seq = sandbox.a.send('open-file', path=str(alias), ask=ask)
+            return sandbox.event(sandbox.a, 'request', seq)['handle'], authorised.as_uri()
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            reply = await bus.call(Message(destination=FRONTEND, path=OBJECT, interface=INTERFACE,
+                member='OpenFile', signature='sha{sv}', unix_fds=[fd], body=[
+                    '', 0, {'handle_token': Variant('s', 'file_'+uuid4().hex), 'ask': Variant('b', ask)}]))
+            assert reply.message_type == Kind.METHOD_RETURN, reply.body
+            return reply.body[0], path.as_uri()
+        finally:
+            os.close(fd)
+
+    def probe(app_id):
+        return HELPERS['read'](base/(app_id+'.json'))
+
+    def arrived(app_id, values):
+        row = wait(lambda: v if (v := probe(app_id)).get('opens') == [[value] for value in values] else None,
+                   'original D-Bus Open receives every exact URI')
+        window = wait(lambda: w if (w := desk.window(app_id)) and w['pid'] == row['pid'] else None,
+                      'original bus process maps a Wayland window')
+        app = wait(lambda: next((app for app in desk.state()['applications']
+            if app['desktop_id'] == app_id+'.desktop' and window['id'] in app['mapped_window_ids']
+            and app['identity_source'] == 'session_launch'), None), 'original D-Bus window is associated')
+        assert not row['tokens'] and not row['startup_ids']
+        return (row['pid'], window['id'], app['instance'])
+
+    def select(handle, name, title):
+        chooser = wait(lambda: desk.window('org.luma.OpenLink'), 'original link chooser')
+        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        try:
+            pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
+                                     if row['handle'] == handle and row['pid']), None), 'original chooser process')
+            access.request('retarget', pid=pid)
+            for label in (name, 'Open'):
+                bx, by, _, _ = access.node(title)['rect']
+                x, y, width, height = access.node(label)['rect']
+                current = wait(lambda: w if (w := desk.window('org.luma.OpenLink')) and
+                               w['id'] == chooser['id'] and w['active'] else None, 'original chooser active')
+                desk.click(current, dict(x=x-bx, y=y-by, width=width, height=height))
+                if label == name:
+                    access.node(name, selected=True)
+                    shot = desk.run/(title.lower().replace(' ', '-')+'.png')
+                    capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+                    result.setdefault('chooser_sha256', {})[shot.name] = sha(shot)
+        finally:
+            access.close()
+
+    try:
+        first = 'https://example.invalid/cold%20start?q=%26#fragment'
+        assert not probe(PRIMARY)
+        await response(await request(first))
+        identity = arrived(PRIMARY, [first])
+        assert not desk.window('org.luma.OpenLink')
+        record('the configured D-Bus default cold-starts without Exec and receives the exact URI in its real Wayland window')
+
+        second = 'https://example.invalid/warm'
+        await response(await request(second))
+        assert arrived(PRIMARY, [first, second]) == identity
+        record('a second default request reaches the same bus process, application instance and window')
+
+        third = 'https://example.invalid/chosen'
+        handle = await request(third, ask=True)
+        select(handle, ALTERNATE, 'Open Link With')
+        await response(handle)
+        arrived(ALTERNATE, [third])
+        assert probe(PRIMARY)['opens'] == [[first], [second]]
+        record('the authenticated chooser can select an alternative D-Bus application with no Exec field')
+
+        document = base/'home'/'原文档.luma-bus'
+        document.write_bytes(b'exact OpenFile bytes\n')
+        handle, uri = await request_file(document)
+        await response(handle)
+        assert arrived(PRIMARY, [first, second, uri]) == identity
+        assert probe(PRIMARY)['files'] == [dict(uri=uri, sha256=sha(document))]
+        record('OpenFile delivers the original file via D-Bus Open and the receiver reads its exact bytes')
+
+        stale = base/'home'/'stale.luma-bus'
+        stale.write_bytes(b'original contents\n')
+        handle, _ = await request_file(stale, ask=True)
+        wait(lambda: desk.window('org.luma.OpenLink'), 'waiting file chooser')
+        stale.write_bytes(b'new contents at the same path\n')
+        select(handle, PRIMARY, 'Open File With')
+        await response(handle, 2)
+        assert arrived(PRIMARY, [first, second, uri]) == identity
+        record('changing the selected file while its chooser is open prevents D-Bus delivery')
+
+        await response(await request('https://example.invalid/refuse.txt'), 2)
+        assert arrived(PRIMARY, [first, second, uri]) == identity
+        record('a real D-Bus method rejection returns portal failure and preserves the running receiver')
+
+        handle = await request('mailto:pending@example.invalid')
+        marker = base/(DELAYED+'.starting')
+        wait(marker.exists, 'the real D-Bus service waits before owning its name')
+        desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+        metrics = lambda: desk.control.request('metrics')['session_lock']
+        wait(lambda: metrics() == 'locked', 'actual session lock')
+        wait(lambda: (base/'commands/painted').is_file(), 'locker surface painted')
+        desk.send('key', 'a', 'Return')
+        wait(lambda: metrics() == 'unlocked', 'actual lock surface performed unlock')
+        (base/(DELAYED+'.ready')).touch()
+        await response(handle, 2)
+        assert not probe(DELAYED) and not desk.window(DELAYED)
+        audit = (desk.run/'application-authority.jsonl').read_text().splitlines()
+        rejected = [event for line in audit if (event := json.loads(line))['command'] == 'worker_portal_lock_generation'
+                    and event['reply'].get('reason') == 'session_locked']
+        assert len(rejected) == 1, rejected
+        assert metrics() == 'unlocked' and rejected[0]['request'].get('lock_generation')
+        record('the pending D-Bus handoff is retired across a real lock and unlock before the receiver obtains its owner')
+
+        fresh = 'mailto:fresh@example.invalid'
+        await response(await request(fresh))
+        arrived(DELAYED, [fresh])
+        record('a fresh request after unlock can use the original live service')
+
+        opened_by_portal = probe(PRIMARY)
+        desk.open_app(PRIMARY, PRIMARY)
+        start = wait(lambda: v if (v := probe(PRIMARY))['calls'] == 1 else None,
+                     'Launcher Activate reaches the existing portal instance')
+        assert start['pid'] == opened_by_portal['pid'] == identity[0] and start['opens'] == opened_by_portal['opens']
+        assert desk.window(PRIMARY)['id'] == identity[1]
+        record('a subsequent ordinary Launcher Activate reuses the existing portal-owned application')
+        result['receivers'] = {app_id: probe(app_id)['opens'] for app_id in (PRIMARY, ALTERNATE, DELAYED)}
+    finally:
+        bus.disconnect()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    if args.sandbox:
+        enter_namespace(Path(__file__).resolve())
+    base = Path(tempfile.mkdtemp(prefix='portal-dbus-open-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, profile, run, commands = (base/name for name in ('home', 'profile', 'desktop', 'commands'))
+    home.mkdir(mode=0o700)
+    commands.mkdir(mode=0o700)
+    (commands/'draw').touch()
+    install(profile, base)
+    locker, _ = PORTAL['LOCK']['build_fixture'](base)
+    wrapper = base/'locker'
+    wrapper.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
+    wrapper.chmod(0o700)
+    source_paths = (Path(__file__), PROBE, *(ROOT/name for name in (
+        'scripts/application_service.py', 'scripts/application_dbus.py', 'scripts/portal_open_uri.py',
+        'scripts/application_content.py', 'scripts/portal_backend.py', 'scripts/run-session.py',
+        'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/launch_intents.rs',
+        'crates/luma-compositor/src/session_lock.rs')))
+    result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input, checks=[],
+                  sources={str(path.relative_to(ROOT)):sha(path) for path in source_paths})
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
+
+    def record(note):
+        result['checks'].append(note)
+        print(note, flush=True)
+
+    try:
+        extra = ['--with-document-portal' if args.sandbox else '--with-portal', '--session-locker', str(wrapper)]
+        environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', PYTHONPATH=str(verify()))
+        with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input, extra_args=extra,
+                               extra_env=environment) as (_, session):
+            result['core'] = session['compositor_build']
+            result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    sandbox = SandboxValidation(session=session, run=base, result=result) if args.sandbox else None
+                    try:
+                        if sandbox:
+                            sandbox.check_identities()
+                            record('two callers use their original filtered bus and private document views')
+                        desk = HELPERS['Desktop'](run, session, control, remote)
+                        if remote:
+                            remote.configure_output(640, 480, 1.5)
+                            wait(lambda: any(o['width'] == 640 and o['scale'] == 1.5
+                                             for o in desk.state()['outputs']), 'actual scaled RFB output')
+                        asyncio.run(exercise(desk, base, sandbox, result, record))
+                    finally:
+                        if sandbox:
+                            sandbox.close()
+                finally:
+                    if remote:
+                        remote.close(control)
+        if args.sandbox:
+            result['adopted_children_reaped'] = reap_adopted()
+        assert before == [path_identity(path) for path in refs]
+        record('the isolated desktop exits without changing the reference display')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

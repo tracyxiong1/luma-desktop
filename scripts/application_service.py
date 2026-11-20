@@ -5,7 +5,7 @@ started processes and observes application owners on the private D-Bus.
 """
 from dataclasses import dataclass, field
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from configparser import Error as ConfigError
 import hashlib
 import json
@@ -19,12 +19,13 @@ import socket
 import struct
 import subprocess
 import sys
+from threading import Event
 import time
 
 from application_model import process_start
 from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
-from application_dbus import BusOwnerChanged, BusProcess, activate, bus_command
+from application_dbus import BusOwnerChanged, BusProcess, activate, bus_command, prepare_activation
 from native_window_owners import NativeWindowOwners
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
@@ -144,6 +145,24 @@ class LaunchSlot:
                     application_ids=self.application_ids, window_ids=self.window_ids)
 
 
+@dataclass
+class PortalBusOpen:
+    request: str
+    slot: LaunchSlot
+    content: ContentIntent
+    fingerprint: str
+    deadline: float
+    lock_generation: str
+    job: Future
+    ready: Event = field(default_factory=Event)
+    authorization: Future = field(default_factory=Future)
+    delivering: bool = False
+
+    def await_authorization(self):
+        self.ready.set()
+        self.authorization.result(timeout=max(0, self.deadline-time.monotonic()))
+
+
 @dataclass(frozen=True)
 class LaunchPlan:
     request_id: str
@@ -232,6 +251,7 @@ class ApplicationService(NativeWindowOwners):
         self.portal_socket = portal_socket
         self.portal_sequence = 0
         self.portal_waiting = None
+        self.portal_bus_open = None
         self.core_state = {'applications': [], 'windows': []}
         self.control_status = 'connecting'
         self.previous = None
@@ -569,6 +589,8 @@ class ApplicationService(NativeWindowOwners):
         fingerprint, argv, cwd = self.entry_plan(entry, content, desktop_action=desktop_action)
         if request.get('expected_entry_fingerprint', fingerprint) != fingerprint:
             raise EntryError('This application entry changed; choose it again')
+        if self.portal_bus_open and self.portal_bus_open.slot.desktop_id == desktop_id:
+            raise EntryError('The D-Bus application has another active launch')
         bus_entry_fingerprint = self.entry_plan(entry)[0] if entry.dbus_name else None
         instance_fingerprint = bus_entry_fingerprint or fingerprint
         self.reclaim_plans(force=True)
@@ -735,7 +757,9 @@ class ApplicationService(NativeWindowOwners):
 
     def start_bus_activation(self, slot, plan, claim):
         try:
-            if len(self.bus_pending) >= MAX_BUS_ACTIVATIONS or any(
+            if self.portal_bus_open and self.portal_bus_open.slot.desktop_id == slot.desktop_id:
+                raise EntryError('The D-Bus application is busy. Choose it again.')
+            if len(self.bus_pending) + int(self.portal_bus_open is not None) >= MAX_BUS_ACTIVATIONS or any(
                     self.plans[key].instance == slot.instance for key in self.bus_pending):
                 raise EntryError('The D-Bus application is busy. Choose it again.')
             self.refresh()
@@ -784,19 +808,22 @@ class ApplicationService(NativeWindowOwners):
                     or not isinstance(expected, str) or (expected and not re.fullmatch(r'[a-f0-9]{64}', expected))
                     or type(deadline) is not int or not 0 < deadline-time.monotonic_ns() <= 5_000_000_000):
                 raise EntryError('Invalid or expired portal launch')
-            if self.portal_waiting is not None:
+            if self.portal_waiting is not None or self.portal_bus_open is not None:
                 raise EntryError('A portal launch is still executing')
             content = ContentIntent.parse(intent)
             if len(content.sources) != 1 or (content.folder and content.reveal is None):
                 raise EntryError('Invalid portal launch content')
             self.refresh()
             entry = self.plan_entry(desktop_id, content)
-            if entry is None or entry.dbus_name or (content.sources[0].own is not None and entry.isolated):
+            if entry is None or (content.sources[0].own is not None and entry.isolated):
                 raise EntryError('No executable application for this portal request')
             fingerprint, argv, cwd = self.entry_plan(entry, content)
             if expected and fingerprint != expected:
                 raise EntryError('The portal application changed before launch')
             self.reclaim_slots()
+            if entry.dbus_name:
+                self.start_portal_bus_open(request, entry, content, fingerprint, deadline)
+                return
             if len(self.slots) >= MAX_LAUNCHES:
                 raise EntryError('The session has reached its application-instance limit')
             self.portal_sequence += 1
@@ -827,6 +854,117 @@ class ApplicationService(NativeWindowOwners):
         if slot.status_fd is not None:
             slot.process.stop()
         self.portal_result(request, slot.execution_state == 'executed')
+
+    def start_portal_bus_open(self, request, entry, content, fingerprint, deadline):
+        if len(self.bus_pending) >= MAX_BUS_ACTIVATIONS or any(
+                self.plans[key].desktop_id == entry.desktop_id for key in self.bus_pending):
+            raise EntryError('The D-Bus application is busy. Choose it again.')
+        instance_fingerprint, argv, cwd = self.entry_plan(entry)
+        slot = next((slot for slot in self.slots.values() if slot.desktop_id == entry.desktop_id
+                     and not slot.retired and slot.execution_state != 'exec_failed'
+                     and (slot.process is None or slot.process.poll() is None)), None)
+        if slot is None:
+            if len(self.slots) >= MAX_LAUNCHES:
+                raise EntryError('The session has reached its application-instance limit')
+            self.portal_sequence += 1
+            slot = LaunchSlot(entry.desktop_id, f'portal-{self.worker_generation}-{self.portal_sequence}',
+                              entry.name, instance_fingerprint, argv, cwd, (entry.dbus_name,), spawned=True,
+                              dbus_name=entry.dbus_name, portal_sequence=self.portal_sequence)
+        elif (not isinstance(slot.process, BusProcess) or slot.dbus_name != entry.dbus_name
+              or slot.fingerprint != instance_fingerprint):
+            raise EntryError('The original D-Bus application is busy or has changed')
+        reply = self.worker_request('worker_portal_lock_generation')
+        generation = reply.get('lock_generation')
+        if not decimal(generation):
+            raise EntryError('Invalid portal lock generation')
+        deadline = deadline / 1_000_000_000
+        owner = slot.process.owner if slot.process is not None else None
+        job = self.bus_jobs.submit(prepare_activation, bus_command(self.environment), entry.dbus_name,
+                                   owner, content, deadline=deadline)
+        self.portal_bus_open = PortalBusOpen(request, slot, content, fingerprint, deadline, generation, job)
+
+    def validate_portal_bus_open(self, pending):
+        if self.portal_socket is None or time.monotonic() >= pending.deadline:
+            raise EntryError('Portal D-Bus launch expired before delivery')
+        entry = self.plan_entry(pending.slot.desktop_id, pending.content)
+        if (entry is None or (pending.content.sources[0].own is not None and entry.isolated)
+                or self.entry_plan(entry, pending.content)[0] != pending.fingerprint):
+            raise EntryError('The portal application changed before delivery')
+        self.worker_request('worker_portal_lock_generation', lock_generation=pending.lock_generation)
+
+    def register_portal_bus(self, slot, invocation, lock_generation):
+        identity = self.identity(invocation.pid)
+        try:
+            if identity.start_ticks != invocation.start:
+                raise BusOwnerChanged('The D-Bus application process already closed')
+            fields = dict(pid=identity.pid, start_ticks=identity.start_ticks,
+                          process_handle_generation=identity.generation)
+            self.journal_call('adopt', slot.instance, slot.desktop_id, **fields)
+            try:
+                reply = self.worker_request('worker_register_portal_instance', portal_sequence=str(slot.portal_sequence),
+                    desktop_id=slot.desktop_id, bus_app_id=slot.dbus_name, lock_generation=lock_generation, **fields)
+                if reply.get('registered') is not True or not decimal(reply.get('instance_generation')):
+                    self.fail_worker('Invalid portal application registration acknowledgement')
+                    raise EntryError('Invalid portal application registration acknowledgement')
+            except EntryError:
+                self.journal_call('retire_instance', slot.instance)
+                raise
+            slot.instance_generation = reply['instance_generation']
+            slot.identity, identity = identity, None
+            slot.process = BusProcess(slot.identity, invocation.owner)
+            slot.state, slot.detail = 'starting', 'Starting…'
+            slot.execution_state = 'executed'
+            self.slots[slot.instance] = slot
+            self.journal_call('update_instance', slot.instance, 'registered', instance_generation=slot.instance_generation)
+            self.report_status(slot, 'executed')
+            self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, slot.app_ids)
+            self.model.save(self.run/'application-launches.json')
+            for window in self.core_state['windows']:
+                if window.get('pid') == invocation.pid and window.get('app_id') == slot.dbus_name:
+                    self.binding_failures.pop(str(window['id']), None)
+        finally:
+            if identity is not None:
+                identity.close()
+
+    def finish_portal_bus_open(self):
+        pending = self.portal_bus_open
+        if pending is None:
+            return
+        slot = pending.slot
+        if pending.ready.is_set() and not pending.authorization.done():
+            try:
+                if not slot.identity.live() or slot.process.disconnected:
+                    raise BusOwnerChanged('The original D-Bus application is unavailable')
+                self.validate_portal_bus_open(pending)
+            except (OSError, RuntimeError, ValueError) as error:
+                pending.authorization.set_exception(error)
+            else:
+                pending.authorization.set_result(None)
+        if not pending.job.done():
+            return
+        try:
+            result = pending.job.result()
+            if not pending.delivering:
+                self.validate_portal_bus_open(pending)
+                if slot.process is None:
+                    self.register_portal_bus(slot, result, pending.lock_generation)
+                elif (result.owner, result.pid, result.start) != (slot.process.owner, slot.identity.pid,
+                                                                 slot.identity.start_ticks):
+                    raise BusOwnerChanged('The original D-Bus application changed')
+                pending.job = self.bus_jobs.submit(result.deliver, pending.content,
+                                                   authorize=pending.await_authorization)
+                pending.delivering = True
+                return
+        except (OSError, RuntimeError, ValueError) as error:
+            if isinstance(error, BusOwnerChanged) and slot.process is not None:
+                slot.process.disconnected = True
+            self.audit('portal_bus_open_rejected', reason=str(error)[:256])
+            accepted = False
+        else:
+            self.audit('portal_bus_open_completed', instance=slot.instance, pid=slot.identity.pid)
+            accepted = True
+        self.portal_bus_open = None
+        self.portal_result(pending.request, accepted)
 
     def finish_bus_activations(self):
         for key, (future, receivers, claim) in list(self.bus_pending.items()):
@@ -1669,6 +1807,7 @@ class ApplicationService(NativeWindowOwners):
 
     def lifecycle(self):
         self.finish_portal_launch()
+        self.finish_portal_bus_open()
         self.finish_bus_activations()
         self.reconcile_window_owners()
         for slot in self.slots.values():
@@ -1867,6 +2006,8 @@ class ApplicationService(NativeWindowOwners):
             self.shutdown()
 
     def shutdown(self):
+        if (pending := self.portal_bus_open) and not pending.authorization.done():
+            pending.authorization.set_exception(EntryError('The application worker is stopping'))
         self.bus_jobs.shutdown(wait=True, cancel_futures=True)
         self.catalog_watch.close()
         for peer in list(self.peers.values()):

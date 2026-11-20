@@ -49,6 +49,7 @@ enum SleepProtection {
 
 pub(crate) struct SessionProtection {
     pub(crate) frame_hint: crate::logind_lock::FrameHint,
+    pub(crate) generation: u64,
     manager: SessionLockManagerState,
     executable: Option<PathBuf>,
     child: Option<Child>,
@@ -65,6 +66,7 @@ impl SessionProtection {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
             frame_hint: Default::default(),
+            generation: 1,
             manager: SessionLockManagerState::new::<Luma, _>(display, |client| {
                 client
                     .get_data::<ClientState>()
@@ -157,6 +159,7 @@ impl Luma {
         self.session_lock.restore_focus = self.remote_focus_target();
         self.quarantine_seat(false);
         self.session_lock.active = true;
+        self.session_lock.generation = self.session_lock.generation.saturating_add(1);
         self.revoke_screenshot_on_lock();
         self.dock_thumbnail = None;
         self.needs_redraw = true;
