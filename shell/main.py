@@ -1805,11 +1805,20 @@ class Desktop(QObject):
         # launch identity. Merging groups keeps the oldest overlapping button.
         candidates = list(state['applications'])
         known_instances = {(a['desktop_id'], a['instance']) for a in candidates if a['mapped_window_ids']}
-        latest_instances = {launch['desktop_id']: launch['instance'] for launch in self._directory.launches}
-        for launch in self._directory.launches:
+        launches = self._directory.launches
+        generations = {(launch['desktop_id'], launch['instance']): launch.get('instance_generation')
+                       for launch in launches if launch['state'] in ('starting', 'running', 'running_no_window')}
+        mapped_generations = {}
+        for window in windows.values():
+            if (generation := window.get('launch_instance_generation')) is not None:
+                mapped_generations[generation] = mapped_generations.get(generation, 0) + 1
+        latest_instances = {launch['desktop_id']: launch['instance'] for launch in launches}
+        for launch in launches:
+            identity = (launch['desktop_id'], launch['instance'])
             if launch['state'] == 'failed' and latest_instances[launch['desktop_id']] != launch['instance']:
                 continue
-            if launch['state'] in ('starting', 'running', 'running_no_window', 'failed') and (launch['desktop_id'], launch['instance']) not in known_instances:
+            if (launch['state'] in ('starting', 'running', 'running_no_window', 'failed')
+                    and identity not in known_instances and generations.get(identity) not in mapped_generations):
                 candidates.append(dict(id=0, desktop_id=launch['desktop_id'], instance=launch['instance'],
                     name=launch['name'], window_ids=[], mapped_window_ids=[], minimized=False, active=False,
                     launch_state='running_no_window' if launch['state']=='running' else launch['state'],
@@ -1818,6 +1827,11 @@ class Desktop(QObject):
             members = [windows[identity] for identity in application['mapped_window_ids'] if identity in windows]
             if not members and not application.get('launch_state'):
                 continue
+            generation = generations.get((application['desktop_id'], application['instance']))
+            if generation is None and not application['desktop_id'] and len(members) == 1:
+                candidate = members[0].get('launch_instance_generation')
+                if candidate is not None and mapped_generations[candidate] == 1:
+                    generation = candidate
             old = None
             if application['desktop_id']:
                 old = next((r for r in self._applications.rows if r['id'] not in used
@@ -1828,6 +1842,12 @@ class Desktop(QObject):
             if old is None:
                 old = next((r for r in self._applications.rows if r['id'] not in used
                             and set(r['window_ids']).intersection(application['window_ids'])), None)
+            # A remapped toplevel can precede the worker's per-window claim.
+            # Reuse only its presentation identity; action metadata below
+            # still comes from the compositor's application group.
+            if old is None and generation is not None:
+                old = next((r for r in self._applications.rows if r['id'] not in used
+                            and r.get('launch_instance_generation') == generation), None)
             if old:
                 dock_id = old['id']
             else:
@@ -1840,6 +1860,7 @@ class Desktop(QObject):
             name = application['name'] if application['desktop_id'] else (members[0]['title'] or application['name'])
             rows.append(dict(application, id=dock_id, application_id=application['id'], name=name,
                              window_count=len(members), windowsModel=self._window_models[dock_id],
+                             launch_instance_generation=generation,
                              launch_state=application.get('launch_state', 'running'), detail=application.get('detail', 'Running')))
             catalog = next((entry for entry in self._directory.entries
                             if entry['desktop_id'] == application['desktop_id']), None)

@@ -93,6 +93,13 @@ def exercise(desk, a11y, commands, record):
     app = desk.open_app('Screen Text', APP)
     app_pid = app['pid']
 
+    def dock_rows():
+        diagnostic = HELPERS['read'](desk.run/'shell-state.json')
+        return [row for row in diagnostic.get('dock_applications', []) if row['name'] == 'Screen Text']
+
+    dock_id = wait(lambda: rows[0]['id'] if len(rows := dock_rows()) == 1 and rows[0]['desktop_id'] == APP+'.desktop'
+                   else None, 'original Screen Text Dock entry')
+
     def retarget(pid):
         wait(lambda: a11y.request('retarget', pid=pid), 'actual accessible application is registered')
 
@@ -126,6 +133,8 @@ def exercise(desk, a11y, commands, record):
                      'OCR result reaches the actual accessible field', 12)
         assert INCLUDED in value and EXCLUDED not in value, value
         assert not window(desk, PORTAL) and not list(images.iterdir())
+        rows = dock_rows()
+        assert len(rows) == 1 and rows[0]['id'] == dock_id, rows
         return value
 
     start()
@@ -147,6 +156,7 @@ def exercise(desk, a11y, commands, record):
     result()
     shot(desk, '01-approved-text')
     record('the OCR result contains selected text and excludes the neighboring document without writing a screenshot')
+    record('the result window resumes with the original single Dock entry')
     current = window(desk, APP)
     click(desk, a11y, current, 'Screen Text', 'Clear')
     a11y.node('Choose a screen area to read its text on this device.')
@@ -204,7 +214,8 @@ def main():
         'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py',
         'scripts/portal_screenshot_ui.py', 'scripts/portal_screen_text.py', 'scripts/screen_text_worker.py',
         'screen_text/main.py', 'screen_text/ScreenText.qml', 'portal/ScreenshotConsent.qml',
-        'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs'))]
+        'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
+        'shell/main.py', 'scripts/application_service.py'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], ocr_runtime_lock=verify()[1],
                   source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest()
                                  for path in source_files})

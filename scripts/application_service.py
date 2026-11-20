@@ -143,6 +143,7 @@ class LaunchSlot:
                     state=self.state, detail=self.detail, execution_state=self.execution_state,
                     pid=self.identity.pid if self.identity else None,
                     start_ticks=self.identity.start_ticks if self.identity else None,
+                    instance_generation=self.instance_generation,
                     exit_code=self.process.poll() if isinstance(self.process, OwnedApplicationProcess) else None,
                     application_ids=self.application_ids, window_ids=self.window_ids)
 
