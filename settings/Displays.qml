@@ -31,6 +31,11 @@ ApplicationWindow {
         }
     }
     readonly property var displayState: displays.model
+    function outputEncoding(output) {
+        if (!output || output.color_encoding !== "srgb") return ""
+        const refresh = output.refresh_millihz ? " · " + (output.refresh_millihz / 1000) + " Hz virtual mode" : ""
+        return "SDR sRGB" + refresh
+    }
     function chooseAppearance(mode, control) {
         control.forceActiveFocus(Qt.TabFocusReason)
         if (theme.mode !== mode || theme.error.length > 0) theme.choose(mode)
@@ -538,6 +543,13 @@ ApplicationWindow {
                             text: window.displayState.ready ? window.displayState.output.physical_width + " × " + window.displayState.output.physical_height + " rendered pixels" : ""
                             color: theme.tokens.colors.muted; font.pixelSize: theme.tokens.font.small
                         }
+                        Label {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: window.outputEncoding(window.displayState.output)
+                            visible: !window.displayState.multiple_outputs && text.length > 0
+                            color: theme.tokens.colors.muted
+                            font.pixelSize: theme.tokens.font.small
+                        }
                     }
                 }
                 Repeater {
@@ -552,6 +564,7 @@ ApplicationWindow {
                             + "   " + modelData.width + " × " + modelData.height
                             + " · " + Math.round(modelData.scale * 100) + "%"
                             + (modelData.rotation ? " · " + modelData.rotation + "°" : "")
+                            + (modelData.color_encoding ? " · " + window.outputEncoding(modelData) : "")
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
                     }

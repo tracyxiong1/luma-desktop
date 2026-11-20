@@ -4,6 +4,7 @@
 mod applications;
 mod background_effect;
 mod clipboard_history;
+mod color_management;
 mod control;
 mod cursor;
 mod dock_folder_drop;
@@ -99,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;
+    color_management::init(&data.display_handle);
     background_effect::init(&data.display_handle);
     data.control = Some(control::Control::new()?);
     event_loop.handle().insert_source(signals, |_, _, state| {

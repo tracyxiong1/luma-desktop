@@ -1176,6 +1176,9 @@ impl Luma {
                 "tile_refusals":tile_refusals,
                 "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
                 "active":self.active_window.as_ref() == Some(window)});
+                if surface.as_deref().is_some_and(crate::color_management::explicit_srgb) {
+                    value["explicit_srgb"] = json!(true);
+                }
                 let menu = match window.x11_surface() {
                     Some(x11) if value["x11_owner"].is_object() => crate::gtk_shell::x11_menu_export(x11),
                     Some(_) => None,
@@ -1217,6 +1220,8 @@ impl Luma {
                 "virtual_scale_editable":self.can_configure_virtual_scale(output),
                 "physical_width":output.current_mode().map(|mode| mode.size.w),
                 "physical_height":output.current_mode().map(|mode| mode.size.h),
+                "refresh_millihz":output.current_mode().map(|mode| mode.refresh),
+                "color_encoding":crate::color_management::ENCODING,
                 "work_area":self.output_work_area(output).map(|r| json!({"x":r.loc.x,"y":r.loc.y,"width":r.size.w,"height":r.size.h})),
                 "configuration_id":self.output_applied_serial,
                 "pending_configuration_id":self.pending_output.map(|request| request.serial),
