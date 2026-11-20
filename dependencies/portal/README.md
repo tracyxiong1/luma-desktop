@@ -15,7 +15,7 @@ scripts/run-session.sh --with-portal
 scripts/run-session.sh --with-document-portal
 ```
 
-默认 bootstrap 准备依赖，默认 build 校验并按需构建前端。`--with-portal` 启用 FileChooser、Settings 和 Screenshot。`--with-document-portal` 隐含 `--with-portal`，并启用 FUSE 文档导出。
+默认 bootstrap 准备依赖，默认 build 校验并按需构建前端。`--with-portal` 启用 FileChooser、Settings、Screenshot 和外部链接 OpenURI。`--with-document-portal` 隐含 `--with-portal`，并启用 FUSE 文档导出。
 
 `source.json` 锁定 dbus-next 0.2.3 的纯 Python wheel、下载地址、SHA-256 和 30 个文件。安装器先验证 wheel，再逐文件核对，发布只读 `.local/portal-runtimes/<wheel-sha256>`；保留 MIT 许可证和元数据。
 
@@ -49,7 +49,7 @@ python3 scripts/verify-display-lease-namespace.py
 
 验证器使用真实 bubblewrap 根目录、PID/网络等命名空间、零有效 capabilities、只读 `/.flatpak-info`，以及只允许公共 Desktop/Documents 的真实过滤代理。原宿主路径不挂入客户端；客户端的文档目录只绑定 `by-app/<app-id>` 视图。标准 frontend 从代理原进程的实际根目录识别应用，不由测试注入授权结果。客户端经公共 FileChooser 请求，用户输入由真实 Qt 窗口／RFB 产生，再实际读取或创建返回的 FUSE 文件；另核对系统 Documents 的 Info/List 和撤销结果。
 
-验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、跨会话持久恢复、父窗口／完整模态、AT/Orca 与资源预算仍开放。Settings 和 Screenshot 已有分项验证，OpenURI 与录屏仍待实现。
+验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、跨会话持久恢复、父窗口／完整模态、AT/Orca 与资源预算仍开放。Settings、Screenshot 和外部链接 OpenURI 已有分项验证，门户本地文件和目录打开及录屏仍待实现。
 
 ## 来源
 
