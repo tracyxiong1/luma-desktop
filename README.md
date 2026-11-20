@@ -76,6 +76,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 按 `Super+F12` 可进入应用分组模式。当前组的窗口留在桌面上，主屏右侧以实时缩略图显示同一工作区的其他组。点击缩略图切组，再按一次快捷键恢复普通窗口布局。[应用分组验证](docs/verification/2026-11-20-m5-grouped-work.md)
 
+在分组模式中，按住 Shift 点击右侧缩略图，可把该组加入前台组。按 `Super+F11` 可将当前聚焦的应用拆出，其余应用继续留在原组。手动分组保留在本次会话的各自工作区内。[手动分组验证](docs/verification/2026-11-20-m5-manual-work-groups.md)
+
 在虚拟双屏会话中，两屏各自显示所属窗口。方向键可跨屏选窗，工作区编号可在任一屏点击或作为拖拽目标。[双屏总览验证](docs/verification/2026-11-19-m2-dual-output-overview.md)
 
 总览底部显示选中的窗口标题。Orca 可以读出标题、位置和最小化状态。按 Esc 返回原应用。[Orca 总览验证](docs/verification/2026-11-19-m2-overview-orca.md)
