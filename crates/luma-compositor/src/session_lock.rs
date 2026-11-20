@@ -107,6 +107,8 @@ fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
         "LC_ALL",
         "LC_CTYPE",
         "LOGNAME",
+        "LUMA_LOCK_ACCESSIBILITY_HELPER",
+        "LUMA_LOCK_ACCESSIBILITY_BUS",
         "PATH",
         "USER",
         "XDG_CONFIG_HOME",

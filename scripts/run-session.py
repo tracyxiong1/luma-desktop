@@ -301,6 +301,8 @@ def main():
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
     env.pop('LUMA_SESSION_LOCKER', None)
+    env.pop('LUMA_LOCK_ACCESSIBILITY_HELPER', None)
+    env.pop('LUMA_LOCK_ACCESSIBILITY_BUS', None)
     env.pop('LUMA_LOGIND_LOCK_FD', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
     env.pop('LUMA_WINDOW_PLACEMENT_PATH', None)
@@ -500,6 +502,9 @@ def main():
         compositor_env = env.copy()
         if args.session_locker is not None:
             compositor_env['LUMA_SESSION_LOCKER'] = str(args.session_locker)
+        if args.with_lock_screen:
+            compositor_env['LUMA_LOCK_ACCESSIBILITY_HELPER'] = str(ROOT/'scripts/lock-accessibility.py')
+            compositor_env['LUMA_LOCK_ACCESSIBILITY_BUS'] = f'unix:path={runtime / "bus"}'
         compositor_env.pop('LUMA_VIRTUAL_DUAL_OUTPUT', None)
         compositor_env.pop('LUMA_VIRTUAL_SECONDARY_SCALE', None)
         if args.with_virtual_dual_output:

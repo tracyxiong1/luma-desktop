@@ -1,5 +1,6 @@
 // The compositor starts this foreground client on a private WAYLAND_SOCKET.
 #define _GNU_SOURCE
+#include "accessibility.h"
 #include "auth.h"
 #include "ext-session-lock-v1-client.h"
 #include "view.h"
@@ -527,9 +528,15 @@ int main(int argc, char **argv)
     wl_list_for_each(output, &locker.outputs, link)
         place(output);
 
+    struct lock_accessibility accessibility = lock_accessibility_start();
     while (!locker.finished && !locker.approved &&
-           wl_display_dispatch_pending(locker.display) >= 0 &&
-           update(&locker) && process_events(&locker)) {}
+           wl_display_dispatch_pending(locker.display) >= 0 && update(&locker)) {
+        if (locker.locked)
+            lock_accessibility_update(&accessibility, locker.focused, locker.status);
+        if (!process_events(&locker))
+            break;
+    }
+    lock_accessibility_close(&accessibility);
 
     clear_password(&locker);
     if (locker.finished || !locker.approved || !locker.locked)

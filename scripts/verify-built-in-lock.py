@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import shlex
+import signal
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +25,8 @@ CORE = ROOT/'target/debug/luma-compositor'
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 REMOTE_STRIP = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
 REFERENCE = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'), POLICY)
+AT_ROOT = '/org/a11y/atspi/accessible/root'
+ACCESSIBLE = 'org.a11y.atspi.Accessible'
 
 PAM_HELPER = """#!/usr/bin/python3
 from pathlib import Path
@@ -49,6 +53,79 @@ raise SystemExit(0 if valid else 1)
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def kill_process(pid):
+    fd = os.pidfd_open(pid)
+    try:
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+    finally:
+        os.close(fd)
+
+
+class LockAccessibility:
+    def __init__(self, orca, session):
+        self.orca = orca
+        self.speech = {'startup': orca.start()}
+        self.address = self.call(session['dbus_address'], 'call', 'org.a11y.Bus', '/org/a11y/bus',
+                                 'org.a11y.Bus', 'GetAddress')['data'][0]
+        self.application = None
+
+    @staticmethod
+    def call(address, *args, reject=False):
+        result = subprocess.run(['busctl', '--json=short', f'--address={address}', '--timeout=2', '--', *args],
+                                capture_output=True, text=True, timeout=4)
+        if reject:
+            assert result.returncode != 0 and 'could not be found' in result.stderr, result.stderr
+            return None
+        result.check_returncode()
+        return json.loads(result.stdout)
+
+    def get(self, destination, path, name):
+        return self.call(self.address, 'get-property', destination, path, ACCESSIBLE, name)['data']
+
+    def method(self, destination, path, member):
+        return self.call(self.address, 'call', destination, path, ACCESSIBLE, member)['data'][0]
+
+    def find_lock(self):
+        for owner, path in self.method('org.a11y.atspi.Registry', AT_ROOT, 'GetChildren'):
+            try:
+                if self.get(owner, path, 'Name') == 'Luma Lock Screen':
+                    return owner, path
+            except subprocess.CalledProcessError:
+                continue  # Another application may have just left the registry.
+        return None
+
+    def inspect_password(self):
+        password = AT_ROOT+'/password'
+        assert self.get(self.application, password, 'Name') == 'Password'
+        assert self.method(self.application, password, 'GetRole') == 40
+        assert self.method(self.application, password, 'GetState')[0] & (1 << 12)
+        assert self.method(self.application, password, 'GetInterfaces') == [ACCESSIBLE]
+        for interface, member, args in [('Text', 'GetText', ['ii', '0', '-1']),
+                                        ('EditableText', 'SetTextContents', ['s', 'Quartz7']),
+                                        ('Action', 'DoAction', ['i', '0'])]:
+            self.call(self.address, 'call', self.application, password,
+                      'org.a11y.atspi.'+interface, member, *args, reject=True)
+
+    def attach(self):
+        self.application, path = wait(self.find_lock, 'real lock screen AT-SPI tree')
+        assert path == AT_ROOT
+        assert self.method(self.application, path, 'GetChildren') == [[self.application, AT_ROOT+'/frame']]
+        assert self.method(self.application, AT_ROOT+'/frame', 'GetChildren') == [
+            [self.application, AT_ROOT+'/password'], [self.application, AT_ROOT+'/status']]
+        self.inspect_password()
+
+    def publisher_pid(self):
+        return self.call(self.address, 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                         'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+                         's', self.application)['data'][0]
+
+    def state(self, label):
+        return self.get(self.application, AT_ROOT+'/status', 'Name') == label
+
+    def hear(self, event, checkpoint, phrase):
+        self.speech[event] = self.orca.hear(checkpoint, phrase)
 
 
 def launch_rejected(base, message):
@@ -131,7 +208,7 @@ def lock_from_controls(desktop, entry, a11y, record):
     record('Control Center locks through the original '+entry+' activation')
 
 
-def exercise(desktop, run, observations, mode, record, entry, a11y):
+def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y):
     session, control, remote = desktop.session, desktop.control, desktop.remote
     assert session['display'] != ':1' and session['session_lock'] == 'pam'
     outputs = desktop.state()['outputs']
@@ -161,6 +238,9 @@ def exercise(desktop, run, observations, mode, record, entry, a11y):
     x, y = notes['x']+100, notes['y']+180
     desktop.send('mousemove', x, y, 'click', 1, 'type', '--clearmodifiers', '--', 'before')
     wait(lambda: text() == 'before', 'initial Notes text')
+    if lock_a11y:
+        assert lock_a11y.find_lock() is None
+        lock_checkpoint = lock_a11y.orca.checkpoint()
     if entry == 'shortcut':
         desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
     else:
@@ -178,6 +258,11 @@ def exercise(desktop, run, observations, mode, record, entry, a11y):
     y_middle = height//2
     assert not metric()['presented_windows']
     record('the built-in lock screen renders a credential card on each output')
+    if lock_a11y:
+        lock_a11y.attach()
+        assert lock_a11y.state('Press Enter to unlock')
+        lock_a11y.hear('focus', lock_checkpoint, 'Password')
+        record('Orca synthesizes speech for the real focused password control')
 
     if remote:
         area = (center-100, y_middle+95)
@@ -190,6 +275,9 @@ def exercise(desktop, run, observations, mode, record, entry, a11y):
     prompt = ready.crop(field).tobytes()
     key('x')
     update('02-password-masked', lambda img: img.crop(field).tobytes() != prompt)
+    if lock_a11y:
+        lock_a11y.inspect_password()
+        record('a nonempty password field exposes neither text nor editing or activation methods to AT-SPI')
     key('Escape')
     update('03-password-cleared', lambda img: img.crop(field).tobytes() == prompt)
     assert events() == []
@@ -199,13 +287,22 @@ def exercise(desktop, run, observations, mode, record, entry, a11y):
     status = (center-145, y_middle+161, center+145, y_middle+190)
     initial = ready.crop(status).tobytes()
     desktop.send('mousemove', x, y, 'click', 1)
+    if lock_a11y:
+        failure_checkpoint = lock_a11y.orca.checkpoint()
     key('x', 'Return')
     checking = update('04-authenticating', lambda img: img.crop(status).tobytes() != initial)
+    if lock_a11y:
+        wait(lambda: lock_a11y.state('Checking password…'), 'AT-SPI checking state')
     wait(lambda: events() == ['auth root password-denied'], 'PAM rejects wrong password')
     denied = update('05-password-denied', lambda img: img.crop(status).tobytes() not in
                     (initial, checking.crop(status).tobytes()))
     assert metric()['session_lock'] == 'locked' and not metric()['presented_windows'] and text() == 'before'
     record('the PAM auth stack rejects an incorrect password and Notes receives no locked input')
+    if lock_a11y:
+        wait(lambda: lock_a11y.state('Couldn’t unlock. Try again.'), 'AT-SPI authentication denied')
+        lock_a11y.hear('checking', failure_checkpoint, 'Checking password')
+        lock_a11y.hear('denied', failure_checkpoint, 'Try again.')
+        record('Orca synthesizes both the in-progress check and the PAM denial')
 
     def submit_correct():
         # Exercise modifier decoding and editing before submitting to the actual PAM conversation.
@@ -221,9 +318,24 @@ def exercise(desktop, run, observations, mode, record, entry, a11y):
     record('account policy denial keeps the desktop locked even after password approval')
 
     (observations/'account-disabled').unlink()
+    if lock_a11y:
+        checkpoint = lock_a11y.orca.checkpoint()
+        previous = events()
+        POLICY.chmod(0o666)
+        try:
+            submit_correct()
+            wait(lambda: lock_a11y.state('Authentication is unavailable.'), 'AT-SPI authentication unavailable')
+            lock_a11y.hear('unavailable', checkpoint, 'Authentication is unavailable.')
+            assert metric()['session_lock'] == 'locked' and events() == previous
+        finally:
+            POLICY.chmod(0o644)
+        record('Orca synthesizes authentication unavailable while an invalid PAM policy keeps the screen locked')
     submit_correct()
     wait(lambda: events()[-2:] == ['auth root password-ok', 'account root account-ok'], 'PAM approves account')
     wait(lambda: metric()['session_lock'] == 'unlocked' and metric()['presented_windows'], 'real unlock')
+    if lock_a11y:
+        wait(lambda: lock_a11y.find_lock() is None, 'lock accessibility application removed on unlock')
+        record('successful unlock removes the lock screen application from the accessibility tree')
     if entry != 'shortcut':
         wait(lambda: not HELPERS['read'](run/'shell-state.json').get('top_panel', {}).get(
             'control_center', {}).get('visible'), 'Control Center closes on lock')
@@ -232,8 +344,33 @@ def exercise(desktop, run, observations, mode, record, entry, a11y):
     shot('07-desktop-restored')
     record('password and account approval are both required to restore Notes and its keyboard focus')
 
+    if lock_a11y:
+        def relock():
+            desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+            wait(lambda: metric()['session_lock'] == 'locked', 'replacement lock screen')
+            lock_a11y.attach()
+            return lock_a11y.publisher_pid()
 
-def fixture(base, mode, record, entry):
+        publisher = relock()
+        kill_process(publisher)
+        wait(lambda: lock_a11y.find_lock() is None, 'dead publisher application removed')
+        assert metric()['session_lock'] == 'locked' and not metric()['presented_windows']
+        submit_correct()
+        wait(lambda: metric()['session_lock'] == 'unlocked', 'PAM unlocks after publisher failure')
+        record('loss of the AT-SPI publisher preserves screen protection and the normal PAM unlock path')
+
+        publisher = relock()
+        process_status = Path(f'/proc/{publisher}/status').read_text().splitlines()
+        locker_pid = int(next(line.split()[1] for line in process_status if line.startswith('PPid:')))
+        assert Path(f'/proc/{locker_pid}/comm').read_text().strip() == 'luma-lock'
+        kill_process(locker_pid)
+        wait(lambda: metric()['session_lock'] == 'locker_unavailable', 'failed locker remains protected')
+        wait(lambda: lock_a11y.find_lock() is None, 'publisher retires after locker failure')
+        assert not metric()['presented_windows']
+        record('the lock application leaves AT-SPI on locker failure and Core keeps the desktop protected')
+
+
+def fixture(base, mode, record, entry, orca_runtime):
     launch_rejected(base, 'root-owned /etc/pam.d/luma-lock')
     record('launcher refuses a missing PAM policy before creating a display')
     observations = base/'pam-fixture'
@@ -242,10 +379,16 @@ def fixture(base, mode, record, entry):
     helper.write_text(PAM_HELPER)
     helper.chmod(0o700)
     module = Path('/usr/lib/x86_64-linux-gnu/security/pam_exec.so')
-    assert module.is_file()
+    deny = module.with_name('pam_deny.so')
+    permit = module.with_name('pam_permit.so')
+    assert all(path.is_file() for path in (module, deny, permit))
     path = shlex.join([str(helper), str(observations)])
-    POLICY.write_text(f'auth required {module} expose_authtok quiet quiet_log {path}\n'
-                      f'account required {module} quiet quiet_log {path}\n')
+    # pam_exec maps a failing child to a system error. Route that result to real
+    # PAM denial modules so the test can distinguish denial from unavailability.
+    POLICY.write_text(f'auth [success=1 default=ignore] {module} expose_authtok quiet quiet_log {path}\n'
+                      f'auth requisite {deny}\nauth required {permit}\n'
+                      f'account [success=1 default=ignore] {module} quiet quiet_log {path}\n'
+                      f'account requisite {deny}\naccount required {permit}\n')
     POLICY.chmod(0o666)
     launch_rejected(base, 'root-owned /etc/pam.d/luma-lock')
     record('launcher refuses a policy writable by ordinary group or other users')
@@ -265,10 +408,17 @@ def fixture(base, mode, record, entry):
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, run, control) if remote_mode else None
             a11y = accessibility(session, run) if accessibility else None
+            orca = OrcaSpeech(orca_runtime, session, run) if orca_runtime else None
+            lock_a11y = None
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
-                exercise(desktop, run, observations, mode, record, entry, a11y)
+                lock_a11y = LockAccessibility(orca, session) if orca else None
+                exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y)
             finally:
+                if lock_a11y:
+                    (run/'orca-observations.json').write_text(json.dumps(lock_a11y.speech, indent=2)+'\n')
+                if orca:
+                    assert orca.close()
                 if a11y:
                     a11y.close()
                 if remote:
@@ -291,6 +441,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('native', 'remote', 'dual'), default='native')
     parser.add_argument('--entry', choices=('shortcut', 'pointer', 'keyboard', 'accessibility'), default='shortcut')
+    parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--private-run', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.private_run:
@@ -300,7 +451,7 @@ def main():
         def record(name):
             checks.append(name)
             print(name, flush=True)
-        fixture(args.private_run, args.mode, record, args.entry)
+        fixture(args.private_run, args.mode, record, args.entry, args.orca_runtime)
         (args.private_run/'checks.json').write_text(json.dumps(checks))
         return
 
@@ -310,18 +461,20 @@ def main():
     before = tuple(map(path_identity, REFERENCE))
     sources = [Path(__file__).resolve(), *sorted((ROOT/'session-lock').glob('*.[ch]')),
                ROOT/'scripts/build.sh', ROOT/'scripts/build-session-lock.sh', ROOT/'scripts/run-session.py',
+               ROOT/'scripts/lock-accessibility.py', ROOT/'scripts/validation_orca.py',
                ROOT/'scripts/release_deb.py', ROOT/'dependencies/locker-build-packages.sha256',
                ROOT/'protocols/ext-session-lock-v1.xml', ROOT/'shell/ControlCenter.qml', ROOT/'shell/TopPanel.qml',
                ROOT/'shell/main.py',
                *(ROOT/'crates/luma-compositor/src'/name for name in ('control.rs', 'session_lock.rs',
                   'shell_actions.rs', 'shell_input/popup.rs'))]
-    result = dict(mode=args.mode, entry=args.entry, passed=False, checks=[], core_sha256=digest(CORE), locker_sha256=digest(LOCKER),
+    result = dict(mode=args.mode, entry=args.entry, orca=bool(args.orca_runtime), passed=False, checks=[], core_sha256=digest(CORE), locker_sha256=digest(LOCKER),
                   source_sha256={str(src.relative_to(ROOT)): digest(src) for src in sources})
     try:
         subprocess.run(['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private', '--',
                         '/bin/sh', '-c', 'mount --bind "$1/private-pam" /etc/pam.d && shift && exec "$@"',
                         'isolated-pam', base, '/usr/bin/python3', __file__, '--private-run', base,
-                        '--mode', args.mode, '--entry', args.entry], check=True)
+                        '--mode', args.mode, '--entry', args.entry,
+                        *(['--orca-runtime', args.orca_runtime.resolve()] if args.orca_runtime else [])], check=True)
         assert before == tuple(map(path_identity, REFERENCE))
         result['checks'] = json.loads((base/'checks.json').read_text()) + [
             'the host PAM policy and reference display paths retained their identities']

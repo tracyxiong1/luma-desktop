@@ -26,7 +26,8 @@ scanner="$sysroot/bin/wayland-scanner"
 cc -std=c11 -O2 -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
     -Wl,-z,relro,-z,now -pthread -I"$build" -I"$sysroot/include" \
     -I"$build/headers/usr/include" -I"$build/headers/usr/include/cairo" \
-    session-lock/main.c session-lock/auth.c session-lock/view.c "$build/ext-session-lock-v1.c" \
+    session-lock/main.c session-lock/accessibility.c session-lock/auth.c session-lock/view.c \
+    "$build/ext-session-lock-v1.c" \
     -L"$sysroot/lib/x86_64-linux-gnu" -lwayland-client -lxkbcommon -l:libcairo.so.2 -l:libpam.so.0 -lm \
     -o "$build/luma-lock"
 mv -f -- "$build/luma-lock" .local/session-lock/luma-lock
