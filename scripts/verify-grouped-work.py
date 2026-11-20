@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import tempfile
 
+from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
@@ -232,20 +233,155 @@ def exercise(desk, record):
     record('moving an application out and back does not revive a stale compound group')
 
 
+def exercise_overflow(desk, record):
+    def configure(width, height, scale):
+        if desk.remote:
+            desk.remote.configure_output(width, height, scale)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+        wait(lambda: (output := desk.state()['outputs'][0])['width'] == width
+             and output['height'] == height and output['scale'] == scale, 'actual rail output size')
+
+    def scene():
+        return desk.state().get('grouped_work') or {}
+
+    def cards():
+        return scene().get('cards', [])
+
+    def offset():
+        return (scene().get('scroll') or {}).get('offset')
+
+    def card_ids():
+        return [row['window'] for row in cards()]
+
+    def active():
+        return next((w['id'] for w in desk.state()['windows'] if w['active']), None)
+
+    def point(card):
+        return tuple(round((card[key]+card[size]/2)*scale)
+                     for key,size in (('x','width'),('y','height')))
+
+    def screenshot(name):
+        return capture(desk.session['display'], desk.session['xauthority'], desk.run/name,
+                       desk.session['host_window'])
+
+    scale = 1.25 if desk.remote else 1.0
+    configure(960, 560, scale)
+    note = wait(lambda: next((w['id'] for w in desk.state()['windows']
+                             if w['title'] == 'Luma Notes' and w['visible']), None), 'real Notes')
+    fixtures = []
+    app_id = overview['APP']
+    for index in range(6):
+        desktop_id = f'org.luma.RailProbe{index}.desktop'
+        name = f'Rail probe {index}'
+        install_fixture_entry(desk.run.parent/'profile/data', desktop_id, name,
+                              [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/dock_thumbnail_probe.py'],
+                              visible=True, app_ids=[app_id])
+        desk.open_app(name, app_id, desktop_id=desktop_id)
+
+        def launched():
+            return next((row for row in desk.state()['applications']
+                         if row['desktop_id'] == desktop_id and len(row['root_window_ids']) == 2), None)
+
+        fixtures.append(set(wait(launched, 'each real launch has two identified windows')['root_window_ids']))
+
+    activate_window_menu(desk.control, desk.run, note, desk.send)
+    wait(lambda: active() == note, 'Notes focus before opening the full rail')
+    desk.send('key', 'Super_L+F12')
+    initial = wait(card_ids, 'the first rail viewport has visible cards')
+    assert len(initial) < len(fixtures)
+    first = cards()[0]
+    sample = (round((first['x']-7)*scale), round((first['y']+6)*scale))
+    def top_thumb():
+        pixel = screenshot('01-rail-top.png').getpixel(sample)
+        return pixel if sum(pixel) > 440 else None
+
+    before = wait(top_thumb, 'actual scrollbar at the top') if offset() is not None else None
+    desk.send('mousemove', *point(first), 'mousedown', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'physical rail card press')
+    desk.send('click', 5)
+    def changed():
+        current = scene()
+        ids = [row['window'] for row in current.get('cards', [])]
+        return current if ids and ids != initial else None
+
+    moved = wait(changed, 'a real downward wheel shows another group')
+    assert moved['scroll']['offset'] == 1, (initial, moved)
+    desk.send('click', 4)
+    wait(lambda: card_ids() == initial and offset() == 0, 'upward wheel returns to the first page')
+    desk.send('mouseup', 1, 'key', 'r')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'r', 'released old card leaves typing in Notes')
+    assert active() == note
+    record('wheel scroll cancels a held card even when the original card returns before release')
+
+    limit = len(fixtures) - len(initial)
+    for position in range(1, limit+1):
+        desk.send('click', 5)
+        wait(lambda: offset() == position, 'one row per wheel step')
+    desk.send('click', 5, 'key', 's')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'rs', 'Notes receives input after the last scroll')
+    assert offset() == limit and scene()['scroll']['total'] == len(fixtures)
+    bottom = wait(lambda: pixel if sum(pixel := screenshot('02-rail-bottom.png').getpixel(sample)) < sum(before)
+                  else None, 'the composited scroll thumb moves down the track')
+    record('all rows can be reached without wrapping and the real scrollbar tracks the position',
+           top_pixel=before, tail_pixel=bottom, total=len(fixtures), at_once=len(initial))
+
+    target = cards()[-1]
+    assert target['window'] not in initial
+    original = next(group for group in fixtures if target['window'] in group)
+    desk.send('mousemove', *point(target), 'click', 1)
+    wait(lambda: active() in original and original <= {
+        w['id'] for w in desk.state()['windows'] if w['visible']
+    }, 'clicking the last hidden group shows both of its original windows')
+    record('clicking a scrolled-in card activates the exact formerly unreachable group',
+           representative=target['window'])
+
+    index = fixtures.index(original)
+    launch = wait(lambda: next((entry for entry in helpers.read(desk.run/'application-service-state.json').get('launches', [])
+                                if entry['desktop_id'] == f'org.luma.RailProbe{index}.desktop'), None),
+                  'the selected group has its own actual Qt process')
+    wheel_log = desk.run/'applications'/launch['instance']/'wheel.jsonl'
+    center = next(w for w in desk.state()['windows'] if w['id'] == active())
+    desk.send('mousemove', *point(center))
+    wait(lambda: desk.control.request('metrics')['pointer_window'] in original,
+         'the pointer is over an actual application window outside the rail')
+
+    def app_wheel_deltas(count):
+        rows = wheel_log.read_text().splitlines() if wheel_log.exists() else []
+        return [json.loads(row)['vertical'] for row in rows] if len(rows) >= count else None
+
+    desk.send('click', 5)
+    assert wait(lambda: app_wheel_deltas(1), 'ordinary Qt window receives the downward pulse') == [-120]
+    desk.send('click', 4)
+    assert wait(lambda: app_wheel_deltas(2), 'ordinary Qt window receives the upward pulse') == [-120, 120]
+    assert offset() == limit
+    record('wheel input outside the rail reaches the application once per tick in both directions')
+
+    configure(1152, 780, 1.0)
+    wait(lambda: offset() == 0 and len(cards()) == len(fixtures), 'larger output clamps the rail to a single viewport')
+    screenshot('03-rail-expanded.png')
+    assert active() in original
+    record('enlarging the output exposes every group and clears the scroll offset without changing focus')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--overflow', action='store_true', help='exercise a rail with more groups than fit on screen')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='grouped-work-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     run = base/'session'
     home = base/'home'
     home.mkdir(mode=0o700)
-    sources = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py',
+    sources = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'dependencies/winit/source.json',
+               *sorted((ROOT/'dependencies/winit').glob('*.patch')),
                *[ROOT/'scripts'/name for name in ('verify-window-overview.py', 'verify-session-profile.py',
-                                                 'validation_remote.py', 'validation_dock.py', 'run-session.py')],
+                                                 'validation_remote.py', 'validation_dock.py', 'run-session.py',
+                                                 'application_model.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
+    result = dict(passed=False, checks=[], overflow=args.overflow,
+                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
                   gpu_validation=False, source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
 
     def record(name, **details):
@@ -261,7 +397,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(helpers.Desktop(run, session, control, remote), record)
+                    validate = exercise_overflow if args.overflow else exercise
+                    validate(helpers.Desktop(run, session, control, remote), record)
                 finally:
                     if remote:
                         remote.close(control)

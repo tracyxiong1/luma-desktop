@@ -445,6 +445,7 @@ impl Luma {
     }
     pub(crate) fn workspace_scene_boundary(&mut self) {
         self.cancel_overview();
+        self.grouped_work.reset_rail_scroll();
         self.workspace_input_boundary();
     }
     pub(crate) fn workspace_input_boundary(&mut self) {

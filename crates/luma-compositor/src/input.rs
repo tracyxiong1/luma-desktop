@@ -171,6 +171,20 @@ impl Luma {
                 });
                 let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal);
                 let vertical_amount_discrete = event.amount_v120(Axis::Vertical);
+                let pointer = self.seat.get_pointer().unwrap();
+                let vertical_stop =
+                    source == AxisSource::Finger && event.amount(Axis::Vertical) == Some(0.0);
+                let scroll_rows =
+                    vertical_amount_discrete.map_or(vertical_amount / 40.0, |ticks| ticks / 120.0);
+                if !pointer.is_grabbed()
+                    && self.scroll_grouped_work(
+                        pointer.current_location(),
+                        scroll_rows,
+                        vertical_stop,
+                    )
+                {
+                    return;
+                }
 
                 let mut frame = AxisFrame::new(event.time_msec()).source(source);
                 if horizontal_amount != 0.0 {
@@ -190,12 +204,11 @@ impl Luma {
                     if event.amount(Axis::Horizontal) == Some(0.0) {
                         frame = frame.stop(Axis::Horizontal);
                     }
-                    if event.amount(Axis::Vertical) == Some(0.0) {
+                    if vertical_stop {
                         frame = frame.stop(Axis::Vertical);
                     }
                 }
 
-                let pointer = self.seat.get_pointer().unwrap();
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }

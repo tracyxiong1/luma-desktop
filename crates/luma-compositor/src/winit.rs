@@ -649,14 +649,14 @@ pub fn init_winit(
                 WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event),
                 WinitEvent::CursorLeft => {
                     state.cancel_host_pointer_gesture();
-                    state.grouped_work.cancel_press();
+                    state.grouped_work.cancel_rail_input();
                     state.needs_redraw |= state.cursor.surface().is_some();
                     state.cursor.inside = false;
                 }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
                     state.screen_keyboard.cancel_pointer();
-                    state.grouped_work.cancel_press();
+                    state.grouped_work.cancel_rail_input();
                     state.cancel_host_pointer_gesture();
                     state.cancel_touch_sequence();
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
@@ -799,8 +799,12 @@ pub fn init_winit(
                             })
                             .collect()
                     } else {
-                        if let Some(primary) = state.space.outputs().next() {
-                            for card in state.grouped_work_cards(primary) {
+                        if let Some((primary, rail)) =
+                            state.space.outputs().next().and_then(|primary| {
+                                state.grouped_work_rail(primary).map(|rail| (primary, rail))
+                            })
+                        {
+                            for card in rail.cards {
                                 send_frame(&card.window, primary);
                             }
                         }

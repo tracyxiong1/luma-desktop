@@ -17,6 +17,8 @@ const CARD_HEIGHT: i32 = 76;
 const CARD_GAP: i32 = 10;
 const RAIL_MARGIN: i32 = 16;
 const PRIMARY_BUTTON: u32 = 0x110;
+const SCROLL_TRACK_WIDTH: i32 = 3;
+const SCROLL_TRACK_GAP: i32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Group {
@@ -98,6 +100,72 @@ pub(crate) struct Card {
     group: WorkGroup,
 }
 
+pub(crate) struct WorkRail {
+    area: Rectangle<i32, Logical>,
+    pub(crate) cards: Vec<Card>,
+    offset: usize,
+    total: usize,
+}
+
+impl WorkRail {
+    fn max_offset(&self) -> usize {
+        self.total.saturating_sub(self.cards.len())
+    }
+
+    fn scroll_region(&self) -> Rectangle<i32, Logical> {
+        let extra = SCROLL_TRACK_WIDTH + SCROLL_TRACK_GAP;
+        let height = self.cards.last().map_or(0, |card| {
+            card.rect.loc.y + card.rect.size.h - self.area.loc.y
+        });
+        Rectangle::new(
+            self.area.loc - Point::from((extra, 0)),
+            (self.area.size.w + extra, height).into(),
+        )
+    }
+
+    pub(crate) fn scrollbar(&self) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
+        let max_offset = self.max_offset();
+        if max_offset == 0 {
+            return None;
+        }
+        let mut track = self.scroll_region();
+        track.size.w = SCROLL_TRACK_WIDTH;
+        let height = track.size.h;
+        let thumb_height = (height as usize * self.cards.len() / self.total).max(12) as i32;
+        let displacement = ((height - thumb_height) as usize * self.offset / max_offset) as i32;
+        let thumb = Rectangle::new(
+            track.loc + Point::from((0, displacement)),
+            (track.size.w, thumb_height).into(),
+        );
+        Some((track, thumb))
+    }
+}
+
+#[derive(Default)]
+struct RailScroll {
+    offset: usize,
+    remainder: f64,
+}
+
+impl RailScroll {
+    fn advance(&mut self, current: usize, limit: usize, delta: f64) -> bool {
+        if !delta.is_finite() {
+            return false;
+        }
+        let steps = self.remainder + delta;
+        self.offset = current
+            .saturating_add_signed(steps.trunc() as isize)
+            .min(limit);
+        self.remainder =
+            if (self.offset == 0 && steps < 0.0) || (self.offset == limit && steps > 0.0) {
+                0.0
+            } else {
+                steps.fract()
+            };
+        self.offset != current
+    }
+}
+
 struct Press {
     card: Card,
     workspace: u64,
@@ -113,6 +181,7 @@ pub(crate) struct GroupedWork {
     swallowed: HashSet<u32>,
     press: Option<Press>,
     membership: Membership,
+    scroll: RailScroll,
 }
 
 impl GroupedWork {
@@ -120,9 +189,18 @@ impl GroupedWork {
         self.press = None;
     }
 
+    pub(crate) fn cancel_rail_input(&mut self) {
+        self.cancel_press();
+        self.scroll.remainder = 0.0;
+    }
+
     pub(crate) fn reset_press(&mut self) {
-        self.press = None;
+        self.cancel_rail_input();
         self.swallowed.clear();
+    }
+
+    pub(crate) fn reset_rail_scroll(&mut self) {
+        self.scroll = RailScroll::default();
     }
 }
 
@@ -190,6 +268,7 @@ impl Luma {
             })
             .cloned();
         self.workspace_input_boundary();
+        self.grouped_work.reset_rail_scroll();
         self.grouped_work.enabled = !self.grouped_work.enabled;
         self.grouped_work.anchor = if self.grouped_work.enabled {
             anchor
@@ -287,7 +366,7 @@ impl Luma {
         })
     }
 
-    fn cards_in_rail(&self, area: Rectangle<i32, Logical>) -> Vec<Card> {
+    fn build_work_rail(&self, area: Rectangle<i32, Logical>) -> WorkRail {
         let foreground = self.foreground_work_group();
         let mut groups = HashSet::new();
         let mut windows: Vec<_> = self
@@ -305,10 +384,18 @@ impl Luma {
         // Raising a window within a group changes the preview without moving
         // other groups' cards.
         windows.sort_unstable_by_key(|(group, _)| *group);
-        let capacity = ((area.size.h + CARD_GAP) / (CARD_HEIGHT + CARD_GAP)) as usize;
-        windows
+        let capacity =
+            (((area.size.h + CARD_GAP) / (CARD_HEIGHT + CARD_GAP)) as usize).min(MAX_CARDS);
+        let total = windows.len();
+        let offset = self
+            .grouped_work
+            .scroll
+            .offset
+            .min(total.saturating_sub(capacity));
+        let cards = windows
             .into_iter()
-            .take(capacity.min(MAX_CARDS))
+            .skip(offset)
+            .take(capacity)
             .enumerate()
             .map(|(index, (group, window))| Card {
                 window: window.clone(),
@@ -318,12 +405,18 @@ impl Luma {
                 ),
                 group,
             })
-            .collect()
+            .collect();
+        WorkRail {
+            area,
+            cards,
+            offset,
+            total,
+        }
     }
 
-    pub(crate) fn grouped_work_cards(&self, output: &Output) -> Vec<Card> {
+    pub(crate) fn grouped_work_rail(&self, output: &Output) -> Option<WorkRail> {
         self.work_rail_area(output)
-            .map_or_else(Vec::new, |area| self.cards_in_rail(area))
+            .map(|area| self.build_work_rail(area))
     }
 
     pub(crate) fn grouped_work_card_at(&self, point: Point<f64, Logical>) -> Option<Card> {
@@ -335,9 +428,50 @@ impl Luma {
         if !area.to_f64().contains(point) {
             return None;
         }
-        self.cards_in_rail(area)
+        self.build_work_rail(area)
+            .cards
             .into_iter()
             .find(|card| card.rect.to_f64().contains(point))
+    }
+
+    pub(crate) fn scroll_grouped_work(
+        &mut self,
+        point: Point<f64, Logical>,
+        delta: f64,
+        stopped: bool,
+    ) -> bool {
+        if !self.grouped_work.enabled {
+            return false;
+        }
+        let rail = self
+            .output_at(point)
+            .and_then(|output| self.work_rail_area(output))
+            .filter(|&area| {
+                let mut bounds = area;
+                let extra = SCROLL_TRACK_WIDTH + SCROLL_TRACK_GAP;
+                bounds.loc.x -= extra;
+                bounds.size.w += extra;
+                bounds.to_f64().contains(point)
+            })
+            .map(|area| self.build_work_rail(area))
+            .filter(|rail| rail.max_offset() != 0 && rail.scroll_region().to_f64().contains(point));
+        let Some(rail) = rail else {
+            self.grouped_work.scroll.remainder = 0.0;
+            return false;
+        };
+        if stopped {
+            self.grouped_work.scroll.remainder = 0.0;
+        } else if self
+            .grouped_work
+            .scroll
+            .advance(rail.offset, rail.max_offset(), delta)
+        {
+            // Leave the button fence in place so the old release cannot reach
+            // either the new card or the application behind the rail.
+            self.grouped_work.cancel_press();
+            self.needs_redraw = true;
+        }
+        true
     }
 
     pub(crate) fn grouped_work_pointer(
@@ -392,14 +526,26 @@ impl Luma {
         true
     }
 
-    pub(crate) fn grouped_work_model(&self) -> Value {
-        let cards = self
+    pub(crate) fn grouped_work_model(&mut self) -> Value {
+        let rail = self
             .space
             .outputs()
             .next()
-            .map_or_else(Vec::new, |output| self.grouped_work_cards(output));
+            .and_then(|output| self.grouped_work_rail(output));
+        let (cards, scroll) = rail.map_or_else(
+            || (Vec::new(), Value::Null),
+            |rail| {
+                if self.grouped_work.scroll.offset != rail.offset {
+                    self.grouped_work.scroll.offset = rail.offset;
+                    self.grouped_work.cancel_rail_input();
+                }
+                let scroll = json!({"offset": rail.offset, "total": rail.total, "visible": rail.cards.len()});
+                (rail.cards, scroll)
+            },
+        );
         json!({
             "anchor": self.grouped_work.anchor.as_ref().and_then(|window| self.window_ids.get(window)),
+            "scroll": scroll,
             "cards": cards.into_iter().map(|card| json!({
                 "window": self.window_ids.get(&card.window),
                 "x": card.rect.loc.x, "y": card.rect.loc.y,
@@ -412,6 +558,23 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_accumulates_partial_rows_and_discards_pressure_at_the_ends() {
+        let mut scroll = RailScroll::default();
+        for _ in 0..3 {
+            assert!(!scroll.advance(0, 3, 0.25));
+        }
+        assert!(scroll.advance(0, 3, 0.25));
+        assert_eq!(scroll.offset, 1);
+        assert!(scroll.advance(1, 3, 4.5));
+        assert_eq!(scroll.offset, 3);
+        assert!(scroll.advance(3, 3, -1.0));
+        assert_eq!(scroll.offset, 2);
+        assert!(scroll.advance(2, 3, -3.5));
+        assert!(scroll.advance(0, 3, 1.0));
+        assert_eq!(scroll.offset, 1);
+    }
 
     #[test]
     fn combining_compound_groups_and_splitting_members_stays_on_one_workspace() {

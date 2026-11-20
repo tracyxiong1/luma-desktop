@@ -46,6 +46,7 @@ const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 const LOCKED_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 static WORK_CARD_IDS: LazyLock<[Id; crate::grouped_work::MAX_CARDS]> =
     LazyLock::new(|| std::array::from_fn(|_| Id::new()));
+static WORK_SCROLLBAR_IDS: LazyLock<[Id; 2]> = LazyLock::new(|| std::array::from_fn(|_| Id::new()));
 
 struct OffscreenTarget {
     size: Size<i32, Physical>,
@@ -321,25 +322,51 @@ fn output_elements(
             clip,
         ));
     }
-    for (index, card) in state.grouped_work_cards(output).into_iter().enumerate() {
-        let bounds = output_pixels(card.rect, logical.loc, clip.loc, scale);
-        let inset = (scale * 5.0).round() as i32;
-        let viewport = Rectangle::new(
-            bounds.loc + Point::from((inset, inset)),
-            (bounds.size.w - 2 * inset, bounds.size.h - 2 * inset).into(),
-        );
-        render_thumbnail(renderer, &card.window, viewport, clip, elements);
-        elements.extend(CropRenderElement::from_element(
-            DesktopElement::Tile(SolidColorRenderElement::new(
-                WORK_CARD_IDS[index].clone(),
+    if let Some(rail) = state.grouped_work_rail(output) {
+        let fill = |elements: &mut Vec<_>, id: &Id, bounds, color| {
+            elements.extend(CropRenderElement::from_element(
+                DesktopElement::Tile(SolidColorRenderElement::new(
+                    id.clone(),
+                    bounds,
+                    CommitCounter::default(),
+                    color,
+                    Kind::Unspecified,
+                )),
+                1.0,
+                clip,
+            ));
+        };
+        if let Some((track, thumb)) = rail.scrollbar() {
+            for (index, (rect, color)) in [
+                (thumb, [0.57, 0.64, 0.76, 1.0]),
+                (track, [0.19, 0.24, 0.33, 1.0]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                fill(
+                    elements,
+                    &WORK_SCROLLBAR_IDS[index],
+                    output_pixels(rect, logical.loc, clip.loc, scale),
+                    color,
+                );
+            }
+        }
+        for (index, card) in rail.cards.into_iter().enumerate() {
+            let bounds = output_pixels(card.rect, logical.loc, clip.loc, scale);
+            let inset = (scale * 5.0).round() as i32;
+            let viewport = Rectangle::new(
+                bounds.loc + Point::from((inset, inset)),
+                (bounds.size.w - 2 * inset, bounds.size.h - 2 * inset).into(),
+            );
+            render_thumbnail(renderer, &card.window, viewport, clip, elements);
+            fill(
+                elements,
+                &WORK_CARD_IDS[index],
                 bounds,
-                CommitCounter::default(),
                 [0.09, 0.13, 0.21, 1.0],
-                Kind::Unspecified,
-            )),
-            1.0,
-            clip,
-        ));
+            );
+        }
     }
     let mut materials = Vec::new();
     for window in presented

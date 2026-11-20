@@ -28,6 +28,11 @@ class Tile(QWidget):
         if event.button() == Qt.LeftButton:
             self.windowHandle().startSystemMove()
 
+    def wheelEvent(self, event):
+        with (directory/'wheel.jsonl').open('a') as stream:
+            stream.write(json.dumps({'vertical': event.angleDelta().y()})+'\n')
+        event.accept()
+
     def paintEvent(self, event):
         with QPainter(self) as painter:
             center = self.width()//2
