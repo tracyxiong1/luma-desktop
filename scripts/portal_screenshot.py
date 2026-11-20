@@ -82,6 +82,9 @@ class Screenshot:
     async def attach_picker(self, epoch, review_socket):
         await self.exchange(b'V' + epoch, review_socket.fileno())
 
+    async def attach_application_chooser(self, chooser_socket):
+        await self.exchange(b'D', chooser_socket.fileno())
+
     async def authorize_selection(self, epoch):
         await self.exchange(b'C' + epoch)
 

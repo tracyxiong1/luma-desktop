@@ -313,6 +313,7 @@ class DesktopEntry:
     dbus_name: str = ''
     actions: tuple[DesktopAction, ...] = ()
     startup_notify: bool = False
+    isolated: bool = False
 
     def action(self, identifier):
         action = next((item for item in self.actions if item.id == identifier), None)
@@ -419,7 +420,8 @@ def read_entry(identity, path, environment, *, for_handlers=False):
                         generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name),
                         terminal=values.get('Terminal') == 'true', dbus_name=dbus_name,
                         actions=read_actions(parser, values, environment, dbus_name),
-                        startup_notify=values.get('StartupNotify') == 'true')
+                        startup_notify=values.get('StartupNotify') == 'true',
+                        isolated=any(values.get(key) for key in ('X-Flatpak', 'X-SnapInstanceName')))
 
 
 def scan_catalog(environment, *, for_handlers=False, observe_directory=None):

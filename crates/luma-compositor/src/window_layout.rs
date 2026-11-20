@@ -631,7 +631,7 @@ impl Luma {
             && fullscreen.is_none_or(|full| {
                 self.is_window_descendant(window, full)
                     || self.is_content_dialog(window)
-                    || self.is_screenshot_review(window)
+                    || self.is_trusted_portal_window(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
                         && self.is_shell(window)
                         && !self.is_desktop_background(window))

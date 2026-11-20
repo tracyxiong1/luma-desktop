@@ -95,10 +95,12 @@ async def exercise(desk, base, record, sandbox):
         assert wait(lambda: any(app['desktop_id'] == app_id+'.desktop' and window['id'] in app['mapped_window_ids']
                                 for app in desk.state()['applications']), 'worker-owned application window')
 
-    def choose(window, application):
+    def choose(handle, window, application):
         access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
         try:
-            access.request('retarget', pid=window['pid'])
+            pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
+                                     if row['handle'] == handle and row['pid']), None), 'original chooser process')
+            access.request('retarget', pid=pid)
             bounds = access.node('Open Link With')['rect']
             if sandbox:
                 access.node('Requested by '+sandbox.a.app_id)
@@ -114,7 +116,8 @@ async def exercise(desk, base, record, sandbox):
                                      'ss', [INTERFACE, 'version'])
         assert version.value >= 1
         await caller.call(backend, object_path, 'org.luma.impl.portal.OpenURI', 'Launch',
-                          'ossb', [object_path+'/request/test/forged', APP_A+'.desktop', 'https://example.invalid/', False],
+                          'ossba(ttutxtxt)', [object_path+'/request/test/forged', APP_A+'.desktop',
+                                             'https://example.invalid/', False, []],
                           error='org.freedesktop.DBus.Error.AccessDenied')
         denied = desk.control.request('worker_register_portal_instance', worker_generation='1',
             portal_sequence='1', desktop_id=APP_A+'.desktop', pid=os.getpid(), start_ticks='1',
@@ -133,7 +136,7 @@ async def exercise(desk, base, record, sandbox):
         handle = await open_uri(second, ask=True)
         chooser = wait(lambda: desk.window(CHOOSER), 'actual AppChooser window')
         assert len(opened()) == 1
-        choose(chooser, 'URI Handler B')
+        choose(handle, chooser, 'URI Handler B')
         assert await response(handle) == [0, {}]
         recipient(APP_B, second)
         record('ask mode launches only the alternative actually selected in the native chooser')

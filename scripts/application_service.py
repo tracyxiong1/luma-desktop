@@ -777,17 +777,19 @@ class ApplicationService(NativeWindowOwners):
         try:
             if len(data) > MAX_PORTAL_MESSAGE or self.worker_control is None or self.worker_failed:
                 raise EntryError('Portal application execution is unavailable')
-            request, desktop_id, uri, expected, deadline = json.loads(data)
+            request, desktop_id, intent, expected, deadline = json.loads(data)
             if (not hex_id(request) or not isinstance(desktop_id, str) or not desktop_id.endswith('.desktop')
                     or not isinstance(expected, str) or (expected and not re.fullmatch(r'[a-f0-9]{64}', expected))
                     or type(deadline) is not int or not 0 < deadline-time.monotonic_ns() <= 5_000_000_000):
                 raise EntryError('Invalid or expired portal launch')
             if self.portal_waiting is not None:
                 raise EntryError('A portal launch is still executing')
-            content = ContentIntent.parse(dict(version=1, sources=[dict(uri=uri)]))
+            content = ContentIntent.parse(intent)
+            if len(content.sources) != 1 or content.folder:
+                raise EntryError('A portal launch must provide one link or regular file')
             self.refresh()
             entry = self.plan_entry(desktop_id, content)
-            if entry is None or entry.dbus_name:
+            if entry is None or entry.dbus_name or (content.sources[0].own is not None and entry.isolated):
                 raise EntryError('No executable application for this portal request')
             fingerprint, argv, cwd = self.entry_plan(entry, content)
             if expected and fingerprint != expected:
@@ -877,7 +879,8 @@ class ApplicationService(NativeWindowOwners):
         try:
             self.refresh()
             entry = self.plan_entry(slot.desktop_id, slot.content)
-            if entry is None or self.entry_plan(entry, slot.content, desktop_action=slot.desktop_action)[0] != slot.fingerprint:
+            if (entry is None or (slot.portal_sequence and slot.content.sources[0].own is not None and entry.isolated)
+                    or self.entry_plan(entry, slot.content, desktop_action=slot.desktop_action)[0] != slot.fingerprint):
                 raise EntryError('The prepared application command changed before execution')
             if plan is not None and (slot.desktop_id != plan.desktop_id or slot.fingerprint != plan.entry_fingerprint):
                 raise EntryError('The reserved application command no longer matches its plan')

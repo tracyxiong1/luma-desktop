@@ -839,7 +839,7 @@ impl Luma {
         }
         let reveal_desktop_windows = self.workspaces.desktop_shown
             && !self.is_shell(window)
-            && !self.is_screenshot_review(window);
+            && !self.is_trusted_portal_window(window);
         if (reveal_desktop_windows && authority.is_none())
             || (self.workspaces.desktop_shown
                 && self.is_content_dialog(window)

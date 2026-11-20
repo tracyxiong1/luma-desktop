@@ -270,7 +270,7 @@ impl Luma {
     pub(crate) fn window_on_desktop_scene(&self, window: &Window) -> bool {
         self.on_current_workspace(window)
             && (!self.workspaces.desktop_shown
-                || self.is_screenshot_review(window)
+                || self.is_trusted_portal_window(window)
                 || (self.is_shell(window)
                     && (!self.is_content_dialog(window) || self.content_dialog_on_desktop(window))))
     }

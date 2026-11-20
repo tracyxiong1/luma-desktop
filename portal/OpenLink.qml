@@ -10,7 +10,7 @@ ApplicationWindow {
     height: 350
     minimumWidth: 340
     minimumHeight: 260
-    title: qsTr("Open Link With")
+    title: localFile ? qsTr("Open File With") : qsTr("Open Link With")
     color: "transparent"
     font: theme.uiFont
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -37,7 +37,7 @@ ApplicationWindow {
                 readOnly: true
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAnywhere
-                Accessible.name: qsTr("Link address")
+                Accessible.name: localFile ? qsTr("File location") : qsTr("Link address")
             }
         }
         Label {

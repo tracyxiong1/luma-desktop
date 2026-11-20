@@ -31,7 +31,7 @@ def local(value):
 
 
 async def main():
-    bus=await MessageBus().connect();handles=set()
+    bus=await MessageBus(negotiate_unix_fd=True).connect();handles=set()
     def observe(message):
         if message.message_type==MessageType.SIGNAL and message.interface=='org.freedesktop.portal.Request'and message.member=='Response':
             emit('response',handle=message.path,response=message.body[0],results=unwrap(message.body[1]))
@@ -72,6 +72,22 @@ async def main():
                 reply = await bus.call(Message(destination='org.freedesktop.portal.Desktop',
                     path='/org/freedesktop/portal/desktop', interface='org.freedesktop.portal.OpenURI',
                     member='OpenURI', signature='ssa{sv}', body=['', command['uri'], values]))
+                if reply.message_type == MessageType.ERROR:
+                    emit('request-error', id=identifier, error=reply.error_name, message=reply.body)
+                else:
+                    handles.add(reply.body[0])
+                    emit('request', id=identifier, handle=reply.body[0])
+            elif kind=='open-file':
+                values = {'handle_token': Variant('s', f'sandbox_{identifier}'),
+                          'ask': Variant('b', command.get('ask', False)),
+                          'writable': Variant('b', command.get('writable', False))}
+                fd = os.open(local(command['path']), os.O_RDONLY | os.O_CLOEXEC)
+                try:
+                    reply = await bus.call(Message(destination='org.freedesktop.portal.Desktop',
+                        path='/org/freedesktop/portal/desktop', interface='org.freedesktop.portal.OpenURI',
+                        member='OpenFile', signature='sha{sv}', body=['', 0, values], unix_fds=[fd]))
+                finally:
+                    os.close(fd)
                 if reply.message_type == MessageType.ERROR:
                     emit('request-error', id=identifier, error=reply.error_name, message=reply.body)
                 else:

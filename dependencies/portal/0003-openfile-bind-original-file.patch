@@ -1,0 +1,362 @@
+--- a/src/open-uri.c
++++ b/src/open-uri.c
+@@ -41,13 +41,8 @@
+ #include "xdp-impl-dbus.h"
+ #include "xdp-utils.h"
+ #include "permissions.h"
+-#include "documents.h"
+-
+-#define FILE_MANAGER_DBUS_NAME "org.freedesktop.FileManager1"
+-#define FILE_MANAGER_DBUS_IFACE "org.freedesktop.FileManager1"
+-#define FILE_MANAGER_DBUS_PATH "/org/freedesktop/FileManager1"
+-
+-#define FILE_MANAGER_SHOW_ITEMS "ShowItems"
++#define LUMA_FILE_IDENTITY "(ttutxtxt)"
++
+ 
+ #define PERMISSION_TABLE "desktop-used-apps"
+ 
+@@ -220,7 +215,7 @@
+ }
+ 
+ static gboolean
+-launch_application_with_uri (const char *handle,
++launch_application_with_uri (Request    *request,
+                              const char *choice_id,
+                              const char *uri,
+                              gboolean    chosen,
+@@ -229,12 +224,19 @@
+   g_autofree char *desktop_id = g_strconcat (choice_id, ".desktop", NULL);
+   g_autoptr(GVariant) reply = NULL;
+   gboolean accepted = FALSE;
++  GVariant *identity = g_object_get_data (G_OBJECT (request), "luma-file-identity");
++  GVariantBuilder identities;
++
++  g_variant_builder_init (&identities, G_VARIANT_TYPE ("a" LUMA_FILE_IDENTITY));
++  if (identity != NULL)
++    g_variant_builder_add_value (&identities, identity);
+ 
+   reply = g_dbus_connection_call_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
+                                        g_dbus_proxy_get_name (G_DBUS_PROXY (impl)),
+                                        DESKTOP_PORTAL_OBJECT_PATH,
+                                        "org.luma.impl.portal.OpenURI", "Launch",
+-                                       g_variant_new ("(ossb)", handle, desktop_id, uri, chosen),
++                                       g_variant_new ("(ossb@a" LUMA_FILE_IDENTITY ")", request->id, desktop_id, uri, chosen,
++                                                      g_variant_builder_end (&identities)),
+                                        G_VARIANT_TYPE ("(b)"),
+                                        G_DBUS_CALL_FLAGS_NO_AUTO_START, 9000, NULL, error);
+   if (reply == NULL)
+@@ -329,7 +331,7 @@
+       const char *uri = g_object_get_data (G_OBJECT (request), "uri");
+       const char *content_type = g_object_get_data (G_OBJECT (request), "content-type");
+ 
+-      if (launch_application_with_uri (request->id, choice, uri, TRUE, NULL))
++      if (launch_application_with_uri (request, choice, uri, TRUE, NULL))
+         {
+           update_permissions_store (xdp_app_info_get_id (request->app_info), content_type, choice);
+           response = XDG_DESKTOP_PORTAL_RESPONSE_SUCCESS;
+@@ -536,6 +538,33 @@
+ }
+ 
+ static void
++close_open_file (gpointer data)
++{
++  close (GPOINTER_TO_INT (data));
++}
++
++static gboolean
++path_matches_file (const char *path,
++                   const struct stat *original)
++{
++  struct stat current;
++
++  return lstat (path, &current) == 0 &&
++         current.st_dev == original->st_dev &&
++         current.st_ino == original->st_ino &&
++         S_ISREG (current.st_mode);
++}
++
++static GVariant *
++file_identity (const struct stat *info)
++{
++  return g_variant_new (LUMA_FILE_IDENTITY, (guint64) info->st_dev, (guint64) info->st_ino,
++                        (guint32) info->st_mode, (guint64) info->st_size,
++                        (gint64) info->st_mtim.tv_sec, (guint64) info->st_mtim.tv_nsec,
++                        (gint64) info->st_ctim.tv_sec, (guint64) info->st_ctim.tv_nsec);
++}
++
++static void
+ handle_open_in_thread_func (GTask *task,
+                             gpointer source_object,
+                             gpointer task_data,
+@@ -544,7 +573,6 @@
+   Request *request = (Request *)task_data;
+   const char *parent_window;
+   const char *app_id = xdp_app_info_get_id (request->app_info);
+-  const char *activation_token;
+   g_autofree char *uri = NULL;
+   g_autoptr(XdpDbusImplRequest) impl_request = NULL;
+   g_autofree char *default_app = NULL;
+@@ -572,154 +600,69 @@
+   writable = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "writable"));
+   ask = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "ask"));
+   open_dir = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "open-dir"));
+-  activation_token = (const char *)g_object_get_data (G_OBJECT (request), "activation-token");
+ 
+   REQUEST_AUTOLOCK (request);
+ 
+   if (!request->exported)
+     return;
+ 
+-  /* File descriptors require an identity-bound handoff to the Luma worker. */
+-  if (uri == NULL || is_file_uri (uri))
+-    {
+-      g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
+-      xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
+-                                      XDG_DESKTOP_PORTAL_RESPONSE_OTHER,
+-                                      g_variant_builder_end (&opts_builder));
+-      request_unexport (request);
+-      return;
+-    }
+-
+-  /* Verify that either uri or fd is set, not both */
+-  if (uri != NULL && fd != -1)
+-    {
+-      g_warning ("Rejecting invalid open-uri request (both URI and fd are set)");
+-      if (request->exported)
+-        {
+-          g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
+-          xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
+-                                          XDG_DESKTOP_PORTAL_RESPONSE_OTHER,
+-                                          g_variant_builder_end (&opts_builder));
+-          request_unexport (request);
+-        }
+-      return;
+-    }
+-
+-  if (uri)
+-    {
+-      resolve_scheme_and_content_type (uri, &scheme, &content_type);
+-      if (content_type == NULL)
+-        {
+-          /* Reject the request */
+-          if (request->exported)
+-            {
+-              g_debug ("Rejecting open request as content-type couldn't be fetched for '%s'", uri);
+-              g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
+-              xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
+-                                              XDG_DESKTOP_PORTAL_RESPONSE_OTHER,
+-                                              g_variant_builder_end (&opts_builder));
+-              request_unexport (request);
+-            }
+-          return;
+-        }
+-    }
++  if (open_dir || (uri != NULL && (fd != -1 || is_file_uri (uri))))
++    goto rejected;
++
++  if (uri != NULL)
++    resolve_scheme_and_content_type (uri, &scheme, &content_type);
+   else
+     {
+       g_autofree char *path = NULL;
++      g_autofree char *alternate = NULL;
++      g_autoptr(GError) local_error = NULL;
+       gboolean fd_is_writable;
+-      g_autoptr(GError) local_error = NULL;
+-
+-      path = xdp_app_info_get_path_for_fd (request->app_info, fd, 0, NULL, &fd_is_writable, &local_error);
++      struct stat original;
++
++      path = xdp_app_info_get_path_for_fd (request->app_info, fd, S_IFREG, &original,
++                                           &fd_is_writable, &local_error);
+       if (path == NULL ||
+           (writable && !fd_is_writable) ||
+           (!xdp_app_info_is_host (request->app_info) && !writable && fd_is_writable))
++        goto rejected;
++
++      alternate = xdp_get_alternate_document_path (path, app_id);
++      if (alternate != NULL && path_matches_file (alternate, &original))
+         {
+-          /* Reject the request */
+-          if (path == NULL)
+-            {
+-              g_debug ("Rejecting open request: %s", local_error->message);
+-            }
+-          else
+-            {
+-              g_debug ("Rejecting open request for %s as opening %swritable but fd is %swritable",
+-                       path, writable ? "" : "not ", fd_is_writable ? "" : "not ");
+-            }
+-
+-          if (request->exported)
+-            {
+-              g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
+-              xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
+-                                              XDG_DESKTOP_PORTAL_RESPONSE_OTHER,
+-                                              g_variant_builder_end (&opts_builder));
+-              request_unexport (request);
+-            }
+-          return;
++          g_free (path);
++          path = g_steal_pointer (&alternate);
+         }
+-
+-      if (open_dir)
++      else if (alternate != NULL)
+         {
+-          g_autofree char *real_path = get_real_path_for_doc_path (path, request->app_info);
+-          /* Try opening the directory via the file manager interface, then
+-             fall back to a plain URI open */
+-          g_autoptr(GError) local_error = NULL;
+-          g_autoptr(GVariant) result = NULL;
+-          g_autoptr(GVariantBuilder) uris_builder = NULL;
+-          g_autofree char* item_uri = g_filename_to_uri (real_path, NULL, NULL);
+-          g_autoptr(GDBusConnection) bus = NULL;
+-
+-          bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &local_error);
+-
+-          uris_builder = g_variant_builder_new (G_VARIANT_TYPE ("as"));
+-          g_variant_builder_add (uris_builder, "s", item_uri);
+-
+-          if (bus)
+-            result = g_dbus_connection_call_sync (bus,
+-                                                  FILE_MANAGER_DBUS_NAME,
+-                                                  FILE_MANAGER_DBUS_PATH,
+-                                                  FILE_MANAGER_DBUS_IFACE,
+-                                                  FILE_MANAGER_SHOW_ITEMS,
+-                                                  g_variant_new ("(ass)", uris_builder, ""),
+-                                                  NULL,   /* ignore returned type */
+-                                                  G_DBUS_CALL_FLAGS_NONE,
+-                                                  -1,
+-                                                  NULL,
+-                                                  &local_error);
+-
+-          if (result == NULL)
+-            {
+-              if (g_error_matches (local_error, G_DBUS_ERROR,
+-                                   G_DBUS_ERROR_NAME_HAS_NO_OWNER) ||
+-                  g_error_matches (local_error, G_DBUS_ERROR,
+-                                   G_DBUS_ERROR_SERVICE_UNKNOWN))
+-                g_debug ("No " FILE_MANAGER_DBUS_NAME " available");
+-              else
+-                g_warning ("Failed to call " FILE_MANAGER_SHOW_ITEMS ": %s",
+-                           local_error->message);
+-            }
+-          else
+-            {
+-              g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
+-              xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
+-                                              XDG_DESKTOP_PORTAL_RESPONSE_SUCCESS,
+-                                              g_variant_builder_end (&opts_builder));
+-              request_unexport (request);
+-              return;
+-            }
+-
+-          g_free (path);
+-          path = g_path_get_dirname (real_path);
++          /* The resolved path can already be inside the caller's view. Do
++           * not hand a global document path to the recipient as a fallback. */
++          g_autofree char *view = g_build_filename (g_get_user_runtime_dir (),
++                                                     "doc", "by-app", app_id, NULL);
++          if (!g_str_has_prefix (path, view) || path[strlen (view)] != '/')
++            goto rejected;
+         }
++
++      if (!path_matches_file (path, &original))
++        goto rejected;
+ 
+       get_content_type_for_file (path, &content_type);
+       basename = g_path_get_basename (path);
+-
+       scheme = g_strdup ("file");
+       uri = g_filename_to_uri (path, NULL, NULL);
++      if (uri == NULL)
++        goto rejected;
++
+       g_object_set_data_full (G_OBJECT (request), "uri", g_strdup (uri), g_free);
+-      close (fd);
++      g_object_set_data_full (G_OBJECT (request), "luma-file-identity",
++                              g_variant_ref_sink (file_identity (&original)),
++                              (GDestroyNotify) g_variant_unref);
++      /* Hold the original inode until the chooser and eventual launch finish. */
++      g_object_set_data_full (G_OBJECT (request), "luma-open-file", GINT_TO_POINTER (fd), close_open_file);
+       fd = -1;
+-      g_object_set_data (G_OBJECT (request), "fd", GINT_TO_POINTER (-1));
+-    }
++    }
++
++  if (content_type == NULL)
++    goto rejected;
+ 
+   g_object_set_data_full (G_OBJECT (request), "scheme", g_strdup (scheme), g_free);
+   g_object_set_data_full (G_OBJECT (request), "content-type", g_strdup (content_type), g_free);
+@@ -800,7 +743,7 @@
+ 
+           g_debug ("Skipping app chooser");
+ 
+-          gboolean result = launch_application_with_uri (request->id, app, uri, FALSE, &error);
++          gboolean result = launch_application_with_uri (request, app, uri, FALSE, &error);
+           if (request->exported)
+             {
+               if (!result)
+@@ -826,12 +769,13 @@
+   g_object_set_data_full (G_OBJECT (request), "content-type", g_strdup (content_type), g_free);
+ 
+   g_variant_builder_add (&opts_builder, "{sv}", "content_type", g_variant_new_string (content_type));
+-  if (basename)
++  if (basename != NULL && g_utf8_validate (basename, -1, NULL))
+     g_variant_builder_add (&opts_builder, "{sv}", "filename", g_variant_new_string (basename));
+   if (uri)
+     g_variant_builder_add (&opts_builder, "{sv}", "uri", g_variant_new_string (uri));
+-  if (activation_token)
+-    g_variant_builder_add (&opts_builder, "{sv}", "activation_token", g_variant_new_string (uri));
++  GVariant *identity = g_object_get_data (G_OBJECT (request), "luma-file-identity");
++  if (identity != NULL)
++    g_variant_builder_add (&opts_builder, "{sv}", "luma-file-identity", identity);
+ 
+   impl_request =
+     xdp_dbus_impl_request_proxy_new_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
+@@ -855,6 +799,14 @@
+                                                      NULL,
+                                                      app_chooser_done,
+                                                      g_object_ref (request));
++  return;
++
++rejected:
++  g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
++  xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
++                                  XDG_DESKTOP_PORTAL_RESPONSE_OTHER,
++                                  g_variant_builder_end (&opts_builder));
++  request_unexport (request);
+ }
+ 
+ static gboolean
+@@ -939,6 +891,13 @@
+   if (!g_variant_lookup (arg_options, "ask", "b", &ask))
+     ask = FALSE;
+ 
++  if (fd_list == NULL)
++    {
++      g_dbus_method_invocation_return_error_literal (invocation, G_DBUS_ERROR,
++                                                     G_DBUS_ERROR_INVALID_ARGS,
++                                                     "Missing file descriptor");
++      return G_DBUS_METHOD_INVOCATION_HANDLED;
++    }
+   g_variant_get (arg_fd, "h", &fd_id);
+   fd = g_unix_fd_list_get (fd_list, fd_id, &error);
+   if (fd == -1)
+@@ -991,6 +950,13 @@
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
+ 
++  if (fd_list == NULL)
++    {
++      g_dbus_method_invocation_return_error_literal (invocation, G_DBUS_ERROR,
++                                                     G_DBUS_ERROR_INVALID_ARGS,
++                                                     "Missing file descriptor");
++      return G_DBUS_METHOD_INVOCATION_HANDLED;
++    }
+   g_variant_get (arg_fd, "h", &fd_id);
+   fd = g_unix_fd_list_get (fd_list, fd_id, &error);
+   if (fd == -1)

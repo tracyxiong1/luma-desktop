@@ -42,6 +42,7 @@ def main():
     context.setContextProperty('theme', appearance)
     context.setContextProperty('review', review)
     context.setContextProperty('targetUri', request['uri'])
+    context.setContextProperty('localFile', request['local_file'])
     context.setContextProperty('requestingApplication', request['app_id'])
     context.setContextProperty('applications', choices)
     context.setContextProperty('initialChoice', next((i for i, row in enumerate(choices)

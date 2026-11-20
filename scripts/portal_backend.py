@@ -315,7 +315,7 @@ class Backend:
                 if ((message.interface == portal_open_uri.INTERFACE
                         and uri_methods.get(message.member) == message.signature)
                         or (message.interface == portal_open_uri.LAUNCH and message.member == 'Launch'
-                            and message.signature == 'ossb')):
+                            and message.signature == portal_open_uri.LAUNCH_SIGNATURE)):
                     self.spawn(self.request(message))
                     return True
             if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
@@ -365,6 +365,8 @@ def main():
     args=parser.parse_args()
     if (args.open_uri_fd is None) != (args.frontend_executable is None):
         parser.error('--open-uri-fd and --frontend-executable must be supplied together')
+    if args.open_uri_fd is not None and args.screenshot_fd is None:
+        parser.error('OpenURI requires the compositor portal channel')
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
     asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd, args.frontend_executable));return 0

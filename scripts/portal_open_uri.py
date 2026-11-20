@@ -15,6 +15,8 @@ from desktop_catalog import read_entry, resolve_entry_path
 
 INTERFACE = 'org.freedesktop.impl.portal.AppChooser'
 LAUNCH = 'org.luma.impl.portal.OpenURI'
+FILE_IDENTITY = '(ttutxtxt)'
+LAUNCH_SIGNATURE = 'ossba'+FILE_IDENTITY
 XML = f'''<interface name="{INTERFACE}">
 <method name="ChooseApplication"><arg type="o" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{{sv}}" direction="in"/>
@@ -22,9 +24,22 @@ XML = f'''<interface name="{INTERFACE}">
 <method name="UpdateChoices"><arg type="o" direction="in"/><arg type="as" direction="in"/></method>
 </interface><interface name="{LAUNCH}">
 <method name="Launch"><arg type="o" direction="in"/><arg type="s" direction="in"/>
-<arg type="s" direction="in"/><arg type="b" direction="in"/><arg type="b" direction="out"/></method></interface>'''
+<arg type="s" direction="in"/><arg type="b" direction="in"/><arg type="a{FILE_IDENTITY}" direction="in"/>
+<arg type="b" direction="out"/></method></interface>'''
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CHOICES = 128
+
+
+def portal_content(uri, identity=None):
+    item = dict(uri=uri)
+    if identity is not None:
+        dev, ino, mode, size, mt_sec, mt_ns, ct_sec, ct_ns = identity
+        if not 0 <= mt_ns < 1_000_000_000 or not 0 <= ct_ns < 1_000_000_000:
+            raise ValueError('Invalid file descriptor timestamps')
+        snapshot = dict(dev=dev, ino=ino, mode=mode, size=size,
+                        mtime=mt_sec*1_000_000_000+mt_ns, ctime=ct_sec*1_000_000_000+ct_ns)
+        item.update(identity=snapshot, target_identity=snapshot)
+    return ContentIntent.parse(dict(version=1, sources=[item]))
 
 
 class OpenURI:
@@ -70,12 +85,15 @@ class OpenURI:
             return Message.new_method_return(message)
         return await self.choose(message)
 
-    async def launch(self, handle, desktop_id, uri, chosen):
+    async def launch(self, handle, desktop_id, uri, chosen, identities):
+        if len(identities) > 1:
+            return False
+        content = portal_content(uri, identities[0] if identities else None)
         self.reap_approvals()
         fingerprint = ''
         if chosen:
             grant = self.approved.pop(handle, None)
-            if grant is None or grant[1:3] != (desktop_id, uri):
+            if grant is None or grant[1:3] != (desktop_id, content):
                 return False
             fingerprint = grant[3]
         if self.backend.stopping or self.channel.fileno() < 0 or self.lock.locked():
@@ -83,7 +101,8 @@ class OpenURI:
         async with self.lock:
             loop = asyncio.get_running_loop()
             request = secrets.token_hex(16)
-            packet = json.dumps([request, desktop_id, uri, fingerprint, time.monotonic_ns()+5_000_000_000]).encode()
+            packet = json.dumps([request, desktop_id, content.public(), fingerprint,
+                                 time.monotonic_ns()+5_000_000_000]).encode()
             try:
                 await asyncio.wait_for(loop.sock_sendall(self.channel, packet), 1)
                 async with asyncio.timeout(6):
@@ -110,14 +129,17 @@ class OpenURI:
         uri = options.get('uri')
         if uri is None or uri.signature != 's':
             return Message.new_method_return(message, 'ua{sv}', [response, results])
-        content = ContentIntent.parse(dict(version=1, sources=[dict(uri=uri.value)]))
+        identity = options.get('luma-file-identity')
+        if identity is not None and identity.signature != FILE_IDENTITY:
+            return Message.new_method_return(message, 'ua{sv}', [response, results])
+        content = portal_content(uri.value, identity.value if identity is not None else None)
         rows, fingerprints = [], {}
         for choice in dict.fromkeys(choices):
             desktop_id = choice+'.desktop'
             try:
                 path = resolve_entry_path(desktop_id, backend.environment)
                 entry = read_entry(desktop_id, path, backend.environment, for_handlers=True) if path else None
-                if entry is None or entry.dbus_name:
+                if entry is None or entry.dbus_name or (identity is not None and entry.isolated):
                     continue
                 fingerprint, _, _ = entry_plan(entry, backend.environment, content)
             except (OSError, ValueError, ConfigError):
@@ -132,11 +154,17 @@ class OpenURI:
         backend.record()
         try:
             initial = options.get('last_choice')
-            request = dict(uri=uri.value, app_id=app_id, choices=rows,
+            request = dict(uri=uri.value, app_id=app_id, choices=rows, local_file=identity is not None,
                            last_choice=initial.value if initial and initial.signature == 's' else '')
-            child = await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),
-                str(ROOT/'scripts/portal_uri_chooser.py'), stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, env=backend.environment)
+            server, wayland = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            with server, wayland:
+                await backend.screenshot.attach_application_chooser(server)
+                if value['cancelled']:
+                    return Message.new_method_return(message, 'ua{sv}', [1, {}])
+                environment = dict(backend.environment, WAYLAND_SOCKET=str(wayland.fileno()))
+                child = await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),
+                    str(ROOT/'scripts/portal_uri_chooser.py'), stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, env=environment, pass_fds=(wayland.fileno(),))
             value['process'] = child
             backend.record()
             if not value['cancelled']:
@@ -148,7 +176,7 @@ class OpenURI:
                     elif choice in fingerprints and await backend.authorized(message) and not value['cancelled']:
                         self.reap_approvals()
                         if len(self.approved) < MAX_CHOICES:
-                            self.approved[handle] = (time.monotonic()+8, choice+'.desktop', uri.value, fingerprints[choice])
+                            self.approved[handle] = (time.monotonic()+8, choice+'.desktop', content, fingerprints[choice])
                             response, results = 0, {'choice': Variant('s', choice)}
             if value['cancelled']:
                 response = 1

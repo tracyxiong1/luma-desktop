@@ -48,6 +48,7 @@ pub(crate) struct Screenshot {
     epoch: u64,
     review: Option<Review>,
     pending: Option<Request>,
+    application_choosers: Vec<ClientId>,
 }
 
 struct Review {
@@ -75,11 +76,13 @@ impl Screenshot {
         self.pending = None;
     }
 
-    pub(crate) fn review_surface(&self, surface: &WlSurface) -> bool {
-        self.review.as_ref().is_some_and(|review| {
-            surface
-                .client()
-                .is_some_and(|client| client.id() == review.client)
+    pub(crate) fn trusted_portal_surface(&self, surface: &WlSurface) -> bool {
+        surface.client().is_some_and(|client| {
+            let id = client.id();
+            self.review
+                .as_ref()
+                .is_some_and(|review| id == review.client)
+                || self.application_choosers.contains(&id)
         })
     }
 }
@@ -96,6 +99,7 @@ fn peer_waiting(peer: &OwnedFd) -> bool {
 impl Luma {
     pub(crate) fn revoke_screenshot_on_lock(&mut self) {
         self.screenshot.invalidate();
+        self.revoke_application_choosers();
         if let Some(review) = self.screenshot.review.take_if(|review| review.picker) {
             self.display_handle
                 .backend_handle()
@@ -117,10 +121,35 @@ impl Luma {
         true
     }
 
-    pub(crate) fn is_screenshot_review(&self, window: &Window) -> bool {
+    fn revoke_application_choosers(&mut self) {
+        let backend = self.display_handle.backend_handle();
+        for client in self.screenshot.application_choosers.drain(..) {
+            backend.kill_client(client, DisconnectReason::ConnectionClosed);
+        }
+    }
+
+    fn attach_application_chooser(&mut self, socket: OwnedFd) -> bool {
+        let backend = self.display_handle.backend_handle();
+        self.screenshot
+            .application_choosers
+            .retain(|client| backend.get_client_data(client.clone()).is_ok());
+        if self.screenshot.application_choosers.len() >= 8 {
+            return false;
+        }
+        let Ok(client) = self
+            .display_handle
+            .insert_client(UnixStream::from(socket), Arc::new(ClientState::default()))
+        else {
+            return false;
+        };
+        self.screenshot.application_choosers.push(client.id());
+        true
+    }
+
+    pub(crate) fn is_trusted_portal_window(&self, window: &Window) -> bool {
         window
             .wl_surface()
-            .is_some_and(|surface| self.screenshot.review_surface(&surface))
+            .is_some_and(|surface| self.screenshot.trusted_portal_surface(&surface))
     }
 
     pub(crate) fn take_screenshot_request(&mut self, presented: &[Window]) -> Option<Request> {
@@ -259,6 +288,7 @@ pub(crate) fn install(
             ) {
                 Ok(message) if message.bytes == 0 => {
                     state.screenshot.invalidate();
+                    state.revoke_application_choosers();
                     return Ok(PostAction::Remove);
                 }
                 Ok(message) => message,
@@ -268,6 +298,7 @@ pub(crate) fn install(
                 Err(error) => {
                     tracing::warn!(%error, "Screenshot portal channel closed");
                     state.screenshot.invalidate();
+                    state.revoke_application_choosers();
                     return Ok(PostAction::Remove);
                 }
             };
@@ -289,6 +320,11 @@ pub(crate) fn install(
                 return Ok(PostAction::Continue);
             };
             match (&data[..message.bytes], fds.next(), fds.next()) {
+                ([b'D'], Some(chooser_socket), None) if peer_waiting(&peer) => {
+                    if state.attach_application_chooser(chooser_socket) {
+                        let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+                    }
+                }
                 ([b'P'], Some(review_socket), None) if state.screenshot.pending.is_none() => {
                     if !state.attach_screenshot_review(review_socket, false) {
                         return Ok(PostAction::Continue);

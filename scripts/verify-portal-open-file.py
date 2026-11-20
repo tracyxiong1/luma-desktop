@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Send real file descriptors through OpenFile and verify the delivered document."""
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shlex
+import subprocess
+import tempfile
+from uuid import uuid4
+
+from application_model import install_fixture_entry
+from capture import capture
+from control_client import ControlClient
+from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+PORTAL = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
+HELPERS = PORTAL['HELPERS']
+PROBE = ROOT/'tests/clients/portal_uri_probe.py'
+APP_A, APP_B = 'org.luma.PortalFileA', 'org.luma.PortalFileB'
+MIME = 'application/x-luma-open-file'
+MIME_SINGLE = 'application/x-luma-open-one'
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def profile_with_handlers(profile, output):
+    SessionProfile(profile).close()
+    data = profile/'data'
+    packages = data/'mime/packages'
+    packages.mkdir(parents=True)
+    (packages/'luma-open-file.xml').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="{MIME}"><glob pattern="*.luma-file"/></mime-type>
+  <mime-type type="{MIME_SINGLE}"><glob pattern="*.luma-one"/></mime-type>
+</mime-info>
+''')
+    env = dict(os.environ, XDG_DATA_HOME=str(data))
+    subprocess.run(['/usr/bin/update-mime-database', str(data/'mime')], env=env, check=True,
+                   capture_output=True, timeout=10)
+    for app_id, types in ((APP_A, (MIME, MIME_SINGLE)), (APP_B, (MIME,))):
+        entry = install_fixture_entry(data, app_id+'.desktop', 'File Handler '+app_id[-1],
+            [ROOT/'.local/venv/bin/python', PROBE, app_id, output],
+            visible=True, app_ids=(app_id,), mime_types=types, file_argument=True)
+        entry.write_text(entry.read_text().replace(' %f\n', ' %U\n', 1))
+    (data/'applications/mimeinfo.cache').write_text(
+        f'[MIME Cache]\n{MIME}={APP_A}.desktop;{APP_B}.desktop;\n{MIME_SINGLE}={APP_A}.desktop;\n')
+    (profile/'config/mimeapps.list').write_text(
+        f'[Default Applications]\n{MIME_SINGLE}={APP_A}.desktop;\n')
+
+
+async def exercise(desk, source, output, sandbox, result, record):
+    Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
+    bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
+    caller = PORTAL['PortalClient'](bus)
+    await caller.init()
+    frontend, target = PORTAL['FRONTEND'], PORTAL['OBJECT']
+    openuri = 'org.freedesktop.portal.OpenURI'
+    documents = 'org.freedesktop.portal.Documents'
+    document_path = '/org/freedesktop/portal/documents'
+    runtime = Path(desk.session['runtime'])
+
+    async def export(path):
+        if not sandbox:
+            return path, path, None
+        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        try:
+            reply = await bus.call(Message(destination=documents, path=document_path, interface=documents,
+                member='Add', signature='hbb', body=[0, False, False], unix_fds=[fd]))
+            assert reply.message_type == Kind.METHOD_RETURN, reply.body
+            document, = reply.body
+        finally:
+            os.close(fd)
+        await caller.call(documents, document_path, documents, 'GrantPermissions', 'ssas',
+                          [document, sandbox.a.app_id, ['read']])
+        caller_path = runtime/'doc'/document/path.name
+        recipient_path = runtime/'doc/by-app'/sandbox.a.app_id/document/path.name
+        assert not sandbox.access(sandbox.a, 'digest', str(path))['allowed']
+        assert sandbox.access(sandbox.a, 'digest', str(caller_path))['sha256'] == sha(path)
+        assert not sandbox.access(sandbox.b, 'digest', str(caller_path))['allowed']
+        return caller_path, recipient_path, document
+
+    async def request(path, *, ask=False, writable=False):
+        if sandbox:
+            seq = sandbox.a.send('open-file', path=str(path), ask=ask, writable=writable)
+            return sandbox.event(sandbox.a, 'request', seq)['handle']
+        opened = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            reply = await bus.call(Message(destination=frontend, path=target, interface=openuri,
+                member='OpenFile', signature='sha{sv}', unix_fds=[opened], body=[
+                    '', 0, {'handle_token': Variant('s', 'file_'+uuid4().hex),
+                            'ask': Variant('b', ask), 'writable': Variant('b', writable)}]))
+            assert reply.message_type == Kind.METHOD_RETURN, reply.body
+            return reply.body[0]
+        finally:
+            os.close(opened)
+
+    async def response(handle, code):
+        if sandbox:
+            event = sandbox.event(sandbox.a, 'response', handle=handle)
+            reply = [event['response'], event['results']]
+        else:
+            reply = await caller.response(handle)
+        assert reply == [code, {}], reply
+
+    def rows():
+        return [json.loads(line) for line in output.read_text().splitlines(keepends=True)
+                if line.endswith('\n')] if output.exists() else []
+
+    def arrived(app_id, expected_path, digest):
+        uri = expected_path.as_uri()
+        record = wait(lambda: next((row for row in rows() if row['uri'] == uri), None), 'recipient opened exact file')
+        assert record['app_id'] == app_id and record['file_sha256'] == digest
+        window = wait(lambda: next((w for w in desk.state()['windows'] if w['pid'] == record['pid']
+            and w['app_id'] == app_id and w['mapped'] and w['visible'] and w['buffer']), None), 'real recipient window')
+        assert wait(lambda: any(app['desktop_id'] == app_id+'.desktop' and window['id'] in app['mapped_window_ids']
+                                for app in desk.state()['applications']), 'recipient belongs to the application worker')
+
+    def chooser():
+        return wait(lambda: (window if (window := desk.window('org.luma.OpenLink'))
+                             and window['title'] == 'Open File With' else None), 'real local file chooser')
+
+    def select(handle, window, name):
+        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        try:
+            pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
+                                     if row['handle'] == handle and row['pid']), None), 'original chooser process')
+            access.request('retarget', pid=pid)
+            access.node('File location')
+            if sandbox:
+                access.node('Requested by '+sandbox.a.app_id)
+            def click(label):
+                bounds = access.node('Open File With')['rect']
+                x, y, width, height = access.node(label)['rect']
+                current = wait(lambda: next((row for row in desk.state()['windows']
+                    if row['id'] == window['id'] and row['visible'] and not row.get('layout_pending')), None),
+                    'actual chooser placement for '+label)
+                box = dict(x=x-bounds[0], y=y-bounds[1], width=width, height=height)
+                with (desk.run/'file-choice-clicks.jsonl').open('a') as log:
+                    log.write(json.dumps(dict(label=label, window=current, box=box))+'\n')
+                desk.click(current, box)
+            click(name)
+            access.node(name, selected=True)
+            wait(lambda: any(row['id'] == window['id'] and row['active'] for row in desk.state()['windows']),
+                 'file chooser has actual focus')
+            capture(desk.session['display'], desk.session['xauthority'],
+                    desk.run/f'file-choice-{pid}.png', desk.session['host_window'])
+            click('Open')
+        finally:
+            access.close()
+
+    def frontend_holds(path):
+        for fd in Path('/proc', str(desk.session['portal_frontend_pid']), 'fd').iterdir():
+            try:
+                if fd.readlink() == path:
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    try:
+        first = source/'report 中文.luma-one'
+        first.write_bytes(b'original first file\n')
+        path, recipient, _ = await export(first)
+        await response(await request(path), 0)
+        arrived(APP_A, recipient, sha(first))
+        assert not desk.window('org.luma.OpenLink')
+        record('the sole handler receives the exact file and reads its original bytes in a real Wayland app')
+
+        second = source/'second.luma-file'
+        second.write_bytes(b'original second file\n')
+        path, recipient, _ = await export(second)
+        handle = await request(path, ask=True)
+        window = chooser()
+        assert len(rows()) == 1
+        if not sandbox:
+            assert frontend_holds(second)
+        select(handle, window, 'File Handler B')
+        await response(handle, 0)
+        arrived(APP_B, recipient, sha(second))
+        if not sandbox:
+            wait(lambda: not frontend_holds(second), 'original source descriptor is released')
+        record('the confirmed handler receives the chooser file through the originally verified descriptor')
+
+        stale = source/'replace.luma-file'
+        stale.write_bytes(b'original stale test\n')
+        path, _, document = await export(stale)
+        handle = await request(path, ask=True)
+        window = chooser()
+        if sandbox:
+            await caller.call(documents, document_path, documents, 'RevokePermissions', 'ssas',
+                              [document, sandbox.a.app_id, ['read']])
+            assert not sandbox.access(sandbox.a, 'digest', str(path))['allowed']
+        else:
+            assert frontend_holds(stale)
+            stale.rename(source/'replaced-original')
+            stale.write_bytes(b'this replacement must not be handed off\n')
+        select(handle, window, 'File Handler B')
+        await response(handle, 2)
+        assert len(rows()) == 2
+        record('a file replaced or revoked during the real chooser is rejected at execution')
+
+        closed_file = source/'closed.luma-file'
+        closed_file.write_bytes(b'closing the request must release this descriptor\n')
+        path, _, _ = await export(closed_file)
+        handle = await request(path, ask=True)
+        chooser()
+        if sandbox:
+            sequence = sandbox.a.send('close', handle=handle)
+            assert not sandbox.event(sandbox.a, 'closed', sequence)['error']
+        else:
+            assert frontend_holds(closed_file)
+            await caller.call(frontend, handle, PORTAL['REQUEST'], 'Close')
+            wait(lambda: not frontend_holds(closed_file), 'closed request releases its original descriptor')
+        wait(lambda: not desk.window('org.luma.OpenLink'), 'closed file chooser is gone')
+        assert len(rows()) == 2
+        record('closing the original request dismisses file choice without an application launch')
+
+        if sandbox:
+            path, _, _ = await export(first)
+            await response(await request(path, writable=True), 2)
+            record('a read-only sandbox descriptor cannot be used for a writable request')
+        else:
+            raw = source/os.fsdecode(b'raw-\xff.luma-one')
+            raw.write_bytes(b'raw filename bytes\n')
+            await response(await request(raw), 0)
+            arrived(APP_A, raw, sha(raw))
+            record('the host handler receives an exact non-UTF-8 Linux filename')
+
+        await response(await request(runtime/'doc' if sandbox else source), 2)
+        assert len(rows()) == (2 if sandbox else 3)
+        record('directory descriptors are rejected by OpenFile without opening an application')
+        await caller.call(frontend, target, openuri, 'OpenFile', 'sha{sv}', ['', 0, {}],
+                          error='org.freedesktop.DBus.Error.InvalidArgs')
+        record('passing a handle without an attached descriptor returns a D-Bus error')
+
+        lock_target = source/'lock.luma-file'
+        lock_target.write_bytes(b'pending choice at lock time\n')
+        path, _, _ = await export(lock_target)
+        handle = await request(path, ask=True)
+        chooser()
+        desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+        wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'real session locked')
+        await response(handle, 2)
+        wait(lambda: not HELPERS['read'](desk.run/'portal-state.json').get('requests'), 'locked chooser is retired')
+        if not sandbox:
+            wait(lambda: not frontend_holds(lock_target), 'lock releases the original file descriptor')
+        assert len(rows()) == (2 if sandbox else 3)
+        record('locking the desktop retires the actual pending file chooser')
+        result['delivered_files'] = rows()
+    finally:
+        bus.disconnect()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    if args.sandbox:
+        enter_namespace(Path(__file__).resolve())
+    base = Path(tempfile.mkdtemp(prefix='portal-open-file-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, profile, run, output = (base/name for name in ('home', 'profile', 'desktop', 'opened.jsonl'))
+    home.mkdir(mode=0o700)
+    profile_with_handlers(profile, output)
+    locker, protocol = PORTAL['LOCK']['build_fixture'](base)
+    commands = base/'lock-commands'
+    commands.mkdir(mode=0o700)
+    wrapper = base/'test-locker'
+    wrapper.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
+    wrapper.chmod(0o700)
+    names = ('scripts/application_service.py', 'scripts/application_exec_gate.py', 'scripts/application_content.py',
+             'scripts/desktop_catalog.py', 'scripts/portal_open_uri.py', 'scripts/portal_backend.py',
+             'scripts/portal_uri_chooser.py', 'scripts/document_portal_probe.py', 'scripts/portal_sandbox.py',
+             'scripts/run-session.py', 'portal/OpenLink.qml', 'dependencies/portal/frontend-source.json',
+             'scripts/portal_screenshot.py', 'crates/luma-compositor/src/screenshot.rs',
+             'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/window_layout.rs',
+             'crates/luma-compositor/src/window_owners.rs', 'crates/luma-compositor/src/workspaces.rs',
+             'dependencies/portal/0003-openfile-bind-original-file.patch')
+    sources = [Path(__file__), PROBE, *(ROOT/name for name in names)]
+    result = dict(passed=False, checks=[], sandbox=args.sandbox, remote_input=args.remote_input,
+                  locker_sha256=sha(locker), lock_protocol_sha256=sha(protocol),
+                  sources={str(path.relative_to(ROOT)): sha(path) for path in sources})
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
+
+    def record(note):
+        result['checks'].append(note)
+        print(note, flush=True)
+
+    try:
+        with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
+                               extra_args=['--with-document-portal' if args.sandbox else '--with-portal',
+                                           '--session-locker', str(wrapper)],
+                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
+            result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    sandbox = SandboxValidation(session=session, run=base, result=result) if args.sandbox else None
+                    try:
+                        if sandbox:
+                            sandbox.check_identities()
+                            record('two filtered callers use their original read-only sandbox identities')
+                        desk = HELPERS['Desktop'](run, session, control, remote)
+                        if remote:
+                            remote.configure_output(640, 480, 1.5)
+                            wait(lambda: any(output['width'] == 640 and output['height'] == 480 and output['scale'] == 1.5
+                                             for output in desk.state()['outputs']), 'actual 1.5x RFB output')
+                        asyncio.run(exercise(desk, home, output, sandbox, result, record))
+                    finally:
+                        if sandbox:
+                            sandbox.close()
+                finally:
+                    if remote:
+                        remote.close(control)
+        if args.sandbox:
+            result['adopted_children_reaped'] = reap_adopted()
+        assert before == [path_identity(path) for path in refs]
+        record('the isolated runtime retires without changing the reference display')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()
