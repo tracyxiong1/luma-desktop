@@ -393,6 +393,9 @@ impl Luma {
             self.cancel_switcher_input();
         }
         if let Some(window) = self.active_window.as_ref().filter(|w| !self.is_shell(w)) {
+            if self.grouped_work.enabled && self.grouped_work_window(window) {
+                self.grouped_work.anchor = Some(window.clone());
+            }
             if let Some(id) = self.window_ids.get(window) {
                 self.workspaces.focus(*id);
                 self.applications.activated(*id);
@@ -545,6 +548,10 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
+        if self.grouped_work.anchor.as_ref() == Some(window) {
+            self.grouped_work.anchor = None;
+            self.grouped_work.cancel_press();
+        }
         if self.mapped_windows.contains(window) && self.is_notification(window) {
             // A banner has no keyboard focus and cannot originate a popup.
             // Its automatic close must preserve gestures on other Shell roots.

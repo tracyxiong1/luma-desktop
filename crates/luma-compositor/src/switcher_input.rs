@@ -7,6 +7,7 @@ use crate::{dock_keyboard::ShellEntryTarget, ime_gate::KeyEvent, Luma};
 
 const PREFIX_LIMIT: usize = 32;
 const SHOW_DESKTOP_KEY: u32 = 40; // D on the current US host mapping.
+const GROUPED_WORK_KEY: u32 = 96; // F12
 
 fn logo(key: Keycode) -> bool {
     matches!(key.raw(), 133 | 134)
@@ -338,7 +339,7 @@ impl Luma {
             && logo_down
             && !self.system_keys.prefix.is_empty()
             && (matches!(event.code.raw(), 113 | 114)
-                || (event.code.raw() == SHOW_DESKTOP_KEY && !reverse))
+                || (matches!(event.code.raw(), SHOW_DESKTOP_KEY | GROUPED_WORK_KEY) && !reverse))
             && self.switcher_pointer_ready()
             && self
                 .system_keys
@@ -357,7 +358,9 @@ impl Luma {
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
             self.note_input_focus_choice(event.gesture);
-            if event.code.raw() == SHOW_DESKTOP_KEY {
+            if event.code.raw() == GROUPED_WORK_KEY {
+                self.toggle_grouped_work();
+            } else if event.code.raw() == SHOW_DESKTOP_KEY {
                 self.show_desktop(!self.workspaces.desktop_shown);
             } else {
                 let destination = self.workspaces.neighbor(event.code.raw() == 113);

@@ -269,6 +269,7 @@ impl Luma {
     }
     pub(crate) fn window_on_desktop_scene(&self, window: &Window) -> bool {
         self.on_current_workspace(window)
+            && self.grouped_work_contains(window)
             && (!self.workspaces.desktop_shown
                 || self.is_trusted_portal_window(window)
                 || (self.is_shell(window)
@@ -448,6 +449,7 @@ impl Luma {
     }
     pub(crate) fn workspace_input_boundary(&mut self) {
         self.screen_keyboard.cancel_pointer();
+        self.grouped_work.cancel_press();
         self.cancel_host_pointer_gesture();
         self.cancel_touch_sequence();
         self.cancel_pending_activation();

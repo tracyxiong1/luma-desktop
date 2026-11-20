@@ -24,7 +24,7 @@ use smithay::{
 };
 
 use crate::Luma;
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
 use super::RetainedDockThumbnail;
 
@@ -44,6 +44,8 @@ render_elements! {
 
 const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 const LOCKED_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+static WORK_CARD_IDS: LazyLock<[Id; crate::grouped_work::MAX_CARDS]> =
+    LazyLock::new(|| std::array::from_fn(|_| Id::new()));
 
 struct OffscreenTarget {
     size: Size<i32, Physical>,
@@ -313,6 +315,26 @@ fn output_elements(
                 pixels,
                 smithay::backend::renderer::utils::CommitCounter::default(),
                 color,
+                Kind::Unspecified,
+            )),
+            1.0,
+            clip,
+        ));
+    }
+    for (index, card) in state.grouped_work_cards(output).into_iter().enumerate() {
+        let bounds = output_pixels(card.rect, logical.loc, clip.loc, scale);
+        let inset = (scale * 5.0).round() as i32;
+        let viewport = Rectangle::new(
+            bounds.loc + Point::from((inset, inset)),
+            (bounds.size.w - 2 * inset, bounds.size.h - 2 * inset).into(),
+        );
+        render_thumbnail(renderer, &card.window, viewport, clip, elements);
+        elements.extend(CropRenderElement::from_element(
+            DesktopElement::Tile(SolidColorRenderElement::new(
+                WORK_CARD_IDS[index].clone(),
+                bounds,
+                CommitCounter::default(),
+                [0.09, 0.13, 0.21, 1.0],
                 Kind::Unspecified,
             )),
             1.0,

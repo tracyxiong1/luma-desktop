@@ -247,6 +247,10 @@ impl Luma {
             self.pressed_pointer_buttons.remove(&button);
         }
 
+        if self.grouped_work_pointer(button, button_state, pointer.current_location()) {
+            self.refresh_modal_pointer();
+            return;
+        }
         if self.overview_pointer(button, button_state, pointer.current_location()) {
             self.refresh_modal_pointer();
             return;

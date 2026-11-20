@@ -11,6 +11,7 @@ mod dock_keyboard;
 mod dock_thumbnail;
 mod focus;
 mod frame_trace;
+mod grouped_work;
 mod handlers;
 
 mod content_input;

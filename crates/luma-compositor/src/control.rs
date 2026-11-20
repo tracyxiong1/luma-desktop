@@ -508,6 +508,7 @@ impl Control {
                                 })
                             {
                                 if state.applications.bind(window, &request) {
+                                    state.needs_redraw |= state.grouped_work.enabled;
                                     reply["status"] = json!("accepted");
                                 } else {
                                     reply["reason"] = json!("invalid_application_claim");
@@ -526,6 +527,7 @@ impl Control {
                                 // this claim during model refresh. Worker
                                 // cleanup is idempotent even in that order.
                                 state.applications.unbind(id);
+                                state.needs_redraw |= state.grouped_work.enabled;
                                 reply["status"] = json!("accepted");
                             } else {
                                 reply["reason"] = json!("invalid_window");
@@ -1236,6 +1238,9 @@ impl Luma {
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});
         if let Some(overview) = self.overview_summary(model["windows"].as_array().unwrap()) {
             model["overview"] = overview;
+        }
+        if self.grouped_work.enabled {
+            model["grouped_work"] = self.grouped_work_model();
         }
         if self.screen_keyboard.enabled() {
             model["screen_keyboard"] = self.screen_keyboard_model();

@@ -52,6 +52,7 @@ pub struct Luma {
     pub xwayland_generation: u64,
     pub switcher: crate::switcher::Switcher,
     pub(crate) overview: crate::overview::Overview,
+    pub(crate) grouped_work: crate::grouped_work::GroupedWork,
     pub(crate) dock_thumbnail: Option<crate::dock_thumbnail::DockThumbnail>,
     pub(crate) dock_output_layout: Option<(Rectangle<i32, Logical>, f64)>,
     pub(crate) dock_folder_drop: crate::dock_folder_drop::FolderDrop,
@@ -209,6 +210,7 @@ impl Luma {
             xwayland_generation: 1,
             switcher: Default::default(),
             overview: Default::default(),
+            grouped_work: Default::default(),
             dock_thumbnail: None,
             dock_output_layout: None,
             dock_folder_drop: Default::default(),
@@ -362,6 +364,9 @@ impl Luma {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(crate::pointer_focus::PointerFocus, Point<f64, Logical>)> {
+        if self.grouped_work_card_at(pos).is_some() {
+            return None;
+        }
         self.window_under(pos)
             .filter(|(window, _)| self.modal_target(window) == **window)
             .and_then(|(window, location)| {

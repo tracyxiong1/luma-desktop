@@ -576,6 +576,7 @@ impl Luma {
             !self.is_shell(w)
                 && self.window_workspace_admitted(w)
                 && self.on_current_workspace(w)
+                && self.grouped_work_contains(w)
                 && self.window_output(w) == Some(output)
                 && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                 && self.mapped_windows.contains(*w)

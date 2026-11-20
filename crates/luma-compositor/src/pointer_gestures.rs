@@ -157,6 +157,7 @@ impl Luma {
         if self.overview.scene.is_some()
             || self.switcher.active
             || self.window_under(point).is_some()
+            || self.grouped_work_card_at(point).is_some()
         {
             return None;
         }
