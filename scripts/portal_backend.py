@@ -1,4 +1,4 @@
-"""Session-local FileChooser and Settings backends for the standard portal."""
+"""Session-local FileChooser, Settings and Screenshot backends for the standard portal."""
 import argparse
 import asyncio
 import ctypes
@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 
 from portal_runtime import verify
@@ -13,6 +14,7 @@ sys.path.insert(0,str(verify()))
 from dbus_next import Message,MessageType,Variant,NameFlag,RequestNameReply
 from dbus_next.aio import MessageBus
 import portal_settings
+import portal_screenshot
 from qt_runtime import prepare
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -64,9 +66,11 @@ def request_data(message):
 
 
 class Backend:
-    def __init__(self,bus,environment,output):
+    def __init__(self,bus,environment,output,screenshot):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.settings = portal_settings.PortalSettings(self.publish_setting)
+        self.screenshot = screenshot
+        self.screenshot_handle = None
 
     def publish_setting(self, key, value):
         self.bus.send(Message.new_signal(OBJECT, portal_settings.INTERFACE, 'SettingChanged',
@@ -104,6 +108,62 @@ class Backend:
             except asyncio.TimeoutError:process.kill();await process.wait()
         self.record()
 
+    async def confirm_screenshot(self, value, app_id):
+        server, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        with server, child:
+            epoch = await self.screenshot.start(server)
+            if value['cancelled']:
+                return None
+            environment = dict(self.environment, WAYLAND_SOCKET=str(child.fileno()))
+            process = await asyncio.create_subprocess_exec(
+                str(ROOT/'.local/venv/bin/python'), str(ROOT/'scripts/portal_screenshot_ui.py'),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                env=environment, pass_fds=(child.fileno(),))
+        value['process'] = process
+        self.record()
+        if value['cancelled']:
+            return None
+        request = json.dumps({'app_id': app_id}).encode()+b'\n'
+        decision, _ = await asyncio.wait_for(process.communicate(request), 90)
+        if value['cancelled'] or decision == b'canceled\n':
+            return None
+        if process.returncode != 0 or decision != b'approved\n':
+            raise OSError('The screenshot confirmation window did not return a decision')
+        return epoch
+
+    async def capture_screenshot(self, message):
+        handle, app_id, parent_window, _ = message.body
+        results = {}
+        response = 2
+        if (not self.stopping and self.screenshot is not None and self.screenshot_handle is None
+                and handle.startswith(OBJECT+'/request/') and handle not in self.active
+                and len(app_id) <= 256 and len(parent_window) <= 1024):
+            value = dict(sender=message.sender, cancelled=False)
+            self.active[handle] = value
+            self.screenshot_handle = handle
+            self.record()
+            try:
+                epoch = await self.confirm_screenshot(value, app_id)
+                if epoch is None:
+                    response = 1
+                elif await self.authorized(message) and not value['cancelled']:
+                    path = await self.screenshot.finish(epoch)
+                    if value['cancelled']:
+                        path.unlink(missing_ok=True)
+                    else:
+                        results = {'uri': Variant('s', path.as_uri())}
+                        response = 0
+            except (OSError, TimeoutError) as error:
+                print(f'Screenshot could not complete: {error}', file=sys.stderr, flush=True)
+                response = 2
+            finally:
+                if (process := value.get('process')) is not None and process.returncode is None:
+                    await self.stop_request(value)
+                self.active.pop(handle, None)
+                self.screenshot_handle = None
+                self.record()
+        self.bus.send(Message.new_method_return(message, 'ua{sv}', [response, results]))
+
     async def request(self,message):
         try:
             if not await self.authorized(message):
@@ -112,6 +172,14 @@ class Backend:
                 value=self.active.get(message.path)
                 if value and value['sender']==message.sender:await self.stop_request(value)
                 self.bus.send(Message.new_method_return(message));return
+            if message.interface == portal_screenshot.INTERFACE:
+                await self.capture_screenshot(message)
+                return
+            if message.interface == portal_screenshot.ACCESS_INTERFACE:
+                # Frontend 1.16 requires an Access backend even for Screenshot
+                # v1, where approval happens inside the Screenshot call.
+                self.bus.send(Message.new_method_return(message, 'ua{sv}', [2, {}]))
+                return
             if self.stopping or len(self.active)>=8:raise ValueError('The chooser is busy')
             handle,request,encoded=request_data(message)
             if handle in self.active:raise ValueError('The request handle is already active')
@@ -160,7 +228,8 @@ class Backend:
                 self.bus.send(Message.new_method_return(message,signature='s',body=['<node><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface></node>']));return True
         if message.path==OBJECT:
             if message.interface=='org.freedesktop.DBus.Introspectable'and message.member=='Introspect':
-                self.bus.send(Message.new_method_return(message,signature='s',body=[XML]));return True
+                xml = XML.replace('</node>', portal_screenshot.XML+'</node>') if self.screenshot else XML
+                self.bus.send(Message.new_method_return(message,signature='s',body=[xml]));return True
             if message.interface=='org.freedesktop.DBus.Properties':
                 if message.member=='Get'and message.body==[INTERFACE,'version']:
                     self.bus.send(Message.new_method_return(message,signature='v',body=[Variant('u',2)]));return True
@@ -172,20 +241,38 @@ class Backend:
                 if message.member == 'GetAll' and message.body == [portal_settings.INTERFACE]:
                     self.bus.send(Message.new_method_return(message, 'a{sv}', [{'version': Variant('u', portal_settings.VERSION)}]))
                     return True
+                if self.screenshot and message.member == 'Get' and message.body == [portal_screenshot.INTERFACE, 'version']:
+                    self.bus.send(Message.new_method_return(message, 'v', [Variant('u', portal_screenshot.VERSION)]))
+                    return True
+                if self.screenshot and message.member == 'GetAll' and message.body == [portal_screenshot.INTERFACE]:
+                    self.bus.send(Message.new_method_return(message, 'a{sv}', [{'version': Variant('u', portal_screenshot.VERSION)}]))
+                    return True
+                if self.screenshot and message.member == 'GetAll' and message.body == [portal_screenshot.ACCESS_INTERFACE]:
+                    self.bus.send(Message.new_method_return(message, 'a{sv}', [{}]))
+                    return True
             if message.interface == portal_settings.INTERFACE:
                 signatures = {'Read': 'ss', 'ReadAll': 'as'}
                 if signatures.get(message.member) == message.signature:
                     self.spawn(self.read_settings(message))
                     return True
             if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
+            if (self.screenshot and message.interface == portal_screenshot.INTERFACE
+                    and message.member == 'Screenshot' and message.signature == 'ossa{sv}'):
+                self.spawn(self.request(message))
+                return True
+            if (self.screenshot and message.interface == portal_screenshot.ACCESS_INTERFACE
+                    and message.member == 'AccessDialog' and message.signature == 'osssssa{sv}'):
+                self.spawn(self.request(message))
+                return True
         if message.interface=='org.freedesktop.impl.portal.Request'and message.member=='Close'and message.signature=='':self.spawn(self.request(message));return True
         return False
 
 
-async def serve(output):
+async def serve(output, screenshot_fd):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
-    bus=await MessageBus().connect();backend=Backend(bus,environment,output);bus.add_message_handler(backend.dispatch)
+    screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
+    bus=await MessageBus().connect();backend=Backend(bus,environment,output,screenshot);bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
@@ -200,14 +287,17 @@ async def serve(output):
     backend.stopping=True
     for value in list(backend.active.values()):await backend.stop_request(value)
     if backend.tasks:await asyncio.gather(*list(backend.tasks),return_exceptions=True)
+    if screenshot:
+        screenshot.close()
     backend.record();bus.disconnect();disconnected.cancel();stopping.cancel()
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--state-log',type=Path);args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--state-log',type=Path)
+    parser.add_argument('--screenshot-fd', type=int);args=parser.parse_args()
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
-    asyncio.run(serve(args.state_log));return 0
+    asyncio.run(serve(args.state_log, args.screenshot_fd));return 0
 
 
 if __name__=='__main__':raise SystemExit(main())

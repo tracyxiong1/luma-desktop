@@ -705,15 +705,20 @@ pub fn init_winit(
                             2
                         }
                     });
-                    {
+                    let screenshot = state.take_screenshot_request(&presented);
+                    let screenshot = {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         canvas.render(state, &presented, renderer, &mut framebuffer, size);
-                    }
+                        screenshot.map(|request| request.read(renderer, &framebuffer, size))
+                    };
                     if !canvas.backdrop_available() {
                         state.needs_redraw |= state.background_effects.renderer_failed();
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
+                    if let Some(screenshot) = screenshot {
+                        screenshot.deliver(backend.renderer());
+                    }
                     state.confirm_session_lock_frame(locked);
                     if state.virtual_secondary.is_some()
                         && state.output_presented_serial != state.output_applied_serial

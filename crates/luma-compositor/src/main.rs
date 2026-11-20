@@ -28,6 +28,7 @@ mod profile_storage;
 mod qt_appmenu;
 mod remote_input;
 mod remote_seat;
+mod screenshot;
 mod session_lock;
 mod session_watchdog;
 mod shell_actions;
@@ -72,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<Luma> = EventLoop::try_new()?;
     session_watchdog::install(&event_loop.handle())?;
     logind_lock::install(&event_loop.handle())?;
+    screenshot::install(&event_loop.handle())?;
 
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);

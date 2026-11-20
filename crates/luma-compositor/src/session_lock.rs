@@ -157,6 +157,7 @@ impl Luma {
         self.session_lock.restore_focus = self.remote_focus_target();
         self.quarantine_seat(false);
         self.session_lock.active = true;
+        self.screenshot.invalidate();
         self.dock_thumbnail = None;
         self.needs_redraw = true;
     }

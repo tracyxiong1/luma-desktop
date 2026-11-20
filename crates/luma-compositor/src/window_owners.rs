@@ -221,6 +221,7 @@ impl Luma {
     pub(crate) fn window_workspace_admitted(&self, window: &Window) -> bool {
         if window.x11_surface().is_none() {
             return self.is_shell(window)
+                || self.is_screenshot_review(window)
                 || self.native_connection_instance_admitted(window)
                 || self
                     .window_owners

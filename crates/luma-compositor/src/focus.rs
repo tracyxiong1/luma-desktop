@@ -432,6 +432,13 @@ impl Luma {
             }
             return;
         }
+        if self.screenshot.review_surface(&surface) {
+            self.cancel_overview();
+            self.assign_window_workspace(window, None);
+            self.claim_window_workspace(window);
+            self.activate(window);
+            return;
+        }
         if window
             .x11_surface()
             .is_some_and(|x| x.is_override_redirect())

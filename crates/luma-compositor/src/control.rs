@@ -836,7 +836,9 @@ impl Luma {
         {
             return ActionState::Failed;
         }
-        let reveal_desktop_windows = self.workspaces.desktop_shown && !self.is_shell(window);
+        let reveal_desktop_windows = self.workspaces.desktop_shown
+            && !self.is_shell(window)
+            && !self.is_screenshot_review(window);
         if (reveal_desktop_windows && authority.is_none())
             || (self.workspaces.desktop_shown
                 && self.is_content_dialog(window)

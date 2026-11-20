@@ -1,0 +1,304 @@
+//! One-shot framebuffer export for the launcher-owned screenshot portal.
+use std::{
+    fs::File,
+    io::{IoSliceMut, Write},
+    mem::MaybeUninit,
+    os::fd::{FromRawFd, OwnedFd, RawFd},
+    os::unix::fs::FileTypeExt,
+    os::unix::net::UnixStream,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use rustix::{
+    fs::{fcntl_add_seals, SealFlags},
+    net::{
+        recv, recvmsg, send, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+        SendFlags,
+    },
+};
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            gles::{GlesMapping, GlesRenderer, GlesTarget},
+            ExportMem, TextureMapping,
+        },
+    },
+    desktop::Window,
+    reexports::{
+        calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction},
+        wayland_server::{backend::ClientId, protocol::wl_surface::WlSurface, Resource},
+    },
+    utils::{Physical, Rectangle, Size},
+    wayland::seat::WaylandFocus,
+};
+
+use crate::{state::ClientState, Luma};
+
+const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_PIXELS: u64 = 3200 * 2400;
+
+#[derive(Default)]
+pub(crate) struct Screenshot {
+    epoch: u64,
+    review: Option<ClientId>,
+    pending: Option<Request>,
+}
+
+pub(crate) struct Request {
+    peer: OwnedFd,
+    pixels: OwnedFd,
+    review: ClientId,
+    expires: Instant,
+}
+
+pub(crate) struct Captured {
+    peer: OwnedFd,
+    pixels: OwnedFd,
+    mapping: Option<GlesMapping>,
+    size: Size<i32, Physical>,
+}
+
+impl Screenshot {
+    pub(crate) fn invalidate(&mut self) {
+        self.epoch = self.epoch.saturating_add(1);
+        self.pending = None;
+    }
+
+    pub(crate) fn review_surface(&self, surface: &WlSurface) -> bool {
+        self.review.as_ref().is_some_and(|review| {
+            surface
+                .client()
+                .is_some_and(|client| &client.id() == review)
+        })
+    }
+}
+
+fn peer_waiting(peer: &OwnedFd) -> bool {
+    // Each request has a fresh return socket. EOF retires a canceled request,
+    // and the caller never sends any bytes on this return channel.
+    matches!(
+        recv(peer, &mut [0u8; 1], RecvFlags::DONTWAIT | RecvFlags::PEEK),
+        Err(rustix::io::Errno::AGAIN)
+    )
+}
+
+impl Luma {
+    pub(crate) fn is_screenshot_review(&self, window: &Window) -> bool {
+        window
+            .wl_surface()
+            .is_some_and(|surface| self.screenshot.review_surface(&surface))
+    }
+
+    pub(crate) fn take_screenshot_request(&mut self, presented: &[Window]) -> Option<Request> {
+        let request = self.screenshot.pending.take()?;
+        if self.session_locked()
+            || request.expires <= Instant::now()
+            || !peer_waiting(&request.peer)
+        {
+            tracing::info!(
+                locked = self.session_locked(),
+                "Retired a screenshot frame request"
+            );
+            return None;
+        }
+
+        // The Qt confirmation process has exited. Its Wayland disconnect can
+        // be dispatched after the request arrives on the other socket.
+        if presented.iter().any(|window| {
+            window
+                .wl_surface()
+                .and_then(|surface| surface.client())
+                .is_some_and(|client| client.id() == request.review)
+        }) {
+            self.screenshot.pending = Some(request);
+            self.needs_redraw = true;
+            return None;
+        }
+        Some(request)
+    }
+}
+
+impl Request {
+    pub(crate) fn read(
+        self,
+        renderer: &mut GlesRenderer,
+        target: &GlesTarget<'_>,
+        size: Size<i32, Physical>,
+    ) -> Captured {
+        let mapping = if size.w <= 0 || size.h <= 0 || size.w as u64 * size.h as u64 > MAX_PIXELS {
+            None
+        } else {
+            renderer
+                .copy_framebuffer(
+                    target,
+                    Rectangle::from_size((size.w, size.h).into()),
+                    Fourcc::Abgr8888,
+                )
+                .map_err(|error| tracing::warn!(%error, "Cannot copy the screenshot framebuffer"))
+                .ok()
+        };
+        Captured {
+            peer: self.peer,
+            pixels: self.pixels,
+            mapping,
+            size,
+        }
+    }
+}
+
+fn read_frame(
+    renderer: &mut GlesRenderer,
+    mapping: &GlesMapping,
+    size: Size<i32, Physical>,
+    file: &mut File,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // This wire format is tightly packed RGBA8888 with the top scanline first.
+    let bytes = renderer.map_texture(mapping)?;
+    let stride = size.w as usize * 4;
+    if bytes.len() != stride * size.h as usize {
+        return Err("The framebuffer layout does not match RGBA8888".into());
+    }
+    if mapping.flipped() {
+        for row in bytes.chunks_exact(stride).rev() {
+            file.write_all(row)?;
+        }
+    } else {
+        file.write_all(bytes)?;
+    }
+    fcntl_add_seals(
+        file,
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+    )?;
+    Ok(())
+}
+
+impl Captured {
+    pub(crate) fn deliver(self, renderer: &mut GlesRenderer) {
+        let Some(mapping) = self.mapping else {
+            return;
+        };
+        // Mapping the pixel buffer may unbind the EGL window. Wait until after
+        // submit so the readback cannot destroy the current window surface.
+        if let Err(error) = read_frame(renderer, &mapping, self.size, &mut File::from(self.pixels))
+        {
+            tracing::warn!(%error, "Cannot read the screenshot framebuffer");
+            return;
+        }
+        let dims = [self.size.w.to_le_bytes(), self.size.h.to_le_bytes()].concat();
+        if let Err(error) = send(&self.peer, &dims, SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
+            tracing::debug!(%error, "Screenshot receiver closed");
+        }
+    }
+}
+
+pub(crate) fn install(
+    handle: &LoopHandle<'static, Luma>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(value) = std::env::var_os("LUMA_SCREENSHOT_FD") else {
+        return Ok(());
+    };
+    let fd: RawFd = value
+        .to_str()
+        .ok_or("Invalid screenshot descriptor")?
+        .parse()?;
+    if fd < 3
+        || !std::fs::metadata(format!("/proc/self/fd/{fd}"))?
+            .file_type()
+            .is_socket()
+    {
+        return Err("Screenshot descriptor is not an inherited socket".into());
+    }
+    // The launcher passes the peer only to the portal backend.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+    handle.insert_source(
+        Generic::new(socket, Interest::READ, Mode::Level),
+        |_, socket, state| {
+            let mut data = [0u8; 9];
+            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+            let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+            let message = match recvmsg(
+                socket,
+                &mut [IoSliceMut::new(&mut data)],
+                &mut ancillary,
+                RecvFlags::CMSG_CLOEXEC | RecvFlags::DONTWAIT,
+            ) {
+                Ok(message) if message.bytes == 0 => {
+                    state.screenshot.invalidate();
+                    return Ok(PostAction::Remove);
+                }
+                Ok(message) => message,
+                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {
+                    return Ok(PostAction::Continue)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Screenshot portal channel closed");
+                    state.screenshot.invalidate();
+                    return Ok(PostAction::Remove);
+                }
+            };
+            if message
+                .flags
+                .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+                || state.session_locked()
+            {
+                return Ok(PostAction::Continue);
+            }
+            let mut fds = ancillary
+                .drain()
+                .filter_map(|message| match message {
+                    RecvAncillaryMessage::ScmRights(fds) => Some(fds),
+                    _ => None,
+                })
+                .flatten();
+            let Some(peer) = fds.next() else {
+                return Ok(PostAction::Continue);
+            };
+            match (&data[..message.bytes], fds.next(), fds.next()) {
+                ([b'P'], Some(review_socket), None) if state.screenshot.pending.is_none() => {
+                    let review_socket = UnixStream::from(review_socket);
+                    let Ok(client) = state
+                        .display_handle
+                        .insert_client(review_socket, Arc::new(ClientState::default()))
+                    else {
+                        return Ok(PostAction::Continue);
+                    };
+                    state.screenshot.invalidate();
+                    state.screenshot.review = Some(client.id());
+                    tracing::info!(
+                        epoch = state.screenshot.epoch,
+                        "Registered screenshot consent surface"
+                    );
+                    let _ = send(
+                        &peer,
+                        &state.screenshot.epoch.to_le_bytes(),
+                        SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+                    );
+                }
+                ([b'S', epoch @ ..], Some(pixels), None)
+                    if epoch == state.screenshot.epoch.to_le_bytes()
+                        && state.screenshot.pending.is_none() =>
+                {
+                    if let Some(review) = state.screenshot.review.take() {
+                        tracing::info!(
+                            epoch = state.screenshot.epoch,
+                            "Queued a screenshot frame request"
+                        );
+                        state.screenshot.pending = Some(Request {
+                            peer,
+                            pixels,
+                            review,
+                            expires: Instant::now() + FRAME_TIMEOUT,
+                        });
+                        state.needs_redraw = true;
+                    }
+                }
+                _ => tracing::info!(bytes = message.bytes, "Rejected a screenshot portal packet"),
+            }
+            Ok(PostAction::Continue)
+        },
+    )?;
+    Ok(())
+}

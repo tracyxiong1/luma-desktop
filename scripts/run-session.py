@@ -199,7 +199,7 @@ def main():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
-    parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser and Settings backends with the locked frontend")
+    parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
@@ -304,6 +304,7 @@ def main():
     env.pop('LUMA_LOCK_ACCESSIBILITY_HELPER', None)
     env.pop('LUMA_LOCK_ACCESSIBILITY_BUS', None)
     env.pop('LUMA_LOGIND_LOCK_FD', None)
+    env.pop('LUMA_SCREENSHOT_FD', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
     env.pop('LUMA_WINDOW_PLACEMENT_PATH', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
@@ -360,6 +361,7 @@ def main():
     session_bus = None
     notification_broker = None
     core_health = None
+    screenshot_portal = None
     core_unresponsive = False
     xvfb = None
     backend_paths = None
@@ -523,6 +525,11 @@ def main():
             watchdog_fd = peers.enter_context(watchdog_peer).fileno()
             compositor_env['LUMA_CORE_HEALTH_FD'] = str(watchdog_fd)
             core_fds = (*compositor_fds, watchdog_fd)
+            if args.with_portal:
+                screenshot_core, screenshot_portal = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                screenshot_fd = peers.enter_context(screenshot_core).fileno()
+                compositor_env['LUMA_SCREENSHOT_FD'] = str(screenshot_fd)
+                core_fds += (screenshot_fd,)
             if args.with_logind_lock:
                 lock_core, lock_monitor = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 lock_fd = peers.enter_context(lock_core).fileno()
@@ -792,7 +799,11 @@ def main():
                     return document_state
                 wait_until(document_ready,children)
                 (run/'document-state.json').write_text(json.dumps(document_state,indent=2)+'\n')
-            portal_backend=launch(['/usr/bin/python3','scripts/portal_backend.py','--state-log',str(run/'portal-state.json')], 'portal-backend', qt_env)
+            with screenshot_portal:
+                screenshot_fd = screenshot_portal.fileno()
+                portal_backend = launch(['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log',
+                                         str(run/'portal-state.json'), '--screenshot-fd', str(screenshot_fd)],
+                                        'portal-backend', qt_env, pass_fds=(screenshot_fd,))
             wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
             portal_frontend=launch([str(portal_prefix/'usr/libexec/xdg-desktop-portal'),'--verbose'], 'portal-frontend', portal_env)
             wait_until(lambda:'org.freedesktop.portal.Desktop acquired'in(run/'portal-frontend.log').read_text(),children)
@@ -1222,6 +1233,8 @@ def main():
             notification_broker.close()
         if core_health is not None:
             core_health.close()
+        if screenshot_portal is not None:
+            screenshot_portal.close()
         if supervisor is not None:
             try:
                 if not core_unresponsive and compositor.poll() is None:
