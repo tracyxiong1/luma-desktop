@@ -80,6 +80,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 右侧缩略图放不下时，把指针移到侧栏上滚动，即可看到其余组。每格滚轮移动一张卡片，左侧细条显示当前位置。[侧栏滚动验证](docs/verification/2026-11-20-m5-work-rail-overflow.md)
 
+在分组模式中按 `Super+F8` 可用键盘浏览侧栏。按 ↑ 或 ↓ 移动，Home 或 End 跳到首尾，Enter 切组，Space 合组。按 Esc 退出浏览并继续在原窗口输入。[侧栏键盘验证](docs/verification/2026-11-20-m5-work-rail-keyboard.md)
+
 在虚拟双屏会话中，两屏各自显示所属窗口。方向键可跨屏选窗，工作区编号可在任一屏点击或作为拖拽目标。[双屏总览验证](docs/verification/2026-11-19-m2-dual-output-overview.md)
 
 总览底部显示选中的窗口标题。Orca 可以读出标题、位置和最小化状态。按 Esc 返回原应用。[Orca 总览验证](docs/verification/2026-11-19-m2-overview-orca.md)
