@@ -1,6 +1,6 @@
 # 门户运行依赖
 
-Luma 的 Qt Quick FileChooser 后端使用独立 Python D-Bus 运行时，前端和 Document Portal 使用用户目录中的标准 xdg-desktop-portal。准备过程只下载、校验并解包到仓库 `.local`，不安装系统包或修改宿主桌面服务。
+Luma 的 Qt Quick 门户后端使用独立 Python D-Bus 运行时，前端和 Document Portal 来自 Debian 的 xdg-desktop-portal。准备过程在仓库 `.local` 中下载、校验、解包和编译，宿主桌面服务继续使用自身配置。
 
 ## 准备和检查
 
@@ -15,11 +15,13 @@ scripts/run-session.sh --with-portal
 scripts/run-session.sh --with-document-portal
 ```
 
-默认 bootstrap 准备依赖，默认 build 校验已准备的文件。`--with-portal` 启用普通 FileChooser；`--with-document-portal` 同时启用真实 FUSE 文档导出，并隐含 `--with-portal`。两者均为显式运行模式。
+默认 bootstrap 准备依赖，默认 build 校验并按需构建前端。`--with-portal` 启用 FileChooser、Settings 和 Screenshot。`--with-document-portal` 隐含 `--with-portal`，并启用 FUSE 文档导出。
 
 `source.json` 锁定 dbus-next 0.2.3 的纯 Python wheel、下载地址、SHA-256 和 30 个文件。安装器先验证 wheel，再逐文件核对，发布只读 `.local/portal-runtimes/<wheel-sha256>`；保留 MIT 许可证和元数据。
 
-`frontend.json` 锁定 Debian 12 amd64 的 xdg-desktop-portal 1.16.0-2，以及 libjson-glib、libpipewire、libfuse3 和 fuse3 共五个包的版本、归档摘要、74 个文件或链接。前端、文档服务和 fusermount3 均来自该锁。发布目录为 `.local/portal-builds/<lock-sha256>`，去除 setuid 权限，保留包内版权和文档；修改已发布文件会导致检查失败。
+`frontend.json` 锁定 Debian 12 amd64 的 xdg-desktop-portal 1.16.0-2，以及 libjson-glib、libpipewire、libfuse3 和 fuse3 共五个包的版本、归档摘要、74 个文件或链接。文档服务、权限存储和 fusermount3 来自该锁。发布目录为 `.local/portal-builds/<lock-sha256>`，去除 setuid 权限并保留包内版权和文档。
+
+`frontend-source.json` 锁定同版本的 Debian 源码及补丁、编译 SDK、Luma 补丁和前端二进制摘要。本地构建使用 Debian 12 amd64 工具链，已在 GCC 12.2.0 与 Binutils 2.40 上复现。前端发布到 `.local/portal-builds/source-<lock-sha256>/xdg-desktop-portal`。启动时核对成品摘要与权限，每次构建仅替换前端可执行文件。[导出失败验证](../../docs/verification/2026-11-20-m1-screenshot-export-failure.md)
 
 `sandbox.json` 为真实沙箱验证另锁定 bubblewrap `0.8.0-2+deb12u1` 和 xdg-dbus-proxy `0.1.4-3+deb12u1` 两个包与 18 个文件，发布只读 `.local/portal-sandboxes/<lock-sha256>`。sysctl 文件只作为包内容保留，不安装或应用。验证不使用宿主 PATH 中同名工具，不安装 Flatpak。
 
@@ -47,7 +49,7 @@ python3 scripts/verify-display-lease-namespace.py
 
 验证器使用真实 bubblewrap 根目录、PID/网络等命名空间、零有效 capabilities、只读 `/.flatpak-info`，以及只允许公共 Desktop/Documents 的真实过滤代理。原宿主路径不挂入客户端；客户端的文档目录只绑定 `by-app/<app-id>` 视图。标准 frontend 从代理原进程的实际根目录识别应用，不由测试注入授权结果。客户端经公共 FileChooser 请求，用户输入由真实 Qt 窗口／RFB 产生，再实际读取或创建返回的 FUSE 文件；另核对系统 Documents 的 Info/List 和撤销结果。
 
-这是 Flatpak 兼容元数据的实际隔离测试客户端，不是完整 Flatpak 安装或第三方应用验收。完整安装包身份、恶意同用户进程、所有沙箱和权限矩阵、跨会话持久恢复、父窗口／完整模态、AT/Orca 与资源预算仍开放。OpenURI、Settings、截图和录屏等其他门户尚未实现。
+验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、跨会话持久恢复、父窗口／完整模态、AT/Orca 与资源预算仍开放。Settings 和 Screenshot 已有分项验证，OpenURI 与录屏仍待实现。
 
 ## 来源
 
