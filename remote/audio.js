@@ -1,0 +1,133 @@
+const START_DELAY = 0.06;
+const MAX_SCHEDULED = 0.18;
+
+export class RemoteAudio {
+  constructor(button, status) {
+    this.button = button;
+    this.status = status;
+    this.lease = null;
+    this.format = null;
+    this.playback = null;
+    this.render();
+    button.addEventListener('click', () => {
+      if (this.playback) this.stop('声音已停止。');
+      else if (this.lease && this.format) void this.start();
+    });
+  }
+
+  update(lease, format) {
+    format = window.AudioContext ? format : null;
+    if (lease === this.lease && format === this.format) return;
+    if (lease !== this.lease) this.stop();
+    this.lease = lease;
+    this.format = format;
+    this.render();
+  }
+
+  render(message = '', retry = false) {
+    this.button.disabled = !this.lease || !this.format;
+    this.button.textContent = this.playback ? '停止声音' : retry ? '重试声音' : '播放声音';
+    this.button.setAttribute('aria-pressed', String(Boolean(this.playback)));
+    this.button.title = message || (this.format ? '播放远端桌面声音' : '此会话未启用声音或浏览器不支持播放');
+    this.status.textContent = message;
+  }
+
+  stop(message, retry = false) {
+    const previous = this.playback;
+    this.playback = null;
+    if (previous) {
+      previous.controller.abort();
+      clearTimeout(previous.timer);
+      // Drop queued audio before closing the browser context asynchronously.
+      previous.output.disconnect();
+      void previous.context.close().catch(() => {});
+    }
+    this.render(message, retry);
+  }
+
+  async start() {
+    const lease = this.lease;
+    const {rate, channels, frame_samples: samples} = this.format;
+    const playback = {controller: new AbortController(), next: 0};
+    try {
+      playback.context = new AudioContext();
+      playback.output = playback.context.createGain();
+      playback.output.connect(playback.context.destination);
+    } catch {
+      void playback.context?.close().catch(() => {});
+      this.render('浏览器无法启动声音，请重试。', true);
+      return;
+    }
+    this.playback = playback;
+    this.render('正在连接声音…');
+    playback.timer = setTimeout(() => {
+      if (this.playback === playback) this.stop('声音连接超时，请重试。', true);
+    }, 3500);
+    try {
+      await playback.context.resume();
+      if (this.playback !== playback) return;
+      const response = await fetch('/audio', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({lease}), signal: playback.controller.signal,
+      });
+      clearTimeout(playback.timer);
+      if (this.playback !== playback) return;
+      if (!response.ok) {
+        const {error} = await response.json();
+        if (this.playback === playback) this.stop(error === 'audio_locked' ?
+          '桌面已锁定，解锁后可开启声音。' : '声音暂时不可用，请重试。', true);
+        return;
+      }
+      if (!response.body || response.headers.get('Content-Type') !== 'application/octet-stream') {
+        throw new Error('Invalid audio stream');
+      }
+      this.render('正在播放远端桌面声音。');
+      const reader = response.body.getReader();
+      const frame = new Uint8Array(samples * channels * 2);
+      let filled = 0;
+      try {
+        while (this.playback === playback) {
+          const {done, value} = await reader.read();
+          if (done || this.playback !== playback) break;
+          for (let offset = 0; offset < value.length;) {
+            const bytes = Math.min(frame.length - filled, value.length - offset);
+            frame.set(value.subarray(offset, offset + bytes), filled);
+            offset += bytes;
+            filled += bytes;
+            if (filled === frame.length) {
+              this.playFrame(playback, frame, rate, channels, samples);
+              filled = 0;
+            }
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (this.playback === playback) this.stop('远端声音已停止，可手动重试。', true);
+    } catch {
+      if (this.playback === playback) this.stop('声音暂时不可用，请重试。', true);
+    }
+  }
+
+  playFrame(playback, frame, rate, channels, samples) {
+    const {context, output} = playback;
+    if (context.state !== 'running') return;
+    const now = context.currentTime;
+    if (playback.next < now) playback.next = now + START_DELAY;
+    if (playback.next + samples / rate > now + MAX_SCHEDULED) return;
+    const audio = context.createBuffer(channels, samples, rate);
+    const input = new DataView(frame.buffer);
+    for (let channel = 0; channel < channels; channel++) {
+      const data = audio.getChannelData(channel);
+      for (let i = 0; i < samples; i++) {
+        data[i] = input.getInt16((i * channels + channel) * 2, true) / 32768;
+      }
+    }
+    const source = context.createBufferSource();
+    source.buffer = audio;
+    source.connect(output);
+    source.onended = () => source.disconnect();
+    source.start(playback.next);
+    playback.next += samples / rate;
+  }
+}

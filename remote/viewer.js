@@ -2,6 +2,7 @@ import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import { releaseCapture } from '/novnc/core/util/events.js';
 import { ConnectionHealth } from '/connection-health.js';
+import { RemoteAudio } from '/audio.js';
 
 // noVNC 1.3 has no public encoding-order option. Keep this small adapter pinned
 // and tested: never negotiate Tight/JPEG for the static lossless reference.
@@ -72,6 +73,7 @@ const status = document.querySelector('#status');
 const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
+const audio = new RemoteAudio(document.querySelector('#audio'), document.querySelector('#audio-status'));
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
 const secondaryDisplay = document.querySelector('#secondary-display');
@@ -90,6 +92,7 @@ let rfb = null;
 let lease = null;
 let connected = false;
 let imeEnabled = false;
+let audioFormat = null;
 let connectGeneration = 0;
 let outputGeneration = 0;
 let outputSequence = 0;
@@ -106,6 +109,7 @@ function state(name, text) {
   connected = name === 'connected';
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
+  audio.update(connected || name === 'resizing' ? lease : null, audioFormat);
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
@@ -214,6 +218,7 @@ async function connect(token = null) {
     }
     imeEnabled = session.ime;
     clipboardMax = session.clipboard?.max_bytes || 0;
+    audioFormat = session.audio;
     clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
     clipboardSequence = 0;
     document.querySelector('footer').textContent = imeEnabled

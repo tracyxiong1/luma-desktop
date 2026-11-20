@@ -25,3 +25,5 @@ footer { padding: 7px 24px; color: #657087; font-size: 12px; }
   font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; resize: vertical; }
 #clipboard-limit, #clipboard-status { color: #526079; font-size: 13px; }
 #clipboard-status { min-height: 1.25em; margin-bottom: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -10,14 +10,15 @@ from display_lease import DisplayLease, wait_xserver
 
 
 class BrowserFixture:
-    def __init__(self, run, playwright, size=(1440, 1040)):
+    def __init__(self, run, playwright, size=(1440, 1040), *, environment=None):
         self.children = []
         self.browser = None
         self.display_lease = None
         try:
             self.display_lease = DisplayLease(300, 400)
             display = self.display_lease.number
-            self.env = dict(os.environ, DISPLAY=f':{display}', XAUTHORITY=str(run / 'browser-Xauthority'))
+            self.env = dict(os.environ, **(environment or {}))
+            self.env.update(DISPLAY=f':{display}', XAUTHORITY=str(run / 'browser-Xauthority'))
             subprocess.run(['xauth', '-f', self.env['XAUTHORITY'], 'add', self.env['DISPLAY'],
                             '.', secrets.token_hex(16)], check=True, capture_output=True)
             with (run / 'browser-xvfb.log').open('wb') as log:

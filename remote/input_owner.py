@@ -417,6 +417,18 @@ class InputOwner:
             raise OwnerError('clipboard_unavailable', 409)
         return result
 
+    def audio_generation(self, lease):
+        with self._serial() as deadline:
+            self._active(lease)
+            reply = self._rpc('remote_audio', deadline, **lease.command_fields())
+            self._active(lease)
+            if reply.get('status') != 'accepted':
+                raise OwnerError(reply.get('reason', 'audio_unavailable'), 409)
+            generation = reply.get('lock_generation')
+            if type(generation) is not int or generation < 0:
+                raise OwnerError('audio_unavailable')
+            return generation
+
     def output(self, lease):
         with self._serial() as deadline:
             self._active(lease)

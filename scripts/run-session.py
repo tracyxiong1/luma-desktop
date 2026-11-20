@@ -27,6 +27,7 @@ from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
+from remote_audio import AudioRuntime, AudioUnavailable
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
 from session_profile import SessionProfile
 from terminal_session import install_terminal
@@ -207,6 +208,8 @@ def main():
     remote_mode.add_argument("--with-remote", action="store_true")
     parser.add_argument("--with-remote-clipboard", action="store_true",
                         help="allow manual text clipboard transfer with the active browser")
+    parser.add_argument("--with-remote-audio", action="store_true",
+                        help="route desktop sound to the active browser from a private audio server")
     remote_mode.add_argument("--host-wayland", type=Path,
                              help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
@@ -222,6 +225,8 @@ def main():
     args = parser.parse_args()
     if args.with_remote_clipboard and not args.with_remote:
         parser.error("--with-remote-clipboard requires --with-remote")
+    if args.with_remote_audio and (not args.with_remote or args.audio_socket):
+        parser.error("--with-remote-audio requires --with-remote and owns its audio server")
     if args.host_wayland is not None:
         args.host_wayland = args.host_wayland.expanduser().resolve()
         if not args.host_wayland.is_socket():
@@ -463,6 +468,15 @@ def main():
             except (OSError, RuntimeError) as error:
                 parser.error(f'Cannot use session profile: {error}')
             env.update(session_profile.environment())
+        if args.with_remote_audio:
+            try:
+                audio = AudioRuntime(runtime)
+            except AudioUnavailable as error:
+                parser.error(str(error))
+            daemon = audio.start(launch)
+            wait_until(audio.socket.is_socket, [daemon], timeout=5)
+            env.update(audio.client_environment())
+            audio_server = env['PULSE_SERVER']
         token = secrets.token_urlsafe(32)
         token_path = runtime / "control.token"
         token_path.write_text(token)
@@ -899,6 +913,7 @@ def main():
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
                               *(['--ime'] if args.with_ime else []),
+                              *(['--audio'] if args.with_remote_audio else []),
                               *(['--clipboard'] if args.with_remote_clipboard else [])],
                              f'remote-gateway-{remote_generation}', remote_environment)
             gateway_pids.add(gateway.pid)

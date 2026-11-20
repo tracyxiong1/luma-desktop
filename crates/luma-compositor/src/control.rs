@@ -239,13 +239,14 @@ impl Control {
                         | "set_virtual_secondary_connected"
                         | "set_virtual_secondary_rotation"
                 );
-                let remote_authorization = if output_command || command == "remote_clipboard" {
-                    state
-                        .remote_input
-                        .authorize_owner(peer.id, peer.pid, &request)
-                } else {
-                    Ok(())
-                };
+                let remote_authorization =
+                    if output_command || matches!(command, "remote_clipboard" | "remote_audio") {
+                        state
+                            .remote_input
+                            .authorize_owner(peer.id, peer.pid, &request)
+                    } else {
+                        Ok(())
+                    };
                 if !peer.authenticated {
                     if command == "hello"
                         && request["version"] == 1
@@ -342,6 +343,16 @@ impl Control {
                             }
                             Err(reason) => reply["reason"] = json!(reason),
                         },
+                        "remote_audio" => {
+                            if !state.remote_input.enabled() {
+                                reply["reason"] = json!("audio_disabled");
+                            } else if state.session_locked() {
+                                reply["reason"] = json!("audio_locked");
+                            } else {
+                                reply["status"] = json!("accepted");
+                                reply["lock_generation"] = json!(state.session_lock.generation);
+                            }
+                        }
                         "clipboard_history" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");

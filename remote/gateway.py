@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_owner import CLIPBOARD_MAX_BYTES, InputOwner, OwnerError
+from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 
 
@@ -122,10 +123,11 @@ class Handler(ProxyRequestHandler):
                 if authenticated:
                     state.update(input_state)
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES} if self.server.clipboard else None
+                    state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path not in ('/', '/viewer.js', '/connection-health.js', '/style.css') and not path.startswith('/novnc/'):
+        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)
         super().do_GET()
 
@@ -133,10 +135,13 @@ class Handler(ProxyRequestHandler):
         if not self.allowed_origin():
             return self.json_response(403, {'error': 'origin'}, close=True)
         clipboard = self.path == '/clipboard'
-        if clipboard and not self.authenticated():
+        audio = self.path == '/audio'
+        if (clipboard or audio) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
         if clipboard and not self.server.clipboard:
             return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
+        if audio and self.server.audio is None:
+            return self.json_response(403, {'error': 'audio_disabled'}, close=True)
         try:
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
@@ -177,6 +182,8 @@ class Handler(ProxyRequestHandler):
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(200, result)
+        if audio:
+            return self.stream_audio(data.get('lease'))
         if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.authenticated():
             try:
                 connection = self.lease_connection(data.get('lease'))
@@ -194,6 +201,57 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
+
+    def stream_audio(self, browser_lease):
+        owner = self.server.input_owner
+        try:
+            connection = self.lease_connection(browser_lease)
+        except OwnerError as error:
+            return self.json_response(error.status, {'error': error.reason}, close=True)
+        if not self.server.audio_lock.acquire(blocking=False):
+            return self.json_response(409, {'error': 'audio_busy'}, close=True)
+        started = False
+        self.close_connection = True
+        peer = self.connection
+
+        def active():
+            return (not connection.stop.is_set() and not self.server.stopping.is_set()
+                    and owner.pump_allowed(connection.lease))
+
+        try:
+            generation = owner.audio_generation(connection.lease)
+            peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+            peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            peer.settimeout(.2)
+            with self.server.audio.capture() as capture:
+                while (frame := read_frame(capture, peer, active)) is not None:
+                    if owner.audio_generation(connection.lease) != generation or not active():
+                        break
+                    if not started:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/octet-stream')
+                        self.send_header('Connection', 'close')
+                        started = True
+                        self.end_headers()
+                    self.wfile.write(frame)
+            if not started:
+                self.json_response(409, {'error': 'stale_connection'}, close=True)
+        except OwnerError as error:
+            if not started:
+                self.json_response(error.status, {'error': error.reason}, close=True)
+        except AudioUnavailable as error:
+            self.server.record_event('audio_unavailable', reason=str(error), streaming=started)
+            if not started:
+                self.json_response(503, {'error': 'audio_unavailable'}, close=True)
+        except OSError as error:
+            self.server.record_event('audio_io_closed', errno=error.errno, streaming=started)
+            if not started:
+                try:
+                    self.json_response(503, {'error': 'audio_unavailable'}, close=True)
+                except OSError:
+                    pass
+        finally:
+            self.server.audio_lock.release()
 
     def translate_path(self, path):
         path = unquote(urlsplit(path).path)
@@ -310,6 +368,7 @@ def main():
     parser.add_argument('--exporter-start-ticks', required=True)
     parser.add_argument('--ime', action='store_true')
     parser.add_argument('--clipboard', action='store_true')
+    parser.add_argument('--audio', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
         parser.error('Invalid remote source or exporter process identity')
@@ -327,6 +386,8 @@ def main():
     server.runtime = os.environ['XDG_RUNTIME_DIR']
     server.ime = args.ime
     server.clipboard = args.clipboard
+    server.audio = AudioRuntime(server.runtime) if args.audio else None
+    server.audio_lock = threading.Lock()
     record_lock = threading.Lock()
     def record(name, **values):
         entry = dict(values)
