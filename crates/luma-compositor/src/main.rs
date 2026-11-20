@@ -27,6 +27,7 @@ mod profile_storage;
 mod qt_appmenu;
 mod remote_input;
 mod remote_seat;
+mod session_lock;
 mod session_watchdog;
 mod shell_actions;
 mod shell_gestures;

@@ -1,0 +1,110 @@
+diff --git a/src/wayland/session_lock/mod.rs b/src/wayland/session_lock/mod.rs
+--- a/src/wayland/session_lock/mod.rs
++++ b/src/wayland/session_lock/mod.rs
+@@ -56,7 +56,10 @@
+ use wayland_protocols::ext::session_lock::v1::server as _session_lock;
+ use wayland_server::protocol::wl_output::WlOutput;
+ use wayland_server::protocol::wl_surface::WlSurface;
+-use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New};
++use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Weak};
++
++use crate::output::Output;
++use _session_lock::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
+ 
+ use crate::wayland::session_lock::surface::LockSurfaceConfigure;
+ 
+@@ -71,7 +74,7 @@
+ /// State of the [`ExtSessionLockManagerV1`] Global.
+ #[derive(Debug)]
+ pub struct SessionLockManagerState {
+-    pub(crate) locked_outputs: Vec<WlOutput>,
++    pub(crate) locked_outputs: Vec<(Output, Weak<ExtSessionLockSurfaceV1>)>,
+ }
+ 
+ impl SessionLockManagerState {
+diff --git a/src/wayland/session_lock/lock.rs b/src/wayland/session_lock/lock.rs
+--- a/src/wayland/session_lock/lock.rs
++++ b/src/wayland/session_lock/lock.rs
+@@ -4,6 +4,7 @@
+ use std::sync::{Arc, Mutex};
+ 
+ use crate::backend::renderer::buffer_dimensions;
++use crate::output::Output;
+ use crate::utils::Size;
+ use crate::wayland::compositor::SurfaceAttributes;
+ use crate::wayland::compositor::{self, BufferAssignment};
+@@ -51,19 +52,23 @@
+     ) {
+         match request {
+             Request::GetLockSurface { id, surface, output } => {
++                // Different bindings of wl_output can refer to the same output.
++                let Some(physical_output) = Output::from_resource(&output) else {
++                    data_init.post_error(id, Error::DuplicateOutput, "Output is gone.");
++                    return;
++                };
++                let locked_outputs = &mut state.lock_state().locked_outputs;
++                locked_outputs.retain(|(_, role)| role.is_alive());
++                if locked_outputs.iter().any(|(candidate, _)| *candidate == physical_output) {
++                    data_init.post_error(id, Error::DuplicateOutput, "Output is already locked.");
++                    return;
++                }
++
+                 // Assign surface a role and ensure it never had one before.
+                 if compositor::give_role(&surface, LOCK_SURFACE_ROLE).is_err() {
+-                    lock.post_error(Error::Role, "Surface already has a role.");
+-                    return;
+-                }
+-
+-                // Ensure output is not already locked.
+-                let lock_state = state.lock_state();
+-                if lock_state.locked_outputs.contains(&output) {
+-                    lock.post_error(Error::DuplicateOutput, "Output is already locked.");
+-                    return;
+-                }
+-                lock_state.locked_outputs.push(output.clone());
++                    data_init.post_error(id, Error::Role, "Surface already has a role.");
++                    return;
++                }
+ 
+                 // Ensure surface has no existing buffers attached.
+                 let has_buffer = compositor::with_states(&surface, |states| {
+@@ -74,7 +79,7 @@
+                     pending || current
+                 });
+                 if has_buffer {
+-                    lock.post_error(Error::AlreadyConstructed, "Surface has a buffer attached.");
++                    data_init.post_error(id, Error::AlreadyConstructed, "Surface has a buffer attached.");
+                     return;
+                 }
+ 
+@@ -82,6 +87,10 @@
+                     surface: surface.downgrade(),
+                 };
+                 let lock_surface = data_init.init(id, data);
++                state
++                    .lock_state()
++                    .locked_outputs
++                    .push((physical_output, lock_surface.downgrade()));
+ 
+                 // Initialize surface data.
+                 compositor::with_states(&surface, |states| {
+@@ -182,6 +191,7 @@
+                 // Ensure session is locked.
+                 if !data.lock_status.load(Ordering::Relaxed) {
+                     lock.post_error(Error::InvalidUnlock, "Session is not locked.");
++                    return;
+                 }
+ 
+                 state.lock_state().locked_outputs.clear();
+diff --git a/src/wayland/session_lock/surface.rs b/src/wayland/session_lock/surface.rs
+--- a/src/wayland/session_lock/surface.rs
++++ b/src/wayland/session_lock/surface.rs
+@@ -140,7 +140,7 @@
+     /// Check if the surface is still alive.
+     #[inline]
+     pub fn alive(&self) -> bool {
+-        self.surface.alive()
++        self.surface.alive() && self.shell_surface.is_alive()
+     }
+ 
+     /// Get the current pending configure state.

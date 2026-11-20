@@ -18,16 +18,20 @@ impl Luma {
                 // Resume follows the verified exporter terminal, unlike retire
                 // entry or a synthetic seat release. Host held slots are neutral.
                 self.shell_input.physical_cleanup_complete();
-                if let Some(window) = self.remote_return_target.take() {
-                    self.restore_remote_focus(window);
+                if !self.session_locked() {
+                    if let Some(window) = self.remote_return_target.take() {
+                        self.restore_remote_focus(window);
+                    }
                 }
             }
-            InputEffect::Quarantine => self.quarantine_remote_seat(),
+            InputEffect::Quarantine => {
+                debug_assert!(!self.remote_input.allows_input());
+                self.quarantine_seat(!self.session_locked());
+            }
         }
     }
 
-    fn quarantine_remote_seat(&mut self) {
-        debug_assert!(!self.remote_input.allows_input());
+    pub(crate) fn quarantine_seat(&mut self, remember_remote_focus: bool) {
         let time = self.start_time.elapsed().as_millis() as u32;
         let xwayland_drag = self.retire_xwayland_file_drag_input(time);
         if let Some(xwm) = self.xwm.as_mut() {
@@ -52,8 +56,10 @@ impl Luma {
                 pointer.frame(self);
             }
         }
-        if let Some(target) = self.remote_focus_target() {
-            self.remote_return_target = Some(target);
+        if remember_remote_focus {
+            if let Some(target) = self.remote_focus_target() {
+                self.remote_return_target = Some(target);
+            }
         }
         self.cancel_dock_keyboard();
         self.cancel_switcher_input();

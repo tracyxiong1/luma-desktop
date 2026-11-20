@@ -392,6 +392,9 @@ impl XwmHandler for Luma {
         self.complete_window_owner_fence(xwm, id, outcome);
     }
     fn allow_selection_access(&mut self, xwm: XwmId, target: SelectionTarget) -> bool {
+        if self.session_locked() {
+            return false;
+        }
         match target {
             SelectionTarget::Clipboard => self
                 .active_window

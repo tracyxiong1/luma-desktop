@@ -173,6 +173,7 @@ def main():
                         help="send this session's power profile controls to a specified D-Bus Unix socket")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
+    parser.add_argument("--session-locker", type=Path, help="enable Super+L using this trusted foreground Wayland lock program")
     parser.add_argument("--restore-apps", action="store_true", help="reopen supported applications saved in the session profile")
     parser.add_argument("--restore-documents", action="store_true",
                         help="remember and reopen local documents opened through Files in the session profile")
@@ -202,6 +203,10 @@ def main():
     parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
     args = parser.parse_args()
+    if args.session_locker is not None:
+        args.session_locker = args.session_locker.expanduser().resolve()
+        if not args.session_locker.is_file() or not os.access(args.session_locker, os.X_OK):
+            parser.error('--session-locker must be an executable file')
     with_xwayland = args.with_x11 or args.with_gtk4_x11
     if args.restore_apps and args.session_profile is None:
         parser.error('--restore-apps requires --session-profile')
@@ -265,6 +270,7 @@ def main():
     env.pop(WORKER_CAPABILITY, None)
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
+    env.pop('LUMA_SESSION_LOCKER', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
     env.pop('LUMA_WINDOW_PLACEMENT_PATH', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
@@ -460,6 +466,8 @@ def main():
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        if args.session_locker is not None:
+            compositor_env['LUMA_SESSION_LOCKER'] = str(args.session_locker)
         compositor_env.pop('LUMA_VIRTUAL_DUAL_OUTPUT', None)
         compositor_env.pop('LUMA_VIRTUAL_SECONDARY_SCALE', None)
         if args.with_virtual_dual_output:

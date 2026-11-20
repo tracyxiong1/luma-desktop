@@ -43,6 +43,7 @@ render_elements! {
 }
 
 const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
+const LOCKED_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 struct OffscreenTarget {
     size: Size<i32, Physical>,
@@ -72,9 +73,11 @@ impl Canvas {
     ) {
         let mut elements = Vec::new();
         let host_region = Rectangle::from_size(size);
-        if let Some((surface, position, output)) = state
-            .cursor
-            .surface()
+        let locked = state.session_locked();
+        let clear = if locked { LOCKED_CLEAR } else { CLEAR };
+        if let Some((surface, position, output)) = (!locked)
+            .then(|| state.cursor.surface())
+            .flatten()
             .zip(state.pointer_host_position())
             .zip(state.cursor_output())
             .map(|((surface, position), output)| (surface, position, output))
@@ -164,7 +167,7 @@ impl Canvas {
                 let mut framebuffer = renderer.bind(&mut target.texture).unwrap();
                 target
                     .tracker
-                    .render_output(renderer, &mut framebuffer, 0, &layer, CLEAR)
+                    .render_output(renderer, &mut framebuffer, 0, &layer, clear)
                     .unwrap();
             }
             let texture = TextureBuffer::from_texture(
@@ -206,7 +209,7 @@ impl Canvas {
             .as_mut()
             .unwrap()
             .1
-            .render_output(renderer, framebuffer, 0, &elements, CLEAR)
+            .render_output(renderer, framebuffer, 0, &elements, clear)
             .unwrap();
     }
 
@@ -258,6 +261,20 @@ fn output_elements(
 ) -> Vec<(Range<usize>, BackdropShape)> {
     let logical = state.space.output_geometry(output).unwrap();
     let scale = output.current_scale().fractional_scale();
+    if state.session_locked() {
+        if let Some(surface) = state.lock_surface(output) {
+            let surfaces = render_elements_from_surface_tree(
+                renderer,
+                surface,
+                (0, 0),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            );
+            append_surfaces(surfaces, scale, clip, elements);
+        }
+        return Vec::new();
+    }
     if let Some(scene) = state.overview.scene.as_ref() {
         if let Some(board) = scene.boards.iter().find(|board| &board.output == output) {
             if state.space.outputs().next() == Some(output) {

@@ -242,6 +242,9 @@ impl XdgShellHandler for Luma {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        if self.session_locked() {
+            return;
+        }
         // Retire denied Shell roles even while Remote is draining/fenced.
         let Ok(authorization) = self.authorize_popup_grab(&surface, &seat, serial) else {
             return;

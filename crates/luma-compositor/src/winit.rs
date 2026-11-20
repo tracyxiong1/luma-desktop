@@ -603,6 +603,7 @@ pub fn init_winit(
     event_loop.handle().insert_source(
         Timer::from_duration(Duration::from_millis(16)),
         move |_, _, data| {
+            data.refresh_session_lock();
             data.refresh_dock_thumbnail();
             if let Some(xwm) = data.xwm.as_mut() {
                 xwm.expire_xdnd(&data.loop_handle);
@@ -669,7 +670,12 @@ pub fn init_winit(
                         state.refresh_modal_pointer();
                     }
                     let mut backend = backend.borrow_mut();
-                    let icon = state.host_cursor_icon();
+                    let locked = state.session_locked();
+                    let icon = if locked {
+                        None
+                    } else {
+                        state.host_cursor_icon()
+                    };
                     if applied_cursor != icon {
                         if let Some(icon) = icon {
                             backend.window().set_cursor(icon);
@@ -683,7 +689,7 @@ pub fn init_winit(
                     let mut presented: Vec<_> = state
                         .space
                         .elements()
-                        .filter(|w| state.window_is_presented(w))
+                        .filter(|w| !locked && state.window_is_presented(w))
                         .cloned()
                         .collect();
                     // Put the items behind regular windows and the wallpaper
@@ -708,6 +714,7 @@ pub fn init_winit(
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
+                    state.confirm_session_lock_frame();
                     if state.virtual_secondary.is_some()
                         && state.output_presented_serial != state.output_applied_serial
                         && presented.iter().all(|window| {
@@ -722,8 +729,10 @@ pub fn init_winit(
                     let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;
                     let elapsed = state.start_time.elapsed();
-                    if let Some((surface, output)) =
-                        state.cursor.surface().zip(state.cursor_output())
+                    if let Some((surface, output)) = (!locked)
+                        .then(|| state.cursor.surface())
+                        .flatten()
+                        .zip(state.cursor_output())
                     {
                         state.send_scale(surface);
                         smithay::desktop::utils::send_frames_surface_tree(
@@ -739,7 +748,20 @@ pub fn init_winit(
                             Some(output.clone())
                         });
                     };
-                    state.presented_windows = if let Some(scene) = state.overview.scene.as_ref() {
+                    state.presented_windows = if locked {
+                        for output in state.space.outputs() {
+                            if let Some(surface) = state.lock_surface(output) {
+                                smithay::desktop::utils::send_frames_surface_tree(
+                                    surface,
+                                    output,
+                                    elapsed,
+                                    Some(Duration::ZERO),
+                                    |_, _| Some(output.clone()),
+                                );
+                            }
+                        }
+                        Vec::new()
+                    } else if let Some(scene) = state.overview.scene.as_ref() {
                         if let Some(primary) = scene.boards.first() {
                             for status in presented.iter().filter(|window| {
                                 state.is_overview_status(window) || state.is_notification(window)

@@ -2,7 +2,7 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     },
     input::pointer::{AxisFrame, ButtonEvent, MotionEvent},
     utils::SERIAL_COUNTER,
@@ -28,20 +28,52 @@ impl Luma {
             _ if !self.remote_input.allows_input() => return,
             _ => {}
         }
+        if let InputEvent::Keyboard { event, .. } = &event {
+            if !self.remote_input.enabled()
+                && self.native_host_keys.input_blocked(
+                    event.key_code().raw().saturating_sub(8),
+                    event.state() == smithay::backend::input::KeyState::Pressed,
+                )
+            {
+                return;
+            }
+        }
+        if self.session_locked() {
+            use crate::shell_gestures::GestureKind;
+            let origin = self.capture_shell_input_origin();
+            match event {
+                InputEvent::Keyboard { event, .. } => {
+                    if event.state() == KeyState::Released {
+                        // Retire pre-lock gesture slots without issuing any new presses.
+                        self.shell_input.observe(
+                            origin,
+                            GestureKind::Key,
+                            event.key_code().raw().saturating_sub(8),
+                            false,
+                        );
+                    }
+                    self.lock_key(event.key_code(), event.state(), event.time_msec());
+                }
+                InputEvent::PointerButton { event, .. }
+                    if event.state() == ButtonState::Released =>
+                {
+                    self.shell_input.observe(
+                        origin,
+                        GestureKind::Button,
+                        event.button_code(),
+                        false,
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
         // Freeze authority before any focus, prefix or IME side effect. The
         // corresponding queue entries retain this value until actual delivery.
         let origin = self.capture_shell_input_origin();
         self.needs_redraw = true;
         match event {
             InputEvent::Keyboard { event, .. } => {
-                if !self.remote_input.enabled()
-                    && self.native_host_keys.input_blocked(
-                        event.key_code().raw().saturating_sub(8),
-                        event.state() == smithay::backend::input::KeyState::Pressed,
-                    )
-                {
-                    return;
-                }
                 if event.key_code().raw().saturating_sub(8) == 1
                     && event.state() == smithay::backend::input::KeyState::Pressed
                 {

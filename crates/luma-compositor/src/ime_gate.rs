@@ -118,7 +118,8 @@ impl Luma {
     /// deactivate/activate. Its new grab is the pinned frontend's ordered
     /// acknowledgement; virtual keys have no focus epoch of their own.
     pub(crate) fn allow_ime_virtual_input(&mut self, current_ime: bool, is_key: bool) -> bool {
-        let ready = self.remote_input.allows_input()
+        let ready = !self.session_locked()
+            && self.remote_input.allows_input()
             && current_ime
             && self.input_method_connected
             && self
@@ -137,6 +138,9 @@ impl Luma {
     }
 
     pub(crate) fn allow_ime_text_input(&mut self, current_ime: bool) -> bool {
+        if self.session_locked() {
+            return false;
+        }
         if !self.remote_input.enabled() {
             return true;
         }

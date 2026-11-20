@@ -1,0 +1,384 @@
+//! The trusted locker receives a private Wayland connection from the compositor.
+use std::{
+    io,
+    os::{
+        fd::{AsRawFd, BorrowedFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::Arc,
+};
+
+use smithay::{
+    backend::{
+        input::{KeyState, Keycode},
+        renderer::utils::with_renderer_surface_state,
+    },
+    desktop::Window,
+    input::keyboard::FilterResult,
+    output::Output,
+    reexports::{
+        wayland_protocols::ext::session_lock::v1::server::{
+            ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+            ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+            ext_session_lock_v1::{Error, ExtSessionLockV1, Request},
+        },
+        wayland_server::{
+            backend::ClientId,
+            delegate_dispatch, delegate_global_dispatch,
+            protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+            Client, DataInit, Dispatch, DisplayHandle, Resource,
+        },
+    },
+    utils::{Logical, Size, SERIAL_COUNTER},
+    wayland::session_lock::{
+        ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
+        SessionLockManagerState, SessionLockState, SessionLocker,
+    },
+};
+
+use crate::{focus::KeyboardFocus, state::ClientState, Luma};
+
+pub(crate) struct SessionProtection {
+    manager: SessionLockManagerState,
+    executable: Option<PathBuf>,
+    child: Option<Child>,
+    connection: Option<ClientId>,
+    active: bool,
+    owner: Option<ExtSessionLockV1>,
+    pending: Option<SessionLocker>,
+    surfaces: Vec<(Output, LockSurface)>,
+    restore_focus: Option<Window>,
+}
+
+impl SessionProtection {
+    pub(crate) fn new(display: &DisplayHandle) -> Self {
+        Self {
+            manager: SessionLockManagerState::new::<Luma, _>(display, |client| {
+                client
+                    .get_data::<ClientState>()
+                    .is_some_and(|state| state.locker)
+            }),
+            executable: std::env::var_os("LUMA_SESSION_LOCKER").map(PathBuf::from),
+            child: None,
+            connection: None,
+            active: false,
+            owner: None,
+            pending: None,
+            surfaces: Vec::new(),
+            restore_focus: None,
+        }
+    }
+}
+
+impl Drop for SessionProtection {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn configure(surface: &LockSurface, size: Size<i32, Logical>) {
+    surface.with_pending_state(|state| state.size = Some((size.w as u32, size.h as u32).into()));
+    surface.send_configure();
+}
+
+fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
+    let fd = socket.as_raw_fd();
+    let mut command = Command::new(executable);
+    command.env_clear();
+    for name in [
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LOGNAME",
+        "PATH",
+        "USER",
+        "XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+        .env("WAYLAND_SOCKET", fd.to_string())
+        .stdin(Stdio::null());
+    // SAFETY: after fork, change only this inherited descriptor's flag using
+    // an async-signal-safe syscall. The parent retains close-on-exec.
+    unsafe {
+        command.pre_exec(move || {
+            rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?;
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+impl Luma {
+    pub(crate) fn session_locked(&self) -> bool {
+        self.session_lock.active
+    }
+
+    pub(crate) fn start_session_lock(&mut self) -> bool {
+        let Some(executable) = self.session_lock.executable.clone() else {
+            return false;
+        };
+        if self.session_locked() {
+            return true;
+        }
+        if let Some(mut previous) = self.session_lock.child.take() {
+            let _ = previous.kill();
+            let _ = previous.wait();
+        }
+        self.session_lock.restore_focus = self.remote_focus_target();
+        self.quarantine_seat(false);
+        self.session_lock.active = true;
+        self.dock_thumbnail = None;
+        self.needs_redraw = true;
+        let started = (|| {
+            let (server, client) = UnixStream::pair()?;
+            let mut child = spawn(&executable, &client)?;
+            let client_state = Arc::new(ClientState {
+                locker: true,
+                ..Default::default()
+            });
+            let connection = match self.display_handle.insert_client(server, client_state) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            };
+            self.session_lock.child = Some(child);
+            self.session_lock.connection = Some(connection.id());
+            Ok::<(), io::Error>(())
+        })();
+        if let Err(error) = started {
+            tracing::warn!(%error, "Session remains locked after the locker could not start");
+        }
+        true
+    }
+
+    pub(crate) fn refresh_session_lock(&mut self) {
+        let exited = self
+            .session_lock
+            .child
+            .as_mut()
+            .is_some_and(|child| child.try_wait().is_ok_and(|status| status.is_some()));
+        let disconnected = self.session_lock.connection.as_ref().is_some_and(|id| {
+            self.display_handle
+                .backend_handle()
+                .get_client_data(id.clone())
+                .is_err()
+        });
+        if exited || disconnected {
+            self.session_lock.connection = None;
+            if let Some(mut child) = self.session_lock.child.take() {
+                if !exited {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            if self.session_locked() {
+                self.session_lock.owner = None;
+                self.session_lock.pending = None;
+                self.session_lock.surfaces.clear();
+                self.quarantine_seat(false);
+                self.needs_redraw = true;
+            }
+        }
+        let surface_count = self.session_lock.surfaces.len();
+        self.session_lock
+            .surfaces
+            .retain(|(_, surface)| surface.alive());
+        self.needs_redraw |= self.session_lock.surfaces.len() != surface_count;
+        if !self.session_locked() {
+            return;
+        }
+        for (output, surface) in &self.session_lock.surfaces {
+            if let Some(geometry) = self.space.output_geometry(output) {
+                configure(surface, geometry.size);
+            }
+        }
+    }
+
+    pub(crate) fn confirm_session_lock_frame(&mut self) {
+        if let Some(pending) = self.session_lock.pending.take() {
+            if pending.ext_session_lock().is_alive() {
+                pending.lock();
+            }
+        }
+        if self.session_locked() {
+            self.focus_locker();
+        }
+    }
+
+    pub(crate) fn lock_surface(&self, output: &Output) -> Option<&WlSurface> {
+        let (_, lock) = self
+            .session_lock
+            .surfaces
+            .iter()
+            .find(|(candidate, lock)| candidate == output && lock.alive())?;
+        let surface = lock.wl_surface();
+        let actual =
+            with_renderer_surface_state(surface, |state| state.surface_size()).flatten()?;
+        (actual == self.space.output_geometry(output)?.size).then_some(surface)
+    }
+
+    fn lock_keyboard_surface(&self) -> Option<&WlSurface> {
+        if !self.session_locked()
+            || self.session_lock.pending.is_some()
+            || self
+                .session_lock
+                .owner
+                .as_ref()
+                .is_none_or(|owner| !owner.is_alive())
+        {
+            return None;
+        }
+        self.space
+            .outputs()
+            .find_map(|output| self.lock_surface(output))
+    }
+
+    fn focus_locker(&mut self) {
+        let focus = self
+            .lock_keyboard_surface()
+            .cloned()
+            .map(KeyboardFocus::Wayland);
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        if keyboard.current_focus() != focus {
+            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    pub(crate) fn lock_key(&mut self, key: Keycode, state: KeyState, time: u32) {
+        self.focus_locker();
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        // A release from the pre-lock seat must not enter the new lock surface.
+        if self.lock_keyboard_surface().is_some()
+            && (state == KeyState::Pressed || keyboard.pressed_keys().contains(&key))
+        {
+            keyboard.input::<(), _>(
+                self,
+                key,
+                state,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                |_, _, _| FilterResult::Forward,
+            );
+        }
+    }
+
+    pub(crate) fn lock_allows_keyboard(&self, surface: &WlSurface) -> bool {
+        !self.session_locked() || self.lock_keyboard_surface() == Some(surface)
+    }
+
+    pub(crate) fn lock_status(&self) -> &'static str {
+        if !self.session_locked() {
+            "unlocked"
+        } else if self.session_lock.child.is_none() {
+            "locker_unavailable"
+        } else if self.session_lock.owner.is_none() || self.session_lock.pending.is_some() {
+            "locking"
+        } else {
+            "locked"
+        }
+    }
+}
+
+impl SessionLockHandler for Luma {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.session_lock.manager
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        if self.session_locked()
+            && self.session_lock.owner.is_none()
+            && self.session_lock.child.is_some()
+        {
+            self.session_lock.owner = Some(confirmation.ext_session_lock().clone());
+            self.session_lock.pending = Some(confirmation);
+            self.needs_redraw = true;
+        }
+    }
+
+    fn unlock(&mut self) {
+        self.quarantine_seat(false);
+        self.session_lock.owner = None;
+        self.session_lock.surfaces.clear();
+        self.session_lock.active = false;
+        if self.remote_input.allows_input() {
+            if let Some(window) = self.session_lock.restore_focus.take() {
+                self.restore_remote_focus(window);
+            }
+        } else {
+            self.remote_return_target = self.session_lock.restore_focus.take();
+        }
+        self.needs_redraw = true;
+    }
+
+    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        let Some(output) = Output::from_resource(&output) else {
+            return;
+        };
+        if !self.session_locked() || self.session_lock.owner.is_none() {
+            return;
+        }
+        if let Some(geometry) = self.space.output_geometry(&output) {
+            output.enter(surface.wl_surface());
+            configure(&surface, geometry.size);
+        }
+        self.session_lock.surfaces.push((output, surface));
+        self.needs_redraw = true;
+    }
+}
+
+delegate_global_dispatch!(Luma: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
+delegate_dispatch!(Luma: [ExtSessionLockManagerV1: ()] => SessionLockManagerState);
+delegate_dispatch!(Luma: [ExtSessionLockSurfaceV1: ExtLockSurfaceUserData] => SessionLockManagerState);
+
+impl Dispatch<ExtSessionLockV1, SessionLockState> for Luma {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        lock: &ExtSessionLockV1,
+        request: Request,
+        data: &SessionLockState,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let owner = state.session_lock.owner.as_ref() == Some(lock);
+        match request {
+            Request::UnlockAndDestroy if !owner || state.session_lock.pending.is_some() => {
+                lock.post_error(
+                    Error::InvalidUnlock,
+                    "Only the confirmed active locker can unlock",
+                );
+                return;
+            }
+            Request::GetLockSurface { id, .. } if !owner => {
+                init.post_error(
+                    id,
+                    Error::InvalidUnlock,
+                    "Only the active locker can create a surface",
+                );
+                return;
+            }
+            _ => {}
+        }
+        <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, Self>>::request(
+            state, client, lock, request, data, display, init,
+        );
+    }
+}

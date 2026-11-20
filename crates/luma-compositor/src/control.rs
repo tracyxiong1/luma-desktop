@@ -488,6 +488,7 @@ impl Control {
                         }
                         "metrics" => {
                             reply["status"] = json!("accepted");
+                            reply["session_lock"] = json!(state.lock_status());
                             reply["shell_popup_geometry"] = json!(state.shell_popup_geometry());
                             let origin = state.capture_shell_input_origin();
                             reply["shell_input"] = state.shell_input.snapshot(origin, &state.seat);
@@ -814,6 +815,9 @@ impl Luma {
         authority: Option<crate::shell_actions::ActivationAuthority>,
     ) -> crate::shell_actions::ActionState {
         use crate::shell_actions::{ActionState, PendingActivation};
+        if self.session_locked() {
+            return ActionState::Cancelled;
+        }
         self.cancel_pending_activation();
         if authority
             .as_ref()

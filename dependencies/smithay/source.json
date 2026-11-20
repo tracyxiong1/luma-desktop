@@ -103,6 +103,10 @@
     {
       "path": "dependencies/smithay/0025-x11-dbus-menu-address.patch",
       "sha256": "3bc4ffcd48e790491bc4e92d081ffb3d66599e45eb20c36821f8c56a3a55f95a"
+    },
+    {
+      "path": "dependencies/smithay/0026-session-lock-lifecycle.patch",
+      "sha256": "3d2eb85cce22c7eece8721db89d8b353c70a84c7c3a54257e6e30a1175027bb8"
     }
   ]
 }

@@ -49,7 +49,9 @@ impl SeatHandler for Luma {
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyboardFocus>) {
         let dh = &self.display_handle;
-        let client = focused.and_then(|s| dh.get_client(s.surface().id()).ok());
+        let client = focused
+            .filter(|_| !self.session_locked())
+            .and_then(|s| dh.get_client(s.surface().id()).ok());
         set_primary_focus(dh, seat, client.clone());
         set_data_device_focus(dh, seat, client);
         self.update_activation(focused);

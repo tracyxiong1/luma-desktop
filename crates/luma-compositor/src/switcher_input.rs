@@ -251,6 +251,27 @@ impl Luma {
             }
             return true;
         }
+        if event.code.raw() == 46
+            && pressed
+            && logo_down
+            && !reverse
+            && !self.system_keys.prefix.is_empty()
+            && self
+                .system_keys
+                .physical
+                .iter()
+                .all(|key| logo(*key) || *key == event.code)
+            && self
+                .shell_input
+                .fresh_key_press(event, self.capture_shell_input_origin())
+            && self.system_keys.prefix.iter().all(|prefix| {
+                self.shell_input
+                    .fresh_key_press(*prefix, self.capture_shell_input_origin())
+            })
+            && self.start_session_lock()
+        {
+            return true;
+        }
         if let Some(scope) = crate::overview::Scope::shortcut(event.code.raw()).filter(|_| {
             pressed
                 && logo_down

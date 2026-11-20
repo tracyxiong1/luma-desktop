@@ -84,6 +84,7 @@ pub struct Luma {
     pub(crate) dock_material_radius: Option<u32>,
     pub(crate) popup_material_radius: Option<u32>,
     pub(crate) background_effects: crate::background_effect::BackgroundEffects,
+    pub(crate) session_lock: crate::session_lock::SessionProtection,
     pub rendered_frames: u64,
     pub render_backend: serde_json::Value,
     pub frame_trace: crate::frame_trace::FrameTrace,
@@ -231,6 +232,7 @@ impl Luma {
             dock_material_radius: None,
             popup_material_radius: None,
             background_effects: Default::default(),
+            session_lock: crate::session_lock::SessionProtection::new(&dh),
             rendered_frames: 0,
             render_backend: serde_json::Value::Null,
             frame_trace: Default::default(),
@@ -358,6 +360,7 @@ impl Luma {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub(crate) locker: bool,
     pub generation: u64,
     pub launch_instance: std::sync::atomic::AtomicU64,
     pub placement_instance: std::sync::atomic::AtomicU64,

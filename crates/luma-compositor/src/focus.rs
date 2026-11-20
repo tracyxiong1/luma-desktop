@@ -86,6 +86,9 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
         keys: Vec<KeysymHandle<'_>>,
         serial: Serial,
     ) {
+        if !data.lock_allows_keyboard(self.surface()) {
+            return;
+        }
         data.ime_gate.focus_changed();
         match self {
             Self::Wayland(surface) => {
@@ -111,6 +114,9 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
         serial: Serial,
         time: u32,
     ) {
+        if !data.lock_allows_keyboard(self.surface()) {
+            return;
+        }
         match self {
             Self::Wayland(surface) => {
                 data.issue_shell_key(
@@ -135,6 +141,9 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
         modifiers: ModifiersState,
         serial: Serial,
     ) {
+        if !data.lock_allows_keyboard(self.surface()) {
+            return;
+        }
         match self {
             Self::Wayland(surface) => {
                 KeyboardTarget::modifiers(surface, seat, data, modifiers, serial)
