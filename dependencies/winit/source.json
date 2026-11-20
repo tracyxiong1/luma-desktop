@@ -7,6 +7,10 @@
     {
       "path": "dependencies/winit/0001-private-x11-keyboard-observer.patch",
       "sha256": "e3970ae51486eb6ac8c0ef011a9e2bd9bdf2ff376eac780678162446ea05d4d5"
+    },
+    {
+      "path": "dependencies/winit/0002-wayland-pointer-gestures.patch",
+      "sha256": "60d1bfb55833149a4cc91d5693731a8732224b36dede94a6a5d275095ce00458"
     }
   ]
 }

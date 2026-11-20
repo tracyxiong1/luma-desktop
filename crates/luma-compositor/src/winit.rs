@@ -644,12 +644,15 @@ pub fn init_winit(
                     state.apply_output_size(size);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
+                WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event),
                 WinitEvent::CursorLeft => {
+                    state.cancel_host_pointer_gesture();
                     state.needs_redraw |= state.cursor.surface().is_some();
                     state.cursor.inside = false;
                 }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
+                    state.cancel_host_pointer_gesture();
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
                     state.clear_dock_folder_release();
                     state.retire_xwayland_file_drag_input(

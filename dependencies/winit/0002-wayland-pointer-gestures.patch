@@ -1,0 +1,368 @@
+diff --git a/src/event.rs b/src/event.rs
+index ba117b3..e0bbea3 100644
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -147,9 +147,65 @@ pub enum StartCause {
+     Init,
+ }
+ 
++/// The kind of an indirect gesture reported by a Wayland host compositor.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum WaylandGestureKind {
++    /// Fingers moving together.
++    Swipe,
++    /// Fingers changing distance or orientation.
++    Pinch,
++    /// Fingers held still.
++    Hold,
++}
++
++/// A phase of an indirect gesture from the Wayland pointer-gestures protocol.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum WaylandGesturePhase {
++    /// The host detected a gesture with this number of fingers.
++    Begin {
++        /// Number of fingers initially participating.
++        fingers: u32,
++    },
++    /// The center moved in surface-local logical units.
++    Swipe {
++        /// Incremental translation.
++        delta: (f64, f64),
++    },
++    /// The center moved, with absolute scale and incremental clockwise rotation.
++    Pinch {
++        /// Incremental translation.
++        delta: (f64, f64),
++        /// Scale relative to the beginning of the pinch.
++        scale: f64,
++        /// Clockwise rotation relative to the previous event.
++        rotation: f64,
++    },
++    /// The host completed or cancelled the gesture.
++    End {
++        /// Whether the gesture was cancelled.
++        cancelled: bool,
++    },
++}
++
++/// A native Wayland gesture, including its original pointer and timestamp.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct WaylandPointerGesture {
++    /// The host pointer's protocol object ID.
++    pub pointer: u32,
++    /// Host event timestamp in milliseconds.
++    pub time: u32,
++    /// The gesture kind.
++    pub kind: WaylandGestureKind,
++    /// The event phase.
++    pub phase: WaylandGesturePhase,
++}
++
+ /// Describes an event from a [`Window`].
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum WindowEvent {
++    /// An indirect pointer gesture on a Wayland host.
++    WaylandPointerGesture(WaylandPointerGesture),
++
+     /// The activation token was delivered back and now could be used.
+     #[cfg_attr(not(any(x11_platform, wayland_platform)), allow(rustdoc::broken_intra_doc_links))]
+     /// Delivered in response to [`request_activation_token`].
+diff --git a/src/platform_impl/linux/wayland/seat/mod.rs b/src/platform_impl/linux/wayland/seat/mod.rs
+index eaecd93..dc693f2 100644
+--- a/src/platform_impl/linux/wayland/seat/mod.rs
++++ b/src/platform_impl/linux/wayland/seat/mod.rs
+@@ -21,14 +21,17 @@ use crate::platform_impl::wayland::state::WinitState;
+ 
+ mod keyboard;
+ mod pointer;
++mod pointer_gestures;
+ mod text_input;
+ mod touch;
+ 
+ pub use pointer::relative_pointer::RelativePointerState;
++pub use pointer_gestures::PointerGestures;
+ pub use pointer::{PointerConstraintsState, WinitPointerData, WinitPointerDataExt};
+ pub use text_input::{TextInputState, ZwpTextInputV3Ext};
+ 
+ use keyboard::{KeyboardData, KeyboardState};
++use pointer_gestures::GestureStreams;
+ use text_input::TextInputData;
+ use touch::TouchPoint;
+ 
+@@ -49,6 +52,9 @@ pub struct WinitSeatState {
+     /// The relative pointer bound on the seat.
+     relative_pointer: Option<ZwpRelativePointerV1>,
+ 
++    /// The indirect gesture streams bound to this pointer.
++    gestures: Option<GestureStreams>,
++
+     /// The keyboard bound on the seat.
+     keyboard_state: Option<KeyboardState>,
+ 
+@@ -122,6 +128,10 @@ impl SeatHandler for WinitState {
+                     )
+                 });
+ 
++                seat_state.gestures = self.pointer_gestures.as_ref().map(|manager| {
++                    manager.for_pointer(themed_pointer.pointer(), queue_handle)
++                });
++
+                 let themed_pointer = Arc::new(themed_pointer);
+ 
+                 // Register cursor surface.
+@@ -171,6 +181,9 @@ impl SeatHandler for WinitState {
+                 }
+             },
+             SeatCapability::Pointer => {
++                if let Some(gestures) = seat_state.gestures.take() {
++                    gestures.destroy(&mut self.events_sink);
++                }
+                 if let Some(relative_pointer) = seat_state.relative_pointer.take() {
+                     relative_pointer.destroy();
+                 }
+@@ -214,7 +227,8 @@ impl SeatHandler for WinitState {
+         _queue_handle: &QueueHandle<Self>,
+         seat: WlSeat,
+     ) {
+-        let _ = self.seats.remove(&seat.id());
++        self.remove_capability(_connection, _queue_handle, seat.clone(), SeatCapability::Pointer);
++        self.seats.remove(&seat.id());
+         self.on_keyboard_destroy(&seat.id());
+     }
+ }
+diff --git a/src/platform_impl/linux/wayland/seat/pointer_gestures.rs b/src/platform_impl/linux/wayland/seat/pointer_gestures.rs
+new file mode 100644
+index 0000000..f83b6a5
+--- /dev/null
++++ b/src/platform_impl/linux/wayland/seat/pointer_gestures.rs
+@@ -0,0 +1,198 @@
++//! Semantic pointer gestures from the Wayland host.
++
++use std::sync::Mutex;
++
++use sctk::globals::GlobalData;
++use sctk::reexports::client::globals::{BindError, GlobalList};
++use sctk::reexports::client::protocol::{wl_pointer::WlPointer, wl_surface::WlSurface};
++use sctk::reexports::client::{delegate_dispatch, Connection, Dispatch, Proxy, QueueHandle};
++use sctk::reexports::protocols::wp::pointer_gestures::zv1::client::{
++    zwp_pointer_gesture_hold_v1::{self, ZwpPointerGestureHoldV1},
++    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
++    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
++    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
++};
++
++use crate::event::{WaylandGestureKind, WaylandGesturePhase, WaylandPointerGesture, WindowEvent};
++use crate::platform_impl::wayland::event_loop::sink::EventSink;
++use crate::platform_impl::wayland::{make_wid, state::WinitState, WindowId};
++
++pub struct PointerGestures(ZwpPointerGesturesV1);
++
++impl PointerGestures {
++    pub fn new(globals: &GlobalList, queue: &QueueHandle<WinitState>) -> Result<Self, BindError> {
++        globals.bind(queue, 1..=3, GlobalData).map(Self)
++    }
++
++    pub fn for_pointer(
++        &self,
++        pointer: &WlPointer,
++        queue: &QueueHandle<WinitState>,
++    ) -> GestureStreams {
++        let id = pointer.id().protocol_id();
++        GestureStreams {
++            swipe: self.0.get_swipe_gesture(
++                pointer,
++                queue,
++                GestureData::new(id, WaylandGestureKind::Swipe),
++            ),
++            pinch: self.0.get_pinch_gesture(
++                pointer,
++                queue,
++                GestureData::new(id, WaylandGestureKind::Pinch),
++            ),
++            hold: (self.0.version() >= 3).then(|| {
++                self.0.get_hold_gesture(
++                    pointer,
++                    queue,
++                    GestureData::new(id, WaylandGestureKind::Hold),
++                )
++            }),
++        }
++    }
++}
++
++#[derive(Debug)]
++pub struct GestureStreams {
++    swipe: ZwpPointerGestureSwipeV1,
++    pinch: ZwpPointerGesturePinchV1,
++    hold: Option<ZwpPointerGestureHoldV1>,
++}
++
++impl GestureStreams {
++    pub fn destroy(self, events: &mut EventSink) {
++        self.swipe.data::<GestureData>().unwrap().cancel(events);
++        self.swipe.destroy();
++        self.pinch.data::<GestureData>().unwrap().cancel(events);
++        self.pinch.destroy();
++        if let Some(hold) = self.hold {
++            hold.data::<GestureData>().unwrap().cancel(events);
++            hold.destroy();
++        }
++    }
++}
++
++struct GestureData {
++    pointer: u32,
++    kind: WaylandGestureKind,
++    active: Mutex<Option<(WindowId, u32)>>,
++}
++
++impl GestureData {
++    fn new(pointer: u32, kind: WaylandGestureKind) -> Self {
++        Self {
++            pointer,
++            kind,
++            active: Mutex::new(None),
++        }
++    }
++
++    fn send(
++        &self,
++        events: &mut EventSink,
++        window: WindowId,
++        time: u32,
++        phase: WaylandGesturePhase,
++    ) {
++        events.push_window_event(
++            WindowEvent::WaylandPointerGesture(WaylandPointerGesture {
++                pointer: self.pointer,
++                kind: self.kind,
++                time,
++                phase,
++            }),
++            window,
++        );
++    }
++
++    fn cancel(&self, events: &mut EventSink) {
++        if let Some((window, time)) = self.active.lock().unwrap().take() {
++            self.send(
++                events,
++                window,
++                time,
++                WaylandGesturePhase::End { cancelled: true },
++            );
++        }
++    }
++
++    fn begin(&self, state: &mut WinitState, surface: WlSurface, time: u32, fingers: u32) {
++        self.cancel(&mut state.events_sink);
++        let window = make_wid(&surface);
++        if state.windows.get_mut().contains_key(&window) {
++            *self.active.lock().unwrap() = Some((window, time));
++            self.send(
++                &mut state.events_sink,
++                window,
++                time,
++                WaylandGesturePhase::Begin { fingers },
++            );
++        }
++    }
++
++    fn update(&self, events: &mut EventSink, time: u32, phase: WaylandGesturePhase) {
++        if let Some((window, last_time)) = self.active.lock().unwrap().as_mut() {
++            *last_time = time;
++            self.send(events, *window, time, phase);
++        }
++    }
++
++    fn end(&self, events: &mut EventSink, time: u32, cancelled: i32) {
++        if let Some((window, _)) = self.active.lock().unwrap().take() {
++            self.send(
++                events,
++                window,
++                time,
++                WaylandGesturePhase::End {
++                    cancelled: cancelled != 0,
++                },
++            );
++        }
++    }
++}
++
++impl Dispatch<ZwpPointerGesturesV1, GlobalData> for WinitState {
++    fn event(
++        _: &mut Self,
++        _: &ZwpPointerGesturesV1,
++        _: <ZwpPointerGesturesV1 as Proxy>::Event,
++        _: &GlobalData,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++macro_rules! dispatch_gesture {
++    ($proxy:ty, $protocol:ident $(, $update:pat => |$data:ident, $events:ident| $body:expr)?) => {
++        impl Dispatch<$proxy, GestureData, WinitState> for PointerGestures {
++            fn event(state: &mut WinitState, _: &$proxy, event: $protocol::Event,
++                     data: &GestureData, _: &Connection, _: &QueueHandle<WinitState>) {
++                use $protocol::Event;
++                match event {
++                    Event::Begin { time, surface, fingers, .. } => data.begin(state, surface, time, fingers),
++                    Event::End { time, cancelled, .. } => data.end(&mut state.events_sink, time, cancelled),
++                    $($update => {
++                        let $data = data;
++                        let $events = &mut state.events_sink;
++                        $body
++                    },)?
++                    _ => {}
++                }
++            }
++        }
++        delegate_dispatch!(WinitState: [$proxy: GestureData] => PointerGestures);
++    };
++}
++
++dispatch_gesture!(ZwpPointerGestureSwipeV1, zwp_pointer_gesture_swipe_v1,
++    Event::Update { time, dx, dy } => |data, events| data.update(
++        events, time, WaylandGesturePhase::Swipe { delta: (dx, dy) }
++    )
++);
++dispatch_gesture!(ZwpPointerGesturePinchV1, zwp_pointer_gesture_pinch_v1,
++    Event::Update { time, dx, dy, scale, rotation } => |data, events| data.update(
++        events, time, WaylandGesturePhase::Pinch { delta: (dx, dy), scale, rotation }
++    )
++);
++dispatch_gesture!(ZwpPointerGestureHoldV1, zwp_pointer_gesture_hold_v1);
+diff --git a/src/platform_impl/linux/wayland/state.rs b/src/platform_impl/linux/wayland/state.rs
+index 13ef99c..6fea8b9 100644
+--- a/src/platform_impl/linux/wayland/state.rs
++++ b/src/platform_impl/linux/wayland/state.rs
+@@ -26,7 +26,7 @@ use sctk::subcompositor::SubcompositorState;
+ use crate::platform_impl::wayland::event_loop::sink::EventSink;
+ use crate::platform_impl::wayland::output::MonitorHandle;
+ use crate::platform_impl::wayland::seat::{
+-    PointerConstraintsState, RelativePointerState, TextInputState, WinitPointerData,
++    PointerConstraintsState, PointerGestures, RelativePointerState, TextInputState, WinitPointerData,
+     WinitPointerDataExt, WinitSeatState,
+ };
+ use crate::platform_impl::wayland::types::kwin_blur::KWinBlurManager;
+@@ -97,6 +97,9 @@ pub struct WinitState {
+     /// Relative pointer.
+     pub relative_pointer: Option<RelativePointerState>,
+ 
++    /// Host pointer-gesture manager, when advertised.
++    pub pointer_gestures: Option<PointerGestures>,
++
+     /// Pointer constraints to handle pointer locking and confining.
+     pub pointer_constraints: Option<Arc<PointerConstraintsState>>,
+ 
+@@ -182,6 +185,7 @@ impl WinitState {
+             text_input_state: TextInputState::new(globals, queue_handle).ok(),
+ 
+             relative_pointer: RelativePointerState::new(globals, queue_handle).ok(),
++            pointer_gestures: PointerGestures::new(globals, queue_handle).ok(),
+             pointer_constraints: PointerConstraintsState::new(globals, queue_handle)
+                 .map(Arc::new)
+                 .ok(),

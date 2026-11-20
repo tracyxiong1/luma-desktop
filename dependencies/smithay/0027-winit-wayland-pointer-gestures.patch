@@ -1,0 +1,32 @@
+diff --git a/src/backend/winit/mod.rs b/src/backend/winit/mod.rs
+index e39968c..362f993 100644
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -59,6 +59,7 @@ use crate::{
+ mod input;
+ 
+ pub use self::input::*;
++pub use winit::event::{WaylandGestureKind, WaylandGesturePhase, WaylandPointerGesture};
+ 
+ /// Create a new [`WinitGraphicsBackend`], which implements the
+ /// [`Renderer`](crate::backend::renderer::Renderer) trait and a corresponding [`WinitEventLoop`].
+@@ -591,6 +592,9 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
+                 };
+                 (self.callback)(WinitEvent::Input(event));
+             }
++            WindowEvent::WaylandPointerGesture(gesture) => {
++                (self.callback)(WinitEvent::PointerGesture(gesture));
++            }
+             WindowEvent::CursorLeft { .. } => (self.callback)(WinitEvent::CursorLeft),
+             WindowEvent::CursorMoved { position, .. } => {
+                 let size = self.inner.window.inner_size();
+@@ -892,6 +896,9 @@ pub enum WinitEvent {
+     /// Private host keyboard lifecycle bookkeeping, only after explicit opt-in.
+     HostKeyboard(HostKeyboardObservation),
+ 
++    /// A semantic gesture from a Wayland host window.
++    PointerGesture(WaylandPointerGesture),
++
+     /// An input event occurred.
+     Input(InputEvent<WinitInput>),
+ 

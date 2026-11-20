@@ -107,6 +107,10 @@
     {
       "path": "dependencies/smithay/0026-session-lock-lifecycle.patch",
       "sha256": "3d2eb85cce22c7eece8721db89d8b353c70a84c7c3a54257e6e30a1175027bb8"
+    },
+    {
+      "path": "dependencies/smithay/0027-winit-wayland-pointer-gestures.patch",
+      "sha256": "99053860a41b08ece214b3a9c58585f61010d4428e3ddcca1fec3ede8d4cbaa6"
     }
   ]
 }

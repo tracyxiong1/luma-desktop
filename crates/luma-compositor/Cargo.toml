@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+# Builds the isolated outer compositor used by the gesture protocol verifier.
+gesture-test-host = []
+
 [dependencies]
 smithay = { version = "=0.7.0", default-features = false, features = ["backend_winit", "wayland_frontend", "desktop", "xwayland"] }
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }

@@ -205,6 +205,8 @@ def main():
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
     remote_mode.add_argument("--with-remote", action="store_true")
+    remote_mode.add_argument("--host-wayland", type=Path,
+                             help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
                              help="test-only 32-hex source with a parent supervisor, without exporter/gateway")
     parser.add_argument("--remote-exporter-build", type=Path,
@@ -216,6 +218,10 @@ def main():
     parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
     args = parser.parse_args()
+    if args.host_wayland is not None:
+        args.host_wayland = args.host_wayland.expanduser().resolve()
+        if not args.host_wayland.is_socket():
+            parser.error('--host-wayland requires a Unix socket')
     if args.session_locker is not None:
         args.session_locker = args.session_locker.expanduser().resolve()
         if not args.session_locker.is_file() or not os.access(args.session_locker, os.X_OK):
@@ -320,6 +326,9 @@ def main():
     for name in ("GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS", "IBUS_ADDRESS"):
         env.pop(name, None)
     env.pop("WAYLAND_DISPLAY", None)
+    env.pop("WAYLAND_SOCKET", None)
+    env.pop("DISPLAY", None)
+    env.pop("XAUTHORITY", None)
     env.pop("XDG_ACTIVATION_TOKEN", None)
     env.pop("DESKTOP_STARTUP_ID", None)
     env.pop("SESSION_MANAGER", None)
@@ -454,35 +463,37 @@ def main():
         token_path.write_text(token)
         token_path.chmod(0o600)
         env["LUMA_CONTROL_TOKEN"] = token
-        display_lease = DisplayLease(100, 200)
-        display_leases.append(display_lease)
-        display = display_lease.number
-        env["DISPLAY"] = f":{display}"
-        env["XAUTHORITY"] = str(run / "Xauthority")
-        subprocess.run(["xauth", "-f", env["XAUTHORITY"], "add", env["DISPLAY"],
-                        ".", secrets.token_hex(16)], check=True, capture_output=True)
         # The remote exporter selects only the compositor window. Reserve a
         # larger private backing screen so that its native pixels can grow.
         maximum_output = '3200x2400' if args.with_remote else (args.max_output_size or '1280x800')
         env['LUMA_MAX_OUTPUT_SIZE'] = maximum_output
-        backend_fds = (display_lease.fd, session_profile.fd) if session_profile else (display_lease.fd,)
-        xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", maximum_output + 'x24',
-                       "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
-                      pass_fds=backend_fds)
-        wait_xserver(xvfb, display)
-        backend_paths = snapshot_xserver_paths(xvfb, display)
-        (run / 'backend-display.json').write_text(json.dumps(backend_paths, indent=2) + '\n')
-        host_keyboard = {'schema': 1, 'status': 'disabled_remote'}
-        if source_epoch is None:
-            try:
-                host_keyboard = private_x11_keyboard_profile(env, display_lease, xvfb)
-            except Exception as error:
-                host_keyboard = {'schema': 1, 'status': 'inspection_failed',
-                                 'error': type(error).__name__, 'message': str(error)}
-                (run / 'host-keyboard.json').write_text(json.dumps(host_keyboard, indent=2) + '\n')
-                raise
+        host_keyboard = {'schema': 1, 'status': 'disabled_wayland'}
+        if args.host_wayland is None:
+            display_lease = DisplayLease(100, 200)
+            display_leases.append(display_lease)
+            display = display_lease.number
+            env["DISPLAY"] = f":{display}"
+            env["XAUTHORITY"] = str(run / "Xauthority")
+            subprocess.run(["xauth", "-f", env["XAUTHORITY"], "add", env["DISPLAY"],
+                            ".", secrets.token_hex(16)], check=True, capture_output=True)
+            backend_fds = (display_lease.fd, session_profile.fd) if session_profile else (display_lease.fd,)
+            xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", maximum_output + 'x24',
+                           "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
+                          pass_fds=backend_fds)
+            wait_xserver(xvfb, display)
+            backend_paths = snapshot_xserver_paths(xvfb, display)
+            (run / 'backend-display.json').write_text(json.dumps(backend_paths, indent=2) + '\n')
+            host_keyboard = {'schema': 1, 'status': 'disabled_remote'}
+            if source_epoch is None:
+                try:
+                    host_keyboard = private_x11_keyboard_profile(env, display_lease, xvfb)
+                except Exception as error:
+                    host_keyboard = {'schema': 1, 'status': 'inspection_failed',
+                                     'error': type(error).__name__, 'message': str(error)}
+                    (run / 'host-keyboard.json').write_text(json.dumps(host_keyboard, indent=2) + '\n')
+                    raise
         (run / 'host-keyboard.json').write_text(json.dumps(host_keyboard, indent=2) + '\n')
-        if source_epoch is None and host_keyboard['status'] != 'enabled':
+        if args.host_wayland is None and source_epoch is None and host_keyboard['status'] != 'enabled':
             raise RuntimeError('Private host keyboard inventory is unsupported; see host-keyboard.json')
         if source_epoch is not None:
             subprocess.run(['/usr/bin/python3', 'remote/input_state.py', '--configure-remote-keys'],
@@ -519,7 +530,9 @@ def main():
         if session_profile is not None:
             compositor_env['LUMA_WORKSPACE_LAYOUT_PATH'] = str(Path(env['XDG_STATE_HOME']) / 'workspaces.json')
             compositor_env['LUMA_WINDOW_PLACEMENT_PATH'] = str(Path(env['XDG_STATE_HOME']) / 'window-placements.json')
-        if source_epoch is None:
+        if args.host_wayland is not None:
+            compositor_env.update(WAYLAND_DISPLAY=str(args.host_wayland), WINIT_UNIX_BACKEND='wayland')
+        elif source_epoch is None:
             compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
         core_health, watchdog_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
         with ExitStack() as peers:
@@ -562,10 +575,12 @@ def main():
         ready = next(line for line in (run / "compositor.log").read_text().splitlines()
                      if line.startswith("LUMA_READY "))
         env["WAYLAND_DISPLAY"] = ready.split()[1]
-        host_window = subprocess.check_output(['xdotool', 'search', '--pid', str(compositor.pid),
-                                               '--name', '^Luma Desktop$'], env=env, text=True).strip()
-        if not host_window.isdecimal():
-            raise RuntimeError('Cannot identify the private compositor output window')
+        host_window = None
+        if args.host_wayland is None:
+            host_window = subprocess.check_output(['xdotool', 'search', '--pid', str(compositor.pid),
+                                                   '--name', '^Luma Desktop$'], env=env, text=True).strip()
+            if not host_window.isdecimal():
+                raise RuntimeError('Cannot identify the private compositor output window')
         if with_xwayland:
             wait_until(lambda: "LUMA_XWAYLAND_READY" in (run / "compositor.log").read_text(), children)
             for path in [Path(f"/tmp/.X11-unix/X{xdisplay}"), Path(f"/tmp/.X{xdisplay}-lock")]:
@@ -933,12 +948,14 @@ def main():
                 else:
                     initial_remote_status = 'restart_limited'
                 print(f'Remote startup failed; preserving applications: {error}', file=sys.stderr)
-        manifest = {"session_pid": os.getpid(), "display": env["DISPLAY"],
+        manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
+                    "host_backend": "wayland" if args.host_wayland is not None else "x11",
                     "session_status": "running", "session_failure": None,
                     "session_profile": str(session_profile.path) if session_profile else None,
-                    "host_window": int(host_window), "max_output_size": maximum_output,
+                    "host_window": int(host_window) if host_window is not None else None,
+                    "max_output_size": maximum_output,
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
-                    "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
+                    "xauthority": env.get("XAUTHORITY"), "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "session_lock": "pam" if args.with_lock_screen else
                                     "external" if args.session_locker else "disabled",
@@ -1008,6 +1025,8 @@ def main():
                     manifest['portal_exits']={name:p.poll()for name,p in [('backend',portal_backend),('frontend',portal_frontend),('permission_store',portal_permission),('documents',portal_documents)]if p is not None}
                     save_manifest()
             for component, process in (('display_backend', xvfb), ('compositor', compositor), ('session_bus', session_bus)):
+                if process is None:
+                    continue
                 exit_code = process.poll()
                 if exit_code is not None:
                     manifest['session_failure'] = dict(component=component, pid=process.pid, exit_code=exit_code,

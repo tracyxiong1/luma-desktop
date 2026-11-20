@@ -24,6 +24,7 @@ mod native_host_keys;
 mod overview;
 mod placement_protocol;
 mod pointer_focus;
+mod pointer_gestures;
 mod profile_storage;
 mod qt_appmenu;
 mod remote_input;
@@ -74,6 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     session_watchdog::install(&event_loop.handle())?;
     logind_lock::install(&event_loop.handle())?;
     screenshot::install(&event_loop.handle())?;
+    #[cfg(feature = "gesture-test-host")]
+    pointer_gestures::test_host::install(&event_loop.handle())?;
 
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);

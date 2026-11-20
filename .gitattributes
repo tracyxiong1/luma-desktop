@@ -3,3 +3,4 @@
 /dependencies/qt-wayland/*.patch -whitespace
 /dependencies/smithay/*.patch -whitespace
 /dependencies/terminal/*.patch -whitespace
+/dependencies/winit/*.patch -whitespace

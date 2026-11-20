@@ -56,6 +56,7 @@ pub struct Luma {
     pub(crate) dock_output_layout: Option<(Rectangle<i32, Logical>, f64)>,
     pub(crate) dock_folder_drop: crate::dock_folder_drop::FolderDrop,
     pub(crate) dock_thumbnail_cache: Option<crate::winit::DockThumbnailCache>,
+    pub(crate) host_pointer_gesture: Option<crate::pointer_gestures::ActiveHostGesture>,
     pub workspaces: crate::workspaces::Workspaces,
     pub(crate) window_placements: crate::window_placement::WindowPlacements,
     pub system_keys: crate::switcher_input::SystemKeys,
@@ -144,6 +145,7 @@ impl Luma {
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
+        smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let xdg_activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
@@ -206,6 +208,7 @@ impl Luma {
             dock_output_layout: None,
             dock_folder_drop: Default::default(),
             dock_thumbnail_cache: None,
+            host_pointer_gesture: None,
             workspaces: Default::default(),
             window_placements: Default::default(),
             system_keys: Default::default(),

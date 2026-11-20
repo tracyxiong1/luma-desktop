@@ -59,6 +59,7 @@ impl SeatHandler for Luma {
 }
 
 delegate_seat!(Luma);
+smithay::delegate_pointer_gestures!(Luma);
 impl smithay::wayland::tablet_manager::TabletSeatHandler for Luma {}
 smithay::delegate_cursor_shape!(Luma);
 
