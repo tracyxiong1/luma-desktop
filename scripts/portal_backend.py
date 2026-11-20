@@ -261,6 +261,9 @@ class Backend:
                 self.active.pop(handle,None);self.record()
         except Exception as error:
             self.bus.send(Message.new_error(message,'org.freedesktop.portal.Error.Failed',str(error)[:512]))
+        finally:
+            for fd in message.unix_fds:
+                os.close(fd)
 
     async def owner_gone(self,sender):
         for value in list(self.active.values()):
@@ -272,6 +275,20 @@ class Backend:
             if name==FRONTEND and old and old!=new:self.spawn(self.owner_gone(old))
             return False
         if message.message_type!=MessageType.METHOD_CALL:return False
+        launch_methods = {'Launch': portal_open_uri.LAUNCH_SIGNATURE, 'Reveal': portal_open_uri.REVEAL_SIGNATURE}
+        private_launch = (self.open_uri and message.path == OBJECT and message.interface == portal_open_uri.LAUNCH
+                          and launch_methods.get(message.member) == message.signature)
+        if private_launch:
+            for fd in message.unix_fds:
+                os.set_inheritable(fd, False)
+            self.spawn(self.request(message))
+            return True
+        if message.unix_fds:
+            for fd in message.unix_fds:
+                os.close(fd)
+            self.bus.send(Message.new_error(message, 'org.freedesktop.DBus.Error.InvalidArgs',
+                                            'This method does not accept file descriptors.'))
+            return True
         if message.path.startswith(OBJECT+'/request/'):
             if message.interface=='org.freedesktop.DBus.Properties'and message.member=='GetAll'and message.signature=='s':
                 self.bus.send(Message.new_method_return(message,signature='a{sv}',body=[{}]));return True
@@ -312,11 +329,7 @@ class Backend:
                     return True
             if self.open_uri:
                 uri_methods = {'ChooseApplication': 'ossasa{sv}', 'UpdateChoices': 'oas'}
-                launch_methods = {'Launch': portal_open_uri.LAUNCH_SIGNATURE, 'Reveal': portal_open_uri.REVEAL_SIGNATURE}
-                if ((message.interface == portal_open_uri.INTERFACE
-                        and uri_methods.get(message.member) == message.signature)
-                        or (message.interface == portal_open_uri.LAUNCH
-                            and launch_methods.get(message.member) == message.signature)):
+                if message.interface == portal_open_uri.INTERFACE and uri_methods.get(message.member) == message.signature:
                     self.spawn(self.request(message))
                     return True
             if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
@@ -336,7 +349,7 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
-    bus=await MessageBus().connect();backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend);bus.add_message_handler(backend.dispatch)
+    bus=await MessageBus(negotiate_unix_fd=True).connect();backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend);bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))

@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--go-fd', type=int, required=True)
     parser.add_argument('--status-fd', type=int, required=True)
     parser.add_argument('--content-fd', type=int)
+    parser.add_argument('--portal-reader', type=int)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
@@ -45,6 +46,10 @@ def main():
             finally:
                 os.close(args.content_fd)
         stage = 'exec'
+        if args.portal_reader is not None:
+            from portal_launch_lifetime import require_live_request
+            os.set_inheritable(args.portal_reader, False)
+            require_live_request(args.portal_reader)
         os.execve(command[0], command, os.environ)
     except (OSError, ValueError, RuntimeError, TimeoutError) as error:
         message = {'status': 'exec_failed', 'error': type(error).__name__,

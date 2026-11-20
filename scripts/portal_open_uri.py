@@ -13,12 +13,13 @@ from dbus_next import Message, MessageType, Variant
 
 from application_content import FIELDS, FOLDER_HANDLER, ContentIntent, ContentSource, current_identity, entry_plan
 from desktop_catalog import normalize_uri, read_entry, resolve_entry_path
+from portal_launch_lifetime import PortalRequestClosed, require_live_request, validate_reader
 
 INTERFACE = 'org.freedesktop.impl.portal.AppChooser'
 LAUNCH = 'org.luma.impl.portal.OpenURI'
 FILE_IDENTITY = '(ttutxtxt)'
-LAUNCH_SIGNATURE = 'ossba'+FILE_IDENTITY
-REVEAL_SIGNATURE = 'oss'+FILE_IDENTITY
+LAUNCH_SIGNATURE = 'ossba'+FILE_IDENTITY+'h'
+REVEAL_SIGNATURE = 'oss'+FILE_IDENTITY+'h'
 DOCUMENTS = 'org.freedesktop.portal.Documents'
 XML = f'''<interface name="{INTERFACE}">
 <method name="ChooseApplication"><arg type="o" direction="in"/><arg type="s" direction="in"/>
@@ -28,10 +29,10 @@ XML = f'''<interface name="{INTERFACE}">
 </interface><interface name="{LAUNCH}">
 <method name="Launch"><arg type="o" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="b" direction="in"/><arg type="a{FILE_IDENTITY}" direction="in"/>
-<arg type="b" direction="out"/></method>
+<arg type="h" direction="in"/><arg type="b" direction="out"/></method>
 <method name="Reveal"><arg type="o" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="{FILE_IDENTITY}" direction="in"/>
-<arg type="b" direction="out"/></method></interface>'''
+<arg type="h" direction="in"/><arg type="b" direction="out"/></method></interface>'''
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CHOICES = 128
 
@@ -104,10 +105,14 @@ class OpenURI:
         if not await self.original_frontend(message.sender):
             return Message.new_error(message, 'org.freedesktop.DBus.Error.AccessDenied',
                                      'OpenURI requires the original session portal frontend.')
-        if message.member == 'Launch':
-            return Message.new_method_return(message, 'b', [await self.launch(*message.body)])
-        if message.member == 'Reveal':
-            return Message.new_method_return(message, 'b', [await self.reveal(*message.body)])
+        if message.interface == LAUNCH:
+            *arguments, index = message.body
+            if index != 0 or len(message.unix_fds) != 1:
+                raise ValueError('Portal launch requires one lifetime descriptor')
+            reader = message.unix_fds[0]
+            validate_reader(reader)
+            method = self.launch if message.member == 'Launch' else self.reveal
+            return Message.new_method_return(message, 'b', [await method(*arguments, reader)])
         if message.member == 'UpdateChoices':
             handle, choices = message.body
             value = self.backend.active.get(handle)
@@ -117,7 +122,7 @@ class OpenURI:
             return Message.new_method_return(message)
         return await self.choose(message)
 
-    async def launch(self, handle, desktop_id, uri, chosen, identities):
+    async def launch(self, handle, desktop_id, uri, chosen, identities, reader):
         if len(identities) > 1:
             return False
         content = portal_content(uri, identities[0] if identities else None)
@@ -131,9 +136,9 @@ class OpenURI:
         if self.backend.stopping or self.channel.fileno() < 0 or self.lock.locked():
             return False
         async with self.lock:
-            return await self.dispatch_launch(desktop_id, content, fingerprint)
+            return await self.dispatch_launch(desktop_id, content, fingerprint, reader)
 
-    async def reveal(self, handle, uri, app_id, identity):
+    async def reveal(self, handle, uri, app_id, identity, reader):
         if self.backend.stopping or self.channel.fileno() < 0 or self.lock.locked():
             return False
         if not handle.startswith('/org/freedesktop/portal/desktop/request/'):
@@ -147,7 +152,7 @@ class OpenURI:
                     content = await asyncio.to_thread(prepare_reveal, proof, source, document)
             except (OSError, ValueError, RuntimeError):
                 return False
-            return await self.dispatch_launch(FOLDER_HANDLER, content, '')
+            return await self.dispatch_launch(FOLDER_HANDLER, content, '', reader)
 
     async def original_document(self, path, app_id):
         mount = Path(self.backend.environment['XDG_RUNTIME_DIR'])/'doc'
@@ -178,13 +183,15 @@ class OpenURI:
             raise ValueError('The source path does not match the document grant')
         return original, relative
 
-    async def dispatch_launch(self, desktop_id, content, fingerprint):
+    async def dispatch_launch(self, desktop_id, content, fingerprint, reader):
         loop = asyncio.get_running_loop()
         request = secrets.token_hex(16)
         packet = json.dumps([request, desktop_id, content.public(), fingerprint,
                              time.monotonic_ns()+5_000_000_000]).encode()
         try:
-            await asyncio.wait_for(loop.sock_sendall(self.channel, packet), 1)
+            require_live_request(reader)
+            if socket.send_fds(self.channel, [packet], [reader]) != len(packet):
+                raise OSError('Incomplete portal launch packet')
             async with asyncio.timeout(6):
                 while True:
                     reply = await loop.sock_recv(self.channel, 34)
@@ -192,7 +199,7 @@ class OpenURI:
                         raise OSError('Invalid portal launch reply')
                     if reply[:-1] == request.encode():
                         return reply[-1:] == b'1'
-        except TimeoutError:
+        except (TimeoutError, BlockingIOError, PortalRequestClosed):
             return False
         except OSError:
             self.channel.close()

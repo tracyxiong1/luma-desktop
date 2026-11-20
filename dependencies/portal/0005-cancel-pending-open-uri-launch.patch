@@ -1,0 +1,144 @@
+--- a/src/open-uri.c
++++ b/src/open-uri.c
+@@ -33,6 +33,7 @@
+ 
+ #include <gio/gio.h>
+ #include <gio/gunixfdlist.h>
++#include <glib-unix.h>
+ #include <gio/gdesktopappinfo.h>
+ 
+ #include "open-uri.h"
+@@ -214,6 +215,41 @@
+   return FALSE;
+ }
+ 
++static GVariant *
++dispatch_while_exported (Request    *request,
++                         const char *method,
++                         GVariant   *parameters,
++                         GError    **error)
++{
++  g_autoptr(GVariant) input = g_variant_ref_sink (parameters);
++  g_autoptr(GUnixFDList) readers = NULL;
++  GVariant *reply;
++  int fds[2];
++
++  if (!g_unix_open_pipe (fds, FD_CLOEXEC, error))
++    return NULL;
++
++  readers = g_unix_fd_list_new_from_array (&fds[0], 1);
++  g_object_set_data_full (G_OBJECT (request), "luma-launch-writer",
++                          g_unix_fd_list_new_from_array (&fds[1], 1), g_object_unref);
++  /* The chooser is finished. Closing the exported request now revokes the
++   * launch pipe without making a synchronous call back into the backend. */
++  request_set_impl_request (request, NULL);
++  g_mutex_unlock (&request->mutex);
++  reply = g_dbus_connection_call_with_unix_fd_list_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
++                                                        g_dbus_proxy_get_name (G_DBUS_PROXY (impl)),
++                                                        DESKTOP_PORTAL_OBJECT_PATH,
++                                                        "org.luma.impl.portal.OpenURI", method,
++                                                        input, G_VARIANT_TYPE ("(b)"),
++                                                        G_DBUS_CALL_FLAGS_NO_AUTO_START, 9000,
++                                                        readers, NULL, NULL, error);
++  g_mutex_lock (&request->mutex);
++  g_object_set_data (G_OBJECT (request), "luma-launch-writer", NULL);
++  if (!request->exported)
++    g_clear_pointer (&reply, g_variant_unref);
++  return reply;
++}
++
+ static gboolean
+ launch_application_with_uri (Request    *request,
+                              const char *choice_id,
+@@ -231,14 +267,11 @@
+   if (identity != NULL)
+     g_variant_builder_add_value (&identities, identity);
+ 
+-  reply = g_dbus_connection_call_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
+-                                       g_dbus_proxy_get_name (G_DBUS_PROXY (impl)),
+-                                       DESKTOP_PORTAL_OBJECT_PATH,
+-                                       "org.luma.impl.portal.OpenURI", "Launch",
+-                                       g_variant_new ("(ossb@a" LUMA_FILE_IDENTITY ")", request->id, desktop_id, uri, chosen,
+-                                                      g_variant_builder_end (&identities)),
+-                                       G_VARIANT_TYPE ("(b)"),
+-                                       G_DBUS_CALL_FLAGS_NO_AUTO_START, 9000, NULL, error);
++  reply = dispatch_while_exported (request, "Launch",
++                                   g_variant_new ("(ossb@a" LUMA_FILE_IDENTITY "h)",
++                                                  request->id, desktop_id, uri, chosen,
++                                                  g_variant_builder_end (&identities), 0),
++                                   error);
+   if (reply == NULL)
+     return FALSE;
+   g_variant_get (reply, "(b)", &accepted);
+@@ -575,17 +608,13 @@
+     ? "" : xdp_app_info_get_id (request->app_info);
+   gboolean accepted = FALSE;
+ 
+-  reply = g_dbus_connection_call_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
+-                                       g_dbus_proxy_get_name (G_DBUS_PROXY (impl)),
+-                                       DESKTOP_PORTAL_OBJECT_PATH,
+-                                       "org.luma.impl.portal.OpenURI", "Reveal",
+-                                       g_variant_new ("(oss@" LUMA_FILE_IDENTITY ")",
+-                                                      request->id, uri, app_id, file_identity (original)),
+-                                       G_VARIANT_TYPE ("(b)"),
+-                                       G_DBUS_CALL_FLAGS_NO_AUTO_START, 9000, NULL, &error);
++  reply = dispatch_while_exported (request, "Reveal",
++                                   g_variant_new ("(oss@" LUMA_FILE_IDENTITY "h)",
++                                                  request->id, uri, app_id, file_identity (original), 0),
++                                   &error);
+   if (reply != NULL)
+     g_variant_get (reply, "(b)", &accepted);
+-  else
++  else if (error != NULL)
+     g_debug ("OpenDirectory launch failed: %s", error->message);
+   return accepted;
+ }
+@@ -623,7 +652,6 @@
+ 
+   parent_window = (const char *)g_object_get_data (G_OBJECT (request), "parent-window");
+   uri = g_strdup ((const char *)g_object_get_data (G_OBJECT (request), "uri"));
+-  fd = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "fd"));
+   writable = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "writable"));
+   ask = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "ask"));
+   open_dir = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "open-dir"));
+@@ -632,6 +660,9 @@
+ 
+   if (!request->exported)
+     return;
++
++  fd = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "fd"));
++  g_object_set_data (G_OBJECT (request), "fd", GINT_TO_POINTER (-1));
+ 
+   if (uri != NULL && (open_dir || fd != -1 || is_file_uri (uri)))
+     goto complete_file_request;
+@@ -837,11 +868,14 @@
+   return;
+ 
+ complete_file_request:
+-  g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
+-  xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
+-                                  file_response,
+-                                  g_variant_builder_end (&opts_builder));
+-  request_unexport (request);
++  if (request->exported)
++    {
++      g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
++      xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
++                                      file_response,
++                                      g_variant_builder_end (&opts_builder));
++      request_unexport (request);
++    }
+ }
+ 
+ static gboolean
+--- a/src/request.c
++++ b/src/request.c
+@@ -457,6 +457,8 @@
+     close (fd);
+ 
+   request->exported = FALSE;
++  g_object_set_data (G_OBJECT (request), "luma-launch-writer", NULL);
++  g_object_set_data (G_OBJECT (request), "luma-open-file", NULL);
+   g_dbus_interface_skeleton_unexport (G_DBUS_INTERFACE_SKELETON (request));
+   g_object_unref (request);
+ }

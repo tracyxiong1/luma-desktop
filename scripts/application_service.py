@@ -3,6 +3,7 @@
 The compositor remains authoritative for windows. This service owns directly
 started processes and observes application owners on the private D-Bus.
 """
+from array import array
 from dataclasses import dataclass, field
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -27,6 +28,7 @@ from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
 from application_dbus import BusOwnerChanged, BusProcess, activate, bus_command, prepare_activation
 from native_window_owners import NativeWindowOwners
+from portal_launch_lifetime import PortalRequestClosed, require_live_request, validate_reader
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
@@ -154,6 +156,7 @@ class PortalBusOpen:
     deadline: float
     lock_generation: str
     job: Future
+    reader: int
     ready: Event = field(default_factory=Event)
     authorization: Future = field(default_factory=Future)
     delivering: bool = False
@@ -161,6 +164,9 @@ class PortalBusOpen:
     def await_authorization(self):
         self.ready.set()
         self.authorization.result(timeout=max(0, self.deadline-time.monotonic()))
+
+    def require_live_request(self):
+        require_live_request(self.reader)
 
 
 @dataclass(frozen=True)
@@ -790,18 +796,25 @@ class ApplicationService(NativeWindowOwners):
                 self.close_portal_socket()
 
     def receive_portal_launch(self):
+        readers = array('i')
         try:
-            data = self.portal_socket.recv(MAX_PORTAL_MESSAGE+1)
+            data, ancillary, flags, _ = self.portal_socket.recvmsg(
+                MAX_PORTAL_MESSAGE+1, socket.CMSG_LEN(2*readers.itemsize), socket.MSG_CMSG_CLOEXEC)
         except BlockingIOError:
             return
         except OSError:
-            data = b''
-        if not data:
             self.close_portal_socket()
             return
+        for level, kind, payload in ancillary:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                readers.frombytes(payload[:len(payload) - len(payload) % readers.itemsize])
         request = None
         try:
-            if len(data) > MAX_PORTAL_MESSAGE or self.worker_control is None or self.worker_failed:
+            if not data:
+                self.close_portal_socket()
+                return
+            if (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(data) > MAX_PORTAL_MESSAGE
+                    or self.worker_control is None or self.worker_failed):
                 raise EntryError('Portal application execution is unavailable')
             request, desktop_id, intent, expected, deadline = json.loads(data)
             if (not hex_id(request) or not isinstance(desktop_id, str) or not desktop_id.endswith('.desktop')
@@ -810,6 +823,11 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('Invalid or expired portal launch')
             if self.portal_waiting is not None or self.portal_bus_open is not None:
                 raise EntryError('A portal launch is still executing')
+            if len(readers) != 1:
+                raise EntryError('Portal launch requires one lifetime descriptor')
+            reader = readers[0]
+            validate_reader(reader)
+            require_live_request(reader)
             content = ContentIntent.parse(intent)
             if len(content.sources) != 1 or (content.folder and content.reveal is None):
                 raise EntryError('Invalid portal launch content')
@@ -822,7 +840,8 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('The portal application changed before launch')
             self.reclaim_slots()
             if entry.dbus_name:
-                self.start_portal_bus_open(request, entry, content, fingerprint, deadline)
+                self.start_portal_bus_open(request, entry, content, fingerprint, deadline, reader)
+                del readers[:]
                 return
             if len(self.slots) >= MAX_LAUNCHES:
                 raise EntryError('The session has reached its application-instance limit')
@@ -830,7 +849,7 @@ class ApplicationService(NativeWindowOwners):
             slot = LaunchSlot(desktop_id, f'portal-{self.worker_generation}-{self.portal_sequence}',
                               entry.name, fingerprint, argv, cwd, entry.app_ids, spawned=True,
                               content=content, portal_sequence=self.portal_sequence, portal_deadline_ns=deadline)
-            self.spawn(slot, None, None)
+            self.spawn(slot, None, None, portal_reader=reader)
             if slot.process is not None:
                 self.slots[slot.instance] = slot
             if slot.status_fd is None:
@@ -842,6 +861,9 @@ class ApplicationService(NativeWindowOwners):
                 self.portal_result(request, False)
             else:
                 self.close_portal_socket()
+        finally:
+            for reader in readers:
+                os.close(reader)
 
     def finish_portal_launch(self):
         if self.portal_waiting is None:
@@ -855,7 +877,7 @@ class ApplicationService(NativeWindowOwners):
             slot.process.stop()
         self.portal_result(request, slot.execution_state == 'executed')
 
-    def start_portal_bus_open(self, request, entry, content, fingerprint, deadline):
+    def start_portal_bus_open(self, request, entry, content, fingerprint, deadline, reader):
         if len(self.bus_pending) >= MAX_BUS_ACTIVATIONS or any(
                 self.plans[key].desktop_id == entry.desktop_id for key in self.bus_pending):
             raise EntryError('The D-Bus application is busy. Choose it again.')
@@ -877,13 +899,15 @@ class ApplicationService(NativeWindowOwners):
         generation = reply.get('lock_generation')
         if not decimal(generation):
             raise EntryError('Invalid portal lock generation')
+        require_live_request(reader)
         deadline = deadline / 1_000_000_000
         owner = slot.process.owner if slot.process is not None else None
         job = self.bus_jobs.submit(prepare_activation, bus_command(self.environment), entry.dbus_name,
                                    owner, content, deadline=deadline)
-        self.portal_bus_open = PortalBusOpen(request, slot, content, fingerprint, deadline, generation, job)
+        self.portal_bus_open = PortalBusOpen(request, slot, content, fingerprint, deadline, generation, job, reader)
 
     def validate_portal_bus_open(self, pending):
+        pending.require_live_request()
         if self.portal_socket is None or time.monotonic() >= pending.deadline:
             raise EntryError('Portal D-Bus launch expired before delivery')
         entry = self.plan_entry(pending.slot.desktop_id, pending.content)
@@ -931,6 +955,13 @@ class ApplicationService(NativeWindowOwners):
         if pending is None:
             return
         slot = pending.slot
+        if not pending.delivering:
+            try:
+                pending.require_live_request()
+            except PortalRequestClosed as error:
+                pending.job.cancel()
+                self.reject_closed_portal_bus_open(pending, error)
+                return
         if pending.ready.is_set() and not pending.authorization.done():
             try:
                 if not slot.identity.live() or slot.process.disconnected:
@@ -952,7 +983,7 @@ class ApplicationService(NativeWindowOwners):
                                                                  slot.identity.start_ticks):
                     raise BusOwnerChanged('The original D-Bus application changed')
                 pending.job = self.bus_jobs.submit(result.deliver, pending.content,
-                                                   authorize=pending.await_authorization)
+                    authorize=pending.await_authorization, check_request=pending.require_live_request)
                 pending.delivering = True
                 return
         except (OSError, RuntimeError, ValueError) as error:
@@ -964,7 +995,14 @@ class ApplicationService(NativeWindowOwners):
             self.audit('portal_bus_open_completed', instance=slot.instance, pid=slot.identity.pid)
             accepted = True
         self.portal_bus_open = None
+        os.close(pending.reader)
         self.portal_result(pending.request, accepted)
+
+    def reject_closed_portal_bus_open(self, pending, error):
+        self.audit('portal_bus_open_rejected', reason=str(error))
+        self.portal_bus_open = None
+        os.close(pending.reader)
+        self.portal_result(pending.request, False)
 
     def finish_bus_activations(self):
         for key, (future, receivers, claim) in list(self.bus_pending.items()):
@@ -1012,7 +1050,7 @@ class ApplicationService(NativeWindowOwners):
                 if self.peers.get(peer.socket.fileno()) is peer:
                     self.reply_commit(peer, request, result)
 
-    def spawn(self, slot, plan, claim):
+    def spawn(self, slot, plan, claim, *, portal_reader=None):
         go_read = go_write = status_read = status_write = None
         content_fd=None
         registered = False
@@ -1054,13 +1092,16 @@ class ApplicationService(NativeWindowOwners):
                        '--go-fd', str(go_read), '--status-fd', str(status_write)]
             if slot.content is not None:
                 content_fd=create_sealed_content(slot.content,slot.argv);command.extend(['--content-fd',str(content_fd)])
+            if portal_reader is not None:
+                command.extend(['--portal-reader', str(portal_reader)])
             command.extend(['--',*slot.argv])
             slot.execution_state = 'spawning'
             slot.state, slot.detail = 'starting', 'Starting…'
             with (directory/'output.log').open('wb') as log:
                 slot.process = OwnedApplicationProcess(subprocess.Popen(command, cwd=slot.cwd,
                     env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                    pass_fds=(go_read,status_write,*(()if content_fd is None else(content_fd,)))), reap_authorized=False)
+                    pass_fds=tuple(fd for fd in (go_read, status_write, content_fd, portal_reader)
+                                   if fd is not None)), reap_authorized=False)
             self.children.append(slot.process)
             os.close(go_read); go_read = None
             os.close(status_write); status_write = None
@@ -1101,6 +1142,8 @@ class ApplicationService(NativeWindowOwners):
             self.journal_call('update_instance', slot.instance, 'go_requested')
             if slot.portal_sequence and time.monotonic_ns() >= slot.portal_deadline_ns:
                 raise EntryError('Portal launch expired before execution')
+            if portal_reader is not None:
+                require_live_request(portal_reader)
             os.write(go_write, b'GO\n')
             os.close(go_write); go_write = None
             os.set_blocking(status_read, False)
@@ -2009,6 +2052,9 @@ class ApplicationService(NativeWindowOwners):
         if (pending := self.portal_bus_open) and not pending.authorization.done():
             pending.authorization.set_exception(EntryError('The application worker is stopping'))
         self.bus_jobs.shutdown(wait=True, cancel_futures=True)
+        if self.portal_bus_open is not None:
+            os.close(self.portal_bus_open.reader)
+            self.portal_bus_open = None
         self.catalog_watch.close()
         for peer in list(self.peers.values()):
             self.close_peer(peer)

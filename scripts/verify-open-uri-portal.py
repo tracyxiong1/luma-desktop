@@ -116,8 +116,8 @@ async def exercise(desk, base, record, sandbox):
                                      'ss', [INTERFACE, 'version'])
         assert version.value >= 1
         await caller.call(backend, object_path, 'org.luma.impl.portal.OpenURI', 'Launch',
-                          'ossba(ttutxtxt)', [object_path+'/request/test/forged', APP_A+'.desktop',
-                                             'https://example.invalid/', False, []],
+                          'ossba(ttutxtxt)h', [object_path+'/request/test/forged', APP_A+'.desktop',
+                                              'https://example.invalid/', False, [], 0],
                           error='org.freedesktop.DBus.Error.AccessDenied')
         denied = desk.control.request('worker_register_portal_instance', worker_generation='1',
             portal_sequence='1', desktop_id=APP_A+'.desktop', pid=os.getpid(), start_ticks='1',

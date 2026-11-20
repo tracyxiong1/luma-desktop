@@ -10,6 +10,7 @@ import runpy
 import shlex
 import subprocess
 import tempfile
+import time
 from uuid import uuid4
 
 from capture import capture
@@ -28,7 +29,9 @@ INTERFACE = 'org.freedesktop.portal.OpenURI'
 DOCUMENTS = 'org.freedesktop.portal.Documents'
 DOC_PATH = '/org/freedesktop/portal/documents'
 PRIMARY, ALTERNATE, DELAYED = ('org.luma.PortalBus'+name for name in ('Primary', 'Alternate', 'Delayed'))
+CLOSED, DISCONNECTED = ('org.luma.PortalBus'+name for name in ('Closed', 'Disconnected'))
 MIME = 'application/x-luma-bus-file'
+CANCEL_MIME = 'application/x-luma-bus-cancel'
 PROBE = ROOT/'tests/clients/dbus_launcher_probe.py'
 
 
@@ -47,21 +50,24 @@ def install(profile, base):
     (packages/'luma-bus-file.xml').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="{MIME}"><glob pattern="*.luma-bus"/></mime-type>
+  <mime-type type="{CANCEL_MIME}"><glob pattern="*.luma-cancel"/></mime-type>
 </mime-info>
 ''')
     subprocess.run(['/usr/bin/update-mime-database', str(data/'mime')], check=True,
                    capture_output=True, timeout=10, env=dict(os.environ, XDG_DATA_HOME=str(data)))
     entries = ((PRIMARY, f'x-scheme-handler/https;{MIME};'),
-               (ALTERNATE, 'x-scheme-handler/https;'), (DELAYED, 'x-scheme-handler/mailto;'))
+               (ALTERNATE, 'x-scheme-handler/https;'), (DELAYED, 'x-scheme-handler/mailto;'),
+               (CLOSED, CANCEL_MIME+';'), (DISCONNECTED, 'x-scheme-handler/webcal;'))
     for app_id, content_types in entries:
         (apps/(app_id+'.desktop')).write_text(
             f'[Desktop Entry]\nType=Application\nName={app_id}\nDBusActivatable=true\nMimeType={content_types}\n')
-        mode = 'portal-delayed' if app_id == DELAYED else 'portal'
+        mode = 'portal-delayed' if app_id in (DELAYED, CLOSED, DISCONNECTED) else 'portal'
         program = ' '.join('"'+str(arg)+'"' for arg in (ROOT/'.local/venv/bin/python', PROBE,
                                                        app_id, base/(app_id+'.json'), mode))
         (services/(app_id+'.service')).write_text(f'[D-BUS Service]\nName={app_id}\nExec={program}\n')
     associations = (f'x-scheme-handler/https={PRIMARY}.desktop;{ALTERNATE}.desktop;\n'
-                    f'x-scheme-handler/mailto={DELAYED}.desktop;\n{MIME}={PRIMARY}.desktop;\n')
+                    f'x-scheme-handler/mailto={DELAYED}.desktop;\n{MIME}={PRIMARY}.desktop;\n'
+                    f'{CANCEL_MIME}={CLOSED}.desktop;\nx-scheme-handler/webcal={DISCONNECTED}.desktop;\n')
     (apps/'mimeinfo.cache').write_text('[MIME Cache]\n'+associations)
     (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+associations)
 
@@ -72,11 +78,12 @@ async def exercise(desk, base, sandbox, result, record):
     caller = PORTAL['PortalClient'](bus)
     await caller.init()
 
-    async def request(uri, *, ask=False):
+    async def request(uri, *, ask=False, owner=None):
         if sandbox:
-            seq = sandbox.a.send('open-uri', uri=uri, ask=ask)
-            return sandbox.event(sandbox.a, 'request', seq)['handle']
-        handle, = await caller.call(FRONTEND, OBJECT, INTERFACE, 'OpenURI', 'ssa{sv}',
+            client = owner or sandbox.a
+            seq = client.send('open-uri', uri=uri, ask=ask)
+            return sandbox.event(client, 'request', seq)['handle']
+        handle, = await (owner or caller).call(FRONTEND, OBJECT, INTERFACE, 'OpenURI', 'ssa{sv}',
                                     ['', uri, {'handle_token': Variant('s', 'uri_'+uuid4().hex),
                                                'ask': Variant('b', ask)}])
         return handle
@@ -121,6 +128,21 @@ async def exercise(desk, base, sandbox, result, record):
 
     def probe(app_id):
         return HELPERS['read'](base/(app_id+'.json'))
+
+    def wait_for_start(app_id):
+        wait((base/(app_id+'.starting')).exists, 'cold service has begun without taking its bus name')
+
+    def permit_name(app_id):
+        (base/(app_id+'.ready')).touch()
+
+    def cancelled_count():
+        audit = desk.run/'application-authority.jsonl'
+        return sum('The original portal request closed before delivery' in line
+                   for line in audit.read_text().splitlines())
+
+    def verify_cancelled(before, app_id):
+        wait(lambda: cancelled_count() > before, 'worker observes the original request writer closing', 2.5)
+        assert not probe(app_id) and not (base/(app_id+'.ready')).exists()
 
     def arrived(app_id, values):
         row = wait(lambda: v if (v := probe(app_id)).get('opens') == [[value] for value in values] else None,
@@ -228,6 +250,54 @@ async def exercise(desk, base, sandbox, result, record):
         assert start['pid'] == opened_by_portal['pid'] == identity[0] and start['opens'] == opened_by_portal['opens']
         assert desk.window(PRIMARY)['id'] == identity[1]
         record('a subsequent ordinary Launcher Activate reuses the existing portal-owned application')
+
+        closed = base/'home'/'closed.luma-cancel'
+        closed.write_bytes(b'Must not be delivered\n')
+        before = cancelled_count()
+        handle, _ = await request_file(closed, ask=True)
+        select(handle, CLOSED, 'Open File With')
+        wait_for_start(CLOSED)
+        start = time.monotonic()
+        if sandbox:
+            seq = sandbox.a.send('close', handle=handle)
+            assert not sandbox.event(sandbox.a, 'closed', seq)['error']
+        else:
+            await asyncio.wait_for(caller.call(FRONTEND, handle, PORTAL['REQUEST'], 'Close'), 2.5)
+        assert time.monotonic()-start < 2.5
+        verify_cancelled(before, CLOSED)
+        permit_name(CLOSED)
+        fresh_file = base/'home'/'fresh.luma-cancel'
+        fresh_file.write_bytes(b'Fresh request can be delivered\n')
+        fresh_handle, fresh_uri = await request_file(fresh_file)
+        await response(fresh_handle)
+        arrived(CLOSED, [fresh_uri])
+        if sandbox:
+            assert not any(e.get('event') == 'response' and e.get('handle') == handle
+                           for e in sandbox.a.events())
+        else:
+            assert handle not in caller.replies
+        record('Request.Close after confirmation returns before the cold handler is ready and suppresses delivery and Response')
+
+        before = cancelled_count()
+        if sandbox:
+            await request('webcal://example.invalid/disconnected', owner=sandbox.b)
+            wait_for_start(DISCONNECTED)
+            sandbox.b.close()
+        else:
+            peer = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address']).connect()
+            try:
+                await request('webcal://example.invalid/disconnected', owner=PORTAL['PortalClient'](peer))
+                wait_for_start(DISCONNECTED)
+            finally:
+                peer.disconnect()
+                await peer.wait_for_disconnect()
+        verify_cancelled(before, DISCONNECTED)
+        permit_name(DISCONNECTED)
+        fresh = 'webcal://example.invalid/fresh'
+        await response(await request(fresh))
+        arrived(DISCONNECTED, [fresh])
+        record('the original caller disconnects during cold start and only a fresh request reaches the receiver')
+
         result['receivers'] = {app_id: probe(app_id)['opens'] for app_id in (PRIMARY, ALTERNATE, DELAYED)}
     finally:
         bus.disconnect()
@@ -254,6 +324,8 @@ def main():
     source_paths = (Path(__file__), PROBE, *(ROOT/name for name in (
         'scripts/application_service.py', 'scripts/application_dbus.py', 'scripts/portal_open_uri.py',
         'scripts/application_content.py', 'scripts/portal_backend.py', 'scripts/run-session.py',
+        'scripts/portal_launch_lifetime.py', 'scripts/application_exec_gate.py',
+        'dependencies/portal/frontend-source.json', 'dependencies/portal/0005-cancel-pending-open-uri-launch.patch',
         'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/launch_intents.rs',
         'crates/luma-compositor/src/session_lock.rs')))
     result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input, checks=[],

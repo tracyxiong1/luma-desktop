@@ -105,8 +105,8 @@ async def exercise(desk, home, sandbox, result, record):
 
     try:
         await caller.call(PORTAL['BACKEND'], PORTAL['OBJECT'], 'org.luma.impl.portal.OpenURI', 'Reveal',
-                          'oss(ttutxtxt)', [PORTAL['OBJECT']+'/request/test/forged', 'file:///tmp/forged',
-                                           '', [1, 1, 0o100644, 1, 1, 0, 1, 0]],
+                          'oss(ttutxtxt)h', [PORTAL['OBJECT']+'/request/test/forged', 'file:///tmp/forged',
+                                            '', [1, 1, 0o100644, 1, 1, 0, 1, 0], 0],
                           error='org.freedesktop.DBus.Error.AccessDenied')
         record('a regular bus client cannot call the private directory reveal method')
 

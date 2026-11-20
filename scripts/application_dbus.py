@@ -58,7 +58,7 @@ class BusInvocation:
             raise BusOwnerChanged('The D-Bus application changed during activation. Choose it again.')
 
     def deliver(self, content=None, desktop_action='', activation_token=None, x11_startup_id=None,
-                *, authorize=None):
+                *, authorize=None, check_request=None):
         self.check_owner()
         target = (self.owner, '/'+self.name.replace('.', '/').replace('-', '_'), 'org.freedesktop.Application')
         strings = [(key, value) for key, value in (('activation-token', activation_token),
@@ -70,6 +70,8 @@ class BusInvocation:
                 authorize()
                 self.check_owner()
             check_files(content)
+            if check_request is not None:
+                check_request()
             uris = content.uris
             bus_call(self.command, self.deadline, target, 'Open', 'asa{sv}', str(len(uris)), *uris, *platform)
         elif desktop_action:
