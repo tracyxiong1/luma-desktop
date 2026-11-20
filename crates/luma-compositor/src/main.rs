@@ -18,6 +18,7 @@ mod gtk_shell;
 mod ime_gate;
 mod input;
 mod launch_intents;
+mod logind_lock;
 mod modal;
 mod native_host_keys;
 mod overview;
@@ -70,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut event_loop: EventLoop<Luma> = EventLoop::try_new()?;
     session_watchdog::install(&event_loop.handle())?;
+    logind_lock::install(&event_loop.handle())?;
 
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);

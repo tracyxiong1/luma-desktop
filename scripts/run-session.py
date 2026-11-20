@@ -2,6 +2,7 @@
 """Own only the processes in a new isolated Luma validation session."""
 import argparse
 import ctypes as C
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -178,6 +179,10 @@ def main():
                          help="enable Super+L using the built-in PAM lock screen")
     locking.add_argument("--session-locker", type=Path,
                          help="enable Super+L using this trusted foreground Wayland lock program")
+    parser.add_argument("--with-logind-lock", action="store_true",
+                        help="accept system lock requests for this process's logind session")
+    parser.add_argument("--logind-lock-socket", type=Path,
+                        help="use a private D-Bus Unix socket for logind lock integration")
     parser.add_argument("--restore-apps", action="store_true", help="reopen supported applications saved in the session profile")
     parser.add_argument("--restore-documents", action="store_true",
                         help="remember and reopen local documents opened through Files in the session profile")
@@ -218,6 +223,12 @@ def main():
         checked = subprocess.run([args.session_locker, '--check'], capture_output=True, text=True)
         if checked.returncode:
             parser.error(checked.stderr.strip() or 'The built-in lock screen could not be started')
+    if args.with_logind_lock and args.session_locker is None:
+        parser.error('--with-logind-lock requires a configured session locker')
+    if args.logind_lock_socket is not None:
+        if not args.with_logind_lock or not args.logind_lock_socket.is_socket():
+            parser.error('--logind-lock-socket requires --with-logind-lock and a Unix socket')
+        args.logind_lock_socket = args.logind_lock_socket.resolve()
     with_xwayland = args.with_x11 or args.with_gtk4_x11
     if args.restore_apps and args.session_profile is None:
         parser.error('--restore-apps requires --session-profile')
@@ -282,6 +293,7 @@ def main():
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
     env.pop('LUMA_SESSION_LOCKER', None)
+    env.pop('LUMA_LOGIND_LOCK_FD', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
     env.pop('LUMA_WINDOW_PLACEMENT_PATH', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
@@ -334,6 +346,7 @@ def main():
     application_model_worker = None
     application_service = None
     compositor = None
+    logind_monitor = None
     session_bus = None
     notification_broker = None
     core_health = None
@@ -493,13 +506,23 @@ def main():
         if source_epoch is None:
             compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
         core_health, watchdog_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
-        try:
-            watchdog_fd = watchdog_peer.fileno()
+        with ExitStack() as peers:
+            watchdog_fd = peers.enter_context(watchdog_peer).fileno()
             compositor_env['LUMA_CORE_HEALTH_FD'] = str(watchdog_fd)
+            core_fds = (*compositor_fds, watchdog_fd)
+            if args.with_logind_lock:
+                lock_core, lock_monitor = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                lock_fd = peers.enter_context(lock_core).fileno()
+                monitor_fd = peers.enter_context(lock_monitor).fileno()
+                compositor_env['LUMA_LOGIND_LOCK_FD'] = str(lock_fd)
+                core_fds += (lock_fd,)
             compositor = launch([str(compositor_binary)], "compositor", process_env=compositor_env,
-                                pass_fds=(*compositor_fds, watchdog_fd))
-        finally:
-            watchdog_peer.close()
+                                pass_fds=core_fds)
+            if args.with_logind_lock:
+                bus = args.logind_lock_socket or Path('/run/dbus/system_bus_socket')
+                logind_monitor = launch(['/usr/bin/python3', ROOT/'scripts/logind-lock.py', str(monitor_fd),
+                                         str(compositor.pid), bus, run/'logind-lock.json'],
+                                        'logind-lock', pass_fds=(monitor_fd,))
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
         if source_epoch is not None:
             # This socket must be created in the compositor's actual parent.
@@ -884,6 +907,8 @@ def main():
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "session_lock": "pam" if args.with_lock_screen else
                                     "external" if args.session_locker else "disabled",
+                    "logind_lock": args.with_logind_lock,
+                    "logind_lock_pid": logind_monitor.pid if logind_monitor else None,
                     "dbus_pid": session_bus.pid,
                     "compositor_build": compositor_build,
                     "host_keyboard": host_keyboard,
@@ -975,6 +1000,10 @@ def main():
                 except (BlockingIOError, ConnectionError):
                     pass
                 core_probe_sent_ns = now_ns
+            if logind_monitor and manifest['logind_lock_pid'] is not None and logind_monitor.poll() is not None:
+                manifest['logind_lock_pid'] = None
+                manifest['logind_lock_exit_code'] = logind_monitor.returncode
+                save_manifest()
             if restart_requested:
                 restart_requested = False
                 restarts.clear()
@@ -1274,6 +1303,7 @@ def main():
             manifest['session_status'] = 'failed' if manifest['session_failure'] else 'stopped'
             manifest['session_finished_ns'] = time.monotonic_ns()
             manifest['remote_pids'] = []
+            manifest['logind_lock_pid'] = None
             if supervisor is not None:
                 manifest['remote_status'] = 'source_blocked'
             manifest['shell_status'] = 'stopped'
