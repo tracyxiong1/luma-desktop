@@ -1,0 +1,121 @@
+--- a/src/output.rs
++++ b/src/output.rs
+@@ -209,6 +209,21 @@
+             Scale::Custom { fractional, .. } => *fractional,
+         }
+     }
++}
++
++// A fractional mode can cover part of the last logical pixel. Include that
++// pixel in both the desktop space and the geometry advertised to clients.
++#[cfg(any(feature = "desktop", feature = "wayland_frontend"))]
++pub(crate) fn output_logical_size(
++    size: Size<i32, Physical>,
++    scale: Scale,
++    transform: Transform,
++) -> Size<i32, Logical> {
++    transform
++        .transform_size(size)
++        .to_f64()
++        .to_logical(scale.fractional_scale())
++        .to_i32_ceil()
+ }
+
+ #[derive(Debug)]
+--- a/src/desktop/space/mod.rs
++++ b/src/desktop/space/mod.rs
+@@ -7,8 +7,8 @@
+         element::{AsRenderElements, RenderElement, Wrap},
+         Color32F, Renderer, Texture,
+     },
+-    output::{Output, OutputModeSource, OutputNoMode},
+-    utils::{IsAlive, Logical, Point, Rectangle, Scale, Transform},
++    output::{output_logical_size, Output, OutputModeSource, OutputNoMode},
++    utils::{IsAlive, Logical, Point, Rectangle, Scale},
+ };
+ #[cfg(feature = "wayland_frontend")]
+ use crate::{
+@@ -290,16 +290,11 @@
+             return None;
+         }
+
+-        let transform: Transform = o.current_transform();
+         let location = output_location(self.id, o);
+         o.current_mode().map(|mode| {
+             Rectangle::new(
+                 location,
+-                transform
+-                    .transform_size(mode.size)
+-                    .to_f64()
+-                    .to_logical(o.current_scale().fractional_scale())
+-                    .to_i32_ceil(),
++                output_logical_size(mode.size, o.current_scale(), o.current_transform()),
+             )
+         })
+     }
+--- a/src/wayland/output/xdg.rs
++++ b/src/wayland/output/xdg.rs
+@@ -9,7 +9,10 @@
+ use wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_v1::ZxdgOutputV1;
+ use wayland_server::{protocol::wl_output::WlOutput, Resource, Weak};
+
+-use crate::utils::{Logical, Physical, Point, Size, Transform};
++use crate::{
++    output::output_logical_size,
++    utils::{Client, Logical, Physical, Point, Size, Transform},
++};
+
+ use super::{Mode, OutputUserData, Scale, XdgOutputUserData};
+
+@@ -24,6 +27,17 @@
+     transform: Transform,
+
+     pub instances: Vec<Weak<ZxdgOutputV1>>,
++}
++
++impl Inner {
++    fn client_size(&self, client_scale: f64) -> Option<Size<i32, Client>> {
++        self.physical_size.map(|size| {
++            output_logical_size(size, self.scale, self.transform)
++                .to_f64()
++                .to_client(client_scale)
++                .to_i32_round()
++        })
++    }
+ }
+
+ #[derive(Debug, Clone)]
+@@ -63,14 +77,8 @@
+         let logical_position = inner.logical_position.to_client_precise_round(client_scale);
+         xdg_output.logical_position(logical_position.x, logical_position.y);
+
+-        if let Some(size) = inner.physical_size {
+-            let logical_size = size
+-                .to_f64()
+-                .to_logical(inner.scale.fractional_scale())
+-                .to_client(client_scale)
+-                .to_i32_round();
+-            let transformed_size = inner.transform.transform_size(logical_size);
+-            xdg_output.logical_size(transformed_size.w, transformed_size.h);
++        if let Some(size) = inner.client_size(client_scale) {
++            xdg_output.logical_size(size.w, size.h);
+         }
+
+         if xdg_output.version() >= 2 {
+@@ -122,14 +130,8 @@
+             let scale_changed = client_scale != data.last_client_scale.swap(client_scale, Ordering::AcqRel);
+
+             if new_mode.is_some() || new_scale.is_some() || new_transform.is_some() || scale_changed {
+-                if let Some(size) = output.physical_size {
+-                    let logical_size = size
+-                        .to_f64()
+-                        .to_logical(output.scale.fractional_scale())
+-                        .to_client(client_scale)
+-                        .to_i32_round();
+-                    let transformed_size = output.transform.transform_size(logical_size);
+-                    instance.logical_size(transformed_size.w, transformed_size.h);
++                if let Some(size) = output.client_size(client_scale) {
++                    instance.logical_size(size.w, size.h);
+                 }
+             }
+

@@ -106,6 +106,18 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0):
     return wait(matched, 'Chromium, framebuffer and actual Wayland output modes settle', 18)
 
 
+def qt_output_geometry(report, *outputs, window_dpr=None):
+    expected = {output['name']: dual.rect(output) for output in outputs}
+
+    def matched():
+        data = helpers.read(report)
+        actual = {screen['name']: screen['rect'] for screen in data.get('screens', [])}
+        if actual == expected and (window_dpr is None or data.get('dpr') == window_dpr):
+            return data
+
+    return wait(matched, f'Qt output geometry matches the compositor: {expected}')
+
+
 def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record):
     page = desk.page
     toggle = page.locator('#secondary-display')
@@ -182,7 +194,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         before[k] for k in ('physical_width', 'physical_height', 'scale')]
     assert (only['width'], only['height']) == (canvas['width'], canvas['height'])
     assert toggle.inner_text() == '连接副屏'
-    wait(lambda: len(helpers.read(report).get('screens', [])) == 1, 'same Wayland client sees the removed global')
+    detached_screens = qt_output_geometry(report, only)['screens']
     restored = desk.window(dual.APP)
     assert (restored['id'], restored['pid']) == (original['id'], original['pid']) and not restored['fullscreen']
     primary_rgb = list(mixed.LEFT)
@@ -193,7 +205,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     assert post('/output', dict(lease=rejected['lease'], sequence=rejected['sequence'],
                                width=1280, height=800, scale=1.25)) == 409
     record('browser hot-unplug preserves the canvas, pauses input until client commit and rejects a replay',
-           canvas=canvas, rect=dual.rect(restored))
+           canvas=canvas, rect=dual.rect(restored), qt_screens=detached_screens)
 
     viewport(1356, 900, 1.25)
     box = page.locator('#desktop').bounding_box()
@@ -239,13 +251,14 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     assert final['configuration_id'] > pending['output_canvas']['configuration_id']
     assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output']
     assert toggle.inner_text() == '断开副屏'
-    wait(lambda: len(helpers.read(report).get('screens', [])) == 2, 'same client sees the new right output')
+    replugged_screens = qt_output_geometry(report, left, right)['screens']
     colors = [list(dual.COLOR), list(mixed.RIGHT)]
     wait(lambda: desk.pixels((65, 65), (final['physical_width'] - 60, 65)) == colors,
          'decoded canvas shows the original fullscreen and restored right wallpaper')
     position = click_probe(left, 101, 122)
     record('browser reconnects the output before a queued viewport change, preserving layout and input',
-           canvas=final, outputs=[dual.rect(left), dual.rect(right)], click=position, pixels=colors)
+           canvas=final, outputs=[dual.rect(left), dual.rect(right)], click=position, pixels=colors,
+           qt_screens=replugged_screens)
 
 
 def exercise(desk, report, secondary_scale, record, hotplug=False):
@@ -285,11 +298,8 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
     record('decoded Chromium framebuffer shows both wallpapers', pixels=colors)
 
     original = desk.open_app('Output Probe', dual.APP)
-    data = wait(lambda: value if (value := helpers.read(report)).get('dpr') == 1.25 else None,
-                'actual Qt client enumerates both outputs and starts on the primary')
-    assert [screen['rect'] for screen in sorted(data['screens'], key=lambda s: s['rect'][0])] == [
-        dual.rect(left), dual.rect(right)]
-    assert data['window']['name'] == left['name']
+    initial_qt = qt_output_geometry(report, left, right, window_dpr=1.25)
+    assert initial_qt['window']['name'] == left['name']
     page.mouse.move(*desk.window_point(original, left, 30, 15))
     page.mouse.down()
     page.mouse.move(*desk.point(1080, 290), steps=12)
@@ -299,7 +309,7 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
     shifted = desk.window(dual.APP)
     assert shifted['id'] == original['id'] and shifted['x'] >= right['x']
     record('browser drag moves the original window across the seam and updates Qt DPR',
-           dpr=right['scale'], rect=dual.rect(shifted))
+           dpr=right['scale'], rect=dual.rect(shifted), initial_qt_screens=initial_qt['screens'])
 
     def click_probe(output, x, y):
         page.mouse.click(*desk.window_point(desk.window(dual.APP), output, x, y))
@@ -322,17 +332,20 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
         desk, expanded_width, expanded_height, 1.25, secondary_scale or 1.25)
     assert expanded_right['x'] > right['x']
     assert expanded_left['physical_width'] + 1 == expanded_right['physical_width']
+    expanded_qt = qt_output_geometry(report, expanded_left, expanded_right)
     wait(lambda: (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
          and dual.rect(w) == dual.rect(expanded_right), 'right fullscreen moves with the logical seam')
     position = click_probe(expanded_right, 112, 130)
     record('wider viewer viewport moves the logical seam and keeps both halves of an odd pixel width',
-           canvas=expanded, outputs=[dual.rect(expanded_left), dual.rect(expanded_right)], click=position)
+           canvas=expanded, outputs=[dual.rect(expanded_left), dual.rect(expanded_right)], click=position,
+           qt_screens=expanded_qt['screens'])
 
     viewport(1132, 825, 1.5)
     measure = page.locator('#desktop').bounding_box()
     assert measure and measure['width'] < 1280
     new_height = max(480, int(measure['height']) // 4 * 4)
     after_canvas, after_left, after_right = wait_mode(desk, 1280, new_height, 1.5, secondary_scale or 1.5)
+    resized_qt = qt_output_geometry(report, after_left, after_right)
     extent = after_canvas['physical_width'], after_canvas['physical_height']
     fullscreen = wait(lambda: w if (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
                       and dual.rect(w) == dual.rect(after_right) else None,
@@ -343,7 +356,8 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
          'decoded pixels keep fullscreen on the right after a dynamic viewer resize')
     click_probe(after_right, 129, 145)
     record('viewer minimum width and DPR change keep a usable right fullscreen surface',
-           canvas=after_canvas, outputs=[dual.rect(after_left), dual.rect(after_right)], pixels=samples)
+           canvas=after_canvas, outputs=[dual.rect(after_left), dual.rect(after_right)], pixels=samples,
+           qt_screens=resized_qt['screens'])
 
     note = desk.window('org.luma.Probe')
     assert note and note['x'] < after_right['x']
@@ -397,7 +411,8 @@ def main():
     paths = ('scripts/verify-remote-dual-output.py', 'scripts/verify-mixed-dpi.py', 'scripts/verify-dual-output.py',
              'scripts/verify-dual-wallpaper.py', 'scripts/verify-wallpaper.py', 'scripts/browser_fixture.py',
              'scripts/wallpaper.py', 'shell/WallpaperWindow.qml', 'remote/input_owner.py', 'remote/gateway.py',
-             'remote/index.html', 'remote/viewer.js', 'remote/connection-health.js')
+             'remote/index.html', 'remote/viewer.js', 'remote/connection-health.js',
+             'dependencies/smithay/source.json')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale)
 

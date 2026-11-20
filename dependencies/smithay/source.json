@@ -111,6 +111,10 @@
     {
       "path": "dependencies/smithay/0027-winit-wayland-pointer-gestures.patch",
       "sha256": "99053860a41b08ece214b3a9c58585f61010d4428e3ddcca1fec3ede8d4cbaa6"
+    },
+    {
+      "path": "dependencies/smithay/0028-xdg-output-logical-geometry.patch",
+      "sha256": "85658917e830d1224b59a7565b6b4240e6acb6d0a84805284037e1e312a8dde2"
     }
   ]
 }
