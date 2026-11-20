@@ -96,6 +96,7 @@ struct Worker {
     incarnation: String,
     plan_high_water: u64,
     slot_high_water: u64,
+    portal_high_water: u64,
     adopted_names: HashSet<String>,
 }
 struct Plan {
@@ -1095,6 +1096,7 @@ impl Luma {
                 plan_high_water: 0,
                 slot_high_water: 0,
                 adopted_names: HashSet::new(),
+                portal_high_water: 0,
             });
             return Ok(json!({"worker_generation":generation.to_string()}));
         }
@@ -1184,6 +1186,64 @@ impl Luma {
                     self.end_x11_startup(id);
                 }
                 Ok(json!({"completed":true}))
+            }
+            "worker_register_portal_instance" => {
+                fields(
+                    v,
+                    &[
+                        "worker_generation",
+                        "portal_sequence",
+                        "desktop_id",
+                        "pid",
+                        "start_ticks",
+                        "process_handle_generation",
+                    ],
+                )?;
+                let sequence = decimal(&v["portal_sequence"])?;
+                let desktop = text(&v["desktop_id"], 512)?;
+                let process = Process {
+                    pid: v["pid"]
+                        .as_i64()
+                        .and_then(|pid| i32::try_from(pid).ok())
+                        .filter(|pid| *pid > 0)
+                        .ok_or("invalid_process")?,
+                    start: decimal(&v["start_ticks"])?,
+                    handle: decimal(&v["process_handle_generation"])?,
+                };
+                if self.session_locked() {
+                    return Err("session_locked");
+                }
+                let owner = self.launch_intents.worker.as_mut().unwrap();
+                if sequence <= owner.portal_high_water {
+                    return Err("launch_instance_retired");
+                }
+                if self.launch_intents.instances.len() >= MAX_INSTANCES {
+                    return Err("launch_capacity");
+                }
+                let id = self.launch_intents.next_instance;
+                self.launch_intents.next_instance = id.checked_add(1).ok_or("launch_capacity")?;
+                owner.portal_high_water = sequence;
+                self.launch_intents.instances.insert(
+                    id,
+                    Instance {
+                        workspace: Some(self.workspaces.active),
+                        name: format!("portal-{worker}-{sequence}"),
+                        desktop,
+                        fingerprint: String::new(),
+                        worker,
+                        process: Some(process),
+                        bus_app_id: None,
+                        profile_window_slots: false,
+                        document_window_profile: None,
+                        restore_layout: false,
+                        children: Vec::new(),
+                        birth_floor: self.next_client_generation,
+                        claim: None,
+                        retired: false,
+                        status: "registered".into(),
+                    },
+                );
+                Ok(json!({"registered":true,"instance_generation":id.to_string()}))
             }
             "worker_register_instance" | "worker_adopt_instance" => {
                 let adopt = command == "worker_adopt_instance";
@@ -1700,6 +1760,7 @@ mod tests {
             plan_high_water: 1,
             slot_high_water: 1,
             adopted_names: HashSet::new(),
+            portal_high_water: 0,
         });
         let target = LaunchTarget {
             plan: "a".repeat(32),

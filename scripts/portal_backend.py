@@ -15,6 +15,7 @@ from dbus_next import Message,MessageType,Variant,NameFlag,RequestNameReply
 from dbus_next.aio import MessageBus
 import portal_settings
 import portal_screenshot
+import portal_open_uri
 from qt_runtime import prepare
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -66,11 +67,12 @@ def request_data(message):
 
 
 class Backend:
-    def __init__(self,bus,environment,output,screenshot):
+    def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.settings = portal_settings.PortalSettings(self.publish_setting)
         self.screenshot = screenshot
         self.screenshot_handle = None
+        self.open_uri = portal_open_uri.OpenURI(self, open_uri_fd, frontend) if open_uri_fd is not None else None
 
     def publish_setting(self, key, value):
         self.bus.send(Message.new_signal(OBJECT, portal_settings.INTERFACE, 'SettingChanged',
@@ -221,6 +223,9 @@ class Backend:
             if message.interface == portal_screenshot.INTERFACE:
                 await self.capture_screenshot(message)
                 return
+            if self.open_uri and message.interface in (portal_open_uri.INTERFACE, portal_open_uri.LAUNCH):
+                self.bus.send(await self.open_uri.handle(message))
+                return
             if message.interface == portal_screenshot.ACCESS_INTERFACE:
                 # Frontend 1.16 requires an Access backend even for Screenshot
                 # v1, where approval happens inside the Screenshot call.
@@ -274,7 +279,8 @@ class Backend:
                 self.bus.send(Message.new_method_return(message,signature='s',body=['<node><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface></node>']));return True
         if message.path==OBJECT:
             if message.interface=='org.freedesktop.DBus.Introspectable'and message.member=='Introspect':
-                xml = XML.replace('</node>', portal_screenshot.XML+'</node>') if self.screenshot else XML
+                extra = (portal_screenshot.XML if self.screenshot else '') + (portal_open_uri.XML if self.open_uri else '')
+                xml = XML.replace('</node>', extra+'</node>')
                 self.bus.send(Message.new_method_return(message,signature='s',body=[xml]));return True
             if message.interface=='org.freedesktop.DBus.Properties':
                 if message.member=='Get'and message.body==[INTERFACE,'version']:
@@ -296,10 +302,21 @@ class Backend:
                 if self.screenshot and message.member == 'GetAll' and message.body == [portal_screenshot.ACCESS_INTERFACE]:
                     self.bus.send(Message.new_method_return(message, 'a{sv}', [{}]))
                     return True
+                if self.open_uri and message.member == 'GetAll' and message.body == [portal_open_uri.INTERFACE]:
+                    self.bus.send(Message.new_method_return(message, 'a{sv}', [{}]))
+                    return True
             if message.interface == portal_settings.INTERFACE:
                 signatures = {'Read': 'ss', 'ReadAll': 'as'}
                 if signatures.get(message.member) == message.signature:
                     self.spawn(self.read_settings(message))
+                    return True
+            if self.open_uri:
+                uri_methods = {'ChooseApplication': 'ossasa{sv}', 'UpdateChoices': 'oas'}
+                if ((message.interface == portal_open_uri.INTERFACE
+                        and uri_methods.get(message.member) == message.signature)
+                        or (message.interface == portal_open_uri.LAUNCH and message.member == 'Launch'
+                            and message.signature == 'ossb')):
+                    self.spawn(self.request(message))
                     return True
             if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
             if (self.screenshot and message.interface == portal_screenshot.INTERFACE
@@ -314,11 +331,11 @@ class Backend:
         return False
 
 
-async def serve(output, screenshot_fd):
+async def serve(output, screenshot_fd, open_uri_fd, frontend):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
-    bus=await MessageBus().connect();backend=Backend(bus,environment,output,screenshot);bus.add_message_handler(backend.dispatch)
+    bus=await MessageBus().connect();backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend);bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
@@ -335,15 +352,22 @@ async def serve(output, screenshot_fd):
     if backend.tasks:await asyncio.gather(*list(backend.tasks),return_exceptions=True)
     if screenshot:
         screenshot.close()
+    if backend.open_uri:
+        backend.open_uri.close()
     backend.record();bus.disconnect();disconnected.cancel();stopping.cancel()
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--state-log',type=Path)
-    parser.add_argument('--screenshot-fd', type=int);args=parser.parse_args()
+    parser.add_argument('--screenshot-fd', type=int)
+    parser.add_argument('--open-uri-fd', type=int)
+    parser.add_argument('--frontend-executable', type=Path)
+    args=parser.parse_args()
+    if (args.open_uri_fd is None) != (args.frontend_executable is None):
+        parser.error('--open-uri-fd and --frontend-executable must be supplied together')
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
-    asyncio.run(serve(args.state_log, args.screenshot_fd));return 0
+    asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd, args.frontend_executable));return 0
 
 
 if __name__=='__main__':raise SystemExit(main())

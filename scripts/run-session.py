@@ -362,6 +362,7 @@ def main():
     notification_broker = None
     core_health = None
     screenshot_portal = None
+    portal_worker = portal_launcher = None
     core_unresponsive = False
     xvfb = None
     backend_paths = None
@@ -777,9 +778,11 @@ def main():
             }, restore=args.restore_apps)
         documents = (DocumentRecovery(Path(env['XDG_STATE_HOME']) / 'document-recovery.json')
                      if args.restore_documents else None)
+        if args.with_portal:
+            portal_worker, portal_launcher = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         application_service = ApplicationService(application_model, runtime, run, app_env,
             bootstrap_capability=worker_capability, recovery=recovery,
-            document_recovery=documents,
+            document_recovery=documents, portal_socket=portal_worker,
             owned_processes=[process for process in (demo, gtk, gtk4, x11) if process is not None])
         worker_capability = None
         application_model_worker = threading.Thread(target=application_service.serve,
@@ -801,11 +804,13 @@ def main():
                     return document_state
                 wait_until(document_ready,children)
                 (run/'document-state.json').write_text(json.dumps(document_state,indent=2)+'\n')
-            with screenshot_portal:
+            with screenshot_portal, portal_launcher:
                 screenshot_fd = screenshot_portal.fileno()
+                launch_fd = portal_launcher.fileno()
                 portal_backend = launch(['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log',
-                                         str(run/'portal-state.json'), '--screenshot-fd', str(screenshot_fd)],
-                                        'portal-backend', qt_env, pass_fds=(screenshot_fd,))
+                                         str(run/'portal-state.json'), '--screenshot-fd', str(screenshot_fd),
+                                         '--open-uri-fd', str(launch_fd), '--frontend-executable', str(frontend_binary)],
+                                        'portal-backend', qt_env, pass_fds=(screenshot_fd, launch_fd))
             wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
             portal_frontend=launch([str(frontend_binary),'--verbose'], 'portal-frontend', portal_env)
             wait_until(lambda:'org.freedesktop.portal.Desktop acquired'in(run/'portal-frontend.log').read_text(),children)
@@ -1237,6 +1242,10 @@ def main():
             core_health.close()
         if screenshot_portal is not None:
             screenshot_portal.close()
+        if portal_launcher is not None:
+            portal_launcher.close()
+        if portal_worker is not None and application_model_worker is None:
+            portal_worker.close()
         if supervisor is not None:
             try:
                 if not core_unresponsive and compositor.poll() is None:

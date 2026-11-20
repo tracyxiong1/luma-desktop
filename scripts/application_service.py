@@ -42,6 +42,7 @@ MAX_RECENT_LAUNCHES = 16
 MAX_BUS_ACTIVATIONS = 4
 MAX_WINDOW_OWNERS = 256
 MAX_OWNER_PROCESSES = 128
+MAX_PORTAL_MESSAGE = 66000
 OWNER_PROOF_BUDGET = 2.0
 OWNER_POLL_INTERVAL = .05
 WORKER_PID = 'LUMA_APPLICATION_WORKER_PID'
@@ -131,6 +132,8 @@ class LaunchSlot:
     content_error: str = ''
     dbus_name: str = ''
     desktop_action: str = ''
+    portal_sequence: int = 0
+    portal_deadline_ns: int = 0
 
     def public(self):
         return dict(desktop_id=self.desktop_id, instance=self.instance, name=self.name,
@@ -184,7 +187,7 @@ class Peer:
 
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
-                 owned_processes=(), recovery=None, document_recovery=None):
+                 owned_processes=(), recovery=None, document_recovery=None, portal_socket=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
@@ -226,6 +229,9 @@ class ApplicationService(NativeWindowOwners):
         self.native_owners, self.native_owner_failures = {}, {}
         self.selector = selectors.DefaultSelector()
         self.server = None
+        self.portal_socket = portal_socket
+        self.portal_sequence = 0
+        self.portal_waiting = None
         self.core_state = {'applications': [], 'windows': []}
         self.control_status = 'connecting'
         self.previous = None
@@ -437,6 +443,9 @@ class ApplicationService(NativeWindowOwners):
 
     def io(self, timeout):
         for key, events in self.selector.select(timeout):
+            if key.data == 'portal':
+                self.receive_portal_launch()
+                continue
             if key.data is None:
                 connection, _ = self.server.accept()
                 pid, uid, _ = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -741,6 +750,80 @@ class ApplicationService(NativeWindowOwners):
         except (EntryError, OSError, RuntimeError) as error:
             self.bus_failure(slot, plan, claim, error)
 
+    def close_portal_socket(self):
+        if self.portal_socket is not None:
+            self.selector.unregister(self.portal_socket)
+            self.portal_socket.close()
+            self.portal_socket = None
+
+    def portal_result(self, request, accepted):
+        if self.portal_socket is not None:
+            try:
+                self.portal_socket.send(request.encode() + (b'1' if accepted else b'0'))
+            except OSError:
+                self.close_portal_socket()
+
+    def receive_portal_launch(self):
+        try:
+            data = self.portal_socket.recv(MAX_PORTAL_MESSAGE+1)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b''
+        if not data:
+            self.close_portal_socket()
+            return
+        request = None
+        try:
+            if len(data) > MAX_PORTAL_MESSAGE or self.worker_control is None or self.worker_failed:
+                raise EntryError('Portal application execution is unavailable')
+            request, desktop_id, uri, expected, deadline = json.loads(data)
+            if (not hex_id(request) or not isinstance(desktop_id, str) or not desktop_id.endswith('.desktop')
+                    or not isinstance(expected, str) or (expected and not re.fullmatch(r'[a-f0-9]{64}', expected))
+                    or type(deadline) is not int or not 0 < deadline-time.monotonic_ns() <= 5_000_000_000):
+                raise EntryError('Invalid or expired portal launch')
+            if self.portal_waiting is not None:
+                raise EntryError('A portal launch is still executing')
+            content = ContentIntent.parse(dict(version=1, sources=[dict(uri=uri)]))
+            self.refresh()
+            entry = self.plan_entry(desktop_id, content)
+            if entry is None or entry.dbus_name:
+                raise EntryError('No executable application for this portal request')
+            fingerprint, argv, cwd = self.entry_plan(entry, content)
+            if expected and fingerprint != expected:
+                raise EntryError('The portal application changed before launch')
+            self.reclaim_slots()
+            if len(self.slots) >= MAX_LAUNCHES:
+                raise EntryError('The session has reached its application-instance limit')
+            self.portal_sequence += 1
+            slot = LaunchSlot(desktop_id, f'portal-{self.worker_generation}-{self.portal_sequence}',
+                              entry.name, fingerprint, argv, cwd, entry.app_ids, spawned=True,
+                              content=content, portal_sequence=self.portal_sequence, portal_deadline_ns=deadline)
+            self.spawn(slot, None, None)
+            if slot.process is not None:
+                self.slots[slot.instance] = slot
+            if slot.status_fd is None:
+                raise EntryError('Portal launch did not reach the execution gate')
+            self.portal_waiting = (request, slot)
+        except (OSError, ValueError, TypeError, RuntimeError) as error:
+            self.audit('portal_launch_rejected', reason=str(error)[:256])
+            if hex_id(request):
+                self.portal_result(request, False)
+            else:
+                self.close_portal_socket()
+
+    def finish_portal_launch(self):
+        if self.portal_waiting is None:
+            return
+        request, slot = self.portal_waiting
+        self.read_exec_status(slot)
+        if slot.status_fd is not None and time.monotonic_ns() < slot.portal_deadline_ns:
+            return
+        self.portal_waiting = None
+        if slot.status_fd is not None:
+            slot.process.stop()
+        self.portal_result(request, slot.execution_state == 'executed')
+
     def finish_bus_activations(self):
         for key, (future, receivers, claim) in list(self.bus_pending.items()):
             if not future.done():
@@ -844,7 +927,15 @@ class ApplicationService(NativeWindowOwners):
             placement_fields = {'profile_window_slots': True} if profiled else {}
             if (slot.document is not None and self.document_recovery.available and 1 <= len(slot.app_ids) <= 8):
                 placement_fields['document_placement'] = dict(fingerprint=slot.fingerprint, app_ids=slot.app_ids)
-            if slot.restored:
+            if slot.portal_sequence:
+                self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
+                reply = self.worker_request('worker_register_portal_instance',
+                    portal_sequence=str(slot.portal_sequence), desktop_id=slot.desktop_id, **process_fields)
+                if not decimal(reply.get('instance_generation')) or reply.get('registered') is not True:
+                    self.fail_worker('Invalid portal application registration acknowledgement')
+                    raise EntryError('Invalid portal application registration acknowledgement')
+                slot.instance_generation = reply['instance_generation']
+            elif slot.restored:
                 self.journal_call('adopt', slot.instance, slot.desktop_id, **process_fields)
                 reply = self.worker_request('worker_adopt_instance', instance=slot.instance,
                                             desktop_id=slot.desktop_id,
@@ -865,6 +956,8 @@ class ApplicationService(NativeWindowOwners):
             # No authority token or display connection is created by the gate.
             # Remote foreground retirement does not revoke accepted execution.
             self.journal_call('update_instance', slot.instance, 'go_requested')
+            if slot.portal_sequence and time.monotonic_ns() >= slot.portal_deadline_ns:
+                raise EntryError('Portal launch expired before execution')
             os.write(go_write, b'GO\n')
             os.close(go_write); go_write = None
             os.set_blocking(status_read, False)
@@ -882,7 +975,14 @@ class ApplicationService(NativeWindowOwners):
                 slot.process.stop()
                 # A lost register reply is unknown, not permission to release PID.
                 if self.worker_control is not None:
-                    self.retire(slot)
+                    if slot.portal_sequence and slot.instance_generation is None:
+                        self.journal_call('retire_instance', slot.instance)
+                        slot.process.reap_authorized = True
+                        slot.retired = True
+                        if slot.identity is not None:
+                            slot.identity.close()
+                    else:
+                        self.retire(slot)
         finally:
             for fd in (go_read, go_write, status_read, status_write,content_fd):
                 if fd is not None:
@@ -1563,6 +1663,7 @@ class ApplicationService(NativeWindowOwners):
                 self.audit('window_binding_unavailable', window=wid, reason=str(error)[:256])
 
     def lifecycle(self):
+        self.finish_portal_launch()
         self.finish_bus_activations()
         self.reconcile_window_owners()
         for slot in self.slots.values():
@@ -1729,6 +1830,9 @@ class ApplicationService(NativeWindowOwners):
             self.server.listen(MAX_CLIENTS)
             self.server.setblocking(False)
             self.selector.register(self.server, selectors.EVENT_READ, None)
+            if self.portal_socket is not None:
+                self.portal_socket.setblocking(False)
+                self.selector.register(self.portal_socket, selectors.EVENT_READ, 'portal')
             next_update = 0
             while not stopped.is_set():
                 self.io(.05)
@@ -1766,6 +1870,13 @@ class ApplicationService(NativeWindowOwners):
             self.selector.unregister(self.server)
             self.server.close()
             self.server = None
+        if self.portal_socket is not None:
+            # Startup can fail before the selector registers this peer.
+            if self.portal_socket.fileno() in self.selector.get_map():
+                self.close_portal_socket()
+            else:
+                self.portal_socket.close()
+                self.portal_socket = None
         self.selector.close()
         (self.runtime/'applications.sock').unlink(missing_ok=True)
         for key in list(self.window_owners):

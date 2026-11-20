@@ -25,6 +25,7 @@ mod tests {
                 plan_high_water: 0,
                 slot_high_water: 0,
                 adopted_names: HashSet::new(),
+                portal_high_water: 0,
             }),
             ..Default::default()
         }

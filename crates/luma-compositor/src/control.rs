@@ -408,6 +408,7 @@ impl Control {
                         | "worker_claim_launch"
                         | "worker_complete_bus_invocation"
                         | "worker_register_instance"
+                        | "worker_register_portal_instance"
                         | "worker_adopt_instance"
                         | "worker_register_process"
                         | "worker_retire_process"

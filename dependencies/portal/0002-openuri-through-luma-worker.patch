@@ -1,0 +1,167 @@
+--- a/src/open-uri.c
++++ b/src/open-uri.c
+@@ -187,16 +187,6 @@
+   return (choice_id != NULL);
+ }
+ 
+-static gboolean
+-is_sandboxed (GDesktopAppInfo *info)
+-{
+-  g_autofree char *flatpak = NULL;
+-
+-  flatpak = g_desktop_app_info_get_string (G_DESKTOP_APP_INFO (info), "X-Flatpak");
+-
+-  return flatpak != NULL;
+-}
+-
+ /* This returns the desktop file basename without extension.
+  * We cant' just use the flatpak ID, since flatpaks are allowed
+  * to export 'sub ids', like the org.libreoffice.LibreOffice
+@@ -230,59 +220,29 @@
+ }
+ 
+ static gboolean
+-launch_application_with_uri (const char *choice_id,
++launch_application_with_uri (const char *handle,
++                             const char *choice_id,
+                              const char *uri,
+-                             const char *parent_window,
+-                             gboolean    writable,
+-                             const char *activation_token,
++                             gboolean    chosen,
+                              GError    **error)
+ {
+   g_autofree char *desktop_id = g_strconcat (choice_id, ".desktop", NULL);
+-  g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new (desktop_id);
+-  g_autoptr(GAppLaunchContext) context = g_app_launch_context_new ();
+-  g_autofree char *ruri = NULL;
+-  DocumentFlags flags = DOCUMENT_FLAG_NONE;
+-  GList uris;
+-
+-  if (info == NULL)
+-    {
+-      g_debug ("Cannot launch %s because desktop file does not exist", desktop_id);
+-      g_set_error (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_NOT_FOUND, "Desktop file %s does not exist", desktop_id);
+-      return FALSE;
+-    }
+-
+-  g_debug ("Launching %s %s", choice_id, uri);
+-
+-  if (is_sandboxed (info) && is_file_uri (uri))
+-    {
+-      g_autoptr(GError) local_error = NULL;
+-
+-      g_debug ("Registering %s for %s", uri, choice_id);
+-      if (writable)
+-        flags |= DOCUMENT_FLAG_WRITABLE;
+-
+-      ruri = register_document (uri, choice_id, flags, &local_error);
+-      if (ruri == NULL)
+-        {
+-          g_warning ("Error registering %s for %s: %s", uri, choice_id, local_error->message);
+-          g_propagate_error (error, local_error);
+-          return FALSE;
+-        }
+-    }
+-  else
+-    ruri = g_strdup (uri);
+-
+-  g_app_launch_context_setenv (context, "PARENT_WINDOW_ID", parent_window);
+-
+-  if (activation_token)
+-    g_app_launch_context_setenv (context, "XDG_ACTIVATION_TOKEN", activation_token);
+-
+-  uris.data = (gpointer)ruri;
+-  uris.next = NULL;
+-
+-  g_app_info_launch_uris (G_APP_INFO (info), &uris, context, error);
+-
+-  return TRUE;
++  g_autoptr(GVariant) reply = NULL;
++  gboolean accepted = FALSE;
++
++  reply = g_dbus_connection_call_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
++                                       g_dbus_proxy_get_name (G_DBUS_PROXY (impl)),
++                                       DESKTOP_PORTAL_OBJECT_PATH,
++                                       "org.luma.impl.portal.OpenURI", "Launch",
++                                       g_variant_new ("(ossb)", handle, desktop_id, uri, chosen),
++                                       G_VARIANT_TYPE ("(b)"),
++                                       G_DBUS_CALL_FLAGS_NO_AUTO_START, 9000, NULL, error);
++  if (reply == NULL)
++    return FALSE;
++  g_variant_get (reply, "(b)", &accepted);
++  if (!accepted)
++    g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "The Luma application launch failed");
++  return accepted;
+ }
+ 
+ static void
+@@ -360,28 +320,20 @@
+ 
+   g_variant_builder_init (&opt_builder, G_VARIANT_TYPE_VARDICT);
+ 
+-  if (response != 0)
++  if (response != 0 || !request->exported)
+     goto out;
+ 
++  response = XDG_DESKTOP_PORTAL_RESPONSE_OTHER;
+   if (g_variant_lookup (options, "choice", "&s", &choice))
+     {
+-      const char *uri;
+-      const char *parent_window;
+-      gboolean writable;
+-      const char *content_type;
+-      const char *activation_token = NULL;
+-
+-      g_debug ("Received choice %s", choice);
+-
+-      uri = (const char *)g_object_get_data (G_OBJECT (request), "uri");
+-      parent_window = (const char *)g_object_get_data (G_OBJECT (request), "parent-window");
+-      writable = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (request), "writable"));
+-      content_type = (const char *)g_object_get_data (G_OBJECT (request), "content-type");
+-
+-      g_variant_lookup (options, "activation_token", "&s", &activation_token);
+-
+-      if (launch_application_with_uri (choice, uri, parent_window, writable, activation_token, NULL))
+-        update_permissions_store (xdp_app_info_get_id (request->app_info), content_type, choice);
++      const char *uri = g_object_get_data (G_OBJECT (request), "uri");
++      const char *content_type = g_object_get_data (G_OBJECT (request), "content-type");
++
++      if (launch_application_with_uri (request->id, choice, uri, TRUE, NULL))
++        {
++          update_permissions_store (xdp_app_info_get_id (request->app_info), content_type, choice);
++          response = XDG_DESKTOP_PORTAL_RESPONSE_SUCCESS;
++        }
+     }
+ 
+ out:
+@@ -624,6 +576,20 @@
+ 
+   REQUEST_AUTOLOCK (request);
+ 
++  if (!request->exported)
++    return;
++
++  /* File descriptors require an identity-bound handoff to the Luma worker. */
++  if (uri == NULL || is_file_uri (uri))
++    {
++      g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
++      xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
++                                      XDG_DESKTOP_PORTAL_RESPONSE_OTHER,
++                                      g_variant_builder_end (&opts_builder));
++      request_unexport (request);
++      return;
++    }
++
+   /* Verify that either uri or fd is set, not both */
+   if (uri != NULL && fd != -1)
+     {
+@@ -834,7 +800,7 @@
+ 
+           g_debug ("Skipping app chooser");
+ 
+-          gboolean result = launch_application_with_uri (app, uri, parent_window, writable, activation_token, &error);
++          gboolean result = launch_application_with_uri (request->id, app, uri, FALSE, &error);
+           if (request->exported)
+             {
+               if (!result)

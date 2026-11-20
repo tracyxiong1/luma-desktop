@@ -66,6 +66,17 @@ async def main():
                 else:
                     handles.add(reply.body[0])
                     emit('request', id=identifier, handle=reply.body[0])
+            elif kind=='open-uri':
+                values = {'handle_token': Variant('s', f'sandbox_{identifier}'),
+                          'ask': Variant('b', command.get('ask', False))}
+                reply = await bus.call(Message(destination='org.freedesktop.portal.Desktop',
+                    path='/org/freedesktop/portal/desktop', interface='org.freedesktop.portal.OpenURI',
+                    member='OpenURI', signature='ssa{sv}', body=['', command['uri'], values]))
+                if reply.message_type == MessageType.ERROR:
+                    emit('request-error', id=identifier, error=reply.error_name, message=reply.body)
+                else:
+                    handles.add(reply.body[0])
+                    emit('request', id=identifier, handle=reply.body[0])
             elif kind=='close':
                 handle=command['handle']
                 if handle not in handles:raise ValueError('Not an original request')
