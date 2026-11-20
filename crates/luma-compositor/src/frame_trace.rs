@@ -18,6 +18,14 @@ pub struct FrameSample {
     post_submit_us: u64,
     total_us: u64,
     physical_size: [i32; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotated_damage: Option<RotatedDamage>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RotatedDamage {
+    pub target_pixels: u64,
+    pub damaged_pixels: u64,
 }
 
 pub struct FrameStart {
@@ -86,13 +94,14 @@ impl FrameTrace {
         Some(frame)
     }
 
-    pub fn finish(
+    pub(crate) fn finish(
         &mut self,
         frame: FrameStart,
         session_start: Instant,
         render_done: Instant,
         submit_done: Instant,
         physical_size: [i32; 2],
+        rotated_damage: Option<RotatedDamage>,
     ) {
         let done = Instant::now();
         self.total += 1;
@@ -111,6 +120,7 @@ impl FrameTrace {
             post_submit_us: micros(done - submit_done),
             total_us: micros(done - frame.instant),
             physical_size,
+            rotated_damage,
         });
     }
 

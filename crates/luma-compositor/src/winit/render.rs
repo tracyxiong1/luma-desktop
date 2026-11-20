@@ -23,7 +23,7 @@ use smithay::{
     wayland::{compositor::with_states, seat::WaylandFocus},
 };
 
-use crate::Luma;
+use crate::{frame_trace::RotatedDamage, Luma};
 use std::{ops::Range, sync::LazyLock};
 
 use super::RetainedDockThumbnail;
@@ -55,10 +55,19 @@ struct OffscreenTarget {
     tracker: OutputDamageTracker,
 }
 
+#[derive(PartialEq)]
+struct RotatedScene {
+    output: Output,
+    region: Rectangle<i32, Physical>,
+    scale: f64,
+    transform: Transform,
+    locked: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Canvas {
     host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
-    rotated: Option<OffscreenTarget>,
+    rotated: Option<(RotatedScene, OffscreenTarget)>,
     backdrop: Backdrop,
 }
 
@@ -74,7 +83,8 @@ impl Canvas {
         renderer: &mut GlesRenderer,
         framebuffer: &mut GlesTarget<'_>,
         size: Size<i32, Physical>,
-    ) {
+        trace: bool,
+    ) -> Option<RotatedDamage> {
         let mut elements = Vec::new();
         let host_region = Rectangle::from_size(size);
         let locked = state.session_locked();
@@ -119,6 +129,7 @@ impl Canvas {
             }
         }
         let mut used_rotated_target = false;
+        let mut rotated_damage = None;
         let mut used_materials = [false; BackdropKind::COUNT];
         for (output, region) in state.host_output_regions() {
             let transform = output.current_transform();
@@ -141,18 +152,28 @@ impl Canvas {
             // buffer transforms. Rotate the completed texture into this host region.
             used_rotated_target = true;
             let extent = transform.transform_size(region.size);
+            let scene = RotatedScene {
+                output: output.clone(),
+                region,
+                scale,
+                transform,
+                locked,
+            };
             if self
                 .rotated
                 .as_ref()
-                .is_none_or(|target| target.size != extent)
+                .is_none_or(|(current, _)| *current != scene)
             {
-                self.rotated = Some(OffscreenTarget {
-                    size: extent,
-                    texture: renderer
-                        .create_buffer(Fourcc::Abgr8888, (extent.w, extent.h).into())
-                        .unwrap(),
-                    tracker: OutputDamageTracker::new(extent, 1.0, Transform::Normal),
-                });
+                self.rotated = Some((
+                    scene,
+                    OffscreenTarget {
+                        size: extent,
+                        texture: renderer
+                            .create_buffer(Fourcc::Abgr8888, (extent.w, extent.h).into())
+                            .unwrap(),
+                        tracker: OutputDamageTracker::new(extent, 1.0, Transform::Normal),
+                    },
+                ));
             }
             let offscreen = Rectangle::from_size(extent);
             let mut layer = Vec::new();
@@ -166,13 +187,28 @@ impl Canvas {
                 scale,
                 &mut used_materials,
             );
-            let target = self.rotated.as_mut().unwrap();
+            let (_, target) = self.rotated.as_mut().unwrap();
             {
                 let mut framebuffer = renderer.bind(&mut target.texture).unwrap();
-                target
+                // The texture is retained across frames, unlike the host swapchain.
+                let damage = target
                     .tracker
-                    .render_output(renderer, &mut framebuffer, 0, &layer, clear)
-                    .unwrap();
+                    .render_output(renderer, &mut framebuffer, 1, &layer, clear)
+                    .unwrap()
+                    .damage;
+                if trace {
+                    let area = |size: Size<i32, Physical>| size.w as u64 * size.h as u64;
+                    let pixels = rotated_damage.get_or_insert(RotatedDamage {
+                        target_pixels: 0,
+                        damaged_pixels: 0,
+                    });
+                    pixels.target_pixels += area(extent);
+                    pixels.damaged_pixels += damage
+                        .into_iter()
+                        .flatten()
+                        .map(|rect| area(rect.size))
+                        .sum::<u64>();
+                }
             }
             let texture = TextureBuffer::from_texture(
                 renderer,
@@ -215,6 +251,7 @@ impl Canvas {
             .1
             .render_output(renderer, framebuffer, 0, &elements, clear)
             .unwrap();
+        rotated_damage
     }
 
     fn compose_backdrops(

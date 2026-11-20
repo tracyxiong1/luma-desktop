@@ -24,7 +24,7 @@ APP = 'org.luma.OutputProbe'
 COLOR = (204, 40, 64)
 
 
-def install_probe(base, profile, run):
+def install_probe(base, profile, run, *, paint_switch=False):
     state = run/'output-probe.json'
     script = base/'output-probe.py'
     script.write_text('''import json, sys
@@ -54,6 +54,9 @@ window.resize(340, 230)
 window.show()
 shortcut = QShortcut(QKeySequence('F11'), window)
 shortcut.activated.connect(lambda: window.showNormal() if window.isFullScreen() else window.showFullScreen())
+if PAINT_SWITCH:
+    paint = QShortcut(QKeySequence('F8'), window)
+    paint.activated.connect(lambda: window.setStyleSheet('background-color: #24b35c'))
 timer = QTimer(window, interval=150)
 def report():
     def describe(screen):
@@ -65,7 +68,8 @@ def report():
 timer.timeout.connect(report)
 timer.start()
 raise SystemExit(app.exec())
-'''.replace('SCRIPTS', repr(str(ROOT/'scripts'))).replace('APP_ID', repr(APP)).replace('REPORT', repr(str(state))))
+'''.replace('SCRIPTS', repr(str(ROOT/'scripts'))).replace('APP_ID', repr(APP))
+       .replace('REPORT', repr(str(state))).replace('PAINT_SWITCH', repr(paint_switch)))
     data = profile/'data'
     entry = 'org.luma.Files.desktop'
     argv = read_entry(entry, data/'applications'/entry, os.environ).argv(os.environ)

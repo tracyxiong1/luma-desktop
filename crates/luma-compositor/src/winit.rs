@@ -720,10 +720,20 @@ pub fn init_winit(
                         Some(request) if request.window().is_some() => (Some(request), None),
                         other => (None, other),
                     };
-                    let screenshot = {
+                    let (screenshot, rotated_damage) = {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        canvas.render(state, &presented, renderer, &mut framebuffer, size);
-                        screenshot.map(|request| request.read(renderer, &framebuffer, size))
+                        let damage = canvas.render(
+                            state,
+                            &presented,
+                            renderer,
+                            &mut framebuffer,
+                            size,
+                            trace.is_some(),
+                        );
+                        (
+                            screenshot.map(|request| request.read(renderer, &framebuffer, size)),
+                            damage,
+                        )
                     };
                     if !canvas.backdrop_available() {
                         state.needs_redraw |= state.background_effects.renderer_failed();
@@ -841,6 +851,7 @@ pub fn init_winit(
                             render_done.unwrap(),
                             submit_done.unwrap(),
                             [size.w, size.h],
+                            rotated_damage,
                         );
                     }
                 }
