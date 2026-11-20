@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import shutil
@@ -71,8 +72,10 @@ class PortalClient:
             assert result.message_type == MessageType.METHOD_RETURN, result.body
         return result.body
 
-    async def request(self, method='Screenshot'):
+    async def request(self, method='Screenshot', *, interactive=False):
         options = {'handle_token': Variant('s', 'screenshot_'+uuid4().hex)}
+        if interactive:
+            options['interactive'] = Variant('b', True)
         handle, = await self.call(FRONTEND, OBJECT, INTERFACE, method, 'sa{sv}', ['', options])
         return handle
 
@@ -190,7 +193,7 @@ async def exercise(desktop, directory, commands, result, record):
         wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'the real lock is active')
         assert not control.request('metrics')['presented_windows']
         (commands/'draw').touch()
-        wait(lambda: (commands/'painted').exists(), 'the protected locker accepts credentials')
+        wait(lambda: (commands/'keyboard').exists(), 'the protected locker has keyboard focus')
         # Retire the existing prompt from the front, then start a brand new locked request.
         await client.call(FRONTEND, handle, REQUEST, 'Close')
         wait(lambda: not active_request(), 'closed protected request retired')
@@ -208,7 +211,7 @@ async def exercise(desktop, directory, commands, result, record):
         desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
         wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'second real lock')
         (commands/'draw').touch()
-        wait(lambda: (commands/'painted').exists(), 'replacement locker painted')
+        wait(lambda: (commands/'keyboard').exists(), 'replacement locker has keyboard focus')
         desktop.send('key', 'a', 'Return')
         wait(lambda: control.request('metrics')['session_lock'] == 'unlocked', 'second real unlock')
         wait(active_prompt, 'original consent regains focus after lock')
@@ -388,6 +391,174 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
         await bus.wait_for_disconnect()
 
 
+async def exercise_region(desktop, directory, commands, result, record):
+    session, control = desktop.session, desktop.control
+    images = Path(session['runtime'])/'screenshots'
+    outputs = desktop.state()['outputs']
+    target = directory/'config/wallpaper.png'
+    right = target.with_name('wallpaper-output-'+hashlib.sha256(b'winit-right').hexdigest()+'.png')
+    initial = ('#1374AE', '#D45528', '#326152', '#B34672')
+    changed = ('#684025', '#469045', '#6E2040', '#235397')
+
+    def wallpaper(colors):
+        def write(path, indexed_colors):
+            first, second, third, fourth = indexed_colors
+            image = Image.new('RGB', (640, 400), first)
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((320, 0, 639, 199), fill=second)
+            draw.rectangle((0, 200, 319, 399), fill=third)
+            draw.rectangle((320, 200, 639, 399), fill=fourth)
+            staged = path.with_suffix('.next')
+            image.save(staged, format='PNG')
+            staged.chmod(0o600)
+            staged.replace(path)
+        a, b, c, d = colors
+        if len(outputs) == 2:
+            write(target, (a, a, c, c))
+            write(right, (b, b, d, d))
+        else:
+            write(target, colors)
+
+    def frame(name):
+        return capture(session['display'], session['xauthority'], directory/(name+'.png'), session['host_window'])
+
+    def painted(name, color):
+        return wait(lambda: shot if (shot := frame(name)).getpixel((20, 60)) == tuple(bytes.fromhex(color[1:])) else None,
+                    'the changed wallpaper is visible on the actual desktop')
+
+    def portal_window(title):
+        window = desktop.window(PROMPT)
+        return window if window and window['title'] == title and window['active'] else None
+
+    def requests():
+        return HELPERS['read'](directory/'portal-state.json').get('requests', [])
+
+    wait(lambda: desktop.window('org.luma.Probe'), 'Notes ready before showing the desktop')
+    desktop.send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
+    wait(lambda: not desktop.window('org.luma.Probe'), 'underlying app is hidden')
+    wallpaper(initial)
+    original = painted('01-region-source', initial[0])
+    if len(outputs) == 2:
+        expected = tuple(bytes.fromhex(initial[1][1:]))
+        original = wait(lambda: shot if (shot := frame('01-region-source')).getpixel((1000, 60)) == expected else None,
+                        'right virtual output has its independent background')
+
+    Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    a11y = Accessibility(session, directory)
+    bus = await MessageBus(bus_address=session['dbus_address']).connect()
+    try:
+        client = PortalClient(bus)
+        await client.init()
+
+        async def open_region():
+            handle = await client.request(interactive=True)
+            wait(lambda: portal_window('Screenshot Request'), 'interactive screenshot consent')
+            desktop.send('key', 'Tab', 'space')
+            window = wait(lambda: portal_window('Select Screenshot Area'), 'interactive portal selects a real region')
+            pid = wait(lambda: next((r['pid'] for r in requests() if r['handle'] == handle and r['pid']), None),
+                       'the active request owns the selector process')
+            a11y.request('retarget', pid=pid)
+            return handle, window
+
+        handle, window = await open_region()
+        assert not list(images.iterdir())
+        w, h = original.size
+        a11y.node(f'{w//4}, {h//4} · {w//2} × {h//2}')
+        desktop.send('key', 'Right', 'Down', 'Shift_L+Right', 'Shift_L+Up')
+        a11y.node(f'{w//4+1}, {h//4+1} · {w//2+1} × {h//2-1}')
+        record('the standard interactive request offers accessible, pixel-exact keyboard movement and resizing')
+
+        bounds = a11y.node('Select Screenshot Area')['rect']
+        preset = a11y.node('Select All')['rect']
+        desktop.click(window, dict(x=preset[0]-bounds[0], y=preset[1]-bounds[1], width=preset[2], height=preset[3]))
+        a11y.node(f'0, 0 · {w} × {h}')
+        assert not list(images.iterdir())
+        record('Select All restores the full snapshot bounds without publishing a file')
+        preview = a11y.node('Screenshot preview')['rect']
+        offset_x = preview[0]-bounds[0]
+        offset_y = preview[1]-bounds[1]
+        ratio = min(preview[2]/w, preview[3]/h)
+        width, height = w*ratio, h*ratio
+        offset_x += (preview[2]-width)/2
+        offset_y += (preview[3]-height)/2
+        def host_point(horizontal, vertical):
+            scale = outputs[0]['scale']
+            x = window['x']-window['geometry_offset']['x']+offset_x+horizontal*width
+            y = window['y']-window['geometry_offset']['y']+offset_y+vertical*height
+            return round(x*scale), round(y*scale)
+
+        departure, arrival = host_point(.74, .68), host_point(.27, .26)
+        desktop.send('mousemove', *departure, 'mousedown', 1, 'mousemove', *arrival, 'mouseup', 1)
+
+        def read_selection():
+            for node in a11y.snapshot():
+                match = re.fullmatch(r'(\d+), (\d+) · (\d+) × (\d+)', node.get('name', ''))
+                if match:
+                    x, y, width, height = map(int, match.groups())
+                    if .24*w <= x <= .30*w and .23*h <= y <= .29*h and .43*w <= width <= .51*w and .38*h <= height <= .46*h:
+                        return x, y, width, height
+            return None
+
+        x, y, width, height = wait(read_selection, 'the reverse drag is applied to the exact source rectangle')
+        frame('02-region-selection')
+        assert x < w//2 < x+width and y < h//2 < y+height
+        expected = original.crop((x, y, x+width, y+height))
+        # A raw RFB frame can include the host cursor. Leave it outside the comparison area.
+        desktop.send('mousemove', 20, 60)
+        wallpaper(changed)
+        painted('03-desktop-changes', changed[0])
+        desktop.send('key', 'Return')
+        response, values = await client.response(handle)
+        assert response == 0 and set(values) == {'uri'}
+        uri = urlsplit(values['uri'].value)
+        path = Path(unquote(uri.path))
+        assert uri.scheme == 'file' and uri.netloc == '' and path.parent == images
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        with Image.open(path) as crop:
+            assert crop.size == (width, height) and crop.convert('RGB').tobytes() == expected.tobytes()
+        shutil.copyfile(path, directory/'04-region.png')
+        result['region'] = dict(x=x, y=y, width=width, height=height, png_sha256=sha(path))
+        record('reverse dragging across the center produces exactly the original selected subset as a private PNG')
+        if desktop.remote:
+            wait(lambda: window['id'] not in control.request('metrics')['presented_windows'],
+                 'the submitted desktop frame excludes the selector')
+            def same_remote_pixels():
+                current = frame('05-current-desktop').crop((x, y, x+width, y+height))
+                decoded = LOCK['REMOTE_STRIP'](desktop.remote, x, width, height, y=y)
+                decoded.save(directory/'06-rfb-decoded.png')
+                if decoded.tobytes() == current.tobytes() and current.tobytes() != expected.tobytes():
+                    return True
+                return False
+            wait(same_remote_pixels, 'RFB pixel stream catches up to the changed desktop')
+            record('independent RFB pixels reflect the changed desktop while the approved crop retains its snapshot')
+
+        handle, _ = await open_region()
+        desktop.send('key', 'Escape')
+        assert await client.response(handle) == [1, {}] and list(images.iterdir()) == [path]
+        record('canceling a region selection creates no PNG')
+
+        handle, _ = await open_region()
+        await client.call(FRONTEND, handle, REQUEST, 'Close')
+        wait(lambda: not requests() and not desktop.window(PROMPT), 'closed region request and window retire')
+        assert list(images.iterdir()) == [path]
+        record('a closed request discards the region preview')
+
+        handle, _ = await open_region()
+        desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+        wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'real lock while choosing the region')
+        assert await client.response(handle) == [2, {}] and list(images.iterdir()) == [path]
+        (commands/'draw').touch()
+        wait(lambda: (commands/'keyboard').exists(), 'locker keyboard focus established')
+        desktop.send('key', 'a', 'Return')
+        wait(lambda: control.request('metrics')['session_lock'] == 'unlocked', 'test locker accepts credential')
+        assert not desktop.window(PROMPT) and not requests()
+        record('locking closes the region picker and invalidates its snapshot after unlock')
+    finally:
+        a11y.close()
+        bus.disconnect()
+        await bus.wait_for_disconnect()
+
+
 async def run(args, base, result, record):
     binary, protocol = LOCK['build_fixture'](base)
     result['lock_fixture_sha256'] = sha(binary)
@@ -402,14 +573,14 @@ async def run(args, base, result, record):
     extra = ['--with-portal', '--session-locker', str(wrapper)]
     if args.dual_output:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
-    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.pick_color else None
+    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.pick_color or args.region else None
     with HELPERS['launch'](directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, directory, control) if args.remote_input else None
             try:
                 desktop = HELPERS['Desktop'](directory, session, control, remote)
                 assert len(desktop.state()['outputs']) == (2 if args.dual_output else 1)
-                exercise_path = exercise_pick_color if args.pick_color else exercise
+                exercise_path = exercise_region if args.region else exercise_pick_color if args.pick_color else exercise
                 await exercise_path(desktop, directory, commands, result, record)
             finally:
                 if remote:
@@ -421,14 +592,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
-    parser.add_argument('--pick-color', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--pick-color', action='store_true')
+    mode.add_argument('--region', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='screenshot-portal-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     inputs = [Path(__file__), LOCK['CLIENT'], *[ROOT/name for name in (
         'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py',
         'scripts/portal_screenshot_ui.py', 'portal/ScreenshotConsent.qml', 'portal/luma.portal',
-        'portal/ConsentButton.qml', 'portal/PickColor.qml', 'scripts/verify-shell-accessibility.py',
+        'portal/ConsentButton.qml', 'portal/PickColor.qml', 'portal/SelectRegion.qml', 'scripts/verify-shell-accessibility.py',
         'tests/clients/atspi_probe.py', 'scripts/wallpaper.py',
         'dependencies/portal/frontend.json', 'dependencies/portal/source.json',
         'crates/luma-compositor/src/main.rs', 'crates/luma-compositor/src/session_lock.rs',
@@ -437,7 +610,7 @@ def main():
         'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/workspaces.rs',
         'crates/luma-compositor/src/screenshot.rs', 'crates/luma-compositor/src/state.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs')]]
-    result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output, pick_color=args.pick_color,
+    result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output, pick_color=args.pick_color, region_mode=args.region,
                   compositor_sha256=sha(LOCK['CORE']),
                   source_sha256={str(path.resolve().relative_to(ROOT)): sha(path) for path in inputs})
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]

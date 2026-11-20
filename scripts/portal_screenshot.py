@@ -1,7 +1,10 @@
 """One approved screenshot per portal request, from the private compositor channel."""
 from array import array
 import asyncio
+from contextlib import contextmanager
 import fcntl
+import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -56,8 +59,8 @@ class Screenshot:
             finally:
                 loop.remove_reader(receiver)
 
-    async def start(self, review_socket, pick_color):
-        if not pick_color and sum(1 for _ in self.directory.iterdir()) >= MAX_SCREENSHOTS:
+    async def start(self, review_socket, require_storage):
+        if require_storage and sum(1 for _ in self.directory.iterdir()) >= MAX_SCREENSHOTS:
             raise OSError('Screenshot storage limit reached')
         return await self.exchange(b'P', review_socket.fileno())
 
@@ -79,8 +82,13 @@ class Screenshot:
     async def attach_picker(self, epoch, review_socket):
         await self.exchange(b'V' + epoch, review_socket.fileno())
 
-    async def authorize_color(self, epoch):
+    async def authorize_selection(self, epoch):
         await self.exchange(b'C' + epoch)
+
+    def save_region(self, content):
+        with png_file(self.directory) as (path, output):
+            output.write(content)
+            return path
 
     def close(self):
         self.channel.close()
@@ -101,28 +109,62 @@ def validate_frame(fd, width, height):
         raise OSError('Invalid screenshot dimensions')
 
 
+def selection_bounds(decision, frame_width, frame_height, *, color):
+    try:
+        values = json.loads(decision)
+    except (ValueError, TypeError) as error:
+        raise OSError('Invalid screenshot selection') from error
+    if not isinstance(values, list) or len(values) != (2 if color else 4) or not all(type(n) is int for n in values):
+        raise OSError('Invalid screenshot selection')
+    x, y, width, height = [*values, 1, 1] if color else values
+    if not (x >= 0 and y >= 0 and 0 < width <= frame_width-x and 0 < height <= frame_height-y):
+        raise OSError('Selection is outside the snapshot')
+    return x, y, width, height
+
+
+def write_png(fd, frame_width, selection, output):
+    x, y, width, height = selection
+    row_bytes = width * 4
+    stride = frame_width * 4
+    offset = y * stride + x * 4
+    output.write(b'\x89PNG\r\n\x1a\n')
+    write_chunk(output, b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0))
+    encoder = zlib.compressobj(level=3)
+    row = bytearray(width * 3 + 1)
+    for _ in range(height):
+        rgba = os.pread(fd, row_bytes, offset)
+        offset += stride
+        row[1::3] = rgba[0::4]
+        row[2::3] = rgba[1::4]
+        row[3::3] = rgba[2::4]
+        if chunk := encoder.compress(row):
+            write_chunk(output, b'IDAT', chunk)
+    write_chunk(output, b'IDAT', encoder.flush())
+    write_chunk(output, b'IEND', b'')
+
+
+def encode_region(fd, frame_width, selection):
+    output = io.BytesIO()
+    write_png(fd, frame_width, selection, output)
+    return output.getvalue()
+
+
+@contextmanager
+def png_file(directory):
+    fd, name = tempfile.mkstemp(prefix='Screenshot-', suffix='.png', dir=directory)
+    path = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as output:
+            yield path, output
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def save_png(fd, width, height, directory):
-    with os.fdopen(fd, 'rb') as frame:
-        stride = width * 4
-        frame.seek(0)
-        output_fd, name = tempfile.mkstemp(prefix='Screenshot-', suffix='.png', dir=directory)
-        path = Path(name)
-        try:
-            with os.fdopen(output_fd, 'wb') as output:
-                output.write(b'\x89PNG\r\n\x1a\n')
-                write_chunk(output, b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0))
-                encoder = zlib.compressobj(level=3)
-                row = bytearray(width * 3 + 1)
-                for _ in range(height):
-                    rgba = frame.read(stride)
-                    row[1::3] = rgba[0::4]
-                    row[2::3] = rgba[1::4]
-                    row[3::3] = rgba[2::4]
-                    if chunk := encoder.compress(row):
-                        write_chunk(output, b'IDAT', chunk)
-                write_chunk(output, b'IDAT', encoder.flush())
-                write_chunk(output, b'IEND', b'')
+    try:
+        with png_file(directory) as (path, output):
+            write_png(fd, width, (0, 0, width, height), output)
             return path
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
+    finally:
+        os.close(fd)

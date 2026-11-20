@@ -112,7 +112,7 @@ class Backend:
         server, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with server, child:
             if frame is None:
-                epoch = await self.screenshot.start(server, request['pick_color'])
+                epoch = await self.screenshot.start(server, require_storage=request['mode'] != 'color')
             else:
                 await self.screenshot.attach_picker(epoch, server)
             if value['cancelled']:
@@ -139,29 +139,38 @@ class Backend:
             raise OSError('The screenshot window did not return a decision')
         return epoch, decision
 
-    async def pick_color(self, value, request, epoch):
+    async def select_snapshot(self, value, request, epoch):
         fd, width, height = await self.screenshot.capture_frame(epoch)
         try:
             _, decision = await self.screenshot_ui(value, request, epoch=epoch, frame=(fd, width, height))
             if decision is None:
                 return None
-            try:
-                x, y = json.loads(decision)
-            except (ValueError, TypeError) as error:
-                raise OSError('Invalid pixel selection') from error
-            if type(x) is not int or type(y) is not int or not (0 <= x < width and 0 <= y < height):
-                raise OSError('Selected pixel is outside the snapshot')
-            await self.screenshot.authorize_color(epoch)
+            color = request['mode'] == 'color'
+            rectangle = portal_screenshot.selection_bounds(decision, width, height, color=color)
+            x, y, _, _ = rectangle
+            if color:
+                pixels = os.pread(fd, 3, 4*(y*width+x))
+            else:
+                pixels = await asyncio.to_thread(portal_screenshot.encode_region, fd, width, rectangle)
             if value['cancelled']:
                 return None
-            rgb = os.pread(fd, 3, 4*(y*width+x))
-            return Variant('(ddd)', [channel/255 for channel in rgb])
+            await self.screenshot.authorize_selection(epoch)
+            if value['cancelled']:
+                return None
+            if color:
+                return {'color': Variant('(ddd)', [channel/255 for channel in pixels])}
+            path = self.screenshot.save_region(pixels)
+            return {'uri': Variant('s', path.as_uri())}
         finally:
             os.close(fd)
 
     async def capture_screenshot(self, message):
-        handle, app_id, parent_window, _ = message.body
-        pick_color = message.member == 'PickColor'
+        handle, app_id, parent_window, options = message.body
+        mode = 'desktop'
+        if message.member == 'PickColor':
+            mode = 'color'
+        elif (interactive := options.get('interactive')) is not None and interactive.signature == 'b' and interactive.value:
+            mode = 'region'
         results = {}
         response = 2
         if (not self.stopping and self.screenshot is not None and self.screenshot_handle is None
@@ -172,19 +181,17 @@ class Backend:
             self.screenshot_handle = handle
             self.record()
             try:
-                request = {'app_id': app_id, 'pick_color': pick_color}
+                request = {'app_id': app_id, 'mode': mode}
                 epoch, decision = await self.screenshot_ui(value, request)
                 if decision is None:
                     response = 1
                 elif decision != b'approved\n':
                     raise OSError('Invalid screenshot confirmation')
                 elif await self.authorized(message) and not value['cancelled']:
-                    if pick_color:
-                        color = await self.pick_color(value, request, epoch)
-                        if color is not None:
-                            response, results = 0, {'color': color}
-                        else:
-                            response = 1
+                    if mode != 'desktop':
+                        selection = await self.select_snapshot(value, request, epoch)
+                        results = selection or {}
+                        response = 0 if selection is not None else 1
                     else:
                         path = await self.screenshot.finish(epoch)
                         if value['cancelled']:

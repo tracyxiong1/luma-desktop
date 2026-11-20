@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumHeight: height
     maximumWidth: width
     maximumHeight: height
-    title: pickColorRequest ? qsTr("Color Request") : qsTr("Screenshot Request")
+    title: captureMode === "color" ? qsTr("Color Request") : qsTr("Screenshot Request")
     color: "transparent"
     font: theme.uiFont
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -33,16 +33,18 @@ ApplicationWindow {
 
         Label {
             Layout.fillWidth: true
-            text: pickColorRequest ? qsTr("Choose a color from the desktop?")
-                                   : qsTr("Share a screenshot of the desktop?")
+            text: captureMode === "color" ? qsTr("Choose a color from the desktop?")
+                 : captureMode === "region" ? qsTr("Choose what to share?")
+                 : qsTr("Share a screenshot of the desktop?")
             font.pixelSize: 17
             font.weight: Font.DemiBold
             color: theme.tokens.colors.text
         }
         Label {
             Layout.fillWidth: true
-            text: pickColorRequest ? qsTr("Choose one pixel from a snapshot of the current desktop.")
-                                   : qsTr("One image of all displays will be sent to the requesting application.")
+            text: captureMode === "color" ? qsTr("Choose one pixel from a snapshot of the current desktop.")
+                 : captureMode === "region" ? qsTr("Only the area you select will be sent to the requesting application.")
+                 : qsTr("One image of all displays will be sent to the requesting application.")
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
@@ -59,7 +61,12 @@ ApplicationWindow {
             Layout.alignment: Qt.AlignRight
             spacing: 8
             ConsentButton { id: cancelButton; label: qsTr("Cancel"); onActivated: review.finish(false) }
-            ConsentButton { label: pickColorRequest ? qsTr("Choose Color") : qsTr("Allow Once"); primary: true; onActivated: review.finish(true) }
+            ConsentButton {
+                label: captureMode === "color" ? qsTr("Choose Color")
+                     : captureMode === "region" ? qsTr("Select Region") : qsTr("Allow Once")
+                primary: true
+                onActivated: review.finish(true)
+            }
         }
     }
 }

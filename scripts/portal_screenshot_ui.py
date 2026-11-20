@@ -1,4 +1,4 @@
-"""Show screenshot consent or select one pixel in an approved snapshot."""
+"""Show screenshot consent or select pixels in an approved snapshot."""
 import ctypes
 import json
 import os
@@ -59,8 +59,70 @@ def frame_picker(app, engine, request):
             self.decision = [self._x, self._y] if allowed else None
             app.quit()
 
+    class Region(QObject):
+        changed = Signal()
+
+        def __init__(self):
+            super().__init__()
+            self.rectangle = [width//4, height//4, max(1, width//2), max(1, height//2)]
+            self.drag = None
+            self.decision = None
+
+        @Property('QVariantList', notify=changed)
+        def bounds(self):
+            return self.rectangle
+
+        def update(self, bounds):
+            if bounds != self.rectangle:
+                self.rectangle = bounds
+                self.changed.emit()
+
+        @Slot(int, int)
+        def beginDrag(self, x, y):
+            self.drag = x, y, self.rectangle
+            self.update([x, y, 1, 1])
+
+        @Slot(int, int)
+        def updateDrag(self, x, y):
+            if self.drag is not None:
+                start_x, start_y, _ = self.drag
+                self.update([min(x, start_x), min(y, start_y), abs(x-start_x)+1, abs(y-start_y)+1])
+
+        @Slot(int, int)
+        def endDrag(self, x, y):
+            self.updateDrag(x, y)
+            self.drag = None
+
+        @Slot()
+        def cancelDrag(self):
+            if self.drag is not None:
+                self.update(self.drag[2])
+                self.drag = None
+
+        @Slot(int, int, bool)
+        def nudge(self, dx, dy, resize):
+            if self.drag is not None:
+                return
+            x, y, w, h = self.rectangle
+            if resize:
+                w, h = max(1, min(w+dx, width-x)), max(1, min(h+dy, height-y))
+            else:
+                x, y = max(0, min(x+dx, width-w)), max(0, min(y+dy, height-h))
+            self.update([x, y, w, h])
+
+        @Slot()
+        def selectAll(self):
+            self.update([0, 0, width, height])
+
+        @Slot(bool)
+        def finish(self, allowed):
+            if allowed and self.drag is not None:
+                return
+            self.decision = self.rectangle if allowed else None
+            app.quit()
+
     engine.addImageProvider('snapshot', Snapshot())
-    picker = Picker()
+    picker = Picker() if request['mode'] == 'color' else Region()
     context = engine.rootContext()
     context.setContextProperty('picker', picker)
     context.setContextProperty('frameWidth', width)
@@ -100,12 +162,12 @@ def main():
     context.setContextProperty('requestingApplication', request['app_id'])
     if 'frame_fd' in request:
         picker = frame_picker(app, engine, request)
-        qml = 'PickColor.qml'
+        qml = 'PickColor.qml' if request['mode'] == 'color' else 'SelectRegion.qml'
     else:
         picker = None
         review = Review()
         context.setContextProperty('review', review)
-        context.setContextProperty('pickColorRequest', request['pick_color'])
+        context.setContextProperty('captureMode', request['mode'])
         qml = 'ScreenshotConsent.qml'
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1]/'portal'/qml)))
     if not engine.rootObjects():
