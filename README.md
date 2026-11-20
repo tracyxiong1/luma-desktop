@@ -135,6 +135,7 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 当前启动方式用于隔离功能验证，浏览器入口可按下文单独启用。
 
 在隔离会话里可用 `scripts/run-session.sh --with-lock-screen` 启用内置 **Super+L** 锁屏。
+也可从菜单栏的 **Controls → Lock Screen** 锁定会话。
 键入当前系统账号的密码并按 Enter，或按 Esc 清空。认证使用管理员配置的
 `/etc/pam.d/luma-lock`。构建和启动脚本保留宿主机的 PAM 配置。
 [内置锁屏配置与验证](docs/verification/2026-11-20-m1-pam-lock-screen.md)
