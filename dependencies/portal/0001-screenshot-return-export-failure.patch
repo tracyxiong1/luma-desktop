@@ -1,0 +1,45 @@
+--- a/src/screenshot.c
++++ b/src/screenshot.c
+@@ -104,13 +104,15 @@
+   if (response != 0)
+     goto out;
+ 
++  /* A successful backend response still needs a result usable by the caller. */
++  response = 2;
+   retval = g_object_get_data (G_OBJECT (task), "retval");
+   if (g_strcmp0 (retval, "url") == 0)
+     {
+       const char *uri;
+       g_autofree char *ruri = NULL;
+ 
+-      if (!g_variant_lookup (options, "uri", "&s", &uri))
++      if (!g_variant_lookup (options, "uri", "&s", &uri) || *uri == '\0')
+         {
+           g_warning ("No URI was provided");
+           goto out;
+@@ -122,9 +124,14 @@
+         ruri = register_document (uri, xdp_app_info_get_id (request->app_info), DOCUMENT_FLAG_DELETABLE, &error);
+ 
+       if (ruri == NULL)
+-        g_warning ("Failed to register %s: %s", uri, error->message);
+-      else
+-        g_variant_builder_add (&results, "{&sv}", "uri", g_variant_new_string (ruri));
++        {
++          g_warning ("Failed to register screenshot: %s",
++                     error ? error->message : "No document URI");
++          goto out;
++        }
++
++      g_variant_builder_add (&results, "{&sv}", "uri", g_variant_new_string (ruri));
++      response = 0;
+     }
+   else if (g_strcmp0 (retval, "color") == 0)
+     {
+@@ -137,6 +144,7 @@
+         }
+ 
+       g_variant_builder_add (&results, "{&sv}", "color", g_variant_new ("(ddd)", red, green, blue));
++      response = 0;
+     }
+   else
+     {

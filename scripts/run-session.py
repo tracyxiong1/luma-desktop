@@ -788,7 +788,9 @@ def main():
         portal_backend=portal_frontend=portal_permission=None
         if args.with_portal:
             from portal_frontend import environment as portal_environment
+            from portal_frontend_build import verify as portal_frontend_binary
             portal_env,portal_prefix=portal_environment(env)
+            frontend_binary = portal_frontend_binary()
             portal_permission=launch([str(portal_prefix/'usr/libexec/xdg-permission-store')], 'portal-permission', portal_env)
             if args.with_document_portal:
                 from portal_documents import ready as documents_ready
@@ -805,7 +807,7 @@ def main():
                                          str(run/'portal-state.json'), '--screenshot-fd', str(screenshot_fd)],
                                         'portal-backend', qt_env, pass_fds=(screenshot_fd,))
             wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
-            portal_frontend=launch([str(portal_prefix/'usr/libexec/xdg-desktop-portal'),'--verbose'], 'portal-frontend', portal_env)
+            portal_frontend=launch([str(frontend_binary),'--verbose'], 'portal-frontend', portal_env)
             wait_until(lambda:'org.freedesktop.portal.Desktop acquired'in(run/'portal-frontend.log').read_text(),children)
         remote_generation = 0
         gateway_pids = set()

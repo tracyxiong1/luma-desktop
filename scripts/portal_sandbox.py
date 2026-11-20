@@ -111,8 +111,10 @@ class Client:
             time.sleep(.02)
         directory=self.session['runtime'];app=self.root()+[
             '--ro-bind',str(self.path/'bus'),'/app/bus',
-            '--ro-bind',str(self.runtime),'/app/dbus-runtime','--ro-bind',str(ROOT/'scripts/document_portal_probe.py'),'/app/probe.py',
-            '--bind',directory+'/doc/by-app/'+self.app_id,directory+'/doc',
+            '--ro-bind',str(self.runtime),'/app/dbus-runtime','--ro-bind',str(ROOT/'scripts/document_portal_probe.py'),'/app/probe.py']
+        if self.session.get('portal_documents_pid') is not None:
+            app += ['--bind', directory+'/doc/by-app/'+self.app_id, directory+'/doc']
+        app += [
             '--setenv','XDG_RUNTIME_DIR',directory,'--setenv','DBUS_SESSION_BUS_ADDRESS','unix:path=/app/bus',
             '--','/usr/bin/python3','/app/probe.py']
         self.app=self.spawn(app,'app',pipe=True)

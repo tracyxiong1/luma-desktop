@@ -1,0 +1,126 @@
+{
+  "schema": "luma.portal-frontend-source.v1",
+  "version": "1.16.0-2",
+  "source_directory": "xdg-desktop-portal-1.16.0",
+  "dsc": "xdg-desktop-portal_1.16.0-2.dsc",
+  "source_date_epoch": 1671062400,
+  "source_archives": [
+    {
+      "archive": "xdg-desktop-portal_1.16.0-2.debian.tar.xz",
+      "url": "https://deb.debian.org/debian/pool/main/x/xdg-desktop-portal/xdg-desktop-portal_1.16.0-2.debian.tar.xz",
+      "sha256": "e49cc662542d8fc71dd7922d6b71774e346a1a9724aed41db468b18807962cd5"
+    },
+    {
+      "archive": "xdg-desktop-portal_1.16.0-2.dsc",
+      "url": "https://deb.debian.org/debian/pool/main/x/xdg-desktop-portal/xdg-desktop-portal_1.16.0-2.dsc",
+      "sha256": "e42cca34b98c3c78082dece5314c041f3f6d6ee34f7d73daf98a68c90cd69b9d"
+    },
+    {
+      "archive": "xdg-desktop-portal_1.16.0.orig.tar.xz",
+      "url": "https://deb.debian.org/debian/pool/main/x/xdg-desktop-portal/xdg-desktop-portal_1.16.0.orig.tar.xz",
+      "sha256": "5b41a5915c11851493d8c33b9783f147a0a6f419db80ad760e84cd3420fd8c19"
+    }
+  ],
+  "patches": {
+    "0001-screenshot-return-export-failure.patch": "44fc572cd89d195be0d0da5a02f50fa056ea82e0694ce5a542913eeed6b9939c"
+  },
+  "sdk_packages": [
+    {
+      "name": "libflatpak-dev",
+      "version": "1.14.10-1~deb12u2",
+      "archive": "libflatpak-dev_1.14.10-1~deb12u2_amd64.deb",
+      "sha256": "367473883afeaa7f374867e1d36d1328741967cc862f41c63cff880a8cc39d81"
+    },
+    {
+      "name": "libfuse3-dev",
+      "version": "3.14.0-4",
+      "archive": "libfuse3-dev_3.14.0-4_amd64.deb",
+      "sha256": "8b4139fd506198f26bbbdad7ec304bc23ccb577decfff4e16a83a69b449c1c89"
+    },
+    {
+      "name": "libgdk-pixbuf-2.0-0",
+      "version": "2.42.10+dfsg-1+deb12u4",
+      "archive": "libgdk-pixbuf-2.0-0_2.42.10+dfsg-1+deb12u4_amd64.deb",
+      "sha256": "19673127f2530deb7cf637c688a4e16384e6887627296e16b8169038928cadc3"
+    },
+    {
+      "name": "libgdk-pixbuf-2.0-dev",
+      "version": "2.42.10+dfsg-1+deb12u4",
+      "archive": "libgdk-pixbuf-2.0-dev_2.42.10+dfsg-1+deb12u4_amd64.deb",
+      "sha256": "7dcb08ff9aea527532ed0bd703f6722ecaf5ad7e46fc0058b9bd0bd32bab97b6"
+    },
+    {
+      "name": "libgeoclue-2-0",
+      "version": "2.6.0-2+deb12u1",
+      "archive": "libgeoclue-2-0_2.6.0-2+deb12u1_amd64.deb",
+      "sha256": "3201610d76313752bf8b4fb6ea0cc72465746fe107418027ab75c5bbe54f939a"
+    },
+    {
+      "name": "libgeoclue-2-dev",
+      "version": "2.6.0-2+deb12u1",
+      "archive": "libgeoclue-2-dev_2.6.0-2+deb12u1_amd64.deb",
+      "sha256": "7eeb0f3a674e6ee77f4a9d48fa6e0cf00df75c43d29cb51915fbd4a4fc2d710b"
+    },
+    {
+      "name": "libglib2.0-0",
+      "version": "2.74.6-2+deb12u9",
+      "archive": "libglib2.0-0_2.74.6-2+deb12u9_amd64.deb",
+      "sha256": "7ff85197685d89e150e342b29a59aab1beee400050ba7da73de81cd999ffee5a"
+    },
+    {
+      "name": "libglib2.0-dev-bin",
+      "version": "2.74.6-2+deb12u9",
+      "archive": "libglib2.0-dev-bin_2.74.6-2+deb12u9_amd64.deb",
+      "sha256": "02dc46a3ab08d194e370a0d7ff0d7d92700478658948040a56290e97a030a5c5"
+    },
+    {
+      "name": "libglib2.0-dev",
+      "version": "2.74.6-2+deb12u9",
+      "archive": "libglib2.0-dev_2.74.6-2+deb12u9_amd64.deb",
+      "sha256": "217766f170553e14884f7d67c0636b833da43c1e4a65dfe41268ba1292001ccd"
+    },
+    {
+      "name": "libjson-glib-dev",
+      "version": "1.6.6-1",
+      "archive": "libjson-glib-dev_1.6.6-1_amd64.deb",
+      "sha256": "7af7f57f8b4e12f03a4ef3dc2a631d3c32f5d7bc26ac4319a7f813207f9339d6"
+    },
+    {
+      "name": "libpipewire-0.3-dev",
+      "version": "0.3.65-3+deb12u1",
+      "archive": "libpipewire-0.3-dev_0.3.65-3+deb12u1_amd64.deb",
+      "sha256": "5dd9a75ea9d09791b38672b338a57a1b216727c94dcbb78b15a12ab411e99ff5"
+    },
+    {
+      "name": "libspa-0.2-dev",
+      "version": "0.3.65-3+deb12u1",
+      "archive": "libspa-0.2-dev_0.3.65-3+deb12u1_amd64.deb",
+      "sha256": "22350821fe3abe1748240b5f45b5797cbcff6a6a9e4ff0dc4d3ac4d866c34894"
+    },
+    {
+      "name": "libsystemd-dev",
+      "version": "252.39-1~deb12u2",
+      "archive": "libsystemd-dev_252.39-1~deb12u2_amd64.deb",
+      "sha256": "2079f2747cc8ffe7f6b810902a71bd80ee0c53e2f01b3e919297aa6c3e75e09e"
+    },
+    {
+      "name": "libsystemd0",
+      "version": "252.39-1~deb12u2",
+      "archive": "libsystemd0_252.39-1~deb12u2_amd64.deb",
+      "sha256": "013c07514a9e4933b2d5c098018695a6aa42d085dbc483ce2c094a954c8a1b0a"
+    },
+    {
+      "name": "meson",
+      "version": "1.0.1-5",
+      "archive": "meson_1.0.1-5_all.deb",
+      "sha256": "64c435548c1118afdcc68a5d537b99cfcd12e0556b695a81febd512d671eb666"
+    },
+    {
+      "name": "ninja-build",
+      "version": "1.11.1-2~deb12u1",
+      "archive": "ninja-build_1.11.1-2~deb12u1_amd64.deb",
+      "sha256": "e75fe14ee81334f52efe955aaaddac07d26f117bac60488ea19ea7a8b564e62c"
+    }
+  ],
+  "binary_sha256": "41b261a52b71f352a01421893e766f21918ff48b7ebad4417aa28d882d727bd8"
+}

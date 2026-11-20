@@ -41,6 +41,30 @@ class ScreenshotValidation(SandboxValidation):
     def no_prompt(self):
         wait(lambda: not self.desktop.window('org.luma.ScreenshotConsent'), 'original screenshot UI retired')
 
+    def documents_unavailable(self):
+        runtime = Path(self.session['runtime'])
+        assert self.session['portal_documents_pid'] is None and not (runtime/'doc').exists()
+        self.check_identities()
+        self.record('two filtered sandbox callers connect to a session without a document mount')
+        images = runtime/'screenshots'
+        log = self.desktop.run/'portal-frontend.log'
+        error = 'Failed to register screenshot: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown:'
+        for request_number, interactive in enumerate((False, True), start=1):
+            before = set(images.iterdir())
+            handle = self.request(self.a, interactive=interactive)
+            self.prompt('Screenshot Request')
+            self.desktop.send('key', 'Tab', 'space')
+            if interactive:
+                self.prompt('Select Screenshot Area')
+                self.desktop.send('key', 'Return')
+            assert not self.response(self.a, handle, 2)
+            self.no_prompt()
+            original, = set(images.iterdir()) - before
+            assert not self.access(self.a, 'digest', str(original))['allowed']
+            assert log.read_text().count(error) == request_number
+            assert self.desktop.state()['shell_connected']
+            self.record(f'approved {"region" if interactive else "desktop"} capture reports failure without a document URI')
+
     def approve(self, *, interactive=False):
         before = set(self.images.iterdir())
         handle = self.request(self.a, interactive=interactive)
@@ -163,6 +187,7 @@ def sha(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--without-document-portal', action='store_true')
     args = parser.parse_args()
     enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='sandbox-screenshot-', dir=ROOT/'.local/verification'))
@@ -177,11 +202,14 @@ def main():
         'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/verify-session-profile.py',
         'scripts/capture.py', 'scripts/validation.py', 'scripts/validation_remote.py', 'scripts/wallpaper.py',
         'scripts/verify-remote-input-integration.py', 'scripts/display_lease.py', 'scripts/portal_frontend.py',
+        'scripts/portal_frontend_build.py', 'scripts/build.sh',
         'crates/luma-compositor/src/screenshot.rs', 'portal/ScreenshotConsent.qml', 'portal/SelectRegion.qml',
-        'dependencies/portal/frontend.json', 'dependencies/portal/sandbox.json')]]
+        'dependencies/portal/frontend.json', 'dependencies/portal/frontend-source.json', 'dependencies/portal/sandbox.json',
+        'dependencies/portal/0001-screenshot-return-export-failure.patch')]]
     references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in references]
-    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+    documents_enabled = not args.without_document_portal
+    result = dict(passed=False, remote_input=args.remote_input, documents_enabled=documents_enabled, checks=[],
                   sources={str(path.relative_to(ROOT)): sha(path) for path in sources})
 
     def record(note):
@@ -190,28 +218,35 @@ def main():
 
     try:
         with helpers['launch'](run, home, None, demo=False, remote=args.remote_input,
-                               extra_args=['--with-document-portal']) as (_, session):
+                               extra_args=['--with-document-portal' if documents_enabled else '--with-portal']) as (_, session):
             result['compositor'] = session['compositor_build']
-            document_state = json.loads((run/'document-state.json').read_text())
-            assert document_state['mount']['filesystem'] == 'fuse.portal'
-            assert document_state['pid'] == session['portal_documents_pid']
-            result['document_filesystem'] = document_state['mount']['filesystem']
+            with Path('/proc', str(session['portal_frontend_pid']), 'exe').open('rb') as binary:
+                result['frontend_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
+            if documents_enabled:
+                document_state = json.loads((run/'document-state.json').read_text())
+                assert document_state['mount']['filesystem'] == 'fuse.portal'
+                assert document_state['pid'] == session['portal_documents_pid']
+                result['document_filesystem'] = document_state['mount']['filesystem']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desktop = helpers['Desktop'](run, session, control, remote)
                     suite = ScreenshotValidation(session=session, run=base, result=result, desktop=desktop, record=record)
                     try:
-                        suite.checks()
+                        if documents_enabled:
+                            suite.checks()
+                        else:
+                            suite.documents_unavailable()
                     finally:
                         suite.close()
                 finally:
                     if remote:
                         result['rfb_retired'] = remote.close(control)['phase'] == 'fenced'
-        assert json.loads((run/'document-cleanup.json').read_text())['unmounted']
+        if documents_enabled:
+            assert json.loads((run/'document-cleanup.json').read_text())['unmounted']
         result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in references]
-        record('the isolated runtime, document mount and sandbox processes retire without changing the reference display')
+        record('the isolated runtime and sandbox processes retire without changing the reference display')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

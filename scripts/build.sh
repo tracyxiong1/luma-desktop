@@ -7,7 +7,7 @@ cd "$LUMA_ROOT"
 /usr/bin/python3 scripts/bootstrap-fonts.py
 /usr/bin/python3 scripts/bootstrap-preview.py --check
 /usr/bin/python3 scripts/bootstrap-portal.py --check
-/usr/bin/python3 scripts/portal_frontend.py --check
+/usr/bin/python3 scripts/portal_frontend.py
 /usr/bin/python3 scripts/portal_sandbox.py --check
 placement_dir="$LUMA_ROOT/.local/files-placement"
 placement_build="$(mktemp -d "$LUMA_ROOT/.local/files-placement-build.XXXXXX")"

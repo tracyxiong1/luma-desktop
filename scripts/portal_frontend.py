@@ -66,9 +66,14 @@ def environment(base):
 
 
 def main():
+    from portal_frontend_build import prepare as build_frontend, verify as verify_frontend
+    from portal_sandbox import prepare as prepare_sandbox
+
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--check',action='store_true');args=parser.parse_args()
     directory=verify()if args.check else prepare()
-    print(json.dumps(dict(directory=str(directory),version=lock()['version'],files=len(lock()['files']),lock_sha256=digest(LOCK))))
+    binary = verify_frontend() if args.check else build_frontend(directory, prepare_sandbox())
+    print(json.dumps(dict(directory=str(directory),version=lock()['version'],files=len(lock()['files']),
+                          lock_sha256=digest(LOCK),frontend=str(binary),frontend_sha256=digest(binary))))
 
 
 if __name__=='__main__':main()
