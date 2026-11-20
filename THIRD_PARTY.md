@@ -159,7 +159,7 @@ The Debian build enables GPL components; no media binaries are committed.
 The desktop portal frontend builds from Debian 12's xdg-desktop-portal
 `1.16.0-2` source package. The [source lock](dependencies/portal/frontend-source.json)
 identifies the upstream archive, Debian changes, build dependencies, and Luma's
-Screenshot, OpenURI, OpenFile and OpenDirectory patches. Run `python3 scripts/portal_frontend.py` to obtain and build
+Screenshot, OpenURI, OpenFile, OpenDirectory, and request lifetime patches. Run `python3 scripts/portal_frontend.py` to obtain and build
 the corresponding source under `.local`. Package copyright notices and LGPL
 license references are retained in the Debian runtime tree beside the patched
 binary's release directory. [Debian source package](https://packages.debian.org/source/bookworm/xdg-desktop-portal)

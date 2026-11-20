@@ -19,6 +19,8 @@ scripts/run-session.sh --with-document-portal
 
 OpenURI 和 OpenFile 的 D-Bus 处理器通过 `busctl` 在本会话的私有总线上启动并接收 `Open` 调用。系统仍按桌面条目选择默认处理器或显示选择器。[D-Bus 门户验证](../../docs/verification/2026-11-20-m1-portal-dbus-open.md)
 
+应用打开请求的读取端由前端传给后端和执行服务。请求关闭或调用方退出时，前端关闭写入端，执行服务据此拒绝尚未交付的内容。[请求撤销验证](../../docs/verification/2026-11-20-m1-portal-open-cancellation.md)
+
 `source.json` 锁定 dbus-next 0.2.3 的纯 Python wheel、下载地址、SHA-256 和 30 个文件。安装器先验证 wheel，再逐文件核对，发布只读 `.local/portal-runtimes/<wheel-sha256>`；保留 MIT 许可证和元数据。
 
 `frontend.json` 锁定 Debian 12 amd64 的 xdg-desktop-portal 1.16.0-2，以及 libjson-glib、libpipewire、libfuse3 和 fuse3 共五个包的版本、归档摘要、74 个文件或链接。文档服务、权限存储和 fusermount3 来自该锁。发布目录为 `.local/portal-builds/<lock-sha256>`，去除 setuid 权限并保留包内版权和文档。
