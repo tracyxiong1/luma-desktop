@@ -18,6 +18,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 启用门户时，应用也可通过标准 Settings 门户读取生效的明暗、强调色、高对比度与减少动态效果，并订阅变更。使用标准平台主题的 Qt 客户端已验证收到计划的明暗切换。[Settings 门户验证](docs/verification/2026-11-19-m1-settings-portal.md)
 
+应用可通过标准 Screenshot 门户请求一张当前桌面 PNG。每次截图需要在系统窗口选择 **Allow Once**。锁定会话会撤销待处理的截图确认。[截图门户验证](docs/verification/2026-11-20-m1-screenshot-portal.md)
+
 System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开。交互、冲突和范围见[设置说明](settings/README.md)及[实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md)。
 
 按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，中文应用名称及译名可以用全拼或首字母查询。安装、修改或删除 `.desktop` 条目后，当前查询会自动更新。[搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md) · [拼音验证](docs/verification/2026-11-19-m1-launcher-pinyin.md) · [实时更新验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md)
