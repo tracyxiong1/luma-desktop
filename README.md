@@ -28,6 +28,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 在同一应用选择 **Read Window…** 可以预览并识别一个窗口。即使窗口被其他应用盖住，预览也只绘制所选窗口。源窗口关闭时撤回预览和已显示结果。[窗口捕获与撤销验证](docs/verification/2026-11-20-m5-screen-text-windows.md)
 
+用 `--with-context-assistant` 启动后，可在 **Context Assistant** 中添加文本文件或粘贴文字，并按问题或关键词检索带来源的原文。配合 `--with-screen-text`，还可用经过授权的屏幕区域或窗口文字作为来源。排除、移除或撤回来源后会清除旧摘录。[上下文助手用法与验证](docs/verification/2026-11-20-m5-context-assistant.md)
+
 在 `--with-document-portal` 会话中，沙箱应用可通过自己的 FUSE 视图读取经确认的整屏或区域截图。跨应用访问、撤销和取消已经实测。[沙箱截图验证](docs/verification/2026-11-20-m1-sandbox-screenshot.md)
 
 确认截图后，文档导出失败会返回标准失败状态。已用真实隔离应用在本地和认证 RFB 验证整屏和区域请求。[导出失败验证](docs/verification/2026-11-20-m1-screenshot-export-failure.md)
