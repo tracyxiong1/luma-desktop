@@ -58,6 +58,10 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
+    pub(super) fn backdrop_available(&self) -> bool {
+        self.backdrop.available()
+    }
+
     pub(super) fn render(
         &mut self,
         state: &Luma,
@@ -111,30 +115,19 @@ impl Canvas {
         let mut used_materials = [false; BackdropKind::COUNT];
         for (output, region) in state.host_output_regions() {
             let transform = output.current_transform();
+            let scale = output.current_scale().fractional_scale();
             if transform == Transform::Normal {
                 let start = elements.len();
                 let materials =
                     output_elements(state, output, region, presented, renderer, &mut elements);
-                let scale = output.current_scale().fractional_scale();
-                // Sample both regions from the same unfiltered scene.
-                let layers = materials
-                    .into_iter()
-                    .filter_map(|(range, shape)| {
-                        let layer = self.backdrop.layer(
-                            renderer,
-                            &elements[start..range.start],
-                            &elements[range.end..],
-                            region,
-                            shape,
-                            scale,
-                        )?;
-                        used_materials[shape.kind as usize] = true;
-                        Some((range.end, layer))
-                    })
-                    .collect::<Vec<_>>();
-                for (index, layer) in layers.into_iter().rev() {
-                    elements.insert(index, layer);
-                }
+                self.compose_backdrops(
+                    renderer,
+                    (&mut elements, start),
+                    materials,
+                    region,
+                    scale,
+                    &mut used_materials,
+                );
                 continue;
             }
             // Compose in logical orientation first so clients retain their own
@@ -154,10 +147,19 @@ impl Canvas {
                     tracker: OutputDamageTracker::new(extent, 1.0, Transform::Normal),
                 });
             }
-            let target = self.rotated.as_mut().unwrap();
             let offscreen = Rectangle::from_size(extent);
             let mut layer = Vec::new();
-            output_elements(state, output, offscreen, presented, renderer, &mut layer);
+            let materials =
+                output_elements(state, output, offscreen, presented, renderer, &mut layer);
+            self.compose_backdrops(
+                renderer,
+                (&mut layer, 0),
+                materials,
+                offscreen,
+                scale,
+                &mut used_materials,
+            );
+            let target = self.rotated.as_mut().unwrap();
             {
                 let mut framebuffer = renderer.bind(&mut target.texture).unwrap();
                 target
@@ -206,6 +208,43 @@ impl Canvas {
             .1
             .render_output(renderer, framebuffer, 0, &elements, CLEAR)
             .unwrap();
+    }
+
+    fn compose_backdrops(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        scene: (&mut Vec<CropRenderElement<DesktopElement>>, usize),
+        materials: Vec<(Range<usize>, BackdropShape)>,
+        output: Rectangle<i32, Physical>,
+        scale: f64,
+        used: &mut [bool; BackdropKind::COUNT],
+    ) {
+        let (elements, start) = scene;
+        // All backdrops sample the same unfiltered scene.
+        let layers = materials
+            .into_iter()
+            .filter_map(|(range, mut shape)| {
+                if matches!(shape.kind, BackdropKind::Application(_)) {
+                    shape.kind = BackdropKind::next_application(used)?;
+                }
+                let layers = self.backdrop.layer(
+                    renderer,
+                    &elements[start..range.start],
+                    &elements[range.end..],
+                    output,
+                    &shape,
+                    scale,
+                )?;
+                if layers.is_empty() {
+                    return None;
+                }
+                used[shape.kind.index()] = true;
+                Some((range.end, layers))
+            })
+            .collect::<Vec<_>>();
+        for (index, layers) in layers.into_iter().rev() {
+            elements.splice(index..index, layers);
+        }
     }
 }
 
@@ -310,6 +349,7 @@ fn output_elements(
                             kind: BackdropKind::Popup,
                             bounds: output_pixels(bounds, logical.loc, clip.loc, scale),
                             corner_radius: radius,
+                            clips: Vec::new(),
                         },
                     ));
                 }
@@ -346,8 +386,35 @@ fn output_elements(
                     kind,
                     bounds: output_pixels(geometry, logical.loc, clip.loc, scale),
                     corner_radius,
+                    clips: Vec::new(),
                 },
             ));
+        } else if state.background_effects.enabled()
+            && fullscreen.is_none()
+            && start < elements.len()
+            && !state.is_shell(window)
+        {
+            if let Some(top) = window.toplevel() {
+                let origin = state.space.element_location(window).unwrap() - window.geometry().loc;
+                let clips: Vec<_> = crate::background_effect::committed_region(top.wl_surface())
+                    .into_iter()
+                    .filter_map(|mut rect| {
+                        rect.loc += origin;
+                        output_pixels(rect, logical.loc, clip.loc, scale).intersection(clip)
+                    })
+                    .collect();
+                if let Some(bounds) = clips.iter().copied().reduce(Rectangle::merge) {
+                    materials.push((
+                        start..elements.len(),
+                        BackdropShape {
+                            kind: BackdropKind::Application(0),
+                            bounds,
+                            corner_radius: 0,
+                            clips,
+                        },
+                    ));
+                }
+            }
         }
     }
     if fullscreen.is_some() {

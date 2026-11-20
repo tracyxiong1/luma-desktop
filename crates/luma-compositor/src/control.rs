@@ -325,6 +325,16 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_material");
                             }
                         }
+                        "set_application_material" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Some(enabled) = request["enabled"].as_bool() {
+                                state.needs_redraw |= state.background_effects.set_enabled(enabled);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_application_material");
+                            }
+                        }
                         "set_dock_material" | "set_popup_material" => {
                             let radius = request["radius"]
                                 .as_u64()
@@ -625,6 +635,7 @@ impl Control {
                 state.menu_bar_material = false;
                 state.dock_material_radius = None;
                 state.popup_material_radius = None;
+                state.background_effects.set_enabled(false);
                 state.shell_popup_focus = None;
                 state.cancel_switcher_input();
                 state.cancel_overview();

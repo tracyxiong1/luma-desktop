@@ -2,6 +2,7 @@
 #![allow(irrefutable_let_patterns)]
 
 mod applications;
+mod background_effect;
 mod control;
 mod cursor;
 mod dock_folder_drop;
@@ -83,6 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;
+    background_effect::init(&data.display_handle);
     data.control = Some(control::Control::new()?);
     event_loop.handle().insert_source(signals, |_, _, state| {
         state.loop_signal.stop();

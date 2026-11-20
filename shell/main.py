@@ -502,6 +502,7 @@ class Desktop(QObject):
         self._menu_bar_material = None
         self._dock_material = None
         self._popup_material = None
+        self._application_blur = None
         appearance.changed.connect(self.sync_materials)
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
@@ -895,6 +896,10 @@ class Desktop(QObject):
         if radius != self._popup_material:
             self._popup_material = radius
             self.command("set_popup_material", radius=radius)
+        enabled = self._appearance.applicationBlur and not self._appearance.highContrast
+        if enabled != self._application_blur:
+            self._application_blur = enabled
+            self.command("set_application_material", enabled=enabled)
 
     def hello(self):
         self.command("hello", version=1, token=self.token)
@@ -941,6 +946,7 @@ class Desktop(QObject):
                     self._menu_bar_material = None
                     self._dock_material = None
                     self._popup_material = None
+                    self._application_blur = None
                     self.sync_materials()
                     self._last_dock_entry_generation = 0
                     pending, self._pending_dock_entry_notices = self._pending_dock_entry_notices, []

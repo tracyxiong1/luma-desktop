@@ -73,7 +73,7 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               translucentMenuBarCheck, translucentDockCheck, translucentPopupsCheck]
+               translucentMenuBarCheck, translucentDockCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -105,6 +105,7 @@ ApplicationWindow {
             translucent_menu_bar: theme.translucentMenuBar, material_control: box(translucentMenuBarCheck),
             translucent_dock: theme.translucentDock, dock_material_control: box(translucentDockCheck),
             translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
+            application_blur: theme.applicationBlur, application_blur_control: box(applicationBlurCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
             save_schedule: box(saveSchedule), reset_schedule: box(resetSchedule),
             schedule_draft: {light: lightStart.text, dark: darkStart.text, dirty: scheduleEditor.dirty},
@@ -443,6 +444,15 @@ ApplicationWindow {
                     checked: theme.translucentPopups
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseTranslucentPopups(!theme.translucentPopups)
+                }
+                CheckBox {
+                    id: applicationBlurCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: "Application background blur"
+                    Accessible.description: "Allow supported Wayland apps to blur the background through their translucent regions. Increase contrast turns this off."
+                    checked: theme.applicationBlur
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseApplicationBlur(!theme.applicationBlur)
                 }
             }
         }

@@ -85,6 +85,10 @@ class Appearance(QObject):
     def translucentPopups(self):
         return self._preference.translucent_popups
 
+    @Property(bool, notify=changed)
+    def applicationBlur(self):
+        return self._preference.application_blur
+
     @Property(str, notify=changed)
     def accent(self):
         return self._preference.accent
@@ -187,6 +191,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseTranslucentPopups(self, enabled):
         return self.save_preference(translucent_popups=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseApplicationBlur(self, enabled):
+        return self.save_preference(application_blur=enabled)
 
     @Slot(str, result=bool)
     def chooseAccent(self, accent):

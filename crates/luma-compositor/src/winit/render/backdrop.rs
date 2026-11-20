@@ -9,23 +9,42 @@ use smithay::{
 use super::*;
 
 const BLUR_RADIUS: f64 = 12.0;
+const MAX_APPLICATION_SAMPLE_PIXELS: i64 = 512 * 1024;
 
 #[derive(Clone, Copy)]
 pub(super) enum BackdropKind {
     MenuBar,
     Dock,
     Popup,
+    Application(usize),
 }
 
 impl BackdropKind {
-    pub(super) const COUNT: usize = 3;
+    const SHELL_SLOTS: usize = 3;
+    pub(super) const COUNT: usize = Self::SHELL_SLOTS + 2;
+
+    pub(super) fn index(self) -> usize {
+        match self {
+            Self::MenuBar => 0,
+            Self::Dock => 1,
+            Self::Popup => 2,
+            Self::Application(slot) => slot + Self::SHELL_SLOTS,
+        }
+    }
+
+    pub(super) fn next_application(used: &[bool; Self::COUNT]) -> Option<Self> {
+        used[Self::SHELL_SLOTS..]
+            .iter()
+            .position(|used| !used)
+            .map(Self::Application)
+    }
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct BackdropShape {
     pub(super) kind: BackdropKind,
     pub(super) bounds: Rectangle<i32, Physical>,
     pub(super) corner_radius: u32,
+    pub(super) clips: Vec<Rectangle<i32, Physical>>,
 }
 
 #[derive(Default)]
@@ -36,6 +55,10 @@ pub(super) struct Backdrop {
 }
 
 impl Backdrop {
+    pub(super) fn available(&self) -> bool {
+        !self.unavailable
+    }
+
     pub(super) fn retain(&mut self, used: [bool; BackdropKind::COUNT]) {
         for (target, used) in self.targets.iter_mut().zip(used) {
             if !used {
@@ -50,9 +73,9 @@ impl Backdrop {
         above: &[CropRenderElement<DesktopElement>],
         below: &[CropRenderElement<DesktopElement>],
         output: Rectangle<i32, Physical>,
-        shape: BackdropShape,
+        shape: &BackdropShape,
         scale: f64,
-    ) -> Option<CropRenderElement<DesktopElement>> {
+    ) -> Option<Vec<CropRenderElement<DesktopElement>>> {
         if self.unavailable {
             return None;
         }
@@ -61,11 +84,13 @@ impl Backdrop {
         let margin = Point::from((radius, radius));
         let expanded = Rectangle::new(visible.loc - margin, visible.size + margin.to_size() * 2);
         let sample = expanded.intersection(output)?;
-        let layer = self.compose(renderer, above, below, sample, shape, scale);
-        match layer {
-            Ok(layer) => {
-                CropRenderElement::from_element(DesktopElement::Material(layer), 1.0, visible)
-            }
+        if matches!(shape.kind, BackdropKind::Application(_))
+            && i64::from(sample.size.w) * i64::from(sample.size.h) > MAX_APPLICATION_SAMPLE_PIXELS
+        {
+            return None;
+        }
+        match self.compose(renderer, above, below, sample, shape, scale) {
+            Ok(layers) => Some(layers),
             Err(error) => {
                 self.unavailable = true;
                 tracing::warn!(%error, "Backdrop sampling unavailable, using translucency");
@@ -80,9 +105,9 @@ impl Backdrop {
         above: &[CropRenderElement<DesktopElement>],
         below: &[CropRenderElement<DesktopElement>],
         sample: Rectangle<i32, Physical>,
-        shape: BackdropShape,
+        shape: &BackdropShape,
         scale: f64,
-    ) -> Result<TextureShaderElement, String> {
+    ) -> Result<Vec<CropRenderElement<DesktopElement>>, String> {
         if self.program.is_none() {
             self.program = Some(
                 renderer
@@ -98,7 +123,7 @@ impl Backdrop {
                     .map_err(|error| error.to_string())?,
             );
         }
-        let slot = &mut self.targets[shape.kind as usize];
+        let slot = &mut self.targets[shape.kind.index()];
         let size = sample.size;
         if slot.as_ref().is_none_or(|target| target.size != size) {
             *slot = Some(OffscreenTarget {
@@ -156,22 +181,34 @@ impl Backdrop {
         ];
         let surface_size: Size<i32, Logical> = bounds.size.to_logical(1);
         let src = Rectangle::new(bounds.loc.to_logical(1).to_f64(), surface_size.to_f64());
-        Ok(TextureShaderElement::new(
-            TextureRenderElement::from_texture_buffer(
-                shape.bounds.loc.to_f64(),
-                &texture,
-                None,
-                Some(src),
-                Some(surface_size),
-                Kind::Unspecified,
-            ),
-            self.program.clone().unwrap(),
-            vec![
-                Uniform::new("sample_step", [step / tex_size[0], step / tex_size[1]]),
-                Uniform::new("texture_size", tex_size),
-                Uniform::new("shape", shape_uniform),
-                Uniform::new("corner_radius", (shape.corner_radius as f64 * scale) as f32),
-            ],
-        ))
+        let clips = if shape.clips.is_empty() {
+            std::slice::from_ref(&shape.bounds)
+        } else {
+            &shape.clips
+        };
+        Ok(clips
+            .iter()
+            .filter_map(|clip| {
+                let clip = clip.intersection(sample)?;
+                let layer = TextureShaderElement::new(
+                    TextureRenderElement::from_texture_buffer(
+                        shape.bounds.loc.to_f64(),
+                        &texture,
+                        None,
+                        Some(src),
+                        Some(surface_size),
+                        Kind::Unspecified,
+                    ),
+                    self.program.clone().unwrap(),
+                    vec![
+                        Uniform::new("sample_step", [step / tex_size[0], step / tex_size[1]]),
+                        Uniform::new("texture_size", tex_size),
+                        Uniform::new("shape", shape_uniform),
+                        Uniform::new("corner_radius", (shape.corner_radius as f64 * scale) as f32),
+                    ],
+                );
+                CropRenderElement::from_element(DesktopElement::Material(layer), 1.0, clip)
+            })
+            .collect())
     }
 }

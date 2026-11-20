@@ -703,6 +703,9 @@ pub fn init_winit(
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         canvas.render(state, &presented, renderer, &mut framebuffer, size);
                     }
+                    if !canvas.backdrop_available() {
+                        state.needs_redraw |= state.background_effects.renderer_failed();
+                    }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     backend.submit(Some(&[damage])).unwrap();
                     if state.virtual_secondary.is_some()
