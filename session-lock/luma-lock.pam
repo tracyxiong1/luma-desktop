@@ -1,0 +1,4 @@
+#%PAM-1.0
+# Example for Debian hosts with a password-based common-auth stack.
+@include common-auth
+@include common-account

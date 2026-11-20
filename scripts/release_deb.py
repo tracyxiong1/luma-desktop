@@ -89,6 +89,8 @@ def bundle_deb(directory, manifest, output, version):
         raise ValueError('Could not identify the sealed Python runtime for Debian dependencies')
     major, minor = map(int, match.groups())
     python = (f'python3 (>= {major}.{minor})', f'python3 (<< {major}.{minor + 1})')
+    locker = ('libcairo2', 'libpam0g', 'libwayland-client0') if (
+        directory/'.local/session-lock/luma-lock').is_file() else ()
 
     def populate(stage):
         payload = stage/SYSTEM_ROOT.relative_to('/')/'versions'/slot
@@ -102,5 +104,5 @@ def bundle_deb(directory, manifest, output, version):
 
     package = f'luma-desktop-release-{slot}'
     result = build_deb(output, package, version, 'Luma Desktop sealed release bundle',
-                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python), populate)
+                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python, *locker), populate)
     return dict(result, bundle=f'system:{slot}')

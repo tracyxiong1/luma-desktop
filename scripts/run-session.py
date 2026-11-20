@@ -173,7 +173,11 @@ def main():
                         help="send this session's power profile controls to a specified D-Bus Unix socket")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
-    parser.add_argument("--session-locker", type=Path, help="enable Super+L using this trusted foreground Wayland lock program")
+    locking = parser.add_mutually_exclusive_group()
+    locking.add_argument("--with-lock-screen", action="store_true",
+                         help="enable Super+L using the built-in PAM lock screen")
+    locking.add_argument("--session-locker", type=Path,
+                         help="enable Super+L using this trusted foreground Wayland lock program")
     parser.add_argument("--restore-apps", action="store_true", help="reopen supported applications saved in the session profile")
     parser.add_argument("--restore-documents", action="store_true",
                         help="remember and reopen local documents opened through Files in the session profile")
@@ -207,6 +211,13 @@ def main():
         args.session_locker = args.session_locker.expanduser().resolve()
         if not args.session_locker.is_file() or not os.access(args.session_locker, os.X_OK):
             parser.error('--session-locker must be an executable file')
+    if args.with_lock_screen:
+        args.session_locker = ROOT / '.local/session-lock/luma-lock'
+        if not os.access(args.session_locker, os.X_OK):
+            parser.error('Build the lock screen first with scripts/build.sh')
+        checked = subprocess.run([args.session_locker, '--check'], capture_output=True, text=True)
+        if checked.returncode:
+            parser.error(checked.stderr.strip() or 'The built-in lock screen could not be started')
     with_xwayland = args.with_x11 or args.with_gtk4_x11
     if args.restore_apps and args.session_profile is None:
         parser.error('--restore-apps requires --session-profile')
@@ -871,6 +882,8 @@ def main():
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
                     "xauthority": env["XAUTHORITY"], "runtime": str(runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
+                    "session_lock": "pam" if args.with_lock_screen else
+                                    "external" if args.session_locker else "disabled",
                     "dbus_pid": session_bus.pid,
                     "compositor_build": compositor_build,
                     "host_keyboard": host_keyboard,

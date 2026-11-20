@@ -24,6 +24,7 @@ cc -fPIC -shared -Wall -Wextra -Wl,-z,defs -I"$placement_build" -I"$placement_sy
     -L"$placement_sysroot/lib/x86_64-linux-gnu" -lwayland-client -lm -o "$placement_build/libfiles-placement.so"
 mkdir -p "$placement_dir"
 mv -f -- "$placement_build/libfiles-placement.so" "$placement_dir/libfiles-placement.so"
+scripts/build-session-lock.sh
 cargo build --locked "$@"
 /usr/bin/python3 scripts/qt_runtime.py
 python -m compileall -q shell settings files
