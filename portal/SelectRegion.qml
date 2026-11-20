@@ -11,7 +11,7 @@ ApplicationWindow {
     height: Math.min(590, Screen.height - 72)
     minimumWidth: 410
     minimumHeight: 285
-    title: qsTr("Select Screenshot Area")
+    title: forTextRecognition ? qsTr("Select Screen Text Area") : qsTr("Select Screenshot Area")
     color: "transparent"
     font: theme.uiFont
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -135,7 +135,11 @@ ApplicationWindow {
                 color: theme.tokens.colors.muted
             }
             ConsentButton { label: qsTr("Cancel"); onActivated: picker.finish(false) }
-            ConsentButton { label: qsTr("Capture"); primary: true; onActivated: picker.finish(true) }
+            ConsentButton {
+                label: forTextRecognition ? qsTr("Read Text") : qsTr("Capture")
+                primary: true
+                onActivated: picker.finish(true)
+            }
         }
     }
 }

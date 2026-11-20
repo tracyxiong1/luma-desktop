@@ -211,6 +211,8 @@ def main():
     parser.add_argument("--with-ime", action="store_true")
     parser.add_argument("--with-screen-keyboard", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
+    parser.add_argument("--with-screen-text", action="store_true",
+                        help="enable local OCR of a user-approved screen selection; implies --with-portal")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
@@ -286,6 +288,13 @@ def main():
         parser.error('--restore-apps requires --session-profile')
     if args.restore_documents and args.session_profile is None:
         parser.error('--restore-documents requires --session-profile')
+    if args.with_screen_text:
+        from ocr_runtime import verify as verify_ocr
+        try:
+            verify_ocr()
+        except (OSError, ValueError) as error:
+            parser.error(f'Prepare the screen OCR runtime with scripts/bootstrap-ocr.sh ({error})')
+        args.with_portal = True
     if args.with_document_portal:
         from portal_documents import namespace as document_namespace
         document_namespace()
@@ -790,6 +799,16 @@ def main():
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
             files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'],
             keywords=['file manager', '文件', 'wenjian'], icon=ROOT/'ui/icons/files.png')
+        if args.with_screen_text:
+            text_command = ['/usr/bin/env', *[
+                key + '=' + qt_base_environment[key]
+                for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
+                            'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
+                if key in qt_base_environment
+            ], str(ROOT/'.local/venv/bin/python'), str(ROOT/'screen_text/main.py')]
+            install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.ScreenText.desktop', 'Screen Text',
+                                  text_command, visible=True, app_ids=['org.luma.ScreenText'],
+                                  keywords=['OCR', '屏幕文字', 'pingmuwenzi'])
         install_terminal(run, env)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)
@@ -893,7 +912,8 @@ def main():
                 launch_fd = portal_launcher.fileno()
                 portal_backend = launch(['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log',
                                          str(run/'portal-state.json'), '--screenshot-fd', str(screenshot_fd),
-                                         '--open-uri-fd', str(launch_fd), '--frontend-executable', str(frontend_binary)],
+                                         '--open-uri-fd', str(launch_fd), '--frontend-executable', str(frontend_binary),
+                                         *(['--screen-text'] if args.with_screen_text else [])],
                                         'portal-backend', qt_env, pass_fds=(screenshot_fd, launch_fd))
             wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
             portal_frontend=launch([str(frontend_binary),'--verbose'], 'portal-frontend', portal_env)

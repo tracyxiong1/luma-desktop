@@ -160,6 +160,7 @@ def main():
     context = engine.rootContext()
     context.setContextProperty('theme', appearance)
     context.setContextProperty('requestingApplication', request['app_id'])
+    context.setContextProperty('forTextRecognition', request.get('purpose') == 'screen-text')
     if 'frame_fd' in request:
         picker = frame_picker(app, engine, request)
         qml = 'PickColor.qml' if request['mode'] == 'color' else 'SelectRegion.qml'

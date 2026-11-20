@@ -38,7 +38,7 @@ class Screenshot:
         self.directory = Path(os.environ['XDG_RUNTIME_DIR'])/'screenshots'
         self.directory.mkdir(mode=0o700)
 
-    async def exchange(self, packet, fd=None):
+    async def exchange(self, packet, fd=None, *, timeout=FRAME_TIMEOUT):
         receiver, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with receiver, peer:
             fds = array('i', [peer.fileno()])
@@ -51,7 +51,7 @@ class Screenshot:
             readable = asyncio.Event()
             loop.add_reader(receiver, readable.set)
             try:
-                await asyncio.wait_for(readable.wait(), FRAME_TIMEOUT)
+                await asyncio.wait_for(readable.wait(), timeout)
                 reply = receiver.recv(9)
                 if len(reply) != 8:
                     raise OSError('The compositor rejected the screenshot request')
@@ -87,6 +87,12 @@ class Screenshot:
 
     async def authorize_selection(self, epoch):
         await self.exchange(b'C' + epoch)
+
+    async def epoch_live(self, epoch):
+        try:
+            return await self.exchange(b'I' + epoch, timeout=.5) == epoch
+        except (OSError, TimeoutError):
+            return False
 
     def save_region(self, content):
         with png_file(self.directory) as (path, output):

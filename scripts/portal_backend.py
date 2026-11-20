@@ -114,7 +114,8 @@ class Backend:
         server, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with server, child:
             if frame is None:
-                epoch = await self.screenshot.start(server, require_storage=request['mode'] != 'color')
+                require_storage = request['mode'] != 'color' and request.get('purpose') != 'screen-text'
+                epoch = await self.screenshot.start(server, require_storage=require_storage)
             else:
                 await self.screenshot.attach_picker(epoch, server)
             if value['cancelled']:
@@ -345,7 +346,7 @@ class Backend:
         return False
 
 
-async def serve(output, screenshot_fd, open_uri_fd, frontend):
+async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
@@ -353,6 +354,11 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend):
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
+    screen_text = None
+    if screen_text_enabled:
+        from portal_screen_text import ScreenTextService
+        screen_text = ScreenTextService(backend)
+        await screen_text.start()
     stopped=asyncio.Event();loop=asyncio.get_running_loop()
     for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,stopped.set)
     backend.record();print('LUMA_PORTAL_READY',flush=True)
@@ -362,6 +368,8 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend):
     finally:
         backend.settings.close()
     backend.stopping=True
+    if screen_text:
+        await screen_text.close()
     for value in list(backend.active.values()):await backend.stop_request(value)
     if backend.tasks:await asyncio.gather(*list(backend.tasks),return_exceptions=True)
     if screenshot:
@@ -376,14 +384,18 @@ def main():
     parser.add_argument('--screenshot-fd', type=int)
     parser.add_argument('--open-uri-fd', type=int)
     parser.add_argument('--frontend-executable', type=Path)
+    parser.add_argument('--screen-text', action='store_true')
     args=parser.parse_args()
     if (args.open_uri_fd is None) != (args.frontend_executable is None):
         parser.error('--open-uri-fd and --frontend-executable must be supplied together')
     if args.open_uri_fd is not None and args.screenshot_fd is None:
         parser.error('OpenURI requires the compositor portal channel')
+    if args.screen_text and args.screenshot_fd is None:
+        parser.error('Screen Text requires the compositor portal channel')
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
-    asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd, args.frontend_executable));return 0
+    asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
+                      args.frontend_executable, args.screen_text));return 0
 
 
 if __name__=='__main__':raise SystemExit(main())

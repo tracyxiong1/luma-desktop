@@ -12,7 +12,8 @@ ApplicationWindow {
     minimumHeight: height
     maximumWidth: width
     maximumHeight: height
-    title: captureMode === "color" ? qsTr("Color Request") : qsTr("Screenshot Request")
+    title: forTextRecognition ? qsTr("Screen Text Request")
+         : captureMode === "color" ? qsTr("Color Request") : qsTr("Screenshot Request")
     color: "transparent"
     font: theme.uiFont
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -33,7 +34,8 @@ ApplicationWindow {
 
         Label {
             Layout.fillWidth: true
-            text: captureMode === "color" ? qsTr("Choose a color from the desktop?")
+            text: forTextRecognition ? qsTr("Read text from the desktop?")
+                 : captureMode === "color" ? qsTr("Choose a color from the desktop?")
                  : captureMode === "region" ? qsTr("Choose what to share?")
                  : qsTr("Share a screenshot of the desktop?")
             font.pixelSize: 17
@@ -42,7 +44,8 @@ ApplicationWindow {
         }
         Label {
             Layout.fillWidth: true
-            text: captureMode === "color" ? qsTr("Choose one pixel from a snapshot of the current desktop.")
+            text: forTextRecognition ? qsTr("Only recognized text from your selection will go to the requesting app. No image is saved.")
+                 : captureMode === "color" ? qsTr("Choose one pixel from a snapshot of the current desktop.")
                  : captureMode === "region" ? qsTr("Only the area you select will be sent to the requesting application.")
                  : qsTr("One image of all displays will be sent to the requesting application.")
             wrapMode: Text.WordWrap

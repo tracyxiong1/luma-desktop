@@ -305,7 +305,6 @@ pub(crate) fn install(
             if message
                 .flags
                 .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
-                || state.session_locked()
             {
                 return Ok(PostAction::Continue);
             }
@@ -319,7 +318,20 @@ pub(crate) fn install(
             let Some(peer) = fds.next() else {
                 return Ok(PostAction::Continue);
             };
+            if state.session_locked() && data[0] != b'I' {
+                return Ok(PostAction::Continue);
+            }
             match (&data[..message.bytes], fds.next(), fds.next()) {
+                ([b'I', epoch @ ..], None, None) if epoch.len() == 8 => {
+                    let reply: &[u8] = if !state.session_locked()
+                        && epoch == state.screenshot.epoch.to_le_bytes()
+                    {
+                        epoch
+                    } else {
+                        &[0]
+                    };
+                    let _ = send(&peer, reply, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+                }
                 ([b'D'], Some(chooser_socket), None) if peer_waiting(&peer) => {
                     if state.attach_application_chooser(chooser_socket) {
                         let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);

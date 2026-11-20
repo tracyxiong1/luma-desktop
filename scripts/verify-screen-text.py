@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Exercise the native screen text entry point and revocation against real input."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import runpy
+import shlex
+import socket
+import tempfile
+import time
+
+from PIL import Image, ImageDraw, ImageFont
+
+from capture import capture
+from control_client import ControlClient
+from ocr_runtime import verify
+from portal_screen_text import LEASE_SECONDS, SOCKET_NAME
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+HELPERS = LOCK['HELPERS']
+ACCESSIBILITY = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+APP = 'org.luma.ScreenText'
+PORTAL = 'org.luma.ScreenshotConsent'
+INCLUDED = 'INCLUDED ALPHA'
+EXCLUDED = 'EXCLUDED SECRET'
+SIZE = (1280, 800)
+
+
+def paint(path):
+    image = Image.new('RGB', SIZE, 'white')
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 36)
+    draw.text((65, 195), INCLUDED, fill='black', font=font)
+    draw.text((65, 260), 'A private local reading', fill='black', font=font)
+    draw.text((700, 195), EXCLUDED, fill='black', font=font)
+    draw.text((700, 260), 'An unrelated document', fill='black', font=font)
+    image.save(path)
+    path.chmod(0o600)
+
+
+def window(desk, app, title=None):
+    value = desk.window(app)
+    return value if value and (title is None or value['title'] == title) else None
+
+
+def shot(desk, name):
+    session = desk.session
+    return capture(session['display'], session['xauthority'], desk.run/(name+'.png'), session['host_window'])
+
+
+def frame_rect(a11y, title):
+    return wait(lambda: next((node['rect'] for node in a11y.snapshot()
+                              if node.get('name') == title and node.get('rect')), None), 'frame bounds '+title)
+
+
+def click(desk, a11y, target, title, name):
+    frame = frame_rect(a11y, title)
+    item = a11y.node(name)['rect']
+    desk.click(target, dict(x=item[0]-frame[0], y=item[1]-frame[1], width=item[2], height=item[3]))
+
+
+def review_pid(run):
+    state = HELPERS['read'](run/'portal-state.json')
+    return next((row['pid'] for row in state.get('requests', []) if row['handle'] == 'screen-text'
+                 and row['pid']), None)
+
+
+def select_area(desk, a11y, picker):
+    frame = frame_rect(a11y, 'Select Screen Text Area')
+    preview = a11y.node('Screenshot preview')['rect']
+    w, h = SIZE
+    scale = min(preview[2]/w, preview[3]/h)
+    ox = preview[0]-frame[0]+(preview[2]-w*scale)/2
+    oy = preview[1]-frame[1]+(preview[3]-h*scale)/2
+
+    def point(x, y):
+        return (round(picker['x']-picker['geometry_offset']['x']+ox+x*scale),
+                round(picker['y']-picker['geometry_offset']['y']+oy+y*scale))
+
+    desk.send('mousemove', *point(610, 375), 'mousedown', 1, 'mousemove', *point(25, 141), 'mouseup', 1)
+    click(desk, a11y, picker, 'Select Screen Text Area', 'Read Text')
+
+
+def exercise(desk, a11y, commands, record):
+    runtime = Path(desk.session['runtime'])
+    images = runtime/'screenshots'
+    app = desk.open_app('Screen Text', APP)
+    app_pid = app['pid']
+
+    def retarget(pid):
+        wait(lambda: a11y.request('retarget', pid=pid), 'actual accessible application is registered')
+
+    def target(title):
+        return wait(lambda: value if (value := window(desk, PORTAL, title)) and value['active'] else None, title)
+
+    def start():
+        current = wait(lambda: window(desk, APP), 'native Screen Text window')
+        retarget(app_pid)
+        click(desk, a11y, current, 'Screen Text', 'Read Screen…')
+        prompt = target('Screen Text Request')
+        assert not window(desk, APP) and not list(images.iterdir())
+        return prompt
+
+    def choose():
+        start()
+        first = wait(lambda: review_pid(desk.run), 'real consent process')
+        desk.send('key', 'Tab', 'space')
+        picker = target('Select Screen Text Area')
+        pid = wait(lambda: value if (value := review_pid(desk.run)) and value != first else None,
+                   'separate region picker process')
+        retarget(pid)
+        return picker
+
+    def result():
+        picker = choose()
+        select_area(desk, a11y, picker)
+        wait(lambda: window(desk, APP), 'result window is restored after capture', 18)
+        retarget(app_pid)
+        value = wait(lambda: node.get('text') if (node := a11y.find('Recognized text')) else None,
+                     'OCR result reaches the actual accessible field', 12)
+        assert INCLUDED in value and EXCLUDED not in value, value
+        assert not window(desk, PORTAL) and not list(images.iterdir())
+        return value
+
+    start()
+    desk.send('key', 'Escape')
+    wait(lambda: window(desk, APP) and not window(desk, PORTAL), 'denied request retires')
+    retarget(app_pid)
+    a11y.node('Screen selection canceled.')
+    assert not a11y.node('Recognized text').get('text', '') and not list(images.iterdir())
+    record('denying the trusted prompt yields no recognized text or file')
+
+    choose()
+    desk.send('key', 'Escape')
+    wait(lambda: window(desk, APP) and not window(desk, PORTAL), 'selector cancels without output')
+    retarget(app_pid)
+    a11y.node('Screen selection canceled.')
+    assert not list(images.iterdir())
+    record('canceling the region picker yields no recognized text or file')
+
+    result()
+    shot(desk, '01-approved-text')
+    record('the OCR result contains selected text and excludes the neighboring document without writing a screenshot')
+    current = window(desk, APP)
+    click(desk, a11y, current, 'Screen Text', 'Clear')
+    a11y.node('Choose a screen area to read its text on this device.')
+    assert not a11y.node('Recognized text').get('text', '')
+    record('Clear discards the displayed result and releases the local request')
+
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.connect(str(runtime/SOCKET_NAME))
+        peer.sendall(b'T')
+        target('Screen Text Request')
+    wait(lambda: not window(desk, PORTAL) and not review_pid(desk.run), 'disconnect retires approval')
+    assert not list(images.iterdir())
+    record('disconnecting a local requester closes its pending permission window')
+
+    result()
+    desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+    lock_state = lambda: desk.control.request('metrics')['session_lock']
+    wait(lambda: lock_state() == 'locked', 'real session lock is confirmed')
+    (commands/'draw').touch()
+    wait(lambda: (commands/'keyboard').exists(), 'locked keyboard is protected')
+    time.sleep(.4)
+    desk.send('key', 'a', 'Return')
+    wait(lambda: lock_state() == 'unlocked', 'fixture unlocks the original session')
+    a11y.node('The screen capture permission ended.')
+    assert not a11y.node('Recognized text').get('text', '')
+    record('locking revokes already displayed recognition and unlocking leaves the result empty')
+
+    if desk.remote:
+        result()
+        then = time.monotonic()
+        wait(lambda: a11y.find('The result expired.'), 'real unmodified recognition lease expires', LEASE_SECONDS+8)
+        assert time.monotonic()-then > LEASE_SECONDS-4
+        assert not a11y.node('Recognized text').get('text', '') and not list(images.iterdir())
+        record('the result clears itself at the real 60-second lease deadline')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='screen-text-', dir=ROOT/'.local/verification'))
+    commands = base/'commands'
+    commands.mkdir(mode=0o700)
+    binary, _ = LOCK['build_fixture'](base)
+    wrapper = base/'locker'
+    wrapper.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
+    wrapper.chmod(0o700)
+    home = base/'home'
+    home.mkdir(mode=0o700)
+    profile = base/'profile'
+    SessionProfile(profile).close()
+    paint(profile/'config/wallpaper.png')
+    run = base/'live'
+    source_files = [Path(__file__), *(ROOT/name for name in (
+        'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py',
+        'scripts/portal_screenshot_ui.py', 'scripts/portal_screen_text.py', 'scripts/screen_text_worker.py',
+        'screen_text/main.py', 'screen_text/ScreenText.qml', 'portal/ScreenshotConsent.qml',
+        'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs'))]
+    result = dict(passed=False, remote=args.remote_input, checks=[], ocr_runtime_lock=verify()[1],
+                  source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest()
+                                 for path in source_files})
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    identity = [path_identity(path) for path in references]
+    try:
+        flags = ['--with-screen-text', '--session-locker', wrapper]
+        env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
+        with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
+                               extra_args=flags, extra_env=env) as (_, session):
+            result['compositor_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                a11y = ACCESSIBILITY(session, run)
+                try:
+                    exercise(HELPERS['Desktop'](run, session, control, remote), a11y, commands, record)
+                finally:
+                    a11y.close()
+                    if remote:
+                        remote.close(control)
+        assert identity == [path_identity(path) for path in references]
+        record('the private service and runtime retire while the reference display stays unchanged')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()
