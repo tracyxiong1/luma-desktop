@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import time
 
 from application_model import install_fixture_entry
@@ -94,6 +95,55 @@ def exercise(desk, backend, record):
              'the opening chord has released')
         return model
 
+    def reopen_during_status_withdrawal():
+        def shown_status():
+            return next((w['id'] for w in desk.state()['windows']
+                         if w.get('shell_panel') == 'overview' and w['mapped'] and w['visible']), None)
+
+        status = wait(shown_status, 'the actual Qt overview status surface is mapped')
+        desk.send('mousemove', *point(window(status)), 'click', 3)
+
+        def release_receipt():
+            ledger = desk.control.request('metrics')['shell_input']
+            last = ledger['last'] or {}
+            return ledger if last.get('code') == 0x111 and last.get('state') == 0 else None
+
+        original_ledger = wait(release_receipt, 'the status panel received a real pointer pair')
+        pid = desk.session['shell_pid']
+        held = False
+        try:
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                wait(lambda: Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1].startswith('T '),
+                     'the isolated Shell is stopped before its status withdrawal')
+                desk.send('key', 'Escape')
+                wait(lambda: overview() is None, 'Core closes overview before the status surface unmaps')
+                assert window(status)['mapped']
+                desk.send('keydown', 'Super_L')
+                held = True
+                wait(lambda: desk.control.request('metrics')['system_keys']['pending_prefix'] == 1,
+                     'Core retains the fresh Super press while the status surface is still mapped')
+            finally:
+                os.kill(pid, signal.SIGCONT)
+
+            wait(lambda: (w := window(status)) is None or not w['mapped'],
+                 'the Qt status surface withdraws while Super is still held')
+            metrics = desk.control.request('metrics')
+            assert metrics['system_keys']['pending_prefix'] == 1
+            ledger = metrics['shell_input']
+            last = ledger['last'] or {}
+            assert last.get('surface') != original_ledger['last']['surface']
+            assert ledger['revoked'] >= original_ledger['revoked'] + 2
+            desk.send('key', 'F9')
+            next_scene = wait(overview, 'the fresh F9 completes the shortcut across status withdrawal')
+            assert next_scene['scope'] == 'workspace'
+        finally:
+            if held:
+                desk.send('keyup', 'Super_L')
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+             'the reopen shortcut releases cleanly')
+        return next_scene
+
     def point(row):
         return tuple(round((row[axis]+row[size]/2)*scale)
                      for axis, size in (('x', 'width'), ('y', 'height')))
@@ -146,6 +196,8 @@ def exercise(desk, backend, record):
     desk.send('key', 'q')
     wait(lambda: notes_text() == 'q', 'Notes receives baseline input')
     model = open_overview('workspace')
+    model = reopen_during_status_withdrawal()
+    record('status withdrawal retires its pointer receipts and preserves the new physical shortcut')
     assert {row['window'] for row in model['slots']} == desktop_windows | {first, second}, model
     one, two = slot(model, first), slot(model, second)
     samples = [('first', one, 0), ('second', two, 1)]

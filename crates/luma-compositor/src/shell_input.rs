@@ -243,6 +243,7 @@ impl ShellInput {
     }
 
     pub(crate) fn revoke_surface(&mut self, surface: &WlSurface) {
+        self.popup_authority.revoke_root(surface);
         let before = self.receipts.len();
         self.receipts.retain(|receipt| &receipt.surface != surface);
         self.revoked = self

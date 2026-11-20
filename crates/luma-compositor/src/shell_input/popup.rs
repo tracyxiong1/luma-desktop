@@ -84,6 +84,13 @@ impl PopupAuthority {
         self.contexts.clear();
         self.primary_releases.clear();
     }
+    pub(super) fn revoke_root(&mut self, surface: &WlSurface) {
+        self.pending
+            .retain(|binding| binding.root.wl_surface() != surface);
+        self.contexts
+            .retain(|context| context.binding.root.wl_surface() != surface);
+    }
+
     fn released_outside(&self, binding: &Binding, press: GestureEdge<InputOrigin>) -> Option<bool> {
         self.primary_releases
             .iter()

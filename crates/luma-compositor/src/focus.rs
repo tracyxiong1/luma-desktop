@@ -552,16 +552,19 @@ impl Luma {
             self.grouped_work.anchor = None;
             self.grouped_work.cancel_press();
         }
-        if self.mapped_windows.contains(window) && self.is_notification(window) {
-            // A banner has no keyboard focus and cannot originate a popup.
-            // Its automatic close must preserve gestures on other Shell roots.
-            if let Some(surface) = window.wl_surface() {
-                self.shell_input.revoke_surface(&surface);
+        if self.mapped_windows.contains(window) {
+            if self.is_notification(window) || self.is_overview_status(window) {
+                // Qt withdraws these panels asynchronously. Retire their own
+                // authority without invalidating a new host shortcut or input
+                // already delivered to another Shell root.
+                if let Some(surface) = window.wl_surface() {
+                    self.shell_input.revoke_surface(&surface);
+                }
+            } else if self.is_shell(window) {
+                // A later remap of this same role cannot revive pre-withdraw input.
+                self.launch_intents.revoke_foreground();
+                self.shell_input.revoke();
             }
-        } else if self.mapped_windows.contains(window) && self.is_shell(window) {
-            // A later remap of this same role cannot revive pre-withdraw input.
-            self.launch_intents.revoke_foreground();
-            self.shell_input.revoke();
         }
         self.invalidate_popup_return(window);
         let was_active = self.active_window.as_ref() == Some(window);
