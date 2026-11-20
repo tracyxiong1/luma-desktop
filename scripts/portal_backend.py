@@ -108,31 +108,60 @@ class Backend:
             except asyncio.TimeoutError:process.kill();await process.wait()
         self.record()
 
-    async def confirm_screenshot(self, value, app_id):
+    async def screenshot_ui(self, value, request, epoch=None, frame=None):
         server, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with server, child:
-            epoch = await self.screenshot.start(server)
+            if frame is None:
+                epoch = await self.screenshot.start(server, request['pick_color'])
+            else:
+                await self.screenshot.attach_picker(epoch, server)
             if value['cancelled']:
-                return None
+                return epoch, None
             environment = dict(self.environment, WAYLAND_SOCKET=str(child.fileno()))
+            passed = (child.fileno(),)
+            if frame is not None:
+                fd, width, height = frame
+                passed += (fd,)
+                request = dict(request, frame_fd=fd, width=width, height=height)
             process = await asyncio.create_subprocess_exec(
                 str(ROOT/'.local/venv/bin/python'), str(ROOT/'scripts/portal_screenshot_ui.py'),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                env=environment, pass_fds=(child.fileno(),))
+                env=environment, pass_fds=passed)
         value['process'] = process
         self.record()
         if value['cancelled']:
-            return None
-        request = json.dumps({'app_id': app_id}).encode()+b'\n'
-        decision, _ = await asyncio.wait_for(process.communicate(request), 90)
+            return epoch, None
+        data = json.dumps(request, ensure_ascii=False).encode()+b'\n'
+        decision, _ = await asyncio.wait_for(process.communicate(data), 90)
         if value['cancelled'] or decision == b'canceled\n':
-            return None
-        if process.returncode != 0 or decision != b'approved\n':
-            raise OSError('The screenshot confirmation window did not return a decision')
-        return epoch
+            return epoch, None
+        if process.returncode != 0:
+            raise OSError('The screenshot window did not return a decision')
+        return epoch, decision
+
+    async def pick_color(self, value, request, epoch):
+        fd, width, height = await self.screenshot.capture_frame(epoch)
+        try:
+            _, decision = await self.screenshot_ui(value, request, epoch=epoch, frame=(fd, width, height))
+            if decision is None:
+                return None
+            try:
+                x, y = json.loads(decision)
+            except (ValueError, TypeError) as error:
+                raise OSError('Invalid pixel selection') from error
+            if type(x) is not int or type(y) is not int or not (0 <= x < width and 0 <= y < height):
+                raise OSError('Selected pixel is outside the snapshot')
+            await self.screenshot.authorize_color(epoch)
+            if value['cancelled']:
+                return None
+            rgb = os.pread(fd, 3, 4*(y*width+x))
+            return Variant('(ddd)', [channel/255 for channel in rgb])
+        finally:
+            os.close(fd)
 
     async def capture_screenshot(self, message):
         handle, app_id, parent_window, _ = message.body
+        pick_color = message.member == 'PickColor'
         results = {}
         response = 2
         if (not self.stopping and self.screenshot is not None and self.screenshot_handle is None
@@ -143,16 +172,26 @@ class Backend:
             self.screenshot_handle = handle
             self.record()
             try:
-                epoch = await self.confirm_screenshot(value, app_id)
-                if epoch is None:
+                request = {'app_id': app_id, 'pick_color': pick_color}
+                epoch, decision = await self.screenshot_ui(value, request)
+                if decision is None:
                     response = 1
+                elif decision != b'approved\n':
+                    raise OSError('Invalid screenshot confirmation')
                 elif await self.authorized(message) and not value['cancelled']:
-                    path = await self.screenshot.finish(epoch)
-                    if value['cancelled']:
-                        path.unlink(missing_ok=True)
+                    if pick_color:
+                        color = await self.pick_color(value, request, epoch)
+                        if color is not None:
+                            response, results = 0, {'color': color}
+                        else:
+                            response = 1
                     else:
-                        results = {'uri': Variant('s', path.as_uri())}
-                        response = 0
+                        path = await self.screenshot.finish(epoch)
+                        if value['cancelled']:
+                            path.unlink(missing_ok=True)
+                        else:
+                            results = {'uri': Variant('s', path.as_uri())}
+                            response = 0
             except (OSError, TimeoutError) as error:
                 print(f'Screenshot could not complete: {error}', file=sys.stderr, flush=True)
                 response = 2
@@ -257,7 +296,7 @@ class Backend:
                     return True
             if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True
             if (self.screenshot and message.interface == portal_screenshot.INTERFACE
-                    and message.member == 'Screenshot' and message.signature == 'ossa{sv}'):
+                    and message.member in portal_screenshot.CAPTURE_METHODS and message.signature == 'ossa{sv}'):
                 self.spawn(self.request(message))
                 return True
             if (self.screenshot and message.interface == portal_screenshot.ACCESS_INTERFACE

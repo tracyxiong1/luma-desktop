@@ -13,10 +13,11 @@ import zlib
 INTERFACE = 'org.freedesktop.impl.portal.Screenshot'
 ACCESS_INTERFACE = 'org.freedesktop.impl.portal.Access'
 VERSION = 1
-XML = f'''<interface name="{INTERFACE}"><method name="Screenshot">
+CAPTURE_METHODS = ('Screenshot', 'PickColor')
+XML = f'<interface name="{INTERFACE}">' + ''.join(f'''<method name="{name}">
 <arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
 <arg type="a{{sv}}" direction="in"/><arg type="u" direction="out"/><arg type="a{{sv}}" direction="out"/>
-</method><property name="version" type="u" access="read"/></interface>
+</method>''' for name in CAPTURE_METHODS) + f'''<property name="version" type="u" access="read"/></interface>
 <interface name="{ACCESS_INTERFACE}"><method name="AccessDialog">
 <arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -34,10 +35,12 @@ class Screenshot:
         self.directory = Path(os.environ['XDG_RUNTIME_DIR'])/'screenshots'
         self.directory.mkdir(mode=0o700)
 
-    async def exchange(self, packet, fd):
+    async def exchange(self, packet, fd=None):
         receiver, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with receiver, peer:
-            fds = array('i', [peer.fileno(), fd])
+            fds = array('i', [peer.fileno()])
+            if fd is not None:
+                fds.append(fd)
             self.channel.sendmsg([packet], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)],
                                  socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
             peer.close()
@@ -53,18 +56,31 @@ class Screenshot:
             finally:
                 loop.remove_reader(receiver)
 
-    async def start(self, review_socket):
-        if sum(1 for _ in self.directory.iterdir()) >= MAX_SCREENSHOTS:
+    async def start(self, review_socket, pick_color):
+        if not pick_color and sum(1 for _ in self.directory.iterdir()) >= MAX_SCREENSHOTS:
             raise OSError('Screenshot storage limit reached')
         return await self.exchange(b'P', review_socket.fileno())
 
-    async def finish(self, epoch):
+    async def capture_frame(self, epoch):
         fd = os.memfd_create('luma-screenshot', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         try:
             dims = await self.exchange(b'S' + epoch, fd)
-            return await asyncio.to_thread(save_png, os.dup(fd), *struct.unpack('<II', dims), self.directory)
-        finally:
+            width, height = struct.unpack('<II', dims)
+            validate_frame(fd, width, height)
+        except BaseException:
             os.close(fd)
+            raise
+        return fd, width, height
+
+    async def finish(self, epoch):
+        fd, width, height = await self.capture_frame(epoch)
+        return await asyncio.to_thread(save_png, fd, width, height, self.directory)
+
+    async def attach_picker(self, epoch, review_socket):
+        await self.exchange(b'V' + epoch, review_socket.fileno())
+
+    async def authorize_color(self, epoch):
+        await self.exchange(b'C' + epoch)
 
     def close(self):
         self.channel.close()
@@ -77,14 +93,17 @@ def write_chunk(output, kind, data):
     output.write(struct.pack('!I', zlib.crc32(data, zlib.crc32(kind))))
 
 
+def validate_frame(fd, width, height):
+    seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
+    if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals != seals:
+        raise OSError('The screenshot framebuffer is mutable')
+    if not width or not height or width * height > MAX_PIXELS or os.fstat(fd).st_size != width * height * 4:
+        raise OSError('Invalid screenshot dimensions')
+
+
 def save_png(fd, width, height, directory):
     with os.fdopen(fd, 'rb') as frame:
         stride = width * 4
-        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
-        if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals != seals:
-            raise OSError('The screenshot framebuffer is mutable')
-        if not width or not height or width * height > MAX_PIXELS or os.fstat(fd).st_size != stride * height:
-            raise OSError('Invalid screenshot dimensions')
         frame.seek(0)
         output_fd, name = tempfile.mkstemp(prefix='Screenshot-', suffix='.png', dir=directory)
         path = Path(name)

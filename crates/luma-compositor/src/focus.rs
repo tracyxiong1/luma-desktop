@@ -436,6 +436,10 @@ impl Luma {
             self.cancel_overview();
             self.assign_window_workspace(window, None);
             self.claim_window_workspace(window);
+            if let Some(location) = self.space.element_location(window) {
+                let position = self.clamp_window_location(window, location);
+                self.relocate_window(window, position);
+            }
             self.activate(window);
             return;
         }

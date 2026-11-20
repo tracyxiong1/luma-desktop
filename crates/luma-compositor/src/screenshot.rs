@@ -28,7 +28,11 @@ use smithay::{
     desktop::Window,
     reexports::{
         calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction},
-        wayland_server::{backend::ClientId, protocol::wl_surface::WlSurface, Resource},
+        wayland_server::{
+            backend::{ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
+            Resource,
+        },
     },
     utils::{Physical, Rectangle, Size},
     wayland::seat::WaylandFocus,
@@ -42,8 +46,13 @@ const MAX_PIXELS: u64 = 3200 * 2400;
 #[derive(Default)]
 pub(crate) struct Screenshot {
     epoch: u64,
-    review: Option<ClientId>,
+    review: Option<Review>,
     pending: Option<Request>,
+}
+
+struct Review {
+    client: ClientId,
+    picker: bool,
 }
 
 pub(crate) struct Request {
@@ -70,7 +79,7 @@ impl Screenshot {
         self.review.as_ref().is_some_and(|review| {
             surface
                 .client()
-                .is_some_and(|client| &client.id() == review)
+                .is_some_and(|client| client.id() == review.client)
         })
     }
 }
@@ -85,6 +94,29 @@ fn peer_waiting(peer: &OwnedFd) -> bool {
 }
 
 impl Luma {
+    pub(crate) fn revoke_screenshot_on_lock(&mut self) {
+        self.screenshot.invalidate();
+        if let Some(review) = self.screenshot.review.take_if(|review| review.picker) {
+            self.display_handle
+                .backend_handle()
+                .kill_client(review.client, DisconnectReason::ConnectionClosed);
+        }
+    }
+
+    fn attach_screenshot_review(&mut self, socket: OwnedFd, picker: bool) -> bool {
+        let Ok(client) = self
+            .display_handle
+            .insert_client(UnixStream::from(socket), Arc::new(ClientState::default()))
+        else {
+            return false;
+        };
+        self.screenshot.review = Some(Review {
+            client: client.id(),
+            picker,
+        });
+        true
+    }
+
     pub(crate) fn is_screenshot_review(&self, window: &Window) -> bool {
         window
             .wl_surface()
@@ -258,15 +290,10 @@ pub(crate) fn install(
             };
             match (&data[..message.bytes], fds.next(), fds.next()) {
                 ([b'P'], Some(review_socket), None) if state.screenshot.pending.is_none() => {
-                    let review_socket = UnixStream::from(review_socket);
-                    let Ok(client) = state
-                        .display_handle
-                        .insert_client(review_socket, Arc::new(ClientState::default()))
-                    else {
+                    if !state.attach_screenshot_review(review_socket, false) {
                         return Ok(PostAction::Continue);
-                    };
+                    }
                     state.screenshot.invalidate();
-                    state.screenshot.review = Some(client.id());
                     tracing::info!(
                         epoch = state.screenshot.epoch,
                         "Registered screenshot consent surface"
@@ -281,7 +308,7 @@ pub(crate) fn install(
                     if epoch == state.screenshot.epoch.to_le_bytes()
                         && state.screenshot.pending.is_none() =>
                 {
-                    if let Some(review) = state.screenshot.review.take() {
+                    if let Some(review) = state.screenshot.review.take_if(|review| !review.picker) {
                         tracing::info!(
                             epoch = state.screenshot.epoch,
                             "Queued a screenshot frame request"
@@ -289,10 +316,31 @@ pub(crate) fn install(
                         state.screenshot.pending = Some(Request {
                             peer,
                             pixels,
-                            review,
+                            review: review.client,
                             expires: Instant::now() + FRAME_TIMEOUT,
                         });
                         state.needs_redraw = true;
+                    }
+                }
+                ([b'V', epoch @ ..], Some(review_socket), None)
+                    if epoch == state.screenshot.epoch.to_le_bytes()
+                        && state.screenshot.pending.is_none()
+                        && state.screenshot.review.is_none() =>
+                {
+                    if state.attach_screenshot_review(review_socket, true) {
+                        let _ = send(&peer, epoch, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+                    }
+                }
+                ([b'C', epoch @ ..], None, None)
+                    if epoch == state.screenshot.epoch.to_le_bytes() =>
+                {
+                    if state
+                        .screenshot
+                        .review
+                        .take_if(|review| review.picker)
+                        .is_some()
+                    {
+                        let _ = send(&peer, epoch, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }
                 }
                 _ => tracing::info!(bytes = message.bytes, "Rejected a screenshot portal packet"),
