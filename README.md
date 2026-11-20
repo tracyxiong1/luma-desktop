@@ -160,6 +160,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 
 Wayland 宿主提供直接触摸时，Luma 会把接触、移动和释放送给应用。切换工作区、宿主失焦或锁屏会取消当前触摸序列。[直接触摸验证](docs/verification/2026-11-20-m5-native-touch.md)
 
+可以点按 Dock 的 **Apps** 和菜单栏的 **Controls**，也可以点按菜单外部关闭弹窗。按住期间如果界面重绘或切换了工作区，这次点按会取消。[Shell 触摸验证](docs/verification/2026-11-20-m5-shell-touch.md)
+
 启动时加入 `--with-screen-keyboard`，点击或触摸桌面右下方的 **Keyboard** 即可展开屏幕键盘。按键送往当前应用。另加 `--with-ime` 后，可用 **中 / 英** 切换实际 Fcitx 输入模式。[屏幕键盘验证](docs/verification/2026-11-20-m5-screen-keyboard.md)
 
 在隔离会话里可用 `scripts/run-session.sh --with-lock-screen` 启用内置 **Super+L** 锁屏。
