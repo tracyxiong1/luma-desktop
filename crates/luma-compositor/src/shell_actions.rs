@@ -624,14 +624,10 @@ impl Luma {
         self.shell_actions.host_pointer_choice =
             Some((self.shell_input.last_order(), self.launch_intents.choice));
     }
-    pub(crate) fn note_control_focus_choice(&mut self) {
-        self.launch_intents.note_choice();
-        self.cancel_dock_keyboard();
-        self.cancel_pending_activation();
-        self.shell_actions.focus_order = self
-            .shell_actions
-            .focus_order
-            .max(self.shell_input.last_order());
+    pub(crate) fn note_focus_choice_without_receipt(&mut self) {
+        self.note_input_focus_choice(None);
+        self.shell_actions
+            .note_focus_choice(self.shell_input.last_order());
     }
 
     pub(crate) fn activation_authority_valid(&self, authority: &ActivationAuthority) -> bool {
@@ -1034,7 +1030,7 @@ impl Luma {
         if let Action::Workspace { operation, .. } = &request.action {
             use crate::workspaces::WorkspaceOperation;
             if !matches!(operation, WorkspaceOperation::ShowOverview { .. }) {
-                self.note_control_focus_choice();
+                self.note_focus_choice_without_receipt();
             }
             let applied = match *operation {
                 WorkspaceOperation::Create => self.create_workspace(),
@@ -1048,7 +1044,7 @@ impl Luma {
                 } => {
                     let opened = self.start_overview_from_menu(scope, window, overview_revision);
                     if opened {
-                        self.note_control_focus_choice();
+                        self.note_focus_choice_without_receipt();
                     }
                     opened
                 }

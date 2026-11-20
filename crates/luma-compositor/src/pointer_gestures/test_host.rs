@@ -3,6 +3,7 @@ use std::io::{self, BufRead};
 
 use serde::Deserialize;
 use smithay::{
+    backend::input::TouchSlot,
     backend::winit::{
         WaylandGestureKind as Kind, WaylandGesturePhase as Phase, WaylandPointerGesture,
     },
@@ -20,6 +21,21 @@ enum Command {
         x: f64,
         y: f64,
     },
+    TouchDown {
+        id: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchMotion {
+        id: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchUp {
+        id: u32,
+    },
+    TouchCancel,
+    FocusClear,
     Begin {
         kind: String,
         fingers: u32,
@@ -76,6 +92,30 @@ pub(crate) fn install(handle: &LoopHandle<Luma>) -> Result<(), Box<dyn std::erro
 fn run(command: Command, state: &mut Luma) {
     let time = state.start_time.elapsed().as_millis() as u32;
     let (kind, phase) = match command {
+        Command::TouchDown { id, x, y } => {
+            state.touch_down(TouchSlot::from(Some(id)), Some((x, y).into()), time);
+            return;
+        }
+        Command::TouchMotion { id, x, y } => {
+            state.touch_motion(TouchSlot::from(Some(id)), Some((x, y).into()), time);
+            return;
+        }
+        Command::TouchUp { id } => {
+            state.touch_up(TouchSlot::from(Some(id)), time);
+            return;
+        }
+        Command::TouchCancel => {
+            state.cancel_touch_sequence();
+            return;
+        }
+        Command::FocusClear => {
+            state
+                .seat
+                .get_keyboard()
+                .unwrap()
+                .set_focus(state, None, SERIAL_COUNTER.next_serial());
+            return;
+        }
         Command::Move { x, y } => {
             let location = (x, y).into();
             let under = state.surface_under(location);

@@ -68,6 +68,55 @@ static const struct zwp_pointer_gesture_pinch_v1_listener pinch_listener =
     { pinch_begin, pinch_update, pinch_end };
 static const struct zwp_pointer_gesture_hold_v1_listener hold_listener = { hold_begin, hold_end };
 
+static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
+                       struct wl_surface *target, int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)touch; (void)serial; (void)time;
+    if (target != surface)
+        abort();
+    printf("touch down %d %.3f %.3f\n", id, wl_fixed_to_double(x), wl_fixed_to_double(y));
+}
+
+static void touch_up(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time, int32_t id)
+{
+    (void)data; (void)touch; (void)serial; (void)time;
+    printf("touch up %d\n", id);
+}
+
+static void touch_motion(void *data, struct wl_touch *touch, uint32_t time, int32_t id,
+                         wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)touch; (void)time;
+    printf("touch motion %d %.3f %.3f\n", id, wl_fixed_to_double(x), wl_fixed_to_double(y));
+}
+
+static void touch_frame(void *data, struct wl_touch *touch)
+{
+    (void)data; (void)touch;
+    puts("touch frame");
+}
+
+static void touch_cancel(void *data, struct wl_touch *touch)
+{
+    (void)data; (void)touch;
+    puts("touch cancel");
+}
+
+static const struct wl_touch_listener touch_listener = {
+    .down = touch_down, .up = touch_up, .motion = touch_motion, .frame = touch_frame,
+    .cancel = touch_cancel,
+};
+
+static uint32_t capabilities;
+
+static void seat_capabilities(void *data, struct wl_seat *proxy, uint32_t value)
+{
+    (void)data; (void)proxy;
+    capabilities = value;
+}
+
+static const struct wl_seat_listener seat_listener = { .capabilities = seat_capabilities };
+
 static void ping(void *data, struct xdg_wm_base *base, uint32_t serial)
 {
     (void)data;
@@ -113,8 +162,10 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
         compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 1);
     else if (!strcmp(interface, wl_shm_interface.name))
         shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
-    else if (!strcmp(interface, wl_seat_interface.name))
+    else if (!strcmp(interface, wl_seat_interface.name)) {
         seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
+        wl_seat_add_listener(seat, &seat_listener, NULL);
+    }
     else if (!strcmp(interface, xdg_wm_base_interface.name))
         shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
     else if (!strcmp(interface, zwp_pointer_gestures_v1_interface.name) && version >= 3)
@@ -128,7 +179,7 @@ static void global_remove(void *data, struct wl_registry *registry, uint32_t nam
 
 static const struct wl_registry_listener registry_listener = { global, global_remove };
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     struct wl_display *display = wl_display_connect(NULL);
@@ -138,6 +189,14 @@ int main(void)
     wl_registry_add_listener(registry, &registry_listener, NULL);
     if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !seat || !shell || !manager)
         return 2;
+    if (argc == 2 && !strcmp(argv[1], "--touch")) {
+        if (wl_display_roundtrip(display) < 0 || !(capabilities & WL_SEAT_CAPABILITY_TOUCH)) {
+            fputs("seat did not advertise touch\n", stderr);
+            return 3;
+        }
+        struct wl_touch *touch = wl_seat_get_touch(seat);
+        wl_touch_add_listener(touch, &touch_listener, NULL);
+    }
     xdg_wm_base_add_listener(shell, &shell_listener, NULL);
     struct wl_pointer *pointer = wl_seat_get_pointer(seat);
     struct zwp_pointer_gesture_swipe_v1 *swipe = zwp_pointer_gestures_v1_get_swipe_gesture(manager, pointer);

@@ -75,6 +75,7 @@ pub struct Luma {
     pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
     pub pending_activation: Option<crate::shell_actions::PendingActivation>,
     pub pressed_pointer_buttons: HashSet<u32>,
+    pub(crate) touch_sequence: crate::touch::TouchSequence,
     pub window_parents: HashMap<Window, Window>,
     pub active_window: Option<Window>,
     pub next_window_id: u64,
@@ -173,6 +174,7 @@ impl Luma {
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in
         seat.add_pointer();
+        seat.add_touch();
 
         // A space represents a two-dimensional plane. Windows and Outputs can be mapped onto it.
         //
@@ -225,6 +227,7 @@ impl Luma {
             restoring_windows: HashMap::new(),
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),
+            touch_sequence: Default::default(),
             window_parents: HashMap::new(),
             active_window: None,
             next_window_id: 1,

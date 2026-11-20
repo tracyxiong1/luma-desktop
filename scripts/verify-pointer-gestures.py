@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
+import shlex
 import subprocess
 import tempfile
 
@@ -89,6 +91,85 @@ def ready(process, log):
     return wait(socket_name, 'LUMA_READY in '+log.name)
 
 
+def exercise_touch(send, clients, host_target, switch_desktop, record):
+    (first, first_log), (second, second_log) = clients
+    offset = host_target['geometry_offset']
+    # The first window's top left is exposed. The second window is in front.
+    assert second['x'] > first['x']+20 or second['y'] > first['y']+20
+
+    def contact(operation, window, ident, x, y):
+        # Translate window-local coordinates through the outer Wayland surface.
+        surface_x = window['x']-window['geometry_offset']['x']+x
+        surface_y = window['y']-window['geometry_offset']['y']+y
+        send(operation, id=ident, x=host_target['x']-offset['x']+surface_x,
+             y=host_target['y']-offset['y']+surface_y)
+
+    def events(log):
+        return [line for line in log.read_text().splitlines() if line.startswith('touch ')]
+
+    def after(log, start, expected):
+        return wait(lambda: lines if expected in (lines := events(log)[start:]) else None,
+                    f'{log.name} receives {expected}')
+
+    contact('touch_down', second, 7, 100.25, 205.5)
+    after(second_log, 0, 'touch down 7 100.250 205.500')
+    contact('touch_motion', second, 7, 112.5, 210.25)
+    after(second_log, 0, 'touch motion 7 112.500 210.250')
+    contact('touch_down', first, 8, 10, 12)
+    first_x = first['x']-first['geometry_offset']['x']+10
+    first_y = first['y']-first['geometry_offset']['y']+12
+    second_x = second['x']-second['geometry_offset']['x']
+    second_y = second['y']-second['geometry_offset']['y']
+    after(second_log, 0, f'touch down 8 {first_x-second_x:.3f} {first_y-second_y:.3f}')
+    send('touch_up', id=8)
+    send('touch_up', id=7)
+    after(second_log, 0, 'touch up 7')
+    wait(lambda: events(second_log)[-2:] == ['touch up 7', 'touch frame'], 'up completes its Wayland frame')
+    assert not events(first_log)
+    record('direct two-finger input keeps exact surface coordinates and the original implicit target')
+
+    start = len(events(second_log))
+    contact('touch_down', second, 7, 110, 200)
+    contact('touch_down', second, 8, 130, 210)
+    wait(lambda: events(second_log)[start:].count('touch frame') == 2, 'both active contacts were already framed')
+    send('touch_cancel')
+    after(second_log, start, 'touch cancel')
+    end = len(events(second_log))
+    contact('touch_down', first, 7, 10, 12)
+    after(first_log, 0, 'touch down 7 10.000 12.000')
+    send('touch_up', id=7)
+    after(first_log, 0, 'touch up 7')
+    assert events(second_log)[start:].count('touch cancel') == 1 and len(events(second_log)) == end
+    record('native Wayland cancel closes all framed contacts once and allows a fresh target to reuse an ID')
+
+    start = len(events(second_log))
+    # The first window was raised by the previous touch. Use the exposed edge.
+    contact('touch_down', second, 9, 365, 190)
+    after(second_log, start, 'touch down 9 365.000 190.000')
+    switch_desktop('2')
+    after(second_log, start, 'touch cancel')
+    contact('touch_motion', second, 9, 375, 195)
+    send('touch_up', id=9)
+    switch_desktop('1')
+    end = len(events(second_log))
+    contact('touch_down', second, 9, 380, 198)
+    after(second_log, end, 'touch down 9 380.000 198.000')
+    assert end == start+3, events(second_log)[start:end]
+    record('workspace change cancels the original stream and discards the still-physical release')
+
+    send('focus_clear')
+    after(second_log, end, 'touch cancel')
+    contact('touch_motion', second, 9, 385, 200)
+    send('touch_up', id=9)
+    start = len(events(first_log))
+    contact('touch_down', first, 9, 10, 12)
+    after(first_log, start, 'touch down 9 10.000 12.000')
+    send('touch_up', id=9)
+    after(first_log, start, 'touch up 9')
+    assert events(second_log)[end:] == ['touch down 9 380.000 198.000', 'touch frame', 'touch cancel']
+    record('host keyboard focus loss sends cancellation and the next stream starts cleanly')
+
+
 class WindowAdmission:
     """The isolated harness uses the ordinary native window owner protocol."""
     def __init__(self, control, environment):
@@ -122,6 +203,7 @@ class WindowAdmission:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
+    parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     core = ROOT/'target/debug/luma-compositor'
     args = parser.parse_args()
     run = Path(tempfile.mkdtemp(prefix='pointer-gestures-', dir=ROOT/'.local/verification'))
@@ -133,7 +215,9 @@ def main():
     for name in ('winit', 'smithay'):
         directory = ROOT/'dependencies'/name
         sources.extend((directory/'source.json', *sorted(directory.glob('*.patch'))))
-    result = dict(passed=False, gpu_validation=False, checks=[],
+    if args.touch:
+        sources.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
+    result = dict(passed=False, gpu_validation=False, direct_touch=args.touch, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in sources},
                   binaries={name: digest(path) for name, path in
                             [('outer_fixture', args.host), ('product_core', core), ('probe', probe)]})
@@ -187,7 +271,7 @@ def main():
             clients = []
             for _ in range(2):
                 app_log = run/f'probe-{len(clients)}.log'
-                child = launch(stack, app_log, [probe],
+                child = launch(stack, app_log, [probe, '--touch'] if args.touch else [probe],
                                dict(env, WAYLAND_DISPLAY=guest_socket, WAYLAND_DEBUG='0'))
                 clients.append((inner_windows.window(child.pid, 'Gesture Probe'), app_log))
 
@@ -291,6 +375,13 @@ def main():
             end('pinch')
             record('leaving the nested host surface cancels a pinch in the original guest application')
 
+            if args.touch:
+                def switch_desktop(target):
+                    move(8, 100)
+                    desktop_swipe([(-130 if target == '2' else 130, 0)])
+                    wait(lambda: state()['active'] == target, 'touch fixture changes to desktop '+target)
+                exercise_touch(send, clients, host_target, switch_desktop, record)
+
             stop(inner)
             profile = run/'profile'
             lease_profile = SessionProfile(profile)
@@ -302,9 +393,21 @@ def main():
                 lease_profile.close()
             session_path = run/'session'
             session_log = run/'session.log'
+            options = []
+            session_env = environment(inner_dir)
+            if args.touch:
+                lock_helpers = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+                lock_fixture, _ = lock_helpers['build_fixture'](run)
+                lock_commands = run/'lock-commands'
+                lock_commands.mkdir(mode=0o700)
+                locker = run/'locker'
+                locker.write_text('#!/bin/sh\nexec '+shlex.join([str(lock_fixture), str(lock_commands)])+'\n')
+                locker.chmod(0o700)
+                options = ['--session-locker', locker]
+                session_env['WAYLAND_DEBUG'] = 'client'
             session = launch(stack, session_log, [ROOT/'scripts/run-session.sh', '--host-wayland',
                              host_socket, '--with-demo', '--session-profile', profile,
-                             '--output-dir', session_path], environment(inner_dir))
+                             '--output-dir', session_path, *options], session_env)
 
             def manifest():
                 if session.poll() is not None:
@@ -336,6 +439,48 @@ def main():
                  'opposite native swipe restores the real Notes window')
             assert not (session_path/'backend-display.json').exists()
             record('the standard launcher nests directly on Wayland and gestures switch the real desktop with Notes')
+
+            if args.touch:
+                def touch_wire(log, suffix):
+                    if not log.exists():
+                        return []
+                    return [line for line in log.read_text().splitlines() if 'wl_touch@' in line and suffix in line]
+
+                def tap_notes(ident):
+                    origin = host_target['geometry_offset']
+                    offset = note['geometry_offset']
+                    send('touch_down', id=ident, x=host_target['x']-origin['x']+note['x']-offset['x']+120,
+                         y=host_target['y']-origin['y']+note['y']-offset['y']+180)
+
+                def native_keyboard(*keys):
+                    subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
+                                   env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True)
+
+                demo_log = session_path/'demo.log'
+                tap_notes(40)
+                send('touch_up', id=40)
+                wait(lambda: touch_wire(demo_log, '.down(') and touch_wire(demo_log, '.up('),
+                     'the ordinary Qt Notes Wayland connection receives the touch')
+                native_keyboard('type', '--clearmodifiers', 'Luma touch')
+                wait(lambda: (session_path/'input.txt').exists()
+                     and (session_path/'input.txt').read_text() == 'Luma touch', 'Qt Notes accepts keyboard after touch')
+                record('the standard Wayland session delivers native touch to Qt Notes and accepts typing')
+
+                tap_notes(41)
+                wait(lambda: len(touch_wire(demo_log, '.down(')) == 2, 'Qt sees a new held touch before lock')
+                native_keyboard('key', 'Super_L+l')
+                wait(lambda: guest_control.request('metrics')['session_lock'] == 'locked', 'real guest seat locks')
+                wait(lambda: len(touch_wire(demo_log, '.cancel(')) == 1, 'locking cancels the framed Qt contact')
+                compositor_log = session_path/'compositor.log'
+                host_ups = len(touch_wire(compositor_log, '.up('))
+                send('touch_up', id=41)
+                tap_notes(42)
+                send('touch_up', id=42)
+                wait(lambda: len(touch_wire(compositor_log, '.up(')) >= host_ups+2,
+                     'the locked guest has read both releases from the host')
+                assert len(touch_wire(demo_log, '.down(')) == 2 and len(touch_wire(demo_log, '.up(')) == 1
+                assert (session_path/'input.txt').read_text() == 'Luma touch'
+                record('session lock cancels the held Qt stream and blocks later touch from the same host')
 
         assert before == [path_identity(path) for path in reference]
         assert all(digest(ROOT/name) == value for name, value in result['source_sha256'].items())

@@ -33,6 +33,7 @@ impl Luma {
 
     pub(crate) fn quarantine_seat(&mut self, remember_remote_focus: bool) {
         self.cancel_host_pointer_gesture();
+        self.cancel_touch_sequence();
         self.clear_clipboard_history();
         self.revoke_remote_clipboard();
         let time = self.start_time.elapsed().as_millis() as u32;

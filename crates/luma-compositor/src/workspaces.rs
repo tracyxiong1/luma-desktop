@@ -448,6 +448,7 @@ impl Luma {
     }
     pub(crate) fn workspace_input_boundary(&mut self) {
         self.cancel_host_pointer_gesture();
+        self.cancel_touch_sequence();
         self.cancel_pending_activation();
         self.cancel_switcher_input();
         self.cancel_dock_keyboard();

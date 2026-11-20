@@ -181,3 +181,5 @@ Smithay 第十二份补丁 `0012-xwm-post-proof-lifecycle-fence.patch` 在专用
 Smithay 第十三份补丁 `0013-xwm-metadata-window-birth.patch` 为原 Create/Map/metadata Property 与 serial 事件携带 reader 出生身份。元数据查询完成后先排空连接中已积压的生命周期事件，保留最多 4096 个原始 envelope，再交付单个 prepared payload；main 按原身份拒绝已退役或未关联的结果。只以服务器真实 Create/Destroy 更新出生表，带 synthetic 标记的同类包不得创建或撤销身份；真实 withdrawal 的 Unmap 路径保持原处理。出生表上限 16384，溢出使 source 失效并关闭；只有已观察到原退役的 BadWindow 不使整个追踪永久失效，未知失败仍拒绝归属授权。分项真实对照、普通生命周期回归与验证边界见 `docs/verification/2026-11-14-m1-xwm-metadata-birth.md`；未宣称所有元数据/应用/跨客户端回收时序已验收。
 
 Smithay 补丁 `0028-xdg-output-logical-geometry.patch` 让 `Space::output_geometry` 与 `xdg-output` 共用逻辑尺寸计算。对输出应用旋转和分数缩放后，整数逻辑边界包含最后一个部分覆盖的像素。`xdg-output` 在首次绑定和更新时都基于该逻辑尺寸换算客户端坐标。
+
+Smithay 补丁 `0029-winit-touch-coordinates-and-cancel.patch` 用窗口高度归一化 Winit 触点纵坐标。触摸序列的取消会清理已经提交帧的活跃触点，正常释放的槽位在发送末帧后移除。

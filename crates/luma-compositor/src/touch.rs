@@ -1,0 +1,152 @@
+use std::collections::HashSet;
+
+use smithay::{
+    backend::input::TouchSlot,
+    desktop::Window,
+    input::touch::{DownEvent, MotionEvent, UpEvent},
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    utils::{Logical, Point, SERIAL_COUNTER},
+};
+
+use crate::Luma;
+
+#[derive(Default)]
+pub(crate) struct TouchSequence {
+    slots: HashSet<TouchSlot>,
+    target: Option<(Window, WlSurface)>,
+}
+
+impl Luma {
+    fn validate_touch_target(&mut self) {
+        if self
+            .touch_sequence
+            .target
+            .as_ref()
+            .is_some_and(|(window, surface)| {
+                !surface.is_alive()
+                    || !self.window_is_presented(window)
+                    || self.modal_target(window) != *window
+                    || self.overview.scene.is_some()
+                    || self.popup_grab.is_some()
+            })
+        {
+            self.cancel_touch_sequence();
+        }
+    }
+
+    pub(crate) fn touch_down(
+        &mut self,
+        slot: TouchSlot,
+        position: Option<Point<f64, Logical>>,
+        time: u32,
+    ) {
+        self.validate_touch_target();
+        let first = self.touch_sequence.slots.is_empty();
+        if !self.touch_sequence.slots.insert(slot) {
+            return;
+        }
+        let Some(location) = position else {
+            self.cancel_touch_sequence();
+            return;
+        };
+        let mut focus = None;
+        if first && self.overview.scene.is_none() && self.popup_grab.is_none() {
+            if let Some(((window, _), (target, origin))) = self
+                .window_under(location)
+                .zip(self.surface_under(location))
+            {
+                let window = window.clone();
+                if !self.is_shell(&window) {
+                    self.cancel_ime_gate_for_pointer();
+                    self.flush_system_prefix();
+                    self.cancel_switcher_input();
+                    self.claim_window_workspace(&window);
+                    self.note_focus_choice_without_receipt();
+                    self.activate(&window);
+                }
+                self.touch_sequence.target = Some((window, target.0.clone()));
+                focus = Some((target.0, origin));
+            }
+        }
+        if self.touch_sequence.target.is_some() {
+            let touch = self.seat.get_touch().unwrap();
+            // The implicit touch grab keeps later contacts on the original surface.
+            touch.down(
+                self,
+                focus,
+                &DownEvent {
+                    slot,
+                    location,
+                    time,
+                    serial: SERIAL_COUNTER.next_serial(),
+                },
+            );
+            touch.frame(self);
+        }
+    }
+
+    pub(crate) fn touch_motion(
+        &mut self,
+        slot: TouchSlot,
+        position: Option<Point<f64, Logical>>,
+        time: u32,
+    ) {
+        self.validate_touch_target();
+        if !self.touch_sequence.slots.contains(&slot) || self.touch_sequence.target.is_none() {
+            return;
+        }
+        if let Some(location) = position {
+            let touch = self.seat.get_touch().unwrap();
+            touch.motion(
+                self,
+                None,
+                &MotionEvent {
+                    slot,
+                    location,
+                    time,
+                },
+            );
+            touch.frame(self);
+        }
+    }
+
+    pub(crate) fn touch_up(&mut self, slot: TouchSlot, time: u32) {
+        self.validate_touch_target();
+        if !self.touch_sequence.slots.remove(&slot) {
+            return;
+        }
+        if self.touch_sequence.target.is_some() {
+            let touch = self.seat.get_touch().unwrap();
+            touch.up(
+                self,
+                &UpEvent {
+                    slot,
+                    time,
+                    serial: SERIAL_COUNTER.next_serial(),
+                },
+            );
+            touch.frame(self);
+        }
+        if self.touch_sequence.slots.is_empty() {
+            self.touch_sequence.target = None;
+        }
+    }
+
+    pub(crate) fn cancel_touch_sequence(&mut self) {
+        self.touch_sequence.slots.clear();
+        if self.touch_sequence.target.take().is_some() {
+            self.seat.get_touch().unwrap().cancel(self);
+        }
+    }
+
+    pub(crate) fn cancel_window_touch(&mut self, window: &Window) {
+        if self
+            .touch_sequence
+            .target
+            .as_ref()
+            .is_some_and(|(target, _)| target == window)
+        {
+            self.cancel_touch_sequence();
+        }
+    }
+}

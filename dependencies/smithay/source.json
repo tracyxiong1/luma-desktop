@@ -115,6 +115,10 @@
     {
       "path": "dependencies/smithay/0028-xdg-output-logical-geometry.patch",
       "sha256": "85658917e830d1224b59a7565b6b4240e6acb6d0a84805284037e1e312a8dde2"
+    },
+    {
+      "path": "dependencies/smithay/0029-winit-touch-coordinates-and-cancel.patch",
+      "sha256": "0245cd31b45ee01f32d556a569cbd9e951f1d4eacdac1578d44523a46d736d83"
     }
   ]
 }

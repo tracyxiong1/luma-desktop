@@ -2,7 +2,7 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::pointer::{AxisFrame, ButtonEvent, MotionEvent},
     utils::SERIAL_COUNTER,
@@ -349,6 +349,22 @@ impl Luma {
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
+            InputEvent::TouchDown { event, .. } => {
+                if let Some(size) = self.host_canvas_size() {
+                    let position =
+                        self.host_to_logical(event.position_transformed(size).to_physical(1.0));
+                    self.touch_down(event.slot(), position, event.time_msec());
+                }
+            }
+            InputEvent::TouchMotion { event, .. } => {
+                if let Some(size) = self.host_canvas_size() {
+                    let position =
+                        self.host_to_logical(event.position_transformed(size).to_physical(1.0));
+                    self.touch_motion(event.slot(), position, event.time_msec());
+                }
+            }
+            InputEvent::TouchUp { event, .. } => self.touch_up(event.slot(), event.time_msec()),
+            InputEvent::TouchCancel { .. } => self.cancel_touch_sequence(),
             _ => {}
         }
     }

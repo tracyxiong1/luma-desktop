@@ -231,6 +231,7 @@ impl Luma {
         );
         // Publish physical mode and scale together, then reposition surfaces
         // against the resulting logical geometry exactly once.
+        self.cancel_touch_sequence();
         let right = self.space.outputs().nth(1).cloned();
         if let Some(right) = right {
             let right_scale = if self.pending_output.is_some() {
@@ -309,6 +310,7 @@ impl Luma {
         if right.current_scale().fractional_scale() != scale
             || right.current_transform() != transform
         {
+            self.cancel_touch_sequence();
             let position = self.pointer_host_position();
             self.apply_virtual_modes(
                 &left,
@@ -653,6 +655,7 @@ pub fn init_winit(
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
                     state.cancel_host_pointer_gesture();
+                    state.cancel_touch_sequence();
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
                     state.clear_dock_folder_release();
                     state.retire_xwayland_file_drag_input(

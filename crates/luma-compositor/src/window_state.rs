@@ -57,7 +57,7 @@ impl Luma {
         if !self.minimize_window(window) {
             return false;
         }
-        self.note_control_focus_choice();
+        self.note_focus_choice_without_receipt();
         true
     }
 

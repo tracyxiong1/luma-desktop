@@ -117,6 +117,7 @@ impl Luma {
             self.cancel_window_interactions(window);
         }
 
+        self.cancel_touch_sequence();
         let secondary = self.virtual_secondary.as_mut().unwrap();
         if let Some((right, global)) = right.as_ref().zip(retiring) {
             secondary.global = None;

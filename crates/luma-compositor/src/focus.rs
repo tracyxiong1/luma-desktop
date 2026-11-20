@@ -649,6 +649,7 @@ impl Luma {
             input::pointer::Focus,
             wayland::compositor::get_parent,
         };
+        self.cancel_window_touch(window);
         let Some(surface) = window.wl_surface() else {
             return;
         };

@@ -145,7 +145,7 @@ impl Luma {
         let window = window.clone();
         self.clear_client_activation_grant();
         if self.enter_window_workspace(&window) {
-            self.note_control_focus_choice();
+            self.note_focus_choice_without_receipt();
             self.claim_window_workspace(&window);
             self.activate(&window);
         }
