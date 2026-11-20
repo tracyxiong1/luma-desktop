@@ -14,13 +14,14 @@ placement_build="$(mktemp -d "$LUMA_ROOT/.local/files-placement-build.XXXXXX")"
 trap 'rm -rf -- "$placement_build"' EXIT
 placement_sysroot="$LUMA_ROOT/.local/sysroot/usr"
 scanner="$placement_sysroot/bin/wayland-scanner"
-for protocol in luma-window-placement-v1 luma-folder-open-v1; do
+for protocol in luma-window-placement-v1 luma-folder-open-v1 ext-background-effect-v1; do
     "$scanner" client-header "protocols/$protocol.xml" "$placement_build/$protocol-client.h"
     "$scanner" private-code "protocols/$protocol.xml" "$placement_build/$protocol.c"
 done
 cc -fPIC -shared -Wall -Wextra -Wl,-z,defs -I"$placement_build" -I"$placement_sysroot/include" \
     files/window_placement_client.c "$placement_build/luma-window-placement-v1.c" "$placement_build/luma-folder-open-v1.c" \
-    -L"$placement_sysroot/lib/x86_64-linux-gnu" -lwayland-client -o "$placement_build/libfiles-placement.so"
+    "$placement_build/ext-background-effect-v1.c" \
+    -L"$placement_sysroot/lib/x86_64-linux-gnu" -lwayland-client -lm -o "$placement_build/libfiles-placement.so"
 mkdir -p "$placement_dir"
 mv -f -- "$placement_build/libfiles-placement.so" "$placement_dir/libfiles-placement.so"
 cargo build --locked "$@"

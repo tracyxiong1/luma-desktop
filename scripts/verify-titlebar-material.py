@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Read actual title-bar pixels from Notes, Files and System Settings."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from PIL import Image, ImageDraw
+
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+menu = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))
+helpers, placement = (menu[name] for name in ('helpers', 'placement'))
+SETTINGS, LEFT, RIGHT = (menu[name] for name in ('SETTINGS', 'LEFT', 'RIGHT'))
+NOTES = 'org.luma.Probe'
+FILES = 'org.luma.Files'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    directory = ROOT/'.local/verification'
+    directory.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix='titlebar-material-', dir=directory))
+    print(base, flush=True)
+    home, profile, run = base/'home', base/'profile', base/'live'
+    home.mkdir(mode=0o700)
+    target = profile/'config/wallpaper.png'
+    preferences = profile/'config/luma/appearance.json'
+    tokens = helpers.read(ROOT/'ui/tokens.json')
+    header = tuple(bytes.fromhex(tokens['colors']['light']['header'][1:]))
+    contrast = tuple(bytes.fromhex(tokens['highContrastColors']['light']['header'][1:]))
+    dark = tuple(bytes.fromhex(tokens['colors']['dark']['header'][1:]))
+    inputs = ['protocols/ext-background-effect-v1.xml', 'files/window_placement_client.c',
+              'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
+              'ui/tokens.json', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
+              'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs']
+    protocol = ROOT/inputs[0]
+    package = next((ROOT/'.local/cargo/registry/src').glob('*/wayland-protocols-0.32.13'))
+    locked = package/'protocols/staging/ext-background-effect/ext-background-effect-v1.xml'
+    assert protocol.read_bytes() == locked.read_bytes()
+    reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    identities = [path_identity(path) for path in reference]
+    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+                  source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in inputs})
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, **details))
+        print(name, flush=True)
+
+    def exercise(desk, remote):
+        session = desk.session
+
+        def output():
+            return desk.state()['outputs'][0]
+
+        def shot(name):
+            return capture(session['display'], session['xauthority'], run/(name+'.png'), session['host_window'])
+
+        def window(app):
+            return wait(lambda: desk.window(app), 'mapped '+app)
+
+        def bounds(app):
+            w = window(app)
+            scale = output()['scale']
+            geometry = w['geometry_offset']
+            x, y = w['x']-geometry['x'], w['y']-geometry['y']
+            return tuple(round(value*scale) for value in (x, y, w['width'], w['height']))
+
+        def wallpaper(app, left=LEFT, right=RIGHT):
+            x, _, width, _ = bounds(app)
+            info = output()
+            image = Image.new('RGB', (info['physical_width'], info['physical_height']), left)
+            ImageDraw.Draw(image).rectangle((x+width//2, 0, image.width-1, image.height-1), fill=right)
+            file = target.with_suffix('.next')
+            image.save(file, format='PNG')
+            file.chmod(0o600)
+            file.replace(target)
+
+        def samples(name, app, check):
+            x, y, width, _ = bounds(app)
+            row = y+round(8*output()['scale'])
+            def pixels():
+                image = shot(name)
+                return [image.getpixel((x+width//2+offset, row)) for offset in (-60, -3, 3, 60)]
+            try:
+                return wait(lambda: value if check(value := pixels()) else None, name)
+            except AssertionError as error:
+                raise AssertionError(f'{error}, observed {pixels()}, bounds {(x, y, width)}') from error
+
+        def gradient(pixels, reverse=False):
+            a, l, r, b = [p[0] for p in pixels]
+            if reverse:
+                a, l, r, b = b, r, l, a
+            return a < l < r < b and b-a > 30
+
+        def settings_ready():
+            data = helpers.read(run/'display-settings.json').get('ui', {})
+            return (data if data.get('section') == 'appearance' and data.get('native_focused')
+                    and data['application_blur_control']['x'] >= data['viewport']['x'] else None)
+
+        def setting(key):
+            desk.control_click('display-settings.json', SETTINGS, key)
+
+        def close(app):
+            desk.click(window(app), dict(x=10, y=6, width=24, height=28))
+            wait(lambda: not desk.window(app), 'normal title-bar close '+app)
+
+        desk.open_app('System Settings', SETTINGS)
+        wallpaper(SETTINGS)
+        samples('solid-default', SETTINGS, lambda p: p == [header]*4)
+        setting('appearance')
+        wait(settings_ready, 'active Appearance page')
+        setting('application_blur_control')
+        wait(lambda: helpers.read(preferences).get('application_blur') is True, 'stored blur preference')
+        settings_pixels = samples('settings-blur', SETTINGS, gradient)
+        assert settings_ready()['chrome']['materialActive']
+
+        x, y, width, height = bounds(SETTINGS)
+        before = shot('settings-before-wallpaper')
+        body = (x+width-24, y+height-55)
+        assert before.getpixel((x+2, y+2)) == LEFT
+        wallpaper(SETTINGS, RIGHT, LEFT)
+        samples('settings-flipped', SETTINGS, lambda p: gradient(p, True))
+        after = shot('settings-after-wallpaper')
+        assert after.getpixel(body) == before.getpixel(body)
+        assert after.getpixel((x+2, y+2)) == RIGHT
+        record('Settings paints a blurred title bar, opaque body and unfiltered rounded corner',
+               pixels=settings_pixels, body=after.getpixel(body))
+
+        setting('dark')
+        samples('dark-blurred', SETTINGS, lambda p: gradient(p, True) and max(c[0] for c in p) < dark[0]+65)
+        setting('light')
+        samples('light-restored', SETTINGS, lambda p: gradient(p, True) and min(c[0] for c in p) > 165)
+        setting('contrast_control')
+        samples('contrast-solid', SETTINGS, lambda p: p == [contrast]*4)
+        assert helpers.read(preferences)['application_blur']
+        setting('contrast_control')
+        samples('contrast-restored', SETTINGS, lambda p: gradient(p, True))
+        record('dark tint changes live and high contrast uses solid chrome without losing the preference')
+        close(SETTINGS)
+
+        desk.open_app('Files', FILES)
+        wallpaper(FILES)
+        files_pixels = samples('files-blurred', FILES, gradient)
+        close(FILES)
+        assert not desk.window(SETTINGS)
+        record('an independently launched Files window negotiates blur on its own Wayland surface',
+               pixels=files_pixels)
+
+        desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
+        wallpaper(NOTES)
+        notes_pixels = samples('notes-blurred', NOTES, gradient)
+        note = window(NOTES)
+        placement['drag'](desk, dict(x=110, y=12, width=66, height=12), 36, 20, window=note)
+        wait(lambda: (moved := desk.window(NOTES)) and moved['x'] == note['x']+36
+             and moved['y'] == note['y']+20, 'live title-bar drag')
+        wallpaper(NOTES, RIGHT, LEFT)
+        samples('notes-moved', NOTES, lambda p: gradient(p, True))
+        record('the actual Notes title bar keeps its local material through a real move', pixels=notes_pixels)
+
+        note = window(NOTES)
+        placement['drag'](desk, dict(x=note['width']-12, y=note['height']-12, width=12, height=12),
+                          64, 27, window=note)
+        wait(lambda: (resized := desk.window(NOTES)) and resized['width'] == note['width']+64
+             and resized['height'] == note['height']+27, 'actual corner resize with a Qt commit')
+        wallpaper(NOTES, RIGHT, LEFT)
+        samples('notes-resized', NOTES, lambda p: gradient(p, True))
+        x, y, _, _ = bounds(NOTES)
+        alpha = tokens['material']['titleBarTintAlpha']
+        expected = tuple(round(a*alpha + b*(1-alpha)) for a, b in zip(header, LEFT))
+        added = shot('notes-new-edge').getpixel((x+note['width']+24, y+8))
+        assert all(abs(a-b) <= 3 for a, b in zip(added, expected)), (added, expected)
+        record('resizing moves the region boundary to the new logical title-bar edge', new_pixel=added)
+
+        def double_click():
+            x, y, _, _ = bounds(NOTES)
+            desk.send('mousemove', x+145, y+13, 'click', 1, 'sleep', .08, 'click', 1)
+        double_click()
+        wait(lambda: (filled := desk.window(NOTES)) and filled['maximized'] and not filled['layout_pending'],
+             'Notes fills through a title-bar double click')
+        samples('filled-solid', NOTES, lambda p: p == [header]*4)
+        activate_window_menu(desk.control, run, window(NOTES)['id'], desk.send, operation='unmaximize')
+        wait(lambda: (floating := desk.window(NOTES)) and not floating['maximized'] and not floating['layout_pending'],
+             'Notes leaves filled layout')
+        wallpaper(NOTES, RIGHT, LEFT)
+        samples('filled-restored', NOTES, lambda p: gradient(p, True))
+        record('filling the work area makes the title bar solid and restoring the window brings its blur back')
+
+        fullscreen_button = dict(x=66, y=6, width=24, height=28)
+        desk.click(window(NOTES), fullscreen_button)
+        wait(lambda: (full := desk.window(NOTES)) and full['fullscreen'] and not full['layout_pending'],
+             'fullscreen Notes commits')
+        samples('fullscreen-solid', NOTES, lambda p: p == [header]*4)
+        desk.click(window(NOTES), fullscreen_button)
+        wait(lambda: (normal := desk.window(NOTES)) and not normal['fullscreen'] and not normal['layout_pending'],
+             'floating Notes commits again')
+        wallpaper(NOTES)
+        samples('floating-restored', NOTES, gradient)
+        record('fullscreen uses solid chrome and returning to floating reuses the live surface')
+
+        if remote:
+            remote.configure_output(1440, 960, 1.5)
+            wait(lambda: output()['scale'] == 1.5, 'actual 1.5× output')
+            wallpaper(NOTES)
+            rendered = samples('fractional', NOTES, gradient)
+            x, y, width, _ = bounds(NOTES)
+            image = menu['remote_strip'](remote, x, width, 37, y=y)
+            image.save(run/'decoded-rfb.png')
+            decoded = [image.getpixel((width//2+offset, 12)) for offset in (-60, -3, 3, 60)]
+            assert decoded == rendered
+            record('authenticated RFB decodes the same Qt title-bar pixels at 1.5×', pixels=decoded)
+
+        first_pid = window(NOTES)['pid']
+        close(NOTES)
+        desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
+        wallpaper(NOTES)
+        samples('notes-new-surface', NOTES, gradient)
+        assert window(NOTES)['pid'] != first_pid
+        close(NOTES)
+        record('closing the original Qt window and opening a new process binds a fresh region')
+
+        desk.open_app('System Settings', SETTINGS)
+        setting('appearance')
+        wait(settings_ready, 'actual Appearance page after reopening')
+        wallpaper(SETTINGS)
+        samples('before-disable', SETTINGS, gradient)
+        setting('application_blur_control')
+        samples('after-disable', SETTINGS, lambda p: p == [header]*4)
+        assert not helpers.read(preferences).get('application_blur', False)
+        close(SETTINGS)
+        record('disabling the feature removes the region and restores the original opaque title bar')
+
+    try:
+        with helpers.launch(run, home, profile, remote=args.remote_input, demo=False) as (_, session):
+            result['core_sha256'] = session['compositor_build']['sha256']
+            result['native_helper_sha256'] = hashlib.sha256(
+                (ROOT/'.local/files-placement/libfiles-placement.so').read_bytes()).hexdigest()
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(helpers.Desktop(run, session, control, remote), remote)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert [path_identity(path) for path in reference] == identities
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

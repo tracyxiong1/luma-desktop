@@ -1,4 +1,5 @@
-/* Attach placement metadata on Qt's owning Wayland connection. */
+/* Wayland protocol helpers on Qt's owning Wayland connection. */
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,10 +7,13 @@
 
 #include "luma-window-placement-v1-client.h"
 #include "luma-folder-open-v1-client.h"
+#include "ext-background-effect-v1-client.h"
 
 struct discovery {
     const struct wl_interface *interface;
     struct wl_proxy *manager;
+    void (*bound)(struct wl_proxy *, void *);
+    void *context;
 };
 
 static void global(void *data, struct wl_registry *registry, uint32_t name,
@@ -18,6 +22,8 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
     struct discovery *discovery = data;
     if (!discovery->manager && version >= 1 && !strcmp(interface, discovery->interface->name)) {
         discovery->manager = wl_registry_bind(registry, name, discovery->interface, 1);
+        if (discovery->manager && discovery->bound)
+            discovery->bound(discovery->manager, discovery->context);
     }
 }
 
@@ -30,10 +36,11 @@ static void global_remove(void *data, struct wl_registry *registry, uint32_t nam
 
 static const struct wl_registry_listener listener = { global, global_remove };
 
-static struct wl_proxy *connect_manager(struct wl_display *display,
-                                       const struct wl_interface *interface)
+static struct wl_proxy *discover_manager(struct wl_display *display,
+                                        const struct wl_interface *interface,
+                                        void (*bound)(struct wl_proxy *, void *), void *context)
 {
-    struct discovery discovery = { .interface = interface };
+    struct discovery discovery = { .interface = interface, .bound = bound, .context = context };
     struct wl_event_queue *queue = wl_display_create_queue(display);
     if (!queue) return NULL;
     /* A private queue keeps discovery from dispatching Qt's callbacks. */
@@ -44,7 +51,10 @@ static struct wl_proxy *connect_manager(struct wl_display *display,
         wl_proxy_wrapper_destroy(wrapper);
         if (registry) {
             if (wl_registry_add_listener(registry, &listener, &discovery) == 0) {
-                if (wl_display_roundtrip_queue(display, queue) < 0 && discovery.manager) {
+                int status = wl_display_roundtrip_queue(display, queue);
+                if (status >= 0 && discovery.manager && bound)
+                    status = wl_display_roundtrip_queue(display, queue);
+                if (status < 0 && discovery.manager) {
                     wl_proxy_destroy(discovery.manager);
                     discovery.manager = NULL;
                 }
@@ -55,6 +65,12 @@ static struct wl_proxy *connect_manager(struct wl_display *display,
     if (discovery.manager) wl_proxy_set_queue(discovery.manager, NULL);
     wl_event_queue_destroy(queue);
     return discovery.manager;
+}
+
+static struct wl_proxy *connect_manager(struct wl_display *display,
+                                       const struct wl_interface *interface)
+{
+    return discover_manager(display, interface, NULL, NULL);
 }
 
 struct luma_window_placement_v1 *files_placement_connect(struct wl_display *display)
@@ -127,4 +143,88 @@ void files_folder_release(struct folder_receiver *receiver)
 void files_folder_disconnect(struct luma_folder_open_v1 *manager)
 {
     luma_folder_open_v1_destroy(manager);
+}
+
+typedef void (*blur_capability_callback)(uint32_t);
+
+struct titlebar_blur {
+    struct wl_compositor *compositor;
+    struct ext_background_effect_manager_v1 *manager;
+    blur_capability_callback notify;
+};
+
+static void blur_capabilities(void *data, struct ext_background_effect_manager_v1 *manager,
+                              uint32_t capabilities)
+{
+    (void)manager;
+    struct titlebar_blur *blur = data;
+    blur->notify(capabilities & EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR);
+}
+
+static void watch_blur(struct wl_proxy *proxy, void *data)
+{
+    static const struct ext_background_effect_manager_v1_listener events = { blur_capabilities };
+    ext_background_effect_manager_v1_add_listener((struct ext_background_effect_manager_v1 *)proxy,
+                                                   &events, data);
+}
+
+struct titlebar_blur *luma_titlebar_blur_connect(struct wl_display *display,
+                                                 blur_capability_callback notify)
+{
+    struct titlebar_blur *blur = calloc(1, sizeof *blur);
+    if (!blur) return NULL;
+    blur->notify = notify;
+    blur->compositor = (struct wl_compositor *)connect_manager(display, &wl_compositor_interface);
+    if (blur->compositor)
+        blur->manager = (struct ext_background_effect_manager_v1 *)discover_manager(
+            display, &ext_background_effect_manager_v1_interface, watch_blur, blur);
+    if (!blur->manager) {
+        if (blur->compositor) wl_compositor_destroy(blur->compositor);
+        free(blur);
+        return NULL;
+    }
+    return blur;
+}
+
+struct ext_background_effect_surface_v1 *luma_titlebar_blur_create(struct titlebar_blur *blur,
+                                                                   struct wl_surface *surface)
+{
+    return ext_background_effect_manager_v1_get_background_effect(blur->manager, surface);
+}
+
+int luma_titlebar_blur_set(struct titlebar_blur *blur, struct ext_background_effect_surface_v1 *effect,
+                          int x, int y, int width, int height, int radius)
+{
+    if (width <= 0 || height <= 0) {
+        ext_background_effect_surface_v1_set_blur_region(effect, NULL);
+        return 1;
+    }
+    if (radius < 0 || radius > 15 || radius > width/2 || radius > height)
+        return 0;
+    struct wl_region *region = wl_compositor_create_region(blur->compositor);
+    if (!region) return 0;
+    /* The blur stays inside the antialiased upper corners of the title bar. */
+    for (int row = 0; row < radius; ++row) {
+        int offset = radius-row;
+        int inset = radius - (int)sqrt(radius*radius - offset*offset);
+        if (width > 2*inset)
+            wl_region_add(region, x+inset, y+row, width-2*inset, 1);
+    }
+    if (height > radius)
+        wl_region_add(region, x, y+radius, width, height-radius);
+    ext_background_effect_surface_v1_set_blur_region(effect, region);
+    wl_region_destroy(region);
+    return 1;
+}
+
+void luma_titlebar_blur_release(struct ext_background_effect_surface_v1 *effect)
+{
+    ext_background_effect_surface_v1_destroy(effect);
+}
+
+void luma_titlebar_blur_disconnect(struct titlebar_blur *blur)
+{
+    ext_background_effect_manager_v1_destroy(blur->manager);
+    wl_compositor_destroy(blur->compositor);
+    free(blur);
 }

@@ -15,14 +15,17 @@ from PySide6.QtGui import QColor, QPalette, QFont
 from appearance_preferences import (MODES, TOKENS_PATH, Preferences, palette_colors,
                                     preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from typography import configure
+from window_material import WindowMaterial
 
 
 class Appearance(QObject):
     changed = Signal()
+    windowMaterialChanged = Signal()
 
     def __init__(self, app):
         super().__init__(app)
         self.app = app
+        self._window_material = None
         raw = TOKENS_PATH.read_bytes()
         self.source = json.loads(raw)
         self.digest = hashlib.sha256(raw).hexdigest()
@@ -88,6 +91,15 @@ class Appearance(QObject):
     @Property(bool, notify=changed)
     def applicationBlur(self):
         return self._preference.application_blur
+
+    @Slot(QObject, int, int, int, int, int, bool, result=bool)
+    def updateWindowMaterial(self, window, x, y, width, height, radius, requested):
+        if self._window_material is None:
+            if not requested:
+                return False
+            self._window_material = WindowMaterial(self.app)
+            self._window_material.changed.connect(self.windowMaterialChanged)
+        return self._window_material.update(window, (x, y, width, height, radius), requested)
 
     @Property(str, notify=changed)
     def accent(self):

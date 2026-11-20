@@ -17,8 +17,35 @@ Rectangle {
     readonly property alias fullscreenButton: fullscreenControl
     readonly property alias resizeFrame: resizeHandles
     implicitHeight: 40
-    color: appearance.tokens.colors.header
+    readonly property color tint: appearance.tokens.colors.header
+    property bool materialActive: false
+    readonly property bool materialRequested: appearance.applicationBlur && !appearance.highContrast
+        && !modalBlocked && targetWindow.visible && targetWindow.visibility === Window.Windowed
+    readonly property real materialBottom: y + height
+    color: Qt.rgba(tint.r, tint.g, tint.b, materialActive ? appearance.tokens.material.titleBarTintAlpha : 1)
     radius: targetWindow.visibility === Window.Windowed ? appearance.tokens.radius.large : 0
+    bottomLeftRadius: 0
+    bottomRightRadius: 0
+
+    function updateMaterial() {
+        const content = targetWindow.contentItem
+        const origin = mapToItem(content, 0, 0)
+        materialActive = appearance.updateWindowMaterial(targetWindow,
+            Math.round(origin.x + content.x), Math.round(origin.y + content.y),
+            Math.round(width), Math.round(height), Math.round(radius),
+            materialRequested && width > 0 && height > 0)
+    }
+    Component.onCompleted: Qt.callLater(updateMaterial)
+    onWidthChanged: Qt.callLater(updateMaterial)
+    onHeightChanged: Qt.callLater(updateMaterial)
+    onXChanged: Qt.callLater(updateMaterial)
+    onYChanged: Qt.callLater(updateMaterial)
+    onRadiusChanged: Qt.callLater(updateMaterial)
+    onMaterialRequestedChanged: Qt.callLater(updateMaterial)
+    Connections {
+        target: chrome.appearance
+        function onWindowMaterialChanged() { Qt.callLater(chrome.updateMaterial) }
+    }
     WindowResizeFrame {
         id: resizeHandles
         parent: chrome.parent
@@ -53,12 +80,12 @@ Rectangle {
     function diagnostics() {
         const point = dragZone.mapToItem(targetWindow.contentItem, 0, 0)
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
+            materialActive: materialActive,
             menuOpened: windowMenu.opened,
             height: height, close: box(closeControl), minimize: box(minimizeControl), fullscreen: box(fullscreenControl),
             drag: {x:point.x + targetWindow.contentItem.x,y:point.y + targetWindow.contentItem.y,width:dragZone.width,height:dragZone.height}}
     }
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: parent.height / 2; color: parent.color }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: chrome.appearance.tokens.colors.border }
     Item {
         id: controls
