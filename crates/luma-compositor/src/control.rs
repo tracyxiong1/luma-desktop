@@ -1163,6 +1163,7 @@ impl Luma {
             workspace_model["last_window"] = Value::Null;
         }
         let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "window_placement_storage":self.window_placements.model(), "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+            "session_lock_available":self.session_lock_available(),
             "output_canvas":output_canvas,
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
             "launch_intents":self.launch_intents.snapshot(),

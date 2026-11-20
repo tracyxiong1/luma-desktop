@@ -59,7 +59,79 @@ def launch_rejected(base, message):
     assert not run.exists()
 
 
-def exercise(desktop, run, observations, mode, record):
+def open_controls(desktop, keyboard=False):
+    def panel():
+        return HELPERS['read'](desktop.run/'shell-state.json').get('top_panel', {})
+
+    if keyboard:
+        desktop.send('key', 'Super_L+F2')
+        wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'menu bar keyboard focus')
+        desktop.send('key', 'Right', 'Right')
+        wait(lambda: panel().get('control_button', {}).get('focused'), 'selected Controls button')
+        desktop.send('key', 'Down')
+    else:
+        control = wait(lambda: panel().get('control_button'), 'Controls button geometry')
+        desktop.send('mousemove', round(control['x']+control['width']/2),
+                     round(control['y']+control['height']/2), 'click', 1)
+    wait(lambda: panel().get('control_center', {}).get('native_focused'), 'real Control Center popup')
+    return lambda: panel().get('control_center', {}).get('visible')
+
+
+def lock_from_controls(desktop, entry, a11y, record):
+    keyboard = entry == 'keyboard'
+    visible = open_controls(desktop, keyboard)
+    control = desktop.control
+    rejected = control.request('shell_action', shell_generation='1', actor='input', action_id='a'*32,
+                               popup_context='1', trigger=dict(press='1', release='2'),
+                               action=dict(type='lock_session'))
+    assert rejected['status'] == 'rejected' and rejected['reason'] == 'shell_peer_mismatch'
+    assert control.request('metrics')['session_lock'] == 'unlocked'
+    record('an ordinary control peer cannot activate Lock Screen while Control Center is open')
+
+    a11y.node('Lock Screen', 'push button')
+    capture(desktop.session['display'], desktop.session['xauthority'],
+            desktop.run/'00-control-center.png', desktop.session['host_window'])
+    if entry == 'pointer':
+        def lock_point():
+            def geometry():
+                panel = HELPERS['read'](desktop.run/'shell-state.json').get('top_panel', {})
+                return panel.get('control_center', {}).get('lock_button')
+            box = wait(geometry, 'lock button geometry')
+            return round(box['x']+box['width']/2), round(box['y']+box['height']/2)
+
+        point = lock_point()
+        desktop.send('mousemove', *point, 'mousedown', 1)
+        wait(lambda: (node := a11y.find('Lock Screen', 'push button')) and 'pressed' in node['states'],
+             'actual button press')
+        desktop.send('mousemove', 15, 390, 'mouseup', 1)
+        time.sleep(.20)
+        assert control.request('metrics')['session_lock'] == 'unlocked'
+        if visible():
+            desktop.send('key', 'Escape')
+            wait(lambda: not visible(), 'cancelled Control Center closed')
+        open_controls(desktop)
+        point = lock_point()
+        record('pointer release outside Lock Screen cancels the press')
+        desktop.send('mousemove', *point, 'mousedown', 1)
+        wait(lambda: (node := a11y.find('Lock Screen', 'push button')) and 'pressed' in node['states'],
+             'actual retry press')
+        desktop.send('mouseup', 1)
+    elif entry == 'keyboard':
+        for _ in range(16):
+            if a11y.find('Lock Screen', 'push button', focused=True):
+                break
+            desktop.send('key', 'Tab')
+            time.sleep(.06)
+        else:
+            raise AssertionError('keyboard could not focus Lock Screen')
+        desktop.send('key', 'space')
+    else:
+        a11y.press('Lock Screen', 'push button')
+    wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'Control Center starts real locker')
+    record('Control Center locks through the original '+entry+' activation')
+
+
+def exercise(desktop, run, observations, mode, record, entry, a11y):
     session, control, remote = desktop.session, desktop.control, desktop.remote
     assert session['display'] != ':1' and session['session_lock'] == 'pam'
     outputs = desktop.state()['outputs']
@@ -89,7 +161,10 @@ def exercise(desktop, run, observations, mode, record):
     x, y = notes['x']+100, notes['y']+180
     desktop.send('mousemove', x, y, 'click', 1, 'type', '--clearmodifiers', '--', 'before')
     wait(lambda: text() == 'before', 'initial Notes text')
-    desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+    if entry == 'shortcut':
+        desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+    else:
+        lock_from_controls(desktop, entry, a11y, record)
     wait(lambda: metric()['session_lock'] == 'locked', 'built-in client requested ext-session-lock')
     def panel_colors(image):
         width, height = image.size
@@ -149,13 +224,16 @@ def exercise(desktop, run, observations, mode, record):
     submit_correct()
     wait(lambda: events()[-2:] == ['auth root password-ok', 'account root account-ok'], 'PAM approves account')
     wait(lambda: metric()['session_lock'] == 'unlocked' and metric()['presented_windows'], 'real unlock')
+    if entry != 'shortcut':
+        wait(lambda: not HELPERS['read'](run/'shell-state.json').get('top_panel', {}).get(
+            'control_center', {}).get('visible'), 'Control Center closes on lock')
     key('c')
     wait(lambda: text() == 'beforec', 'Notes focus recovered')
     shot('07-desktop-restored')
     record('password and account approval are both required to restore Notes and its keyboard focus')
 
 
-def fixture(base, mode, record):
+def fixture(base, mode, record, entry):
     launch_rejected(base, 'root-owned /etc/pam.d/luma-lock')
     record('launcher refuses a missing PAM policy before creating a display')
     observations = base/'pam-fixture'
@@ -179,21 +257,40 @@ def fixture(base, mode, record):
     options = ['--with-lock-screen']
     if mode == 'dual':
         options += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
-    with HELPERS['launch'](run, home, None, remote=remote_mode, extra_args=options) as (_, session):
+    accessibility = (runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                     if entry != 'shortcut' else None)
+    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if accessibility else None
+    with HELPERS['launch'](run, home, None, remote=remote_mode, extra_args=options, extra_env=env) as (_, session):
         assert session['display'] != ':1'
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, run, control) if remote_mode else None
+            a11y = accessibility(session, run) if accessibility else None
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
-                exercise(desktop, run, observations, mode, record)
+                exercise(desktop, run, observations, mode, record, entry, a11y)
             finally:
+                if a11y:
+                    a11y.close()
                 if remote:
                     remote.close(control)
+    if mode == 'native' and entry == 'pointer':
+        disabled_run = base/'disabled'
+        with HELPERS['launch'](disabled_run, home, None) as (_, session):
+            with ControlClient(session['runtime']) as control:
+                assert not control.state()['state']['session_lock_available']
+                desktop = HELPERS['Desktop'](disabled_run, session, control)
+                assert open_controls(desktop)()
+                panel = HELPERS['read'](disabled_run/'shell-state.json')['top_panel']
+                assert panel['control_center']['lock_button'] is None
+                capture(session['display'], session['xauthority'],
+                        disabled_run/'00-control-center.png', session['host_window'])
+                record('Control Center omits Lock Screen when the session has no locker')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('native', 'remote', 'dual'), default='native')
+    parser.add_argument('--entry', choices=('shortcut', 'pointer', 'keyboard', 'accessibility'), default='shortcut')
     parser.add_argument('--private-run', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.private_run:
@@ -203,7 +300,7 @@ def main():
         def record(name):
             checks.append(name)
             print(name, flush=True)
-        fixture(args.private_run, args.mode, record)
+        fixture(args.private_run, args.mode, record, args.entry)
         (args.private_run/'checks.json').write_text(json.dumps(checks))
         return
 
@@ -214,14 +311,17 @@ def main():
     sources = [Path(__file__).resolve(), *sorted((ROOT/'session-lock').glob('*.[ch]')),
                ROOT/'scripts/build.sh', ROOT/'scripts/build-session-lock.sh', ROOT/'scripts/run-session.py',
                ROOT/'scripts/release_deb.py', ROOT/'dependencies/locker-build-packages.sha256',
-               ROOT/'protocols/ext-session-lock-v1.xml']
-    result = dict(mode=args.mode, passed=False, checks=[], core_sha256=digest(CORE), locker_sha256=digest(LOCKER),
+               ROOT/'protocols/ext-session-lock-v1.xml', ROOT/'shell/ControlCenter.qml', ROOT/'shell/TopPanel.qml',
+               ROOT/'shell/main.py',
+               *(ROOT/'crates/luma-compositor/src'/name for name in ('control.rs', 'session_lock.rs',
+                  'shell_actions.rs', 'shell_input/popup.rs'))]
+    result = dict(mode=args.mode, entry=args.entry, passed=False, checks=[], core_sha256=digest(CORE), locker_sha256=digest(LOCKER),
                   source_sha256={str(src.relative_to(ROOT)): digest(src) for src in sources})
     try:
         subprocess.run(['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private', '--',
                         '/bin/sh', '-c', 'mount --bind "$1/private-pam" /etc/pam.d && shift && exec "$@"',
                         'isolated-pam', base, '/usr/bin/python3', __file__, '--private-run', base,
-                        '--mode', args.mode], check=True)
+                        '--mode', args.mode, '--entry', args.entry], check=True)
         assert before == tuple(map(path_identity, REFERENCE))
         result['checks'] = json.loads((base/'checks.json').read_text()) + [
             'the host PAM policy and reference display paths retained their identities']

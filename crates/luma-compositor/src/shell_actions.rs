@@ -61,6 +61,7 @@ enum Actor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     ArmPointerMenu,
+    LockSession,
     ActivateApplication(u64),
     ActivateWindow(u64),
     SetWindowState {
@@ -226,6 +227,10 @@ impl Request {
             Some("arm_pointer_menu") => {
                 fields(&value["action"], &["type"])?;
                 Action::ArmPointerMenu
+            }
+            Some("lock_session") => {
+                fields(&value["action"], &["type"])?;
+                Action::LockSession
             }
             Some("workspace") => {
                 use crate::workspaces::WorkspaceOperation;
@@ -395,9 +400,24 @@ impl Request {
         {
             return Err("unsupported_action");
         }
-        let optional_popup_context = matches!(
+        if action == Action::LockSession
+            && !matches!(
+                actor,
+                Actor::Input {
+                    popup_context: Some(_),
+                    ..
+                } | Actor::NativeAccessibility {
+                    popup_context: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err("popup_context_required");
+        }
+        let allows_popup_context = matches!(
             action,
-            Action::OpenApplication(_)
+            Action::LockSession
+                | Action::OpenApplication(_)
                 | Action::Workspace {
                     operation: crate::workspaces::WorkspaceOperation::ShowDesktop(_)
                         | crate::workspaces::WorkspaceOperation::Switch(_),
@@ -405,7 +425,7 @@ impl Request {
                 }
         );
         if let Actor::NativeAccessibility { popup_context, .. } = actor {
-            if !optional_popup_context
+            if !allows_popup_context
                 && matches!(
                     action,
                     Action::ActivateWindow(_) | Action::SetWindowState { .. }
@@ -420,7 +440,7 @@ impl Request {
                 popup_context: Some(_),
                 ..
             }
-        ) && !optional_popup_context
+        ) && !allows_popup_context
         {
             return Err("invalid_action_request");
         }
@@ -703,6 +723,11 @@ impl Luma {
         if let Some(state) = self.shell_actions.replay(&request, origin)? {
             return Ok((request.id, state, true));
         }
+        if request.action == Action::LockSession
+            && (!self.session_lock_available() || self.session_locked())
+        {
+            return Err("session_lock_unavailable");
+        }
         if let (
             Action::ArmPointerMenu,
             Actor::PointerMenuPress {
@@ -808,7 +833,7 @@ impl Luma {
                     .ok_or("target_unavailable")?;
                 Some(target)
             }
-            Action::Workspace { .. } | Action::ArmPointerMenu => None,
+            Action::Workspace { .. } | Action::ArmPointerMenu | Action::LockSession => None,
             Action::OpenApplication(target) => {
                 self.check_content_plan_source(target, request.content_source.as_ref())?;
                 self.launch_intents
@@ -860,6 +885,7 @@ impl Luma {
                         | Action::ConfirmSwitcher { .. }
                         | Action::OpenApplication(_)
                         | Action::Workspace { .. }
+                        | Action::LockSession
                 ) {
                     self.shell_input
                         .inspect_window_pair(press, release, origin, &self.seat)?
@@ -900,6 +926,10 @@ impl Luma {
                     (&request.action, popup_context)
                 {
                     self.validate_launch_popup_surface(context, origin, &p.surface)?;
+                } else if let (Action::LockSession, Some(context)) =
+                    (&request.action, popup_context)
+                {
+                    self.validate_menu_bar_popup(context, origin, Some(&p))?;
                 }
                 Some(p)
             }
@@ -908,7 +938,11 @@ impl Luma {
                 popup_context,
             } => {
                 if let Some(context) = popup_context {
-                    self.validate_popup_context(context, origin)?;
+                    if request.action == Action::LockSession {
+                        self.validate_menu_bar_popup(context, origin, None)?;
+                    } else {
+                        self.validate_popup_context(context, origin)?;
+                    }
                 }
                 if origin.source != InputSource::Native {
                     return Err("unsupported_actor");
@@ -946,6 +980,7 @@ impl Luma {
                     | Action::ConfirmSwitcher { .. }
                     | Action::OpenApplication(_)
                     | Action::Workspace { .. }
+                    | Action::LockSession
             ) {
                 self.shell_actions.window_input_follows(permit.press_order)
             } else {
@@ -968,6 +1003,17 @@ impl Luma {
         }
         if let Actor::NativeAccessibility { invocation, .. } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
+        }
+        if request.action == Action::LockSession {
+            self.start_session_lock();
+            let id = request.id.clone();
+            self.shell_actions.results.push_back(ResultEntry {
+                request,
+                origin,
+                accepted: Instant::now(),
+                state: ActionState::Applied,
+            });
+            return Ok((id, ActionState::Applied, false));
         }
         if let Action::Overview { operation, .. } = &request.action {
             if *operation != OverviewAction::Activate {
@@ -1193,6 +1239,21 @@ mod tests {
     }
     fn request() -> Value {
         json!({"command":"shell_action", "id":1, "epoch":"a", "action_id":"00000000000000000000000000000001", "shell_generation":"1", "actor":"input", "trigger":{"press":"9007199254740993", "release":"18446744073709551615"}, "action":{"type":"activate_window", "window":"1"}})
+    }
+    #[test]
+    fn lock_session_requires_a_popup_for_every_supported_actor() {
+        let mut value = request();
+        value["action"] = json!({"type":"lock_session"});
+        assert_eq!(Request::parse(&value), Err("popup_context_required"));
+        value["popup_context"] = json!("2");
+        assert_eq!(Request::parse(&value).unwrap().action, Action::LockSession);
+
+        value["actor"] = json!("native_accessibility");
+        value["invocation"] = json!("3");
+        value.as_object_mut().unwrap().remove("trigger");
+        assert!(Request::parse(&value).is_ok());
+        value.as_object_mut().unwrap().remove("popup_context");
+        assert_eq!(Request::parse(&value), Err("popup_context_required"));
     }
     #[test]
     fn workspace_intent_binds_revision_and_exact_target_fields() {

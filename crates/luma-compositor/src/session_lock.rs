@@ -120,6 +120,10 @@ fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
 }
 
 impl Luma {
+    pub(crate) fn session_lock_available(&self) -> bool {
+        self.session_lock.executable.is_some()
+    }
+
     pub(crate) fn session_locked(&self) -> bool {
         self.session_lock.active
     }

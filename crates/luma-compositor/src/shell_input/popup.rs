@@ -881,6 +881,45 @@ impl Luma {
         }
     }
 
+    pub(crate) fn validate_menu_bar_popup(
+        &mut self,
+        id: u64,
+        origin: InputOrigin,
+        input: Option<&GesturePermit>,
+    ) -> Result<(), &'static str> {
+        self.validate_popup_context(id, origin)?;
+        let focus = self
+            .seat
+            .get_keyboard()
+            .and_then(|seat| seat.current_focus());
+        let authority = &self.shell_input.popup_authority;
+        if authority.contexts.iter().any(|context| {
+            let popup = context.binding.popup.wl_surface();
+            context.id == id
+                && input.is_none_or(|permit| {
+                    permit.surface == *popup
+                        && (permit.release.kind() != GestureKind::Button
+                            || authority.primary_releases.iter().any(|release| {
+                                release.edge == permit.release
+                                    && release.surface.as_ref() == Some(popup)
+                            }))
+                })
+                && focus
+                    .as_ref()
+                    .is_some_and(|target| target.surface() == popup)
+                && self.space.elements().any(|window| {
+                    self.is_menu_bar(window)
+                        && window.toplevel().is_some_and(|root| {
+                            root.xdg_toplevel() == context.binding.root.xdg_toplevel()
+                        })
+                })
+        }) {
+            Ok(())
+        } else {
+            Err("menu_bar_popup_required")
+        }
+    }
+
     pub(crate) fn focused_dock_preview_popup(
         &self,
         id: u64,

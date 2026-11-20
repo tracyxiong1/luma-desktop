@@ -493,6 +493,7 @@ class Desktop(QObject):
     pointerMenuArmFinished = Signal(QObject, bool, str)
     windowActionFinished = Signal(str, bool, str)
     workspaceActionFinished = Signal(str, bool, str)
+    sessionLockFinished = Signal(str, bool)
     systemActionFinished = Signal(str, bool)
     launchActionFinished = Signal(str, bool, str)
 
@@ -1017,6 +1018,14 @@ class Desktop(QObject):
                         self.socket.abort()
                         return
                     self.record_state()
+                elif isinstance(command, tuple) and command[0] == 'lock_session':
+                    action_id = command[1]
+                    applied = (message.get('status') == 'accepted'
+                        and message.get('action_id') == action_id and message.get('consumed') is True
+                        and message.get('action_state') == 'applied')
+                    if not applied:
+                        print('Lock Screen rejected:', message.get('reason'), file=sys.stderr, flush=True)
+                    self.sessionLockFinished.emit(action_id, applied)
                 elif message.get("status") == "rejected":
                     print("Control request rejected:", command, message.get("reason"), flush=True)
                     if command == "register_shell" and message.get("reason") == "shell_in_use":
@@ -1278,6 +1287,40 @@ class Desktop(QObject):
     @Slot(QObject, result=bool)
     def windowMenuFocused(self, popup):
         return self.ready and self._popups.menu_focused(popup)
+
+    @Property(bool, notify=changed)
+    def sessionLockAvailable(self):
+        return (self.ready and self.last_snapshot is not None
+                and self.last_snapshot['state'].get('session_lock_available') is True)
+
+    @Slot(QObject, QObject, str, bool, result=str)
+    def requestSessionLock(self, popup, item, press, accessible):
+        if not self.sessionLockAvailable or self.socket.state() != QLocalSocket.ConnectedState:
+            return ''
+        context = self._popups.menu_item_context(popup, item)
+        if not context:
+            return ''
+        if accessible:
+            if not self._dock_actions.native_accessibility or self._dock_actions.invocation == U64_MAX:
+                return ''
+            self._dock_actions.invocation += 1
+            actor = dict(actor='native_accessibility', invocation=str(self._dock_actions.invocation))
+        else:
+            release = self.captureInput()
+            if not canonical_u64(press) or not canonical_u64(release) or press == release:
+                return ''
+            actor = dict(actor='input', trigger=dict(press=press, release=release))
+        action_id = secrets.token_hex(16)
+        self.sequence += 1
+        request = dict(command='shell_action', id=self.sequence, epoch=self.epoch,
+                       shell_generation=self._dock_actions.generation, action_id=action_id,
+                       popup_context=context, action=dict(type='lock_session'), **actor)
+        self.pending[self.sequence] = ('lock_session', action_id)
+        encoded = (json.dumps(request) + '\n').encode()
+        if self.socket.write(encoded) != len(encoded):
+            self.socket.abort()
+            return ''
+        return action_id
 
     @Property(str, notify=changed)
     def dockThumbnailWindow(self):

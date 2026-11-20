@@ -85,7 +85,7 @@ Window {
             control_button: {x: controlButton.x + controlButton.parent.x, y: controlButton.y + controlButton.parent.y,
                 width: controlButton.width, height: controlButton.height, focused: controlButton.activeFocus},
             control_center: {visible: controlCenter.visible, native_focused: bridge.windowMenuFocused(controlCenter),
-                opening: bridge.windowMenuOpening(controlCenter)},
+                opening: bridge.windowMenuOpening(controlCenter), lock_button: controlCenter.lockGeometry()},
             menu: {pointer_gesture: desktopMenu.pointerGestureActive, pointer_release: desktopMenu.lastPointerRelease, page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
                 opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
                 focused_action: desktopMenu.focusedAction}})

@@ -18,6 +18,8 @@ Popup {
     readonly property var supply: power.view
     readonly property var mode: profiles.view
     property bool devicesExpanded: false
+    property string lockRequest: ""
+    property bool lockRejected: false
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
@@ -34,6 +36,13 @@ Popup {
     function openAccessible() {
         if (bridge.beginPopupAccessible(controls)) open()
     }
+    function lockGeometry() {
+        if (!opened || !lockButton.visible) return null
+        const point = lockButton.mapToItem(contentItem, 0, 0)
+        return {x: parentPosition.x + leftPadding + point.x,
+            y: parentPosition.y + topPadding + point.y,
+            width: lockButton.width, height: lockButton.height}
+    }
     onOpened: {
         contentItem.forceActiveFocus()
         audio.watch(true)
@@ -44,11 +53,22 @@ Popup {
     }
     onClosed: {
         devicesExpanded = false
+        lockRequest = ""
+        lockRejected = false
         audio.watch(false)
         bluetooth.watch(false)
         network.watch(false)
         power.watch(false)
         profiles.watch(false)
+    }
+    Connections {
+        target: controls.bridge
+        function onSessionLockFinished(action, applied) {
+            if (action !== controls.lockRequest) return
+            controls.lockRequest = ""
+            if (applied) controls.close()
+            else controls.lockRejected = true
+        }
     }
 
     function profileName(profile) {
@@ -62,22 +82,26 @@ Popup {
         property string targetRevision: ""
         property string revision: ""
         property string opening: ""
-        signal submit(bool accessible)
+        property string pressReceipt: ""
+        signal submit(bool accessible, string pressReceipt)
         Accessible.pressed: opening.length > 0
         onPressed: {
-            opening = controls.bridge.captureInput() ? controls.bridge.windowMenuOpening(controls) : ""
+            pressReceipt = controls.bridge.captureInput()
+            opening = pressReceipt.length ? controls.bridge.windowMenuOpening(controls) : ""
             revision = targetRevision
         }
-        onCanceled: opening = ""
+        onCanceled: { opening = ""; pressReceipt = "" }
         onClicked: {
             const original = opening
+            const press = pressReceipt
             opening = ""
+            pressReceipt = ""
             if (original.length && original === controls.bridge.windowMenuOpening(controls)
                     && revision === targetRevision)
-                submit(false)
+                submit(false, press)
         }
         Accessible.onPressAction: {
-            if (enabled) submit(true)
+            if (enabled) submit(true, "")
         }
         background: Rectangle {
             radius: theme.tokens.radius.small
@@ -198,6 +222,27 @@ Popup {
             font.pixelSize: theme.tokens.font.subtitle
             font.bold: true
             Accessible.role: Accessible.Heading
+        }
+        ReceiptButton {
+            id: lockButton
+            visible: controls.bridge.sessionLockAvailable
+            enabled: !controls.lockRequest.length
+            Layout.fillWidth: true
+            text: qsTr("Lock Screen")
+            Accessible.description: qsTr("Super+L")
+            onDoubleClicked: { opening = ""; pressReceipt = "" }
+            onSubmit: (accessible, press) => {
+                controls.lockRequest = controls.bridge.requestSessionLock(controls, lockButton, press, accessible)
+                controls.lockRejected = !controls.lockRequest.length
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: controls.lockRejected
+            text: qsTr("Couldn’t lock the screen. Try again.")
+            color: theme.tokens.colors.errorStrong
+            wrapMode: Text.WordWrap
+            onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
         }
         Label {
             text: qsTr("Sound output")
