@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import signal
 import socket
 import sys
@@ -24,10 +25,11 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_owner import CLIPBOARD_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
-from remote_files import BLOCK_BYTES, CAPABILITY, MAX_FILE_BYTES, MAX_NAME_BYTES, FileError, FileTransfer, check_name
+from remote_files import (CAPABILITY, MAX_FILE_BYTES, MAX_NAME_BYTES, FileError, FileTransfer,
+                          blocks, check_name, check_offer)
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 
-FILE_ROUTES = ('/files/list', '/files/upload', '/files/download')
+FILE_ROUTES = ('/files/list', '/files/upload', '/files/download', '/files/archive')
 
 
 @dataclass
@@ -156,7 +158,8 @@ class Handler(ProxyRequestHandler):
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
             return self.json_response(400, {'error': 'request'}, close=True)
-        if self.headers.get('Transfer-Encoding') or not 0 < size <= (20480 if clipboard else 2048):
+        limit = 20480 if clipboard or self.path == '/files/archive' else 2048
+        if self.headers.get('Transfer-Encoding') or not 0 < size <= limit:
             return self.json_response(413, {'error': 'size'}, close=True)
         try:
             data = json.loads(self.rfile.read(size))
@@ -230,6 +233,7 @@ class Handler(ProxyRequestHandler):
             generation = owner.transfer_generation(lease, 'files')
             deadline = time.monotonic() + 90
             next_check = 0
+            archive = self.path == '/files/archive'
             self.connection.settimeout(2)
 
             def authorize(force=False):
@@ -238,6 +242,8 @@ class Handler(ProxyRequestHandler):
                 if now >= deadline:
                     raise FileError('file_timeout', 408)
                 if connection.stop.is_set() or self.server.stopping.is_set() or not owner.pump_allowed(lease):
+                    raise FileError('stale_connection')
+                if archive and select.select([self.connection], [], [], 0)[0]:
                     raise FileError('stale_connection')
                 if force or now >= next_check:
                     if owner.transfer_generation(lease, 'files') != generation:
@@ -253,30 +259,31 @@ class Handler(ProxyRequestHandler):
                 store.upload(name, size, self.rfile.read1, authorize)
                 return self.json_response(201, {'name': name}, close=True)
 
-            name = check_name(data.get('name'))
-            expected = data.get('revision')
-            if not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected):
-                raise FileError('file_changed')
-            with store.download(name, expected) as (source, size):
+            if archive:
+                name = 'Luma Outbox.zip'
+                content_type = 'application/zip'
+                download = store.archive(data.get('files'), authorize)
+            else:
+                name, expected = check_offer(data)
+                content_type = 'application/octet-stream'
+                download = store.download(name, expected)
+            with download as (source, size):
                 authorize(force=True)
                 # Send the last block only after revalidating the file and lease.
                 # A stopped response is rejected by fetch when shorter than Content-Length.
                 self.send_response(200)
-                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(size))
                 self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(name, safe=''))
                 self.send_header('Connection', 'close')
                 started = True
                 self.end_headers()
                 remaining = size
-                while remaining:
-                    authorize()
-                    block = source.read(min(remaining, BLOCK_BYTES))
-                    if not block:
-                        raise FileError('file_changed')
+                for block in blocks(source, size, authorize):
                     remaining -= len(block)
                     if not remaining:
-                        store.check_download(source, expected)
+                        if not archive:
+                            store.check_download(source, expected)
                         authorize(force=True)
                     self.wfile.write(block)
         except (FileError, OwnerError, OSError) as error:

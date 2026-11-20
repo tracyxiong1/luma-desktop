@@ -7,7 +7,11 @@ const messages = {
   file_timeout: '文件传输超时，可以重试。',
   files_locked: '桌面已锁定，解锁后再传输。',
   files_busy: '上一项传输正在结束，请稍后重试。',
+  archive_limits: '请选择限额内的文件。',
+  archive_names: 'ZIP 中的文件名冲突或包含不兼容字符，请在远端重命名。',
 };
+const DEFAULT_ERROR = '文件暂时无法传输，可以重试。';
+const CONTINUE_UPLOAD = new Set(['file_name', 'file_size', 'file_exists']);
 
 export class RemoteFiles {
   constructor() {
@@ -16,12 +20,18 @@ export class RemoteFiles {
     this.input = document.querySelector('#files-input');
     this.upload = document.querySelector('#files-upload');
     this.refresh = document.querySelector('#files-refresh');
+    this.archive = document.querySelector('#files-archive');
     this.list = document.querySelector('#files-outbox');
+    this.results = document.querySelector('#files-results');
     this.status = document.querySelector('#files-status');
     this.limit = document.querySelector('#files-limit');
     this.lease = null;
     this.capability = null;
     this.request = null;
+    this.queue = [];
+    this.selected = new Map();
+    this.resultRows = new Map();
+    this.retry = false;
 
     this.button.addEventListener('click', () => {
       if (!this.lease || !this.capability) return;
@@ -29,9 +39,17 @@ export class RemoteFiles {
       void this.load();
     });
     this.panel.addEventListener('close', () => this.clear());
-    this.input.addEventListener('change', () => this.render());
+    this.input.addEventListener('change', () => {
+      this.queue = Array.from(this.input.files);
+      this.retry = false;
+      this.results.replaceChildren();
+      this.resultRows.clear();
+      this.status.textContent = '';
+      this.render();
+    });
     this.upload.addEventListener('click', () => void this.send());
     this.refresh.addEventListener('click', () => void this.load());
+    this.archive.addEventListener('click', () => void this.receiveArchive());
     this.render();
   }
 
@@ -51,23 +69,42 @@ export class RemoteFiles {
     this.input.value = '';
     this.status.textContent = '';
     this.list.replaceChildren();
+    this.results.replaceChildren();
+    this.resultRows.clear();
+    this.queue = [];
+    this.selected.clear();
+    this.retry = false;
     this.render();
   }
 
   render() {
     const enabled = Boolean(this.lease && this.capability);
     const busy = this.request !== null;
-    const file = this.input.files[0];
     this.button.disabled = !enabled;
     this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
     this.input.disabled = !enabled || busy;
-    this.upload.disabled = !enabled || busy || !file || file.size > this.capability.max_bytes;
+    const uploadError = this.capability && this.limitError(this.queue, 'size');
+    const selected = Array.from(this.selected.values());
+    const downloadError = this.capability && this.limitError(selected, 'bytes');
+    this.upload.disabled = !enabled || busy || !this.queue.length || Boolean(uploadError);
+    this.upload.textContent = this.retry ? `重试剩余 ${this.queue.length} 个文件` :
+      this.queue.length > 1 ? `上传 ${this.queue.length} 个文件` : '上传';
     this.refresh.disabled = !enabled || busy;
-    for (const button of this.list.querySelectorAll('button')) button.disabled = !enabled || busy;
-    this.limit.textContent = this.capability ? `单个文件上限 ${this.capability.max_bytes / 1048576} MiB。` : '';
-    if (enabled && !busy && file?.size > this.capability.max_bytes) {
-      this.limit.textContent = messages.file_size + this.limit.textContent;
+    this.archive.disabled = !enabled || busy || selected.length < 2 || Boolean(downloadError);
+    this.archive.textContent = selected.length > 1 ? `下载 ZIP（${selected.length}）` : '下载 ZIP';
+    for (const control of this.list.querySelectorAll('button, input')) control.disabled = !enabled || busy;
+    this.limit.textContent = this.capability ?
+      `每个文件上限 ${this.capability.max_bytes / 1048576} MiB，每批最多 ${this.capability.batch_files} 个、${this.capability.batch_bytes / 1048576} MiB。` : '';
+    if (uploadError || downloadError) this.limit.textContent += ' ' + (uploadError || downloadError);
+  }
+
+  limitError(files, sizeKey) {
+    if (files.some(file => file[sizeKey] > this.capability.max_bytes)) return messages.file_size;
+    if (files.length > this.capability.batch_files ||
+        files.reduce((total, file) => total + file[sizeKey], 0) > this.capability.batch_bytes) {
+      return messages.archive_limits;
     }
+    return '';
   }
 
   async perform(loading, work) {
@@ -81,7 +118,9 @@ export class RemoteFiles {
       const response = await fetch(path, { method: 'POST', ...options, signal: controller.signal });
       if (!response.ok) {
         const {error} = await response.json();
-        throw new Error(messages[error] ?? '文件暂时无法传输，可以重试。');
+        const failure = new Error(messages[error] ?? DEFAULT_ERROR);
+        failure.code = error;
+        throw failure;
       }
       return response;
     };
@@ -93,8 +132,7 @@ export class RemoteFiles {
     try {
       await work({post, json, lease, current});
     } catch (error) {
-      if (current()) this.status.textContent = error.name === 'TimeoutError' ? messages.file_timeout :
-        error instanceof TypeError ? '连接中断或文件已变化，可以重试。' : error.message;
+      if (current()) this.status.textContent = this.errorText(error);
     } finally {
       clearTimeout(timer);
       if (this.request === controller) {
@@ -104,19 +142,55 @@ export class RemoteFiles {
     }
   }
 
+  errorText(error) {
+    if (error.name === 'TimeoutError') return messages.file_timeout;
+    return error instanceof TypeError ? '连接中断或文件已变化，可以重试。' : error.message;
+  }
+
   async send() {
-    const file = this.input.files[0];
-    if (!file || file.size > this.capability?.max_bytes) return;
+    if (!this.queue.length || !this.capability || this.limitError(this.queue, 'size')) return;
     await this.perform('正在上传…', async ({post, lease, current}) => {
-      const response = await post('/files/upload', {
-        headers: {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
-          'X-Luma-Name': encodeURIComponent(file.name)}, body: file,
-      });
-      await response.json();
-      if (!current()) return;
-      this.input.value = '';
-      this.status.textContent = '已存入远端 Remote Inbox。';
+      const files = this.queue.slice();
+      let completed = 0;
+      let latest = '';
+      for (let i = 0; i < files.length && current(); i++) {
+        const file = files[i];
+        this.status.textContent = `正在上传 ${i + 1} / ${files.length}…`;
+        try {
+          const response = await post('/files/upload', {
+            headers: {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
+              'X-Luma-Name': encodeURIComponent(file.name)}, body: file,
+          });
+          await response.json();
+          if (!current()) return;
+          this.queue = this.queue.filter(item => item !== file);
+          latest = '已存入远端 Remote Inbox。';
+          this.uploadResult(file, latest);
+          completed++;
+        } catch (error) {
+          if (!current()) return;
+          latest = this.errorText(error);
+          this.uploadResult(file, latest);
+          if (!CONTINUE_UPLOAD.has(error.code)) break;
+        }
+      }
+      if (current()) {
+        this.input.value = '';
+        this.retry = Boolean(this.queue.length);
+        this.status.textContent = files.length === 1 ? latest :
+          `已上传 ${completed} 个，剩余 ${this.queue.length} 个。`;
+      }
     });
+  }
+
+  uploadResult(file, result) {
+    let item = this.resultRows.get(file);
+    if (!item) {
+      item = document.createElement('li');
+      this.resultRows.set(file, item);
+      this.results.append(item);
+    }
+    item.textContent = `${file.name} · ${result}`;
   }
 
   async load() {
@@ -124,15 +198,24 @@ export class RemoteFiles {
       const response = await json('/files/list');
       const {files, truncated} = await response.json();
       if (!current()) return;
+      this.selected.clear();
       this.list.replaceChildren(...files.map(file => {
         const item = document.createElement('li');
+        const choice = document.createElement('input');
+        choice.type = 'checkbox';
+        choice.setAttribute('aria-label', `选择 ${file.name}`);
+        choice.addEventListener('change', () => {
+          if (choice.checked) this.selected.set(file.name, file);
+          else this.selected.delete(file.name);
+          this.render();
+        });
         const button = document.createElement('button');
         button.textContent = file.name;
         button.title = `下载 ${file.name}`;
         button.addEventListener('click', () => void this.receive(file));
         const size = document.createElement('span');
         size.textContent = `${file.bytes.toLocaleString()} B`;
-        item.append(button, size);
+        item.append(choice, button, size);
         return item;
       }));
       this.status.textContent = truncated ? '仅显示部分文件，请整理远端发件箱。' :
@@ -146,13 +229,33 @@ export class RemoteFiles {
       const blob = await response.blob();
       if (!current()) return;
       if (blob.size !== file.bytes) throw new Error('下载不完整，请刷新后重试。');
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = href;
-      link.download = file.name;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(href), 1000);
-      this.status.textContent = '文件已交给浏览器保存。';
+      this.save(blob, file.name);
     });
+  }
+
+  async receiveArchive() {
+    const files = Array.from(this.selected.values());
+    if (files.length < 2 || !this.capability || this.limitError(files, 'bytes')) return;
+    await this.perform('正在打包和下载…', async ({json, current}) => {
+      const response = await json('/files/archive', {
+        files: files.map(({name, revision}) => ({name, revision})),
+      });
+      const blob = await response.blob();
+      if (!current()) return;
+      if (blob.size !== Number(response.headers.get('Content-Length')) || blob.type !== 'application/zip') {
+        throw new Error('ZIP 下载不完整，请刷新后重试。');
+      }
+      this.save(blob, 'Luma Outbox.zip');
+    });
+  }
+
+  save(blob, name) {
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    this.status.textContent = '文件已交给浏览器保存。';
   }
 }

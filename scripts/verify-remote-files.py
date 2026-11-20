@@ -12,12 +12,13 @@ import signal
 import socket
 import tempfile
 from urllib.parse import parse_qs, quote, urlsplit
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
-from remote_files import CAPABILITY, MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS
+from remote_files import CAPABILITY, MAX_BATCH_FILES, MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS
 from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,6 +142,88 @@ def default_session(root, playwright, record):
             browser.close()
 
 
+def exercise_batch(desk, inbox, outbox, downloads, record):
+    page = desk.page
+    picker = page.locator('#files-input')
+    upload = page.locator('#files-upload')
+    conflict, next_name = 'batch-conflict.bin', '批量 新文件.bin'
+    marker = b'existing file'
+    (inbox/conflict).write_bytes(marker)
+
+    def entry(name, data):
+        return {'name':name, 'mimeType':'application/octet-stream', 'buffer':data}
+
+    desk.button.click()
+    expect(page.locator('#files-refresh')).to_be_enabled()
+    picker.set_input_files([entry(f'item-{i}.bin',b'') for i in range(MAX_BATCH_FILES+1)])
+    expect(upload).to_be_disabled()
+    expect(page.locator('#files-limit')).to_contain_text('请选择限额内')
+    picker.set_input_files([entry(conflict,b'upload'),entry(next_name,PAYLOAD)])
+    upload.click()
+    expect(desk.status).to_contain_text('已上传 1 个，剩余 1 个')
+    results = page.locator('#files-results')
+    expect(results).to_contain_text('已有同名文件')
+    expect(results).to_contain_text(next_name)
+    assert (inbox/conflict).read_bytes()==marker and (inbox/next_name).read_bytes()==PAYLOAD
+    (inbox/conflict).unlink()
+    expect(upload).to_have_text('重试剩余 1 个文件')
+    upload.click()
+    expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+    assert (inbox/conflict).read_bytes()==b'upload' and (inbox/next_name).read_bytes()==PAYLOAD
+    expect(results.locator('li')).to_have_count(2)
+    desk.close_panel()
+    record('browser selects multiple files, reports per-file conflict, and retries only the remaining upload')
+
+    empty = outbox/'空文件.txt'
+    empty.touch()
+    desk.button.click()
+    archive = page.locator('#files-archive')
+    def select_files():
+        for name in (FILENAME, empty.name):
+            page.get_by_role('checkbox',name='选择 '+name,exact=True).check()
+        expect(archive).to_be_enabled()
+    select_files()
+    empty.write_bytes(b'new')
+    archive.click()
+    expect(desk.status).to_contain_text('远端文件已变化')
+    assert not (downloads/'Luma Outbox.zip').exists()
+    empty.write_bytes(b'')
+    page.locator('#files-refresh').click()
+    expect(archive).to_be_disabled()
+    select_files()
+    page.screenshot(path=str(desk.run/'remote-files-batch.png'))
+    archive.click()
+    bundle = downloads/'Luma Outbox.zip'
+    wait(bundle.is_file,'actual browser saves ZIP to its isolated profile')
+    with ZipFile(bundle) as zipped:
+        assert set(zipped.namelist())=={FILENAME,empty.name}
+        assert zipped.testzip() is None and zipped.read(FILENAME)==PAYLOAD and zipped.read(empty.name)==b''
+    desk.close_panel()
+    record('stale archive revisions are rejected, then Chromium downloads a valid ZIP with original Unicode names and bytes')
+
+    collision = outbox/'混合 Case.txt'
+    collision.write_bytes(b'one')
+    other = outbox/'混合 case.txt'
+    other.write_bytes(b'two')
+    oversized = []
+    for i in range(5):
+        path = outbox/f'batch-limit-{i}.bin'
+        with path.open('wb') as stream:
+            stream.truncate(MAX_FILE_BYTES)
+        oversized.append(path)
+    _, listing = desk.post('/files/list')
+    offers = {row['name']:row for row in listing['files']}
+    def post(selected):
+        return desk.post('/files/archive',{'files':[offers[path.name] for path in selected]})
+    assert post([empty]*2)==(400,{'error':'archive_names'})
+    assert post([collision,other])==(400,{'error':'archive_names'})
+    assert post([empty]*(MAX_BATCH_FILES+1))==(400,{'error':'archive_limits'})
+    assert post(oversized)==(413,{'error':'archive_limits'})
+    for path in [empty,collision,other,*oversized]:
+        path.unlink()
+    record('archive validates selected count, total bytes and potentially colliding ZIP entry names on the server')
+
+
 def exercise(desk, commands, downloads, playwright, record):
     page, run, control = desk.page, desk.run, desk.control
     directories = run/'remote-files'
@@ -212,6 +295,7 @@ def exercise(desk, commands, downloads, playwright, record):
     desk.close_panel()
     assert external.read_bytes()==b'private outside marker'
     record('an actual browser download preserves UTF-8 name and bytes, and Outbox omits directories, links, FIFOs and oversized files')
+    exercise_batch(desk,inbox,outbox,downloads,record)
 
     _,listing = desk.post('/files/list')
     offer = listing['files'][0]
@@ -277,6 +361,7 @@ def exercise(desk, commands, downloads, playwright, record):
         assert desk.response(connection)==(409,{'error':'files_locked'})
     assert not (inbox/'locked.bin').exists() and not list(staging.iterdir())
     assert desk.post('/files/list')==(409,{'error':'files_locked'})
+    assert desk.post('/files/archive',{'files':[]})==(409,{'error':'files_locked'})
     page.locator('canvas').focus()
     page.keyboard.press('a')
     page.keyboard.press('Enter')

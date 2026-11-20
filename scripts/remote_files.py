@@ -6,8 +6,11 @@ from pathlib import Path
 import re
 import secrets
 import stat
+from tempfile import TemporaryFile
 import threading
+import time
 import unicodedata
+from zipfile import ZipFile, ZipInfo
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_INBOX_BYTES = 256 * 1024 * 1024
@@ -15,7 +18,10 @@ MAX_ITEMS = 128
 MAX_LIST_SCAN = 1024
 BLOCK_BYTES = 64 * 1024
 MAX_NAME_BYTES = 240
-CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS)
+MAX_BATCH_FILES = 16
+MAX_BATCH_BYTES = 128 * 1024 * 1024
+CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
+                  batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES)
 DIRECTORIES = ('Inbox', 'Outbox', '.staging')
 PART_NAME = re.compile(r'upload-[a-f0-9]{32}\Z')
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -43,6 +49,27 @@ def readable_file(info):
 def revision(info):
     fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
     return hashlib.sha256(':'.join(map(str, fields)).encode('ascii')).hexdigest()
+
+
+def check_offer(data):
+    if not isinstance(data, dict):
+        raise FileError('file_request', 400)
+    name = check_name(data.get('name'))
+    expected = data.get('revision')
+    if not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected):
+        raise FileError('file_changed')
+    return name, expected
+
+
+def blocks(source, size, authorize):
+    remaining = size
+    while remaining:
+        authorize()
+        block = source.read(min(remaining, BLOCK_BYTES))
+        if not block:
+            raise FileError('file_changed')
+        remaining -= len(block)
+        yield block
 
 
 class FileTransfer:
@@ -157,6 +184,48 @@ class FileTransfer:
             with os.fdopen(fd, 'rb') as source:
                 self.check_download(source, expected)
                 yield source, original.st_size
+
+    @contextmanager
+    def archive(self, selection, authorize):
+        if not isinstance(selection, list) or not 2 <= len(selection) <= MAX_BATCH_FILES:
+            raise FileError('archive_limits', 400)
+        offers = [check_offer(item) for item in selection]
+        names = set()
+        for name, _ in offers:
+            key = unicodedata.normalize('NFC', name).casefold()
+            if key in names or name.endswith('.') or any(char in '<>:"|?*' for char in name):
+                raise FileError('archive_names', 400)
+            names.add(key)
+
+        with ExitStack() as close:
+            files = []
+            total = 0
+            for name, expected in offers:
+                authorize()
+                source, size = close.enter_context(self.download(name, expected))
+                total += size
+                if total > MAX_BATCH_BYTES:
+                    raise FileError('archive_limits', 413)
+                files.append((name, expected, source, size))
+            staging, = close.enter_context(self.directories('.staging'))
+            bundle = close.enter_context(TemporaryFile(dir=f'/proc/self/fd/{staging}'))
+            with ZipFile(bundle, mode='w') as zip_file:
+                for name, expected, source, size in files:
+                    modified = os.fstat(source.fileno()).st_mtime
+                    # ZIP timestamps cover 1980 through 2107.
+                    stamp = time.gmtime(min(max(modified, 315532800), 4354819198))[:6]
+                    entry = ZipInfo(name, stamp)
+                    entry.file_size = size
+                    with zip_file.open(entry, mode='w') as target:
+                        for block in blocks(source, size, authorize):
+                            target.write(block)
+                    self.check_download(source, expected)
+            for _, expected, source, _ in files:
+                self.check_download(source, expected)
+            authorize(force=True)
+            size = bundle.tell()
+            bundle.seek(0)
+            yield bundle, size
 
     @staticmethod
     def check_download(source, expected):

@@ -52,13 +52,17 @@
   </div>
   <label for="files-input">上传到远端 Remote Inbox</label>
   <div class="files-upload-row">
-    <input id="files-input" type="file">
+    <input id="files-input" type="file" multiple>
     <button id="files-upload" type="button">上传</button>
   </div>
   <p id="files-limit"></p>
+  <ul id="files-results" aria-label="上传结果"></ul>
   <div class="files-section">
     <h3>从远端 Remote Outbox 下载</h3>
-    <button id="files-refresh" type="button">刷新</button>
+    <div class="files-download-actions">
+      <button id="files-archive" type="button">下载 ZIP</button>
+      <button id="files-refresh" type="button">刷新</button>
+    </div>
   </div>
   <ul id="files-outbox"></ul>
   <p id="files-status" role="status"></p>
