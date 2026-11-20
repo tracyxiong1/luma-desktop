@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Verify the real loopback viewer in headed Firefox and hand off to Chromium."""
+import argparse
+import base64
+from contextlib import contextmanager
+from io import BytesIO
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import tempfile
+from urllib.parse import urlsplit
+
+from PIL import Image, ImageChops
+from playwright.sync_api import expect, sync_playwright
+
+from browser_fixture import BrowserFixture
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
+LAUNCH = CLIPBOARD['LAUNCH']
+READ = CLIPBOARD['READ']
+VIEWER = CLIPBOARD['Viewer']
+APP = 'org.luma.Probe'
+DPR = 1.5
+
+
+def display_state(desk, width, height, scale):
+    page = desk.page
+
+    def ready():
+        state = desk.control.state()['state']
+        canvas = state['output_canvas'] or state['outputs'][0]
+        if (canvas['width'],canvas['height'],canvas['scale']) != (width,height,scale):
+            return None
+        physical = [round(width*scale),round(height*scale)]
+        browser = page.evaluate('''() => {
+          const canvas = document.querySelector("canvas");
+          return {state: document.body.dataset.state, size: canvas && [canvas.width, canvas.height]};
+        }''')
+        return canvas if browser == {'state':'connected','size':physical} else None
+
+    return wait(ready,'actual Firefox and compositor geometry',20)
+
+
+def frame_match(desk, evidence):
+    session = desk.session
+    page = desk.page
+
+    def capture_frames():
+        frame = page.locator('canvas').evaluate("c => c.toDataURL('image/png').split(',')[1]")
+        browser = Image.open(BytesIO(base64.b64decode(frame))).convert('RGB')
+        source = capture(session['display'],session['xauthority'],evidence/'firefox-source.png',session['host_window'])
+        browser.save(evidence/'firefox-decoded.png')
+        region = (90,100,980,640)
+        if ImageChops.difference(browser.crop(region), source.crop(region)).getbbox() is not None:
+            return None
+        return {'equal_region':region,'framebuffer':list(browser.size)}
+
+    return wait(capture_frames,'pixel-exact Qt and desktop sample in Firefox',15)
+
+
+def exercise_firefox(desk, browser, run, browser_home, record):
+    page, control = desk.page, desk.control
+    link = (run/'remote-url').read_text().strip()
+    anonymous = page.context.new_page()
+    try:
+        anonymous.goto(desk.base+'/')
+        expect(anonymous.locator('body')).to_have_attribute('data-state','unauthorized')
+    finally:
+        anonymous.close()
+    encodings = []
+    input_frames = []
+
+    def track(ws):
+        if urlsplit(ws.url).path != '/websocket':
+            return
+        def sent(frame):
+            if isinstance(frame,bytes) and frame and frame[0] in (4,5,255):
+                input_frames.append(frame.hex())
+            if isinstance(frame,bytes) and len(frame)>=4 and frame[0]==2:
+                count = int.from_bytes(frame[2:4],'big')
+                if len(frame)==4+count*4:
+                    encodings.append([int.from_bytes(frame[i:i+4],'big',signed=True)
+                                      for i in range(4,len(frame),4)])
+        ws.on('framesent',sent)
+
+    page.on('websocket',track)
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    page.evaluate('''() => {
+      window.focusEvents = [];
+      for (const name of ['blur', 'focus', 'visibilitychange']) {
+        window.addEventListener(name, e => {
+          window.focusEvents.push([name, e.target.tagName || null, document.hasFocus(), document.hidden]);
+        }, true);
+      }
+    }''')
+    assert urlsplit(page.url).fragment == '' and page.evaluate('document.cookie') == ''
+    assert page.evaluate('devicePixelRatio') == DPR
+    assert encodings and {0,1,5} <= set(encodings[-1]) and 7 not in encodings[-1]
+    display_state(desk,1280,800,DPR)
+    record('Firefox rejects anonymous use, authenticates from the link and decodes a lossless fractional-DPR framebuffer',
+           encodings=encodings[-1],**frame_match(desk,run))
+    first_window = desk.window(APP)['id']
+
+    def notes():
+        return READ(run/'qt-ime.json')
+
+    def editor():
+        desk.click_window(APP,100,180)
+        wait(lambda:notes().get('focused'),'actual Notes editor receives browser click')
+
+    editor()
+    page.keyboard.type('fox',delay=45)
+    wait(lambda:notes().get('text')=='fox','physical Firefox keystrokes')
+    page.keyboard.press('Control+a')
+    page.keyboard.press('Backspace')
+    page.locator('#ime').click()
+    page.keyboard.type('nihao',delay=80)
+    wait(lambda:notes().get('preedit','').replace(' ','')=='nihao','Fcitx preedit through Firefox')
+    popup = wait(lambda:desk.window(APP)['input_popups'],'actual Fcitx candidate buffer')
+    page.screenshot(path=str(run/'firefox-ime.png'))
+    page.keyboard.press('Space')
+    wait(lambda:notes().get('text')=='你好' and not notes().get('preedit'),'actual Fcitx commit in Qt')
+    page.locator('#ime').click()
+    page.keyboard.type('-fox',delay=45)
+    wait(lambda:notes().get('text')=='你好-fox','mixed input after returning to Latin')
+    record('Firefox pointer and key events drive real Qt text and candidate-backed Fcitx Pinyin',candidate=popup[0])
+
+    def held():
+        info = control.request('metrics')
+        return [info['keyboard_pressed_count'],info['pointer_buttons_pressed']]
+    editor()
+    page.keyboard.down('Control')
+    page.mouse.down()
+    wait(lambda:all(held()),'compositor sees pressed Firefox modifier and button')
+    first_frame = len(input_frames)
+    try:
+        page.locator('#fit').focus()
+        expect(page.locator('#fit')).to_be_focused()
+        wait(lambda:held()==[0,0],'leaving the Firefox canvas releases actual compositor input')
+    finally:
+        focus_trace = dict(held=held(), events=page.evaluate('window.focusEvents'),
+                           frames=input_frames[first_frame:first_frame+32])
+        (run/'firefox-focus-trace.json').write_text(json.dumps(focus_trace,indent=2)+'\n')
+    page.mouse.up()
+    page.keyboard.up('Control')
+    assert desk.window(APP)['id']==first_window
+    record('moving Firefox focus from the canvas to the toolbar clears the real held modifier and pointer button')
+
+    page.locator('#resize').check()
+    page.set_viewport_size({'width':1044,'height':756})
+    width,height = page.locator('#desktop').evaluate('''desktop => {
+      const r=desktop.getBoundingClientRect();
+      return [Math.floor(r.width / 4) * 4, Math.floor(r.height / 4) * 4];
+    }''')
+    resized = display_state(desk,width,height,DPR)
+    assert (width,height)!=(1280,800)
+    page.locator('#resize').uncheck()
+    display_state(desk,1280,800,DPR)
+    editor()
+    page.keyboard.press('Control+End')
+    page.keyboard.type('-resized',delay=45)
+    wait(lambda:notes().get('text')=='你好-fox-resized','post-resize pointer and input')
+    record('Firefox viewport resize applies a real new fractional framebuffer and keeps controls aligned',
+           resized=[width,height,resized['physical_width'],resized['physical_height']])
+
+    transferred = 'Firefox 手动剪贴板\nsecond line'
+    desk.send_text(transferred)
+    desk.close_panel()
+    editor()
+    page.keyboard.press('Control+a')
+    page.keyboard.press('Control+v')
+    wait(lambda:notes().get('text')==transferred,'Firefox clipboard upload reaches actual Qt paste')
+    editor()
+    generation = desk.generation()
+    page.keyboard.press('Control+a')
+    page.keyboard.press('Control+c')
+    wait(lambda:desk.generation()>generation,'Qt owns a fresh native text clipboard')
+    assert desk.receive_text()==transferred
+    desk.panel.locator('#clipboard-copy').click()
+    # Use Firefox's separately owned X11 clipboard as the downstream observer.
+    expect(desk.status).to_have_text('已复制到本机。')
+    received = subprocess.check_output(['xclip','-selection','clipboard','-o'],env=browser.env,timeout=3)
+    assert received.decode()==transferred
+    desk.close_panel()
+    record('Firefox explicitly transfers text through native Qt and its own X11 system clipboard')
+
+    binary = bytes(range(256))*64
+    root = run/'remote-files'
+    page.locator('#files-open').click()
+    status = page.locator('#files-status')
+    expect(status).to_contain_text('没有可下载')
+    source = 'Firefox 二进制.bin'
+    page.locator('#files-input').set_input_files(
+        {'name':source,'mimeType':'application/octet-stream','buffer':binary})
+    page.locator('#files-upload').click()
+    expect(status).to_contain_text('已存入远端')
+    assert (root/'Inbox'/source).read_bytes()==binary
+    (root/'Outbox'/source).write_bytes(binary)
+    page.locator('#files-refresh').click()
+    with page.expect_download(timeout=12000) as event:
+        page.locator('#files-outbox').get_by_role('button',name=source,exact=True).click()
+    actual = event.value
+    assert actual.suggested_filename==source
+    target = browser_home/'firefox-download.bin'
+    actual.save_as(target)
+    assert target.read_bytes()==binary
+    page.locator('#files-panel').get_by_role('button',name='关闭').click()
+    record('Firefox file picker and download preserve a real binary file and Unicode filename',
+           downloaded_sha256=hashlib.sha256(binary).hexdigest())
+    return first_window
+
+
+def handoff(firefox, chromium, run, record, original):
+    page = chromium.page
+    control = firefox.control
+    previous = firefox.leases[-1]
+    adopted = VIEWER(page,run,firefox.session,control)
+    page.goto((run/'remote-url').read_text().strip())
+    expect(page.locator('body')).to_have_attribute('data-state','busy')
+    assert not adopted.leases and firefox.owner()['browser_lease']==previous
+    firefox.page.locator('#disconnect').click()
+    wait(lambda:firefox.owner()['phase']=='fenced','Firefox lease withdraws and reaches fence')
+    page.locator('#reconnect').click()
+    adopted.ready()
+    chromium.focus()
+    assert adopted.leases[-1]!=previous and adopted.window(APP)['id']==original
+    reply = adopted.post(1,lease=previous)
+    assert reply==(409,{'error':'stale_connection'})
+    adopted.click_window(APP,100,180)
+    page.keyboard.press('Control+End')
+    page.keyboard.type('-chromium',delay=45)
+    wait(lambda:READ(run/'qt-ime.json').get('text','').endswith('-chromium'),
+         'Chromium sends fresh input to the original Qt Notes')
+    page.locator('#disconnect').click()
+    wait(lambda:firefox.owner()['phase']=='fenced','Chromium generation retires')
+    firefox.page.locator('#reconnect').click()
+    firefox.ready()
+    assert firefox.leases[-1] not in (previous,adopted.leases[-1])
+    assert firefox.window(APP)['id']==original
+    assert not firefox.errors and not adopted.errors
+    record('exclusive control and keyboard ownership hand off from Firefox to Chromium and back to the same Qt window')
+
+
+@contextmanager
+def owned_process(argv, environment, log=subprocess.DEVNULL):
+    process = subprocess.Popen(argv, env=environment, stdout=log, stderr=log, start_new_session=True)
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+
+
+def standalone_focus(run, control, browser, directory, binary, record):
+    profile = directory/'profile'
+    profile.mkdir(mode=0o700)
+    (profile/'user.js').write_text(
+        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+        'user_pref("browser.startup.homepage_override.mstone", "ignore");\n'
+        'user_pref("browser.aboutwelcome.enabled", false);\n'
+        'user_pref("browser.translations.automaticallyPopup", false);\n')
+    connection = directory/'connect.html'
+    connection.write_text('<script>location.replace('+
+                          json.dumps((run/'remote-url').read_text().strip())+')</script>')
+    connection.chmod(0o600)
+    environment = browser.env.copy()
+    environment.pop('DBUS_SESSION_BUS_ADDRESS',None)
+    environment.pop('SESSION_MANAGER',None)
+
+    def xdotool(*arguments, check=True):
+        return subprocess.run(['xdotool',*map(str,arguments)], env=environment,
+                              capture_output=True, text=True, check=check, timeout=4).stdout.strip()
+
+    def window(process, title):
+        output = xdotool('search','--all','--onlyvisible','--pid',process.pid,'--name',title,check=False)
+        return next(iter(output.splitlines()),None)
+
+    def pressed():
+        metrics = control.request('metrics')
+        return [metrics['keyboard_pressed_count'],metrics['pointer_buttons_pressed']]
+
+    try:
+        with owned_process(['dbus-run-session','--','xfwm4','--compositor=off'],environment):
+            wait(lambda:'_NET_SUPPORTING_WM_CHECK(WINDOW)' in subprocess.check_output(
+                ['xprop','-root','_NET_SUPPORTING_WM_CHECK'],env=environment,text=True,timeout=3),
+                'private X11 window manager')
+            with (directory/'firefox.log').open('wb') as log, owned_process(
+                    [str(binary),'--no-remote','--new-instance','--profile',str(profile),
+                     '--width','1440','--height','1040',connection.as_uri()],environment,log) as firefox:
+                wid = wait(lambda:window(firefox,'^Luma Desktop'),'standalone Firefox window')
+                wait(lambda:control.request('remote_input_status')['remote_input']['phase']=='active',
+                     'standalone Firefox owns a real remote lease')
+                xdotool('windowactivate','--sync',wid)
+
+                def notes_frame():
+                    frame = capture(environment['DISPLAY'],environment['XAUTHORITY'],
+                                    directory/'firefox-window.png',wid)
+                    return frame.width>410 and frame.height>400 and min(frame.getpixel((410,400)))>185
+                wait(notes_frame,'browser window displays the actual Notes surface')
+
+                def notes_input():
+                    if READ(run/'qt-ime.json').get('text','').endswith('x'):
+                        return True
+                    xdotool('mousemove','--window',wid,410,400,'click',1,'key','x')
+                    return False
+
+                wait(notes_input,'standalone viewer has enabled actual Notes input')
+                try:
+                    xdotool('mousemove','--window',wid,410,400,'click',1,'keydown','Control_L','mousedown',1)
+                    before = wait(lambda: held if all(held:=pressed()) else None,
+                                  'standalone Firefox holds both remote inputs')
+                    with owned_process(['xmessage','-title','Luma Native Focus Target','Separate focus target'],
+                                       environment) as other:
+                        def target_window():
+                            if other.poll() is not None:
+                                raise AssertionError('Native focus target exited early')
+                            names = xdotool('search','--onlyvisible','--name',
+                                            '^Luma Native Focus Target',check=False).splitlines()
+                            return names[0] if names else None
+                        target = wait(target_window,'owned native focus target')
+                        xdotool('windowactivate','--sync',target)
+                        assert xdotool('getwindowfocus')==target
+                        wait(lambda:pressed()==[0,0],'actual native window focus clears both remote inputs',8)
+                        record('standalone Firefox releases held keyboard and pointer after a real X11 window switch',
+                               runtime=subprocess.check_output([binary,'--version'],env=environment,text=True).strip(),
+                               executable_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                               pressed_before=before,pressed_after=pressed())
+                finally:
+                    xdotool('mouseup',1,'keyup','Control_L',check=False)
+    finally:
+        connection.unlink(missing_ok=True)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--firefox-executable',type=Path,help='use this explicitly selected Playwright-patched Firefox')
+    parser.add_argument('--native-firefox',type=Path,help='also test physical X11 focus in this standalone Firefox')
+    args=parser.parse_args()
+    base=Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-firefox-'))
+    print(base,flush=True)
+    home, browser_home, chrome_home, run = (base/name for name in
+        ('desktop-home','firefox-home','chromium-home','session'))
+    for directory in (home,browser_home,chrome_home):
+        directory.mkdir(mode=0o700)
+    result={'passed':False,'checks':[]}
+    def record(name,**values):
+        result['checks'].append(dict(name=name,**values))
+        print(name,flush=True)
+    try:
+        flags=['--with-ime','--with-remote-clipboard','--with-remote-files']
+        with LAUNCH(run,home,None,remote=True,extra_args=flags) as (_,session), sync_playwright() as p, \
+                ControlClient(session['runtime']) as control:
+            executable = args.firefox_executable or Path(p.firefox.executable_path)
+            result['firefox_executable_sha256']=hashlib.sha256(executable.read_bytes()).hexdigest()
+            browser=BrowserFixture(run,p,firefox=True,firefox_executable=args.firefox_executable,
+                                   device_scale_factor=DPR,environment={'HOME':str(browser_home)})
+            try:
+                result['firefox_version']=browser.browser.version
+                desk=VIEWER(browser.page,run,session,control)
+                original=exercise_firefox(desk,browser,run,browser_home,record)
+                second_run = base/'chromium'
+                second_run.mkdir()
+                chrome=BrowserFixture(second_run,p,environment={'HOME':str(chrome_home)})
+                try:
+                    result['chromium_version']=chrome.browser.version
+                    handoff(desk,chrome,run,record,original)
+                finally:
+                    chrome.close()
+                if args.native_firefox:
+                    directory=base/'native-firefox'
+                    native_home=directory/'home'
+                    native_home.mkdir(parents=True,mode=0o700)
+                    with LAUNCH(directory/'session',native_home,None,remote=True) as (_,native), \
+                            ControlClient(native['runtime']) as native_control:
+                        standalone_focus(directory/'session',native_control,browser,directory,
+                                         args.native_firefox.resolve(),record)
+                        assert native['compositor_build']==session['compositor_build']
+            finally:
+                browser.close()
+            result['running_core_sha256']=hashlib.sha256(
+                Path('/proc',str(session['compositor_pid']),'exe').read_bytes()).hexdigest()
+            assert result['running_core_sha256']==session['compositor_build']['sha256']
+        result['passed']=True
+    finally:
+        (base/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+
+
+if __name__=='__main__':
+    main()

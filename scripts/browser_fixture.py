@@ -1,4 +1,4 @@
-"""Owned, sandboxed Chromium on a separate authenticated Xvfb for measurements."""
+"""Owned browsers on a separate authenticated Xvfb for measurements."""
 import os
 from pathlib import Path
 import secrets
@@ -10,7 +10,8 @@ from display_lease import DisplayLease, wait_xserver
 
 
 class BrowserFixture:
-    def __init__(self, run, playwright, size=(1440, 1040), *, environment=None):
+    def __init__(self, run, playwright, size=(1440, 1040), *, environment=None,
+                 firefox=False, firefox_executable=None, device_scale_factor=1):
         self.children = []
         self.browser = None
         self.display_lease = None
@@ -27,6 +28,15 @@ class BrowserFixture:
                                                       stdout=log, stderr=log, start_new_session=True,
                                                       pass_fds=(self.display_lease.fd,)))
             wait_xserver(self.children[-1], display)
+            if firefox:
+                self.env.update(MOZ_ENABLE_WAYLAND='0', GDK_BACKEND='x11')
+                self.browser = playwright.firefox.launch(headless=False, env=self.env,
+                    executable_path=firefox_executable)
+                context = self.browser.new_context(
+                    viewport={'width':size[0], 'height':size[1]},
+                    device_scale_factor=device_scale_factor, accept_downloads=True)
+                self.page = context.new_page()
+                return
             profile = run / 'browser-profile'
             with (run / 'browser.log').open('wb') as log:
                 self.children.append(subprocess.Popen([
