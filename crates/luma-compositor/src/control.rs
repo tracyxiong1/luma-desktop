@@ -335,6 +335,19 @@ impl Control {
                                 reply["reason"] = json!("invalid_application_material");
                             }
                         }
+                        "clipboard_history" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else {
+                                match state.clipboard_history_command(&request) {
+                                    Ok(history) => {
+                                        reply["status"] = json!("accepted");
+                                        reply["history"] = history;
+                                    }
+                                    Err(reason) => reply["reason"] = json!(reason),
+                                }
+                            }
+                        }
                         "set_dock_material" | "set_popup_material" => {
                             let radius = request["radius"]
                                 .as_u64()

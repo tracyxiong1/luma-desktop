@@ -1,5 +1,6 @@
 //! Rootless X11 compatibility in this session only. The launcher supplies a private cookie.
 use crate::{
+    clipboard_history::SelectionOwner,
     focus::KeyboardFocus,
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
     tiling::TileDrag,
@@ -33,6 +34,20 @@ pub(crate) struct FileOffer {
     id: u64,
     target: XdndImportTarget,
     drag: data_device::ServerDnDGrab<Luma>,
+}
+
+impl Luma {
+    pub(crate) fn publish_xwayland_selection(
+        &mut self,
+        target: SelectionTarget,
+        mimes: Option<Vec<String>>,
+    ) {
+        if let Some(xwm) = self.xwm.as_mut() {
+            if let Err(error) = xwm.new_selection(target, mimes) {
+                tracing::warn!(?target, %error, "Wayland to X11 selection offer failed");
+            }
+        }
+    }
 }
 
 pub fn start(
@@ -414,6 +429,19 @@ impl XwmHandler for Luma {
         mime_type: String,
         fd: std::os::fd::OwnedFd,
     ) {
+        if target == SelectionTarget::Clipboard {
+            let history =
+                data_device::current_data_device_selection_userdata(&self.seat).and_then(|owner| {
+                    match &*owner {
+                        SelectionOwner::History(id) => Some(*id),
+                        SelectionOwner::Xwayland(_) => None,
+                    }
+                });
+            if let Some(id) = history {
+                self.deliver_history_text(id, &mime_type, fd);
+                return;
+            }
+        }
         let result = match target {
             SelectionTarget::Clipboard => {
                 data_device::request_data_device_client_selection(&self.seat, mime_type, fd)
@@ -433,11 +461,12 @@ impl XwmHandler for Luma {
             match target {
                 SelectionTarget::Clipboard => {
                     self.clipboard_generation += 1;
+                    self.observe_history_selection(None);
                     data_device::set_data_device_selection(
                         &self.display_handle,
                         &self.seat,
                         mime_types,
-                        xwm,
+                        SelectionOwner::Xwayland(xwm),
                     );
                 }
                 SelectionTarget::Primary => {
@@ -446,7 +475,7 @@ impl XwmHandler for Luma {
                         &self.display_handle,
                         &self.seat,
                         mime_types,
-                        xwm,
+                        SelectionOwner::Xwayland(xwm),
                     );
                 }
             }
@@ -455,16 +484,16 @@ impl XwmHandler for Luma {
     fn cleared_selection(&mut self, xwm: XwmId, target: SelectionTarget) {
         match target {
             SelectionTarget::Clipboard => {
-                if data_device::current_data_device_selection_userdata(&self.seat)
-                    .is_some_and(|owner| *owner == xwm)
-                {
+                if data_device::current_data_device_selection_userdata(&self.seat).is_some_and(
+                    |owner| matches!(&*owner, SelectionOwner::Xwayland(id) if *id == xwm),
+                ) {
                     data_device::clear_data_device_selection(&self.display_handle, &self.seat);
                 }
             }
             SelectionTarget::Primary => {
-                if primary_selection::current_primary_selection_userdata(&self.seat)
-                    .is_some_and(|owner| *owner == xwm)
-                {
+                if primary_selection::current_primary_selection_userdata(&self.seat).is_some_and(
+                    |owner| matches!(&*owner, SelectionOwner::Xwayland(id) if *id == xwm),
+                ) {
                     primary_selection::clear_primary_selection(&self.display_handle, &self.seat);
                     self.primary_generation += 1;
                 }

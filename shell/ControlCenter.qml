@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 Popup {
     id: controls
@@ -18,6 +19,10 @@ Popup {
     readonly property var supply: power.view
     readonly property var mode: profiles.view
     property bool devicesExpanded: false
+    property bool clipboardOpen: false
+    signal clipboardDiagnosticsChanged()
+    readonly property var clipboard: bridge.clipboardHistory
+    readonly property var nativeMenuWindow: contentItem.Window.window
     property string lockRequest: ""
     property bool lockRejected: false
     popupType: Popup.Window
@@ -36,12 +41,33 @@ Popup {
     function openAccessible() {
         if (bridge.beginPopupAccessible(controls)) open()
     }
-    function lockGeometry() {
-        if (!opened || !lockButton.visible) return null
-        const point = lockButton.mapToItem(contentItem, 0, 0)
+    function popupBox(item) {
+        if (!opened || !item || !item.visible) return null
+        const point = item.mapToItem(contentItem, 0, 0)
         return {x: parentPosition.x + leftPadding + point.x,
             y: parentPosition.y + topPadding + point.y,
-            width: lockButton.width, height: lockButton.height}
+            width: item.width, height: item.height}
+    }
+    function lockGeometry() { return popupBox(lockButton) }
+    function clipboardGeometry() {
+        return {entry: popupBox(clipboardButton), open: clipboardOpen,
+            loaded: clipboardPage.history.loaded, available: clipboardPage.history.available,
+            enabled: clipboardPage.history.enabled, count: clipboardPage.history.count,
+            matches: clipboardPage.list.count, enable: popupBox(clipboardPage.enableBox),
+            clear: popupBox(clipboardPage.clearButton), search: popupBox(clipboardPage.searchField),
+            first: popupBox(clipboardPage.list.itemAtIndex(0)), back: popupBox(clipboardPage.backButton)}
+    }
+    function openClipboard() {
+        clipboardOpen = true
+        clipboard.watch(true)
+        clipboardPage.backButton.forceActiveFocus(Qt.TabFocusReason)
+        Qt.callLater(clipboardDiagnosticsChanged)
+    }
+    function closeClipboard() {
+        clipboardOpen = false
+        clipboardPage.searchField.text = ""
+        clipboard.watch(false)
+        Qt.callLater(clipboardDiagnosticsChanged)
     }
     onOpened: {
         contentItem.forceActiveFocus()
@@ -52,6 +78,7 @@ Popup {
         profiles.watch(true)
     }
     onClosed: {
+        closeClipboard()
         devicesExpanded = false
         lockRequest = ""
         lockRejected = false
@@ -60,6 +87,17 @@ Popup {
         network.watch(false)
         power.watch(false)
         profiles.watch(false)
+    }
+    Connections {
+        target: controls.nativeMenuWindow
+        function onFrameSwapped() {
+            if (controls.opened && controls.clipboardOpen) Qt.callLater(controls.clipboardDiagnosticsChanged)
+        }
+    }
+    Connections {
+        target: controls.clipboard
+        function onChanged() { Qt.callLater(controls.clipboardDiagnosticsChanged) }
+        function onCopied() { controls.close() }
     }
     Connections {
         target: controls.bridge
@@ -214,7 +252,26 @@ Popup {
     }
 
     background: PopupBackdrop { appearance: theme }
-    contentItem: ColumnLayout {
+    contentItem: Item {
+        implicitWidth: controls.clipboardOpen ? clipboardPage.implicitWidth : controlPage.implicitWidth
+        implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight : controlPage.implicitHeight
+    }
+    ClipboardHistoryPage {
+        id: clipboardPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.clipboardOpen
+        controller: controls.clipboard
+        onBack: {
+            controls.closeClipboard()
+            clipboardButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+    ColumnLayout {
+        id: controlPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: !controls.clipboardOpen
         spacing: theme.tokens.space.sm
         Label {
             text: qsTr("Control Center")
@@ -543,6 +600,12 @@ Popup {
                 return radio.count > names.length ? qsTr("%1, …").arg(list) : list
             }
             color: theme.tokens.colors.text
+        }
+        ReceiptButton {
+            id: clipboardButton
+            Layout.fillWidth: true
+            text: qsTr("Clipboard History")
+            onSubmit: controls.openClipboard()
         }
     }
 }

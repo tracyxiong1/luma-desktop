@@ -54,7 +54,7 @@ static struct wl_surface *surface;
 static struct xdg_surface *xdg;
 static struct xdg_toplevel *top;
 static struct wl_buffer *buffer;
-static struct offer *offers, *selection;
+static struct offer *offers, *selection, *held_selection;
 static struct source *sources, *current_source;
 static struct send_job sends[MAX_SENDS];
 static int receive_fd = -1, output_fd = -1, receive_capacity;
@@ -230,7 +230,7 @@ static void destroy_offer(struct offer *offer) {
 static void device_selection(void *data, struct wl_data_device *object, struct wl_data_offer *value) {
     (void)data; (void)object;
     struct offer *next = value ? wl_data_offer_get_user_data(value) : NULL;
-    if (selection && selection != next) destroy_offer(selection);
+    if (selection && selection != next && selection != held_selection) destroy_offer(selection);
     selection = next; offer_generation++; save();
 }
 static void device_enter(void *d, struct wl_data_device *v, uint32_t s, struct wl_surface *w,
@@ -334,8 +334,8 @@ static void sync_done(void *data, struct wl_callback *callback, uint32_t serial)
     (void)serial; sync_seq = (unsigned)(uintptr_t)data; wl_callback_destroy(callback); save();
 }
 static const struct wl_callback_listener sync_listener = {.done=sync_done};
-static bool has_mime(const char *mime) {
-    if (selection) for (size_t i = 0; i < selection->count; i++) if (!strcmp(mime, selection->mimes[i])) return true;
+static bool has_mime(const struct offer *offer, const char *mime) {
+    if (offer) for (size_t i = 0; i < offer->count; i++) if (!strcmp(mime, offer->mimes[i])) return true;
     return false;
 }
 static void command(char *line) {
@@ -343,9 +343,16 @@ static void command(char *line) {
     for (char *word = strtok_r(line, " \t\r", &context); word && count < 5; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
     seq++; command_error[0] = 0;
     if (!count) snprintf(command_error, sizeof command_error, "empty command");
-    else if (!strcmp(words[0], "receive") && count == 4) {
+    else if (!strcmp(words[0], "hold-offer") && count == 1) {
+        if (!selection) snprintf(command_error, sizeof command_error, "no current offer");
+        else {
+            if (held_selection && held_selection != selection) destroy_offer(held_selection);
+            held_selection = selection;
+        }
+    } else if ((!strcmp(words[0], "receive") || !strcmp(words[0], "receive-held")) && count == 4) {
+        struct offer *offer = strcmp(words[0], "receive") ? held_selection : selection;
         if (receiving) snprintf(command_error, sizeof command_error, "receive already active; cancel first");
-        else if (!has_mime(words[1])) snprintf(command_error, sizeof command_error, "MIME absent from current offer");
+        else if (!has_mime(offer, words[1])) snprintf(command_error, sizeof command_error, "MIME absent from current offer");
         else if (strcmp(words[3], "0") && strcmp(words[3], "1")) snprintf(command_error, sizeof command_error, "paused must be 0 or 1");
         else {
             struct stat statbuf; int fds[2];
@@ -355,7 +362,7 @@ static void command(char *line) {
             } else {
                 receive_fd = fds[0]; receive_capacity = fcntl(receive_fd, F_GETPIPE_SZ); receiving = true; reading = !strcmp(words[3], "0");
                 receive_bytes = 0; receive_eof = false; receive_error[0] = 0;
-                wl_data_offer_receive(selection->object, words[1], fds[1]); close(fds[1]);
+                wl_data_offer_receive(offer->object, words[1], fds[1]); close(fds[1]);
             }
         }
     } else if (!strcmp(words[0], "read") && count == 1) {
@@ -363,7 +370,7 @@ static void command(char *line) {
     } else if (!strcmp(words[0], "pause") && count == 1) {
         if (receiving) reading = false; else snprintf(command_error, sizeof command_error, "no active receive");
     } else if (!strcmp(words[0], "cancel") && count == 1) receive_close();
-    else if (!strcmp(words[0], "offer") && count == 3) {
+    else if (!strcmp(words[0], "offer") && (count == 3 || count == 4)) {
         if (!keyboard_focus || !input_serial) snprintf(command_error, sizeof command_error, "offer requires a real focused key/button press");
         else {
             struct stat statbuf; int fd = open(words[2], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -382,6 +389,7 @@ static void command(char *line) {
                     value->object = wl_data_device_manager_create_data_source(manager);
                     wl_data_source_add_listener(value->object, &source_listener, value);
                     wl_data_source_offer(value->object, value->mime);
+                    if (count == 4) wl_data_source_offer(value->object, words[3]);
                     wl_data_device_set_selection(device, value->object, input_serial);
                 }
             }

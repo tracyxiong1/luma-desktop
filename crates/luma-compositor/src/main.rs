@@ -3,6 +3,7 @@
 
 mod applications;
 mod background_effect;
+mod clipboard_history;
 mod control;
 mod cursor;
 mod dock_folder_drop;
@@ -111,6 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.cleanup_popup_grab();
         data.refresh_keyboard_grab();
         data.refresh_ime_gate();
+        data.refresh_clipboard_history();
         data.maintain_window_owner_tracking();
         data.apply_cached_x11_layouts();
         if let Some(mut control) = data.control.take() {

@@ -4,7 +4,7 @@ mod scaling;
 pub(crate) mod text_input;
 mod xdg_shell;
 
-use crate::{focus::KeyboardFocus, Luma};
+use crate::{clipboard_history::SelectionOwner, focus::KeyboardFocus, Luma};
 
 //
 // Wl Seat
@@ -68,24 +68,26 @@ smithay::delegate_cursor_shape!(Luma);
 //
 
 impl SelectionHandler for Luma {
-    type SelectionUserData = smithay::xwayland::xwm::XwmId;
+    type SelectionUserData = SelectionOwner;
 
     fn new_selection(
         &mut self,
         target: SelectionTarget,
         source: Option<SelectionSource>,
-        _: Seat<Self>,
+        seat: Seat<Self>,
     ) {
+        if seat != self.seat {
+            return;
+        }
+        let mimes = source.map(|source| source.mime_types());
         match target {
-            SelectionTarget::Clipboard => self.clipboard_generation += 1,
+            SelectionTarget::Clipboard => {
+                self.clipboard_generation += 1;
+                self.observe_history_selection(mimes.as_deref());
+            }
             SelectionTarget::Primary => self.primary_generation += 1,
         }
-        if let Some(xwm) = self.xwm.as_mut() {
-            if let Err(error) = xwm.new_selection(target, source.map(|source| source.mime_types()))
-            {
-                tracing::warn!(?target, %error, "Wayland to X11 selection offer failed");
-            }
-        }
+        self.publish_xwayland_selection(target, mimes);
     }
 
     fn send_selection(
@@ -93,14 +95,26 @@ impl SelectionHandler for Luma {
         target: SelectionTarget,
         mime_type: String,
         fd: std::os::fd::OwnedFd,
-        _: Seat<Self>,
+        seat: Seat<Self>,
         owner: &Self::SelectionUserData,
     ) {
-        if let Some(xwm) = self.xwm.as_mut().filter(|xwm| xwm.id() == *owner) {
-            if let Err(error) = xwm.send_selection(target, mime_type, fd, self.loop_handle.clone())
-            {
-                tracing::warn!(?target, %error, "X11 to Wayland selection transfer failed");
+        if seat != self.seat {
+            return;
+        }
+        match owner {
+            SelectionOwner::Xwayland(owner) => {
+                if let Some(xwm) = self.xwm.as_mut().filter(|xwm| xwm.id() == *owner) {
+                    if let Err(error) =
+                        xwm.send_selection(target, mime_type, fd, self.loop_handle.clone())
+                    {
+                        tracing::warn!(?target, %error, "X11 to Wayland selection transfer failed");
+                    }
+                }
             }
+            SelectionOwner::History(id) if target == SelectionTarget::Clipboard => {
+                self.deliver_history_text(*id, &mime_type, fd);
+            }
+            SelectionOwner::History(_) => {}
         }
     }
 }

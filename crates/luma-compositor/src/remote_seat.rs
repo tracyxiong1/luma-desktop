@@ -33,6 +33,7 @@ impl Luma {
 
     pub(crate) fn quarantine_seat(&mut self, remember_remote_focus: bool) {
         self.cancel_host_pointer_gesture();
+        self.clear_clipboard_history();
         let time = self.start_time.elapsed().as_millis() as u32;
         let xwayland_drag = self.retire_xwayland_file_drag_input(time);
         if let Some(xwm) = self.xwm.as_mut() {

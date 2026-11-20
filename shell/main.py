@@ -33,6 +33,7 @@ from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
+from clipboard_history import ClipboardHistory
 from content_open import ContentOpen
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
@@ -530,6 +531,7 @@ class Desktop(QObject):
         self.sequence = 0
         self.pending = {}
         self.buffer = bytearray()
+        self._clipboard_history = ClipboardHistory(self)
         self._switcher_ui = {}
         self._thumbnail_request = None
         self._menu_window = None
@@ -879,6 +881,11 @@ class Desktop(QObject):
         request = dict(command=name, id=self.sequence, epoch=self.epoch, **values)
         self.pending[self.sequence] = name
         self.socket.write((json.dumps(request) + "\n").encode())
+        return self.sequence
+
+    @Property(QObject, constant=True)
+    def clipboardHistory(self):
+        return self._clipboard_history
 
     def sync_materials(self):
         if not self.ready:
@@ -990,6 +997,8 @@ class Desktop(QObject):
                     self.record_state()
                 elif command == 'launch_action':
                     self.launch_core_reply(message)
+                elif command == 'clipboard_history':
+                    self._clipboard_history.reply(message)
                 elif command in ('dock_folder_reserve', 'dock_folder_deliver'):
                     self._content_open.folder_core_reply(command, message)
                 elif command in ('preview_action','workspace_action','system_action'):
