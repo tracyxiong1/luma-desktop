@@ -47,6 +47,20 @@ def read_regular(path, limit, description, *, nofollow=False):
     return data
 
 
+def valid_identifier(value):
+    return isinstance(value, str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,23}', value)
+
+
+def valid_label(value):
+    return isinstance(value, str) and 1 <= len(value) <= 32 and value.strip() and value.isprintable()
+
+
+def valid_permissions(value):
+    return (isinstance(value, list) and len(value) <= len(CAPABILITIES)
+            and all(permission in CAPABILITIES.values() for permission in value)
+            and len(set(value)) == len(value))
+
+
 def load_widgets(path, *, allow_extensions=False):
     data = read_regular(path, MAX_MANIFEST, 'Widget manifest')
     document = json.loads(data.decode('utf-8'), object_pairs_hook=unique_fields)
@@ -67,8 +81,7 @@ def load_widgets(path, *, allow_extensions=False):
         if widget.keys() != keys:
             raise ValueError('Widget fields do not match the widget type')
         identifier, kind, label = (widget[name] for name in ('id', 'type', 'label'))
-        if (not isinstance(identifier, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,23}', identifier)
-                or identifier in ids):
+        if not valid_identifier(identifier) or identifier in ids:
             raise ValueError('Widget ids must be unique lowercase identifiers')
         if extension:
             load_extension(widget, path, allow_extensions)
@@ -77,7 +90,7 @@ def load_widgets(path, *, allow_extensions=False):
                 raise ValueError('Unknown widget type')
             if widget['permissions'] != [CAPABILITIES[kind]]:
                 raise ValueError(f'Widget {identifier} requires exactly {CAPABILITIES[kind]}')
-        if not isinstance(label, str) or not 1 <= len(label) <= 32 or not label.strip() or not label.isprintable():
+        if not valid_label(label):
             raise ValueError('Widget labels must contain 1 to 32 printable characters')
         ids.add(identifier)
     return widgets
@@ -87,9 +100,7 @@ def load_extension(widget, manifest, allowed):
     if not allowed:
         raise ValueError('Executable widgets require --allow-widget-extensions')
     permissions = widget['permissions']
-    if (not isinstance(permissions, list) or len(permissions) > len(CAPABILITIES)
-            or any(permission not in CAPABILITIES.values() for permission in permissions)
-            or len(set(permissions)) != len(permissions)):
+    if not valid_permissions(permissions):
         raise ValueError('Extension permissions must use distinct supported read permissions')
     name = widget['program']
     if not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}\.py', name):
@@ -256,12 +267,32 @@ class WidgetHost:
         self.path = runtime / SNAPSHOT_NAME
         self.pending_path = self.path.with_suffix('.tmp')
         self.ids = [row['id'] for row in widgets]
+        self.sandbox = sandbox
         builtins = [row for row in widgets if row['type'] != 'extension']
         self.builtins = WidgetProvider(builtins) if builtins else None
-        self.extensions = {row['id']: WidgetProvider([row], sandbox=sandbox)
-                           for row in widgets if row['type'] == 'extension'}
-        self.providers = ([self.builtins] if self.builtins else []) + list(self.extensions.values())
+        self.extensions = {}
         self.published = ()
+        self.set_extensions([row for row in widgets if row['type'] == 'extension'])
+
+    @property
+    def providers(self):
+        builtins = [self.builtins] if self.builtins else []
+        return builtins + list(self.extensions.values())
+
+    def set_extensions(self, rows):
+        previous = self.extensions.copy()
+        updated = {}
+        for row in rows:
+            identifier = row['id']
+            provider = previous.pop(identifier, None)
+            if provider is None or provider.widgets != [row]:
+                if provider:
+                    provider.close()
+                provider = WidgetProvider([row], sandbox=self.sandbox)
+            updated[identifier] = provider
+        for provider in previous.values():
+            provider.close()
+        self.extensions = updated
 
     def state(self):
         state = self.builtins.state() if self.builtins else {'status': 'disabled'}

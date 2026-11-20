@@ -197,6 +197,8 @@ def main():
     widgets = parser.add_mutually_exclusive_group()
     widgets.add_argument("--with-widgets", action="store_true", help="show built-in clock and uptime widgets")
     widgets.add_argument("--widget-manifest", type=Path, help="show widgets declared in a version 1 JSON manifest")
+    widgets.add_argument("--with-widget-manager", action="store_true",
+                         help="enable profile-managed widget extensions and their Settings page")
     parser.add_argument("--allow-widget-extensions", action="store_true",
                         help="allow explicitly declared programs in the isolated widget sandbox")
     parser.add_argument("--with-gtk", action="store_true")
@@ -242,12 +244,12 @@ def main():
             widget_rows = load_widgets(args.widget_manifest.expanduser(), allow_extensions=args.allow_widget_extensions)
         except (OSError, ValueError, RuntimeError) as error:
             parser.error(f'--widget-manifest: {error}')
-        if any(row['type'] == 'extension' for row in widget_rows):
-            from widget_sandbox import checked_tool
-            try:
-                widget_sandbox = checked_tool()
-            except (OSError, ValueError) as error:
-                parser.error(f'Prepare the pinned widget sandbox with scripts/portal_sandbox.py ({error})')
+    if args.with_widget_manager or any(row['type'] == 'extension' for row in widget_rows or []):
+        from widget_sandbox import checked_tool
+        try:
+            widget_sandbox = checked_tool()
+        except (OSError, ValueError) as error:
+            parser.error(f'Prepare the pinned widget sandbox with scripts/portal_sandbox.py ({error})')
     if args.with_remote_clipboard and not args.with_remote:
         parser.error("--with-remote-clipboard requires --with-remote")
     if args.with_remote_audio and (not args.with_remote or args.audio_socket):
@@ -503,6 +505,11 @@ def main():
             except (OSError, RuntimeError) as error:
                 parser.error(f'Cannot use session profile: {error}')
             env.update(session_profile.environment())
+        if args.with_widget_manager:
+            from widget_registry import ManagedWidgetHost
+            widget_config = Path(env['XDG_CONFIG_HOME'])
+            widget_config.mkdir(mode=0o700, exist_ok=True)
+            widget_host = ManagedWidgetHost(runtime, widget_config, widget_sandbox)
         if args.with_remote_audio:
             try:
                 audio = AudioRuntime(runtime)
@@ -769,6 +776,7 @@ def main():
                         'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
             if key in qt_base_environment
         ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
+            'LUMA_WIDGET_MANAGER=' + ('1' if args.with_widget_manager else '0'),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
             settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'],
