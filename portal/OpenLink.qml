@@ -5,6 +5,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
+    palette: Luma.ControlPalette { appearance: theme }
     visible: true
     width: 460
     height: 350
@@ -72,7 +73,7 @@ ApplicationWindow {
                     text: parent.text
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    color: theme.tokens.colors.text
+                    color: parent.highlighted && !parent.down ? parent.palette.highlightedText : parent.palette.text
                     Accessible.ignored: true
                 }
             }

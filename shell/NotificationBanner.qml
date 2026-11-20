@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import "../ui/Luma" as Luma
 
 Window {
     id: bannerWindow
+    palette: Luma.ControlPalette { appearance: theme }
     required property var bridge
     required property var controller
     required property bool centerOpen

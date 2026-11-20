@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 Window {
     id: root
+    palette: Luma.ControlPalette { appearance: theme }
     required property var controller
     title: controller.desktopItem ? "Luma Desktop Open With"
         : controller.searchResult ? "Luma Search Open With" : "Luma Open With"
@@ -95,7 +97,13 @@ Window {
                 Accessible.selected: highlighted
                 Accessible.onPressAction: if (enabled) root.controller.choose(index)
                 onClicked: root.controller.choose(index)
-                contentItem: Label { text: parent.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight; Accessible.ignored: true }
+                contentItem: Label {
+                    text: parent.text
+                    textFormat: Text.PlainText
+                    color: parent.highlighted && !parent.down ? parent.palette.highlightedText : parent.palette.text
+                    elide: Text.ElideRight
+                    Accessible.ignored: true
+                }
             }
             onCurrentIndexChanged: if (currentIndex !== root.controller.selected && activeFocus) root.controller.choose(currentIndex)
             ScrollBar.vertical: ScrollBar {}

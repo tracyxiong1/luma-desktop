@@ -5,6 +5,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: window
+    palette: Luma.ControlPalette { appearance: theme }
     title: "System Settings"
     visible: true
     width: 740

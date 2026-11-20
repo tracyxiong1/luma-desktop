@@ -173,7 +173,13 @@ ScrollView {
                 required property int index
                 width: applicationChoice.width
                 highlighted: applicationChoice.highlightedIndex === index
-                contentItem: Text { text: modelData.name; textFormat: Text.PlainText; color: theme.tokens.colors.text; font: theme.uiFont; elide: Text.ElideRight }
+                contentItem: Text {
+                    text: modelData.name
+                    textFormat: Text.PlainText
+                    color: parent.highlighted && !parent.down ? parent.palette.highlightedText : parent.palette.text
+                    font: theme.uiFont
+                    elide: Text.ElideRight
+                }
                 Accessible.name: modelData.name
             }
             onActivated: index => preferences.selectApplication(index)
