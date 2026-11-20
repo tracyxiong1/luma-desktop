@@ -187,6 +187,8 @@ System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独�
 
 同一页面的 **Translucent desktop menus** 可单独为启动器、桌面与窗口菜单、控制中心、通知中心以及顶部栏的应用菜单启用背景模糊。高对比度模式使用实色。[弹窗材质验证](docs/verification/2026-11-20-m2-popup-material.md)
 
+**Application background blur** 允许实现了 `ext-background-effect-v1` 的 Wayland 应用请求模糊透出窗口下方的场景。开关默认关闭。开启高对比度时，合成器会实时通知已连接的应用暂停该效果。[应用背景模糊验证](docs/verification/2026-11-20-m2-application-material.md)
+
 原生中文输入可使用本会话独立的 Fcitx：
 
 ```bash
