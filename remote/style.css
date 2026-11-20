@@ -13,7 +13,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 #secondary-orientation { white-space: nowrap; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }
 footer { padding: 7px 24px; color: #657087; font-size: 12px; }
-@media (max-width: 1080px) { header { flex-wrap: wrap; gap: 8px; padding: 10px; } .actions { margin-left: 0; flex-wrap: wrap; } footer { padding: 7px 10px; } }
+@media (max-width: 1080px) {
+  /* Keep the toolbar row independent of the connection status width. */
+  header { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 10px; }
+  #status { overflow-wrap: anywhere; }
+  .actions { grid-column: 1 / -1; margin-left: 0; flex-wrap: wrap; }
+  footer { padding: 7px 10px; }
+}
 
 #clipboard-panel, #files-panel { width: min(480px, calc(100% - 32px)); padding: 20px; border: 1px solid #cdd4e0;
   border-radius: 14px; background: #fafbfe; color: #263047; }
