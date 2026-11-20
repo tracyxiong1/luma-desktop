@@ -144,6 +144,10 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 PID 解析所属的 logind 会话，只接收该会话的 Lock 信号。绑定状态记录在会话输出目录的
 `logind-lock.json`。[logind 接入验证](docs/verification/2026-11-20-m1-logind-lock.md)
 
+在受控的登录会话中可再启用 `--with-logind-sleep-lock`。Luma 向 logind 申请挂起延迟锁，
+收到挂起通知后提交受保护的黑屏帧，再释放延迟锁。唤醒后可在新的锁屏界面验证凭证。
+[挂起保护验证](docs/verification/2026-11-20-m1-logind-sleep.md)
+
 也可用 `--session-locker /path/to/locker` 指定可信的前台程序，让它通过继承的
 `WAYLAND_SOCKET` 使用 `ext-session-lock-v1` 并验证解锁凭证。锁定后键盘只交给锁屏界面，
 鼠标输入暂停。锁屏程序退出或断线时，合成器保持黑屏，直到停止这一隔离会话。
