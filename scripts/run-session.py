@@ -35,6 +35,7 @@ from terminal_session import install_terminal
 from application_recovery import ApplicationRecovery
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
+from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -193,6 +194,9 @@ def main():
     parser.add_argument("--restore-documents", action="store_true",
                         help="remember and reopen local documents opened through Files in the session profile")
     parser.add_argument("--with-demo", action="store_true")
+    widgets = parser.add_mutually_exclusive_group()
+    widgets.add_argument("--with-widgets", action="store_true", help="show built-in clock and uptime widgets")
+    widgets.add_argument("--widget-manifest", type=Path, help="show widgets declared in a version 1 JSON manifest")
     parser.add_argument("--with-gtk", action="store_true")
     gtk4_backend = parser.add_mutually_exclusive_group()
     gtk4_backend.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
@@ -227,6 +231,12 @@ def main():
     parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
     args = parser.parse_args()
+    widget_rows = DEFAULT_WIDGETS if args.with_widgets else None
+    if args.widget_manifest is not None:
+        try:
+            widget_rows = load_widgets(args.widget_manifest.expanduser())
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(f'--widget-manifest: {error}')
     if args.with_remote_clipboard and not args.with_remote:
         parser.error("--with-remote-clipboard requires --with-remote")
     if args.with_remote_audio and (not args.with_remote or args.audio_socket):
@@ -399,6 +409,7 @@ def main():
     shell_health = None
     shell_started_ns = None
     shell_stop_reason = None
+    widget_host = WidgetHost(runtime, widget_rows) if widget_rows else None
 
     def save_manifest():
         temporary = run / "session.json.tmp"
@@ -691,6 +702,9 @@ def main():
                 qt_env[key] = qt_base_environment[key]
         shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
+        shell_env.pop('LUMA_WIDGET_SNAPSHOT', None)
+        if widget_host:
+            shell_env['LUMA_WIDGET_SNAPSHOT'] = str(widget_host.path)
         shell_env.pop('LUMA_APPMENU_REGISTRAR', None)
         if appmenu_registrar and xdisplay is not None:
             shell_env['LUMA_APPMENU_REGISTRAR'] = appmenu_registrar
@@ -1038,6 +1052,7 @@ def main():
         manifest["shell_ready_ns"] = None
         manifest["ime_restarts"] = 0
         manifest["ime_status"] = "running" if ime else "disabled"
+        manifest["widgets"] = widget_host.state() if widget_host else {"status": "disabled"}
         save_manifest()
         print(str(run), flush=True)
         restarts = []
@@ -1074,6 +1089,12 @@ def main():
                         raise RuntimeError(f"Session bus exited: {exit_code}")
                     raise RuntimeError(f"Core process {process.args[0]} exited: {exit_code}")
             now_ns = time.monotonic_ns()
+            if widget_host:
+                widget_host.poll(now_ns)
+                widget_state = widget_host.state()
+                if manifest['widgets'] != widget_state:
+                    manifest['widgets'] = widget_state
+                    save_manifest()
             if core_probe_sent_ns is not None:
                 try:
                     response = core_health.recv(2)
@@ -1286,6 +1307,10 @@ def main():
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if widget_host:
+            widget_host.close()
+            if manifest is not None:
+                manifest['widgets'] = widget_host.state()
         if manifest is not None:
             manifest['session_status'] = 'stopping'
             manifest['remote'] = None

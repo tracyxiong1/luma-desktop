@@ -2135,6 +2135,7 @@ def main():
         from wallpaper import Wallpapers
         from desktop_items import DesktopItems
         from desktop_calendar import DesktopCalendar
+        from desktop_widgets import DesktopWidgets
         from notifications import Notifications
         wallpapers = Wallpapers(desktop)
         desktop.changed.connect(lambda: wallpapers.update(
@@ -2144,6 +2145,8 @@ def main():
         notifications = Notifications(desktop, NotificationHistoryModel(desktop), desktop)
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
+        engine.rootContext().setContextProperty('desktopWidgets', DesktopWidgets(
+            os.environ.get('LUMA_WIDGET_SNAPSHOT'), desktop))
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
         engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop, AudioDeviceModel(desktop)))

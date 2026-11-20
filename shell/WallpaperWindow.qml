@@ -13,7 +13,8 @@ Window {
     width: background ? Math.max(1, background.output.width) : 1
     height: background ? Math.max(1, background.output.height) : 1
     property bool imageAvailable: false
-    visible: bridge.ready && background && (imageAvailable || (primary && desktopCalendar.shown))
+    visible: bridge.ready && background &&
+             (imageAvailable || (primary && (desktopCalendar.shown || desktopWidgets.rows.length > 0)))
     color: image.backdrop
 
     Luma.WallpaperImage {
@@ -37,6 +38,12 @@ Window {
         visible: backgroundWindow.visible && backgroundWindow.primary && desktopCalendar.shown
         onVisibleChanged: Qt.callLater(backgroundWindow.recordCalendar)
         onHeightChanged: Qt.callLater(backgroundWindow.recordCalendar)
+    }
+
+    DesktopWidgets {
+        x: 16
+        y: calendarWidget.visible ? calendarWidget.y + calendarWidget.height + 8 : 42
+        visible: backgroundWindow.primary && desktopWidgets.rows.length > 0
     }
 
     function recordCalendar() {
