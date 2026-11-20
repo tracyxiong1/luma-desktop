@@ -10,7 +10,11 @@ import tempfile
 from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QProcess, QTimer, QUrl, Signal, Slot
 
 from application_content import current_identity
+from profile_record import read_private_json, write_private_json
 from wallpaper_import import MAX_BYTES
+
+DEFAULT_FIT = 'fill'
+FITS = (DEFAULT_FIT, 'fit', 'stretch')
 
 
 class Wallpaper(QObject):
@@ -24,10 +28,13 @@ class Wallpaper(QObject):
         filename = ('wallpaper.png' if name == 'winit' else
                     f'wallpaper-output-{hashlib.sha256(name.encode()).hexdigest()}.png')
         self.path = Path(os.environ['XDG_CONFIG_HOME'])/filename
+        self.fit_path = self.path.with_suffix('.layout.json')
         self.editable = editable
         self.worker = self.candidate = None
         self.timed_out = False
         self.message_text = ''
+        self.fit_message = ''
+        self.fit = DEFAULT_FIT
         self.identity = None
         self.url = QUrl()
         self.watcher = QFileSystemWatcher([str(self.path.parent)], self)
@@ -50,7 +57,11 @@ class Wallpaper(QObject):
 
     @Property(str, notify=changed)
     def message(self):
-        return self.message_text
+        return self.message_text or self.fit_message
+
+    @Property(str, notify=changed)
+    def imageFit(self):
+        return self.fit
 
     @Property('QVariantMap', notify=outputChanged)
     def output(self):
@@ -75,12 +86,42 @@ class Wallpaper(QObject):
                 identity = current_identity(info)
         except OSError:
             pass
-        if identity != self.identity:
+        fit, message = self.read_fit()
+        if (identity, fit, message) != (self.identity, self.fit, self.fit_message):
             self.identity = identity
+            self.fit, self.fit_message = fit, message
             self.url = QUrl.fromLocalFile(str(self.path)) if identity else QUrl()
             if identity:
                 self.url.setQuery('revision=' + '-'.join(str(identity[index]) for index in (1, 4, 5)))
             self.changed.emit()
+
+    def read_fit(self):
+        try:
+            value = read_private_json(self.fit_path, 256)
+            if (not isinstance(value, dict) or type(value.get('version')) is not int
+                    or value['version'] != 1 or value.get('fit') not in FITS):
+                raise ValueError('Invalid wallpaper layout')
+            return value['fit'], ''
+        except FileNotFoundError:
+            return DEFAULT_FIT, ''
+        except (OSError, ValueError):
+            return self.fit, 'The wallpaper scaling preference could not be read.'
+
+    @Slot(str)
+    def setImageFit(self, fit):
+        if not self.editable or self.busy or not self.configured or fit not in FITS:
+            return
+        if fit == self.fit and not self.fit_message:
+            return
+        self.message_text = ''
+        try:
+            write_private_json(self.fit_path, dict(version=1, fit=fit))
+        except OSError:
+            self.message_text = 'The wallpaper scaling preference could not be saved.'
+            self.reload()
+            self.changed.emit()
+        else:
+            self.reload()
 
     @Slot(QUrl)
     def choose(self, url):

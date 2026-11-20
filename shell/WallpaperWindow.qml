@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import "../ui/Luma" as Luma
 
 Window {
     id: backgroundWindow
@@ -13,16 +14,16 @@ Window {
     height: background ? Math.max(1, background.output.height) : 1
     property bool imageAvailable: false
     visible: bridge.ready && background && (imageAvailable || (primary && desktopCalendar.shown))
-    color: "#1a1a1a"
+    color: image.backdrop
 
-    Image {
+    Luma.WallpaperImage {
         id: image
         anchors.fill: parent
         source: backgroundWindow.background ? backgroundWindow.background.source : ""
         asynchronous: true
         cache: false
         retainWhileLoading: true
-        fillMode: Image.PreserveAspectCrop
+        placement: backgroundWindow.background ? backgroundWindow.background.imageFit : "fill"
         onStatusChanged: {
             if (status === Image.Ready) backgroundWindow.imageAvailable = true
             else if (status === Image.Null || status === Image.Error) backgroundWindow.imageAvailable = false

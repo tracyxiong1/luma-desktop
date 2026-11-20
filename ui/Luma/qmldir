@@ -2,6 +2,7 @@ module Luma
 WindowTitleBar 1.0 WindowTitleBar.qml
 WindowBackdrop 1.0 WindowBackdrop.qml
 ControlPalette 1.0 ControlPalette.qml
+WallpaperImage 1.0 WallpaperImage.qml
 WindowResizeFrame 1.0 WindowResizeFrame.qml
 MotionValue 1.0 MotionValue.qml
 PlatformIcon 1.0 PlatformIcon.qml

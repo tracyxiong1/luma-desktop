@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [outputChoice, chooseButton, clearButton, showItems, showCalendar]
+    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice, showItems, showCalendar]
     readonly property var wallpaper: {
         const displays = wallpapers.displays
         return displays.length > 0 && outputChoice.currentIndex >= 0
@@ -19,7 +20,10 @@ ScrollView {
         return {choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
                 busy: !!wallpaper && wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
                 output_choice: settingsWindow.box(outputChoice), output_names: outputChoice.model.map(row => row.name),
-                selected_output: outputChoice.currentValue || "",
+                selected_output: outputChoice.currentValue || "", output_popup: outputChoice.popup.visible,
+                fit_choice: settingsWindow.box(fitChoice), image_fit: wallpaper ? wallpaper.imageFit : "",
+                visible_fit: fitChoice.currentValue, fit_popup_opened: fitChoice.popup.opened,
+                preview: settingsWindow.box(previewFrame),
                 chooser_visible: chooser.visible, desktop_items: settingsWindow.box(showItems),
                 items_shown: desktopItemsPreference.shown, desktop_calendar: settingsWindow.box(showCalendar),
                 calendar_shown: desktopCalendarPreference.shown}
@@ -61,23 +65,34 @@ ScrollView {
             Accessible.name: "Wallpaper display"
         }
         Rectangle {
+            id: previewArea
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
             Layout.preferredHeight: 160
             radius: theme.tokens.radius.medium
-            color: "#1a1a1a"
+            color: theme.tokens.colors.surface
             clip: true
-            Image {
-                id: preview
-                anchors.fill: parent
-                source: root.visible && root.wallpaper ? root.wallpaper.source : ""
-                asynchronous: true
-                cache: false
-                fillMode: Image.PreserveAspectCrop
-                sourceSize.width: 640
-                sourceSize.height: 480
-                Accessible.name: "Wallpaper preview"
+            Rectangle {
+                id: previewFrame
+                readonly property real displayWidth: root.wallpaper ? Math.max(1, root.wallpaper.output.width) : 4
+                readonly property real displayHeight: root.wallpaper ? Math.max(1, root.wallpaper.output.height) : 3
+                readonly property real previewScale: Math.min(previewArea.width / displayWidth, previewArea.height / displayHeight)
+                anchors.centerIn: parent
+                width: displayWidth * previewScale
+                height: displayHeight * previewScale
+                color: preview.backdrop
+                Luma.WallpaperImage {
+                    id: preview
+                    anchors.fill: parent
+                    source: root.visible && root.wallpaper ? root.wallpaper.source : ""
+                    placement: root.wallpaper ? root.wallpaper.imageFit : "fill"
+                    asynchronous: true
+                    cache: false
+                    sourceSize.width: 640
+                    sourceSize.height: 480
+                    Accessible.name: "Wallpaper preview"
+                }
             }
         }
         RowLayout {
@@ -97,6 +112,17 @@ ScrollView {
                 text: "Use Default"
                 enabled: !!root.wallpaper && !root.wallpaper.busy && root.wallpaper.configured
                 onClicked: root.wallpaper.clear()
+            }
+            ComboBox {
+                id: fitChoice
+                textRole: "label"
+                valueRole: "value"
+                model: [{label: "Fill", value: "fill"}, {label: "Fit", value: "fit"},
+                        {label: "Stretch", value: "stretch"}]
+                currentIndex: indexOfValue(root.wallpaper ? root.wallpaper.imageFit : "fill")
+                enabled: !!root.wallpaper && root.wallpaper.configured && !root.wallpaper.busy && !chooser.visible
+                Accessible.name: "Wallpaper scaling"
+                onActivated: root.wallpaper.setImageFit(currentValue)
             }
         }
         Label {
