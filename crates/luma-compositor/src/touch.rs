@@ -15,6 +15,7 @@ pub(crate) struct TouchSequence {
     slots: HashSet<TouchSlot>,
     target: Option<(Window, WlSurface)>,
     pub(crate) shell_tap: Option<crate::shell_tap::ShellTap>,
+    pub(crate) workspace_swipe: Option<crate::touch_workspace::TouchWorkspaceSwipe>,
 }
 
 impl Luma {
@@ -55,9 +56,13 @@ impl Luma {
         };
         if first
             && (self.screen_keyboard_touch_down(slot, location)
-                || self.begin_shell_tap(location, time))
+                || self.begin_shell_tap(location, time)
+                || self.begin_touch_workspace(slot, location))
         {
             return;
+        }
+        if !first {
+            self.extend_touch_workspace(slot, location);
         }
         let mut focus = None;
         if first && self.overview.scene.is_none() && self.popup_grab.is_none() {
@@ -107,6 +112,7 @@ impl Luma {
             return;
         }
         self.track_shell_tap(position);
+        self.update_touch_workspace(slot, position);
         if self.touch_sequence.target.is_none() {
             return;
         }
@@ -132,6 +138,7 @@ impl Luma {
         }
         self.screen_keyboard_touch_up(slot, time);
         self.finish_shell_tap(time);
+        self.release_touch_workspace(self.touch_sequence.slots.is_empty());
         if self.touch_sequence.target.is_some() {
             let touch = self.seat.get_touch().unwrap();
             touch.up(
@@ -152,6 +159,7 @@ impl Luma {
     pub(crate) fn cancel_touch_sequence(&mut self) {
         self.screen_keyboard.cancel_touch();
         self.cancel_shell_tap();
+        self.cancel_touch_workspace();
         self.touch_sequence.slots.clear();
         if self.touch_sequence.target.take().is_some() {
             self.seat.get_touch().unwrap().cancel(self);

@@ -172,6 +172,105 @@ def exercise_touch(send, clients, host_target, switch_desktop, record):
     record('host keyboard focus loss sends cancellation and the next stream starts cleanly')
 
 
+def exercise_workspace_touch(send, host, control, run, profile, note, record):
+    def state():
+        return control.state()['state']
+
+    def workspaces():
+        return state()['workspaces']
+
+    wire = run/'compositor.log'
+    host_offset = host['geometry_offset']
+    outputs = state()['outputs']
+    output = outputs[-1]
+    seam = sum(item['physical_width'] for item in outputs[:-1])
+    scale = output['scale']
+    blank = (seam+output['physical_width']*.83, output['physical_height']*.43)
+    next_id = 70
+
+    def point(operation, ident, x, y):
+        send(operation, id=ident, x=host['x']-host_offset['x']+x, y=host['y']-host_offset['y']+y)
+
+    def begin(count, origin=blank):
+        nonlocal next_id
+        fingers = [(next_id+i, origin[0]+i*7, origin[1]+i*16) for i in range(count)]
+        next_id += count
+        for ident, x, y in fingers:
+            point('touch_down', ident, x, y)
+        return fingers
+
+    def move(fingers, dx, dy=0):
+        for ident, x, y in fingers:
+            point('touch_motion', ident, x+dx, y+dy)
+
+    def up(fingers):
+        for ident, _, _ in reversed(fingers):
+            send('touch_up', id=ident)
+        wait(lambda: any('wl_touch@' in line and '.up(' in line and line.endswith(f', {fingers[0][0]})')
+                         for line in wire.read_text().splitlines()), 'guest reads the last released touch')
+
+    before = int(workspaces()['revision'])
+    fingers = begin(3)
+    move(fingers, -142*scale, 7*scale)
+    up(fingers[1:])
+    assert workspaces()['active'] == '1' and int(workspaces()['revision']) == before
+    up(fingers[:1])
+    wait(lambda: workspaces()['active'] == '2' and not any(w['id'] == note['id'] and w['visible'] for w in state()['windows']),
+         'three direct desktop contacts switch only after the last release')
+    assert int(workspaces()['revision']) == before+1
+    wait(lambda: json.loads((profile/'state/workspaces.json').read_text())['active'] == 2,
+         'the direct touch workspace selection persists')
+    fingers = begin(3, (blank[0]-140*scale, blank[1]))
+    move(fingers, 142*scale, -7*scale)
+    up(fingers)
+    wait(lambda: workspaces()['active'] == '1' and any(w['id'] == note['id'] and w['visible'] for w in state()['windows']),
+         'the opposite direct swipe restores the original Notes')
+    record('three direct contacts switch once on last release and the opposite swipe restores the original Notes')
+
+    revision = int(workspaces()['revision'])
+    for count, offsets in ((2, [(-145, 4)]), (4, [(-145, 4)]),
+                           (3, [(-100, 155)]), (3, [(-165, 3), (-30, 3)]),
+                           (3, [(140, 0)])):
+        fingers = begin(count, (blank[0]-100*scale, blank[1]))
+        for dx, dy in offsets:
+            move(fingers, dx*scale, dy*scale)
+        up(fingers)
+    fingers = begin(3)
+    move(fingers, -145*scale)
+    send('touch_cancel')
+    fingers = begin(3, (blank[0]-100*scale, blank[1]))
+    move(fingers[:2], -140*scale)
+    move(fingers[2:], 140*scale)
+    up(fingers)
+    fingers = begin(2, (blank[0]-100*scale, blank[1]))
+    fingers += begin(1, (note['x']+155, note['y']+165))
+    move(fingers, -145)
+    up(fingers)
+    assert workspaces()['active'] == '1' and int(workspaces()['revision']) == revision
+    record('invalid contact count, direction, starting target, workspace edges and cancellation leave the workspace unchanged')
+
+    if len(outputs) > 1:
+        assert scale == 1.5
+        fingers = begin(3, (seam+154, output['physical_height']*.66))
+        move(fingers, -195)
+        # Re-enter the original output before release. Crossing the seam
+        # invalidates the entire gesture even though its endpoint is valid.
+        move(fingers, -135)
+        up(fingers)
+        assert workspaces()['active'] == '1' and int(workspaces()['revision']) == revision
+        record('crossing the physical seam cancels the gesture before it can return from the other output')
+
+    demo = run/'demo.log'
+    counts = lambda: sum('wl_touch@' in line and '.down(' in line for line in demo.read_text().splitlines())
+    before_down = counts()
+    fingers = begin(3, (note['x']+155, note['y']+165))
+    move(fingers, -188)
+    up(fingers)
+    wait(lambda: counts()==before_down+3, 'all three contacts beginning on real Notes go to it')
+    assert workspaces()['active'] == '1' and int(workspaces()['revision']) == revision
+    record('a three-contact swipe beginning on Notes remains an application touch stream')
+
+
 class WindowAdmission:
     """The isolated harness uses the ordinary native window owner protocol."""
     def __init__(self, control, environment):
@@ -208,9 +307,13 @@ def main():
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
+    parser.add_argument('--workspace-touch', action='store_true', help='also switch workspaces with raw touchscreen contacts')
+    parser.add_argument('--workspace-touch-dual', action='store_true',
+                        help='exercise raw workspace touch with a mixed-scale secondary output')
     core = ROOT/'target/debug/luma-compositor'
     args = parser.parse_args()
-    args.touch |= args.screen_keyboard or args.shell_touch
+    args.workspace_touch |= args.workspace_touch_dual
+    args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch
     run = Path(tempfile.mkdtemp(prefix='pointer-gestures-', dir=ROOT/'.local/verification'))
     print(run, flush=True)
     probe = build_probe(run)
@@ -227,7 +330,8 @@ def main():
     if args.shell_touch:
         sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/TopPanel.qml', 'shell/main.py', 'shell/ControlCenter.qml')
                        if ROOT/path not in sources)
-    result = dict(passed=False, gpu_validation=False, direct_touch=args.touch, shell_touch=args.shell_touch, checks=[],
+    result = dict(passed=False, gpu_validation=False, direct_touch=args.touch, shell_touch=args.shell_touch,
+                  workspace_touch=args.workspace_touch, mixed_output=args.workspace_touch_dual, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in sources},
                   binaries={name: digest(path) for name, path in
                             [('outer_fixture', args.host), ('product_core', core), ('probe', probe)]})
@@ -418,6 +522,8 @@ def main():
                 session_env['WAYLAND_DEBUG'] = 'client'
             if args.screen_keyboard:
                 options.append('--with-screen-keyboard')
+            if args.workspace_touch_dual:
+                options.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5'))
             session = launch(stack, session_log, [ROOT/'scripts/run-session.sh', '--host-wayland',
                              host_socket, '--with-demo', '--session-profile', profile,
                              '--output-dir', session_path, *options], session_env)
@@ -589,9 +695,15 @@ def main():
                     record('native touch opens the menu bar Controls and selects Clipboard History inside its popup')
 
                 demo_log = session_path/'demo.log'
+                if args.workspace_touch:
+                    exercise_workspace_touch(send, host_target, guest_control, session_path, profile, note, record)
+
+                original_downs = len(touch_wire(demo_log, '.down('))
+                original_ups = len(touch_wire(demo_log, '.up('))
                 tap_notes(40)
                 send('touch_up', id=40)
-                wait(lambda: touch_wire(demo_log, '.down(') and touch_wire(demo_log, '.up('),
+                wait(lambda: len(touch_wire(demo_log, '.down(')) == original_downs+1
+                     and len(touch_wire(demo_log, '.up(')) == original_ups+1,
                      'the ordinary Qt Notes Wayland connection receives the touch')
                 native_keyboard('type', '--clearmodifiers', 'Luma touch')
                 wait(lambda: (session_path/'input.txt').exists()
@@ -625,11 +737,12 @@ def main():
                     expected_text += 'x'
                     wait(lambda: (session_path/'input.txt').read_text() == expected_text,
                          'touching an on-screen key edits the original Qt Notes')
-                    assert len(touch_wire(demo_log, '.down(')) == 1
+                    assert len(touch_wire(demo_log, '.down(')) == original_downs+1
                     record('direct Wayland touch opens the screen keyboard and types into Notes')
 
                 tap_notes(41)
-                wait(lambda: len(touch_wire(demo_log, '.down(')) == 2, 'Qt sees a new held touch before lock')
+                wait(lambda: len(touch_wire(demo_log, '.down(')) == original_downs+2,
+                     'Qt sees a new held touch before lock')
                 native_keyboard('key', 'Super_L+l')
                 wait(lambda: guest_control.request('metrics')['session_lock'] == 'locked', 'real guest seat locks')
                 wait(lambda: len(touch_wire(demo_log, '.cancel(')) == 1, 'locking cancels the framed Qt contact')
@@ -640,7 +753,8 @@ def main():
                 send('touch_up', id=42)
                 wait(lambda: len(touch_wire(compositor_log, '.up(')) >= host_ups+2,
                      'the locked guest has read both releases from the host')
-                assert len(touch_wire(demo_log, '.down(')) == 2 and len(touch_wire(demo_log, '.up(')) == 1
+                assert len(touch_wire(demo_log, '.down(')) == original_downs+2
+                assert len(touch_wire(demo_log, '.up(')) == original_ups+1
                 assert (session_path/'input.txt').read_text() == expected_text
                 record('session lock cancels the held Qt stream and blocks later touch from the same host')
 

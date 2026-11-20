@@ -45,6 +45,7 @@ mod switcher;
 mod switcher_input;
 mod tiling;
 mod touch;
+mod touch_workspace;
 mod window_layout;
 mod window_owners;
 mod window_placement;

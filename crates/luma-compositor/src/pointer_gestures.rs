@@ -8,6 +8,7 @@ use smithay::{
         GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
         GestureSwipeUpdateEvent,
     },
+    output::Output,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
@@ -33,10 +34,13 @@ struct WorkspaceSwipe {
 
 impl WorkspaceSwipe {
     fn direction(&self) -> Option<bool> {
-        let x = self.delta.x.abs();
-        (x >= WORKSPACE_DISTANCE && x >= HORIZONTAL_DOMINANCE * self.delta.y.abs())
-            .then_some(self.delta.x > 0.0)
+        workspace_swipe_direction(self.delta)
     }
+}
+
+pub(crate) fn workspace_swipe_direction(delta: Point<f64, Logical>) -> Option<bool> {
+    let x = delta.x.abs();
+    (x >= WORKSPACE_DISTANCE && x >= HORIZONTAL_DOMINANCE * delta.y.abs()).then_some(delta.x > 0.0)
 }
 
 impl Luma {
@@ -46,6 +50,7 @@ impl Luma {
         }
         if let Phase::Begin { fingers } = event.phase {
             self.cancel_host_pointer_gesture();
+            self.cancel_touch_workspace();
             let Some(pointer) = self.seat.get_pointer() else {
                 return;
             };
@@ -140,14 +145,35 @@ impl Luma {
     }
 
     fn desktop_gesture_target(&self) -> bool {
-        if self.overview.scene.is_some() || self.switcher.active {
-            return false;
-        }
         self.seat.get_pointer().is_some_and(|pointer| {
             !pointer.is_grabbed()
-                && self.output_at(pointer.current_location()).is_some()
-                && self.window_under(pointer.current_location()).is_none()
+                && self
+                    .desktop_swipe_output_at(pointer.current_location())
+                    .is_some()
         })
+    }
+
+    pub(crate) fn desktop_swipe_output_at(&self, point: Point<f64, Logical>) -> Option<&Output> {
+        if self.overview.scene.is_some()
+            || self.switcher.active
+            || self.window_under(point).is_some()
+        {
+            return None;
+        }
+        self.output_at(point)
+    }
+
+    pub(crate) fn select_adjacent_workspace(&mut self, previous: bool) {
+        let offset = if previous { -1 } else { 1 };
+        let ids = self.workspaces.ids();
+        if let Some(destination) = ids
+            .iter()
+            .position(|&id| id == self.workspaces.active)
+            .and_then(|index| index.checked_add_signed(offset))
+            .and_then(|index| ids.get(index).copied())
+        {
+            self.select_workspace(destination);
+        }
     }
 
     pub(crate) fn cancel_host_pointer_gesture(&mut self) {
@@ -164,16 +190,7 @@ impl Luma {
                 && self.desktop_gesture_target()
             {
                 if let Some(previous) = swipe.direction() {
-                    let offset = if previous { -1 } else { 1 };
-                    let ids = self.workspaces.ids();
-                    if let Some(destination) = ids
-                        .iter()
-                        .position(|&id| id == self.workspaces.active)
-                        .and_then(|index| index.checked_add_signed(offset))
-                        .and_then(|index| ids.get(index).copied())
-                    {
-                        self.select_workspace(destination);
-                    }
+                    self.select_adjacent_workspace(previous);
                 }
             }
             return;

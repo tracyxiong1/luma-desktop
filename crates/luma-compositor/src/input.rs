@@ -147,6 +147,7 @@ impl Luma {
             }
             InputEvent::PointerButton { event, .. } => {
                 self.cancel_shell_tap();
+                self.cancel_touch_workspace();
                 self.route_pointer_button(
                     event.button_code(),
                     event.state(),
