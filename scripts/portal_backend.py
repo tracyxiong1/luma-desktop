@@ -312,10 +312,11 @@ class Backend:
                     return True
             if self.open_uri:
                 uri_methods = {'ChooseApplication': 'ossasa{sv}', 'UpdateChoices': 'oas'}
+                launch_methods = {'Launch': portal_open_uri.LAUNCH_SIGNATURE, 'Reveal': portal_open_uri.REVEAL_SIGNATURE}
                 if ((message.interface == portal_open_uri.INTERFACE
                         and uri_methods.get(message.member) == message.signature)
-                        or (message.interface == portal_open_uri.LAUNCH and message.member == 'Launch'
-                            and message.signature == portal_open_uri.LAUNCH_SIGNATURE)):
+                        or (message.interface == portal_open_uri.LAUNCH
+                            and launch_methods.get(message.member) == message.signature)):
                     self.spawn(self.request(message))
                     return True
             if message.interface==INTERFACE and message.member in ('OpenFile','SaveFile','SaveFiles')and message.signature=='osssa{sv}':self.spawn(self.request(message));return True

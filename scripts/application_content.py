@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+from pathlib import Path
 import stat
 
 from desktop_catalog import EntryError,normalize_uri
@@ -36,36 +37,63 @@ class ContentSource:
     own: tuple|None
     target: tuple|None
 
+    @classmethod
+    def parse(cls, item, *, directory=False, local=False):
+        if not isinstance(item, dict):
+            raise EntryError('Invalid application content item')
+        uri, path = normalize_uri(item.get('uri'))
+        if path is None:
+            if directory:
+                raise EntryError('Files requires a local folder')
+            if local or set(item) != {'uri'}:
+                raise EntryError('External URI items cannot claim local file identities')
+            return cls(uri, None, None)
+        if set(item) != {'uri', 'identity', 'target_identity'}:
+            raise EntryError('Local content items require both source identities')
+        own, target = file_identity(item['identity']), file_identity(item['target_identity'])
+        supported = stat.S_ISDIR if directory else stat.S_ISREG
+        if not (supported(own[2]) or stat.S_ISLNK(own[2])) or not supported(target[2]):
+            raise EntryError('Files requires a folder' if directory else 'Application content must refer to regular files')
+        if not stat.S_ISLNK(own[2]) and own != target:
+            raise EntryError('Content source identities do not match')
+        return cls(uri, own, target)
+
+    def public(self):
+        if self.own is None:
+            return dict(uri=self.uri)
+        return dict(uri=self.uri, identity=dict(zip(FIELDS, self.own)),
+                    target_identity=dict(zip(FIELDS, self.target)))
+
 
 @dataclass(frozen=True)
 class ContentIntent:
     sources: tuple
+    reveal: ContentSource | None = None
+    grant: ContentSource | None = None
 
     @classmethod
     def parse(cls,value):
-        if not isinstance(value,dict)or set(value)!={'version','sources'}or type(value['version'])is not int or value['version'] not in (1,2):
+        if not isinstance(value,dict) or type(value.get('version')) is not int or value['version'] not in (1,2,3):
             raise EntryError('Unsupported application content intent')
-        folder = value['version'] == 2
+        version = value['version']
+        required = {'version', 'sources', 'reveal'} if version == 3 else {'version', 'sources'}
+        if set(value) != required and (version != 3 or set(value) != required | {'grant'}):
+            raise EntryError('Invalid application content intent fields')
+        folder = version in (2, 3)
         sources=value['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose between one and 64 content items')
         if folder and len(sources)!=1:raise EntryError('Choose one folder to open in Files')
-        frozen=[]
-        for item in sources:
-            if not isinstance(item,dict):raise EntryError('Invalid application content item')
-            uri,path=normalize_uri(item.get('uri'))
-            if path is None:
-                if folder:raise EntryError('Files requires a local folder')
-                if set(item)!={'uri'}:raise EntryError('External URI items cannot claim local file identities')
-                frozen.append(ContentSource(uri,None,None))
-            else:
-                if set(item)!={'uri','identity','target_identity'}:raise EntryError('Local content items require both source identities')
-                own,target=file_identity(item['identity']),file_identity(item['target_identity'])
-                supported = stat.S_ISDIR if folder else stat.S_ISREG
-                if not(supported(own[2])or stat.S_ISLNK(own[2]))or not supported(target[2]):
-                    raise EntryError('Files requires a folder' if folder else 'Application content must refer to regular files')
-                if not stat.S_ISLNK(own[2])and own!=target:raise EntryError('Content source identities do not match')
-                frozen.append(ContentSource(uri,own,target))
-        intent=cls(tuple(frozen))
+        frozen = tuple(ContentSource.parse(item, directory=folder) for item in sources)
+        reveal = grant = None
+        if version == 3:
+            reveal = ContentSource.parse(value['reveal'], local=True)
+            directory = normalize_uri(frozen[0].uri)[1]
+            path = normalize_uri(reveal.uri)[1]
+            if str(Path(path).parent) != directory:
+                raise EntryError('The file to reveal must be a direct child of the target folder')
+            if 'grant' in value:
+                grant = ContentSource.parse(value['grant'], local=True)
+        intent=cls(frozen, reveal, grant)
         if len(intent.encoded())>65536:raise EntryError('Application content intent exceeds 64 KiB')
         return intent
 
@@ -77,7 +105,12 @@ class ContentIntent:
         return len(self.sources) == 1 and self.sources[0].target is not None and stat.S_ISDIR(self.sources[0].target[2])
 
     def public(self):
-        return dict(version=2 if self.folder else 1,sources=[dict(uri=s.uri,**({}if s.own is None else dict(identity=dict(zip(FIELDS,s.own)),target_identity=dict(zip(FIELDS,s.target)))))for s in self.sources])
+        value = dict(version=2 if self.folder else 1, sources=[source.public() for source in self.sources])
+        if self.reveal is not None:
+            value.update(version=3, reveal=self.reveal.public())
+            if self.grant is not None:
+                value['grant'] = self.grant.public()
+        return value
 
     def encoded(self):return json.dumps(self.public(),sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()
 
@@ -86,12 +119,14 @@ class ContentIntent:
 
     def validate_files(self):
         """Check before handing the URIs to an application."""
-        for source in self.sources:
+        guarded = self.sources + tuple(source for source in (self.reveal, self.grant) if source is not None)
+        for source in guarded:
             _,path=normalize_uri(source.uri)
             if path is None:continue
             if current_identity(os.lstat(path))!=source.own or current_identity(os.stat(path))!=source.target:
                 raise ContentValidationError('document_changed', 'The selected application content changed before execution')
-            if not os.access(path,os.R_OK | (os.X_OK if self.folder else 0),effective_ids=True):
+            required = os.R_OK | (os.X_OK if stat.S_ISDIR(source.target[2]) else 0)
+            if not os.access(path, required, effective_ids=True):
                 raise ContentValidationError('document_unreadable', 'The selected application content is no longer readable')
 
 
@@ -109,9 +144,15 @@ def launch_argv(entry, environment, uris=(), action=None):
 
 def entry_plan(entry,environment,content=None,*,desktop_action=''):
     """The same command binding for execution and explicit preference changes."""
-    from pathlib import Path
     action = entry.action(desktop_action) if desktop_action else None
     argv=tuple(launch_argv(entry,environment,content.uris if content is not None else (),action))
+    if content is not None and content.reveal is not None:
+        if entry.desktop_id != FOLDER_HANDLER or entry.dbus_name:
+            raise EntryError('Only Files can reveal a local document')
+        reveal = content.reveal
+        name = Path(normalize_uri(reveal.uri)[1]).name
+        selection = dict(name=name, identity=dict(zip(FIELDS, reveal.own)))
+        argv += ('--reveal-selection='+json.dumps(selection, ensure_ascii=True, separators=(',', ':')),)
     cwd=entry.directory or str(Path.home())
     value=dict(desktop_id=entry.desktop_id,path=str(entry.path),name=entry.name,
         command=entry.command,icon=entry.icon,app_ids=entry.app_ids,argv=argv,cwd=cwd)

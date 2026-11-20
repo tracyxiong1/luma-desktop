@@ -20,6 +20,7 @@ from output_observer import OutputObserver
 from scan import display
 from tab_session import (
     MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
+    read_selected_entry,
 )
 from tasks import FileTasks
 from file_clipboard import FileClipboard
@@ -67,7 +68,7 @@ class Browser(QAbstractListModel):
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
-    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None):
+    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
@@ -84,6 +85,10 @@ class Browser(QAbstractListModel):
         else:
             self._active = 0
             self._tabs = [Tab(1, [self.initial])]
+            if reveal is not None:
+                self.current.hidden = reveal[0].startswith('.')
+                self.current.saved_selection = SelectionState((reveal,), reveal, reveal)
+                self.current.selection_pending = True
         self._diagnostic_path = None
         destination = os.environ.get('LUMA_FILES_STATE_LOG')
         if tools and destination:
@@ -647,8 +652,9 @@ class FilesWindows(QObject):
         self.quit_shortcut.setAutoRepeat(False)
         self.quit_shortcut.activated.connect(self.quit)
 
-    def open(self, initial, slot, *, starting=False):
-        browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard)
+    def open(self, initial, slot, *, starting=False, reveal=None):
+        browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
+                          reveal=reveal)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
         context = engine.rootContext()
@@ -725,11 +731,20 @@ class FilesWindows(QObject):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--directory')
+    parser.add_argument('--reveal-selection')
     parser.add_argument('folder', nargs='?')
     args = parser.parse_args()
     if args.directory is not None and args.folder is not None:
         parser.error('Choose one folder')
     directory = args.directory if args.directory is not None else args.folder
+    reveal = None
+    if args.reveal_selection is not None:
+        if directory is None:
+            parser.error('Revealing a file requires a folder')
+        try:
+            reveal = read_selected_entry(json.loads(args.reveal_selection))
+        except (ValueError, UnicodeError):
+            parser.error('Invalid initial file selection')
     app = _receipt_module.ReceiptApplication(sys.argv) if os.environ.get('LUMA_SHELL_INPUT_RECEIPTS')=='1' else QGuiApplication(sys.argv)
     if hasattr(app,'install_input_receipts'):app.install_input_receipts()
     app.setApplicationName('Luma Files')
@@ -747,7 +762,7 @@ def main():
     slots = tuple(tab_session.windows) if tab_session and tab_session.windows else (1,)
     try:
         for slot in slots:
-            if not windows.open(initial, slot, starting=True):
+            if not windows.open(initial, slot, starting=True, reveal=reveal):
                 return 1
         return app.exec()
     finally:

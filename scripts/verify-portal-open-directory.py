@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Open the actual containing directory in Files from an original portal FD."""
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import tempfile
+from uuid import uuid4
+
+from capture import capture
+from control_client import ControlClient
+from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+PORTAL = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
+HELPERS = PORTAL['HELPERS']
+DOCUMENTS = 'org.freedesktop.portal.Documents'
+DOC_PATH = '/org/freedesktop/portal/documents'
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+async def exercise(desk, home, sandbox, result, record):
+    Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
+    bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
+    caller = PORTAL['PortalClient'](bus)
+    await caller.init()
+    runtime = Path(desk.session['runtime'])
+
+    async def reveal(path=None, *, held=None, code=0):
+        if sandbox:
+            command = dict(held_file=held) if held is not None else dict(path=str(path))
+            seq = sandbox.a.send('open-directory', **command)
+            handle = sandbox.event(sandbox.a, 'request', seq)['handle']
+            event = sandbox.event(sandbox.a, 'response', handle=handle)
+            reply = [event['response'], event['results']]
+        else:
+            fd = held if held is not None else os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+            try:
+                reply = await bus.call(Message(destination=PORTAL['FRONTEND'], path=PORTAL['OBJECT'],
+                    interface='org.freedesktop.portal.OpenURI', member='OpenDirectory',
+                    signature='sha{sv}', body=['', 0, {'handle_token': Variant('s', 'reveal_'+uuid4().hex)}],
+                    unix_fds=[fd]))
+                assert reply.message_type == Kind.METHOD_RETURN, reply.body
+            finally:
+                if held is None:
+                    os.close(fd)
+            reply = await caller.response(reply.body[0])
+        assert reply == [code, {}], reply
+
+    async def grant(path, directory=False):
+        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        try:
+            if directory:
+                reply = await bus.call(Message(destination=DOCUMENTS, path=DOC_PATH, interface=DOCUMENTS,
+                    member='AddFull', signature='ahusas', body=[[0], 8, sandbox.a.app_id, ['read']], unix_fds=[fd]))
+                assert reply.message_type == Kind.METHOD_RETURN, reply.body
+                document, = reply.body[0]
+            else:
+                reply = await bus.call(Message(destination=DOCUMENTS, path=DOC_PATH, interface=DOCUMENTS,
+                    member='Add', signature='hbb', body=[0, False, False], unix_fds=[fd]))
+                assert reply.message_type == Kind.METHOD_RETURN, reply.body
+                document, = reply.body
+                await caller.call(DOCUMENTS, DOC_PATH, DOCUMENTS, 'GrantPermissions', 'ssas',
+                                  [document, sandbox.a.app_id, ['read']])
+        finally:
+            os.close(fd)
+        return runtime/'doc'/document/path.name, document
+
+    def verify_files(path, *, display_name=None, hidden=False):
+        def selected():
+            state = HELPERS['read'](desk.run/'files-state.json')
+            if state.get('path') != str(path.parent) or state.get('busy') or state.get('error'):
+                return None
+            if not state.get('ui', {}).get('visibleRows'):
+                return None
+            rows = state['rows']
+            selected = [rows[index]['name'] for index in state['selected_rows']]
+            return state if selected == [display_name or path.name] else None
+
+        state = wait(selected, 'Files highlights the original item in the real parent directory')
+        assert state['hidden'] is hidden
+        window = wait(lambda: desk.window('org.luma.Files'), 'the actual Files window is visible')
+        assert wait(lambda: any(app['desktop_id'] == 'org.luma.Files.desktop'
+                                and window['id'] in app['mapped_window_ids']
+                                for app in desk.state()['applications']), 'Files process is registered by the worker')
+        evidence = desk.run/('reveal-'+str(window['id'])+'.png')
+        capture(desk.session['display'], desk.session['xauthority'], evidence, desk.session['host_window'])
+        result['revealed'].append(dict(path=state['path'], selected=[state['rows'][i]['name']
+            for i in state['selected_rows']], window=window['id'], screenshot_sha256=sha(evidence)))
+        fd = os.pidfd_open(window['pid'])
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+        wait(lambda: not desk.window('org.luma.Files'), 'first Files instance retired before the next reveal')
+
+    try:
+        await caller.call(PORTAL['BACKEND'], PORTAL['OBJECT'], 'org.luma.impl.portal.OpenURI', 'Reveal',
+                          'oss(ttutxtxt)', [PORTAL['OBJECT']+'/request/test/forged', 'file:///tmp/forged',
+                                           '', [1, 1, 0o100644, 1, 1, 0, 1, 0]],
+                          error='org.freedesktop.DBus.Error.AccessDenied')
+        record('a regular bus client cannot call the private directory reveal method')
+
+        folder = home/'project'
+        folder.mkdir()
+        first = folder/'z 研究.txt'
+        (folder/'a different file.txt').write_text('unrelated\n')
+        first.write_text('first original\n')
+        if sandbox:
+            alias, _ = await grant(first)
+            assert not sandbox.access(sandbox.a, 'digest', str(first))['allowed']
+            assert sandbox.access(sandbox.a, 'digest', str(alias))['sha256'] == sha(first)
+            assert not sandbox.access(sandbox.b, 'digest', str(alias))['allowed']
+            await reveal(alias)
+        else:
+            await reveal(first)
+        verify_files(first)
+        record('a real file descriptor reveals its original parent and highlights only the requested file')
+
+        nested = folder/'nested'
+        nested.mkdir()
+        hidden = nested/('.private.txt' if sandbox else os.fsdecode(b'.raw-\xff.txt'))
+        hidden.write_text('hidden item\n')
+        (nested/'visible.txt').write_text('different item\n')
+        if sandbox:
+            exported, _ = await grant(folder, directory=True)
+            alias = exported/hidden.relative_to(folder)
+            assert sandbox.access(sandbox.a, 'digest', str(alias))['sha256'] == sha(hidden)
+            await reveal(alias)
+            verify_files(hidden, hidden=True)
+            record('a file from an actual directory export reveals its original nested folder and hidden item')
+        else:
+            await reveal(hidden)
+            verify_files(hidden, display_name='.raw-\ufffd.txt', hidden=True)
+            record('Files reveals a hidden name with raw Linux bytes and selects the original row')
+
+        if sandbox:
+            alias, document = await grant(first)
+            held = sandbox.a.send('hold-file', path=str(alias))
+            sandbox.event(sandbox.a, 'held', held)
+            await caller.call(DOCUMENTS, DOC_PATH, DOCUMENTS, 'RevokePermissions', 'ssas',
+                              [document, sandbox.a.app_id, ['read']])
+            await reveal(held=held, code=2)
+            await reveal(runtime/'doc', code=2)
+            record('the original retained descriptor cannot reveal a revoked document and directory descriptors fail')
+        else:
+            fd = os.open(first, os.O_RDONLY | os.O_CLOEXEC)
+            try:
+                first.unlink()
+                await reveal(held=fd, code=2)
+            finally:
+                os.close(fd)
+            await reveal(folder, code=2)
+            record('a deleted source and an actual directory descriptor both fail without opening Files')
+        assert not desk.window('org.luma.Files')
+    finally:
+        bus.disconnect()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    if args.sandbox:
+        enter_namespace(Path(__file__).resolve())
+    base = Path(tempfile.mkdtemp(prefix='portal-open-directory-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'desktop'
+    home.mkdir(mode=0o700)
+    files = [Path(__file__), *(ROOT/name for name in ('scripts/portal_open_uri.py', 'scripts/portal_backend.py',
+        'scripts/application_content.py', 'scripts/application_service.py', 'scripts/application_exec_gate.py',
+        'scripts/document_portal_probe.py', 'scripts/run-session.py', 'files/main.py', 'files/Files.qml',
+        'files/scan.py', 'files/tab_session.py', 'dependencies/portal/frontend-source.json',
+        'dependencies/portal/0004-open-directory-in-files.patch'))]
+    result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input, checks=[], revealed=[],
+                  sources={str(path.relative_to(ROOT)): sha(path) for path in files})
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
+
+    def record(note):
+        result['checks'].append(note)
+        print(note, flush=True)
+
+    try:
+        with HELPERS['launch'](run, home, None, demo=False, remote=args.remote_input,
+                               extra_args=['--with-document-portal' if args.sandbox else '--with-portal']) as (_, session):
+            result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    sandbox = SandboxValidation(session=session, run=base, result=result) if args.sandbox else None
+                    try:
+                        if sandbox:
+                            sandbox.check_identities()
+                            record('the private-root callers use their original filtered bus identities')
+                        desk = HELPERS['Desktop'](run, session, control, remote)
+                        if remote:
+                            remote.configure_output(640, 480, 1.5)
+                            wait(lambda: any(o['width'] == 640 and o['height'] == 480 and o['scale'] == 1.5
+                                             for o in desk.state()['outputs']), 'actual scaled RFB scene')
+                        asyncio.run(exercise(desk, home, sandbox, result, record))
+                    finally:
+                        if sandbox:
+                            sandbox.close()
+                finally:
+                    if remote:
+                        remote.close(control)
+        if args.sandbox:
+            result['adopted_children_reaped'] = reap_adopted()
+        assert before == [path_identity(path) for path in refs]
+        record('the isolated desktop stops and preserves the reference display')
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

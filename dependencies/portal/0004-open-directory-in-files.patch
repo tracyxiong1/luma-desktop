@@ -1,0 +1,121 @@
+--- a/src/open-uri.c
++++ b/src/open-uri.c
+@@ -562,6 +562,32 @@
+                         (guint32) info->st_mode, (guint64) info->st_size,
+                         (gint64) info->st_mtim.tv_sec, (guint64) info->st_mtim.tv_nsec,
+                         (gint64) info->st_ctim.tv_sec, (guint64) info->st_ctim.tv_nsec);
++}
++
++static gboolean
++reveal_file_in_directory (Request *request,
++                          const char *uri,
++                          const struct stat *original)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GVariant) reply = NULL;
++  const char *app_id = xdp_app_info_is_host (request->app_info)
++    ? "" : xdp_app_info_get_id (request->app_info);
++  gboolean accepted = FALSE;
++
++  reply = g_dbus_connection_call_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
++                                       g_dbus_proxy_get_name (G_DBUS_PROXY (impl)),
++                                       DESKTOP_PORTAL_OBJECT_PATH,
++                                       "org.luma.impl.portal.OpenURI", "Reveal",
++                                       g_variant_new ("(oss@" LUMA_FILE_IDENTITY ")",
++                                                      request->id, uri, app_id, file_identity (original)),
++                                       G_VARIANT_TYPE ("(b)"),
++                                       G_DBUS_CALL_FLAGS_NO_AUTO_START, 9000, NULL, &error);
++  if (reply != NULL)
++    g_variant_get (reply, "(b)", &accepted);
++  else
++    g_debug ("OpenDirectory launch failed: %s", error->message);
++  return accepted;
+ }
+ 
+ static void
+@@ -593,6 +619,7 @@
+   gboolean open_dir = FALSE;
+   gboolean use_default_app = FALSE;
+   const char *reason;
++  guint file_response = XDG_DESKTOP_PORTAL_RESPONSE_OTHER;
+ 
+   parent_window = (const char *)g_object_get_data (G_OBJECT (request), "parent-window");
+   uri = g_strdup ((const char *)g_object_get_data (G_OBJECT (request), "uri"));
+@@ -606,8 +633,8 @@
+   if (!request->exported)
+     return;
+ 
+-  if (open_dir || (uri != NULL && (fd != -1 || is_file_uri (uri))))
+-    goto rejected;
++  if (uri != NULL && (open_dir || fd != -1 || is_file_uri (uri)))
++    goto complete_file_request;
+ 
+   if (uri != NULL)
+     resolve_scheme_and_content_type (uri, &scheme, &content_type);
+@@ -622,9 +649,9 @@
+       path = xdp_app_info_get_path_for_fd (request->app_info, fd, S_IFREG, &original,
+                                            &fd_is_writable, &local_error);
+       if (path == NULL ||
+-          (writable && !fd_is_writable) ||
+-          (!xdp_app_info_is_host (request->app_info) && !writable && fd_is_writable))
+-        goto rejected;
++          (!open_dir && ((writable && !fd_is_writable) ||
++                         (!xdp_app_info_is_host (request->app_info) && !writable && fd_is_writable))))
++        goto complete_file_request;
+ 
+       alternate = xdp_get_alternate_document_path (path, app_id);
+       if (alternate != NULL && path_matches_file (alternate, &original))
+@@ -639,18 +666,26 @@
+           g_autofree char *view = g_build_filename (g_get_user_runtime_dir (),
+                                                      "doc", "by-app", app_id, NULL);
+           if (!g_str_has_prefix (path, view) || path[strlen (view)] != '/')
+-            goto rejected;
++            goto complete_file_request;
+         }
+ 
+       if (!path_matches_file (path, &original))
+-        goto rejected;
++        goto complete_file_request;
++
++      uri = g_filename_to_uri (path, NULL, NULL);
++      if (uri == NULL)
++        goto complete_file_request;
++
++      if (open_dir)
++        {
++          if (reveal_file_in_directory (request, uri, &original))
++            file_response = XDG_DESKTOP_PORTAL_RESPONSE_SUCCESS;
++          goto complete_file_request;
++        }
+ 
+       get_content_type_for_file (path, &content_type);
+       basename = g_path_get_basename (path);
+       scheme = g_strdup ("file");
+-      uri = g_filename_to_uri (path, NULL, NULL);
+-      if (uri == NULL)
+-        goto rejected;
+ 
+       g_object_set_data_full (G_OBJECT (request), "uri", g_strdup (uri), g_free);
+       g_object_set_data_full (G_OBJECT (request), "luma-file-identity",
+@@ -662,7 +697,7 @@
+     }
+ 
+   if (content_type == NULL)
+-    goto rejected;
++    goto complete_file_request;
+ 
+   g_object_set_data_full (G_OBJECT (request), "scheme", g_strdup (scheme), g_free);
+   g_object_set_data_full (G_OBJECT (request), "content-type", g_strdup (content_type), g_free);
+@@ -801,10 +836,10 @@
+                                                      g_object_ref (request));
+   return;
+ 
+-rejected:
++complete_file_request:
+   g_variant_builder_init (&opts_builder, G_VARIANT_TYPE_VARDICT);
+   xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
+-                                  XDG_DESKTOP_PORTAL_RESPONSE_OTHER,
++                                  file_response,
+                                   g_variant_builder_end (&opts_builder));
+   request_unexport (request);
+ }

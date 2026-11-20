@@ -6,17 +6,20 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import time
 
 from dbus_next import Message, MessageType, Variant
 
-from application_content import ContentIntent, entry_plan
-from desktop_catalog import read_entry, resolve_entry_path
+from application_content import FIELDS, FOLDER_HANDLER, ContentIntent, ContentSource, current_identity, entry_plan
+from desktop_catalog import normalize_uri, read_entry, resolve_entry_path
 
 INTERFACE = 'org.freedesktop.impl.portal.AppChooser'
 LAUNCH = 'org.luma.impl.portal.OpenURI'
 FILE_IDENTITY = '(ttutxtxt)'
 LAUNCH_SIGNATURE = 'ossba'+FILE_IDENTITY
+REVEAL_SIGNATURE = 'oss'+FILE_IDENTITY
+DOCUMENTS = 'org.freedesktop.portal.Documents'
 XML = f'''<interface name="{INTERFACE}">
 <method name="ChooseApplication"><arg type="o" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{{sv}}" direction="in"/>
@@ -25,6 +28,9 @@ XML = f'''<interface name="{INTERFACE}">
 </interface><interface name="{LAUNCH}">
 <method name="Launch"><arg type="o" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="b" direction="in"/><arg type="a{FILE_IDENTITY}" direction="in"/>
+<arg type="b" direction="out"/></method>
+<method name="Reveal"><arg type="o" direction="in"/><arg type="s" direction="in"/>
+<arg type="s" direction="in"/><arg type="{FILE_IDENTITY}" direction="in"/>
 <arg type="b" direction="out"/></method></interface>'''
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CHOICES = 128
@@ -40,6 +46,30 @@ def portal_content(uri, identity=None):
                         mtime=mt_sec*1_000_000_000+mt_ns, ctime=ct_sec*1_000_000_000+ct_ns)
         item.update(identity=snapshot, target_identity=snapshot)
     return ContentIntent.parse(dict(version=1, sources=[item]))
+
+
+def prepare_reveal(proof, source, document=None):
+    # The original scoped FUSE path remains an independent gate on the
+    # launch, even when the native browser displays the original location.
+    proof.validate_files()
+    original = proof.sources[0]
+    if document is None:
+        revealed, path = original, source
+    else:
+        root, relative = document
+        root = root.resolve(strict=True)
+        path = root.joinpath(*relative).resolve(strict=True)
+        if not path.is_relative_to(root):
+            raise ValueError('The original file is outside the exported document')
+        identity = current_identity(path.lstat())
+        if not stat.S_ISREG(identity[2]) or identity[3:] != original.target[3:]:
+            raise ValueError('The backing document changed before it could be revealed')
+        revealed = ContentSource(path.as_uri(), identity, identity)
+    folder = path.parent
+    identity = current_identity(folder.lstat())
+    directory = ContentSource(folder.as_uri(), identity, identity)
+    return ContentIntent.parse(ContentIntent((directory,), revealed,
+                                             original if document is not None else None).public())
 
 
 class OpenURI:
@@ -76,6 +106,8 @@ class OpenURI:
                                      'OpenURI requires the original session portal frontend.')
         if message.member == 'Launch':
             return Message.new_method_return(message, 'b', [await self.launch(*message.body)])
+        if message.member == 'Reveal':
+            return Message.new_method_return(message, 'b', [await self.reveal(*message.body)])
         if message.member == 'UpdateChoices':
             handle, choices = message.body
             value = self.backend.active.get(handle)
@@ -99,24 +131,72 @@ class OpenURI:
         if self.backend.stopping or self.channel.fileno() < 0 or self.lock.locked():
             return False
         async with self.lock:
-            loop = asyncio.get_running_loop()
-            request = secrets.token_hex(16)
-            packet = json.dumps([request, desktop_id, content.public(), fingerprint,
-                                 time.monotonic_ns()+5_000_000_000]).encode()
+            return await self.dispatch_launch(desktop_id, content, fingerprint)
+
+    async def reveal(self, handle, uri, app_id, identity):
+        if self.backend.stopping or self.channel.fileno() < 0 or self.lock.locked():
+            return False
+        if not handle.startswith('/org/freedesktop/portal/desktop/request/'):
+            return False
+        async with self.lock:
             try:
-                await asyncio.wait_for(loop.sock_sendall(self.channel, packet), 1)
-                async with asyncio.timeout(6):
-                    while True:
-                        reply = await loop.sock_recv(self.channel, 34)
-                        if len(reply) != 33:
-                            raise OSError('Invalid portal launch reply')
-                        if reply[:-1] == request.encode():
-                            return reply[-1:] == b'1'
-            except TimeoutError:
+                async with asyncio.timeout(2):
+                    proof = portal_content(uri, identity)
+                    source = Path(normalize_uri(proof.uris[0])[1])
+                    document = await self.original_document(source, app_id)
+                    content = await asyncio.to_thread(prepare_reveal, proof, source, document)
+            except (OSError, ValueError, RuntimeError):
                 return False
-            except OSError:
-                self.channel.close()
-                return False
+            return await self.dispatch_launch(FOLDER_HANDLER, content, '')
+
+    async def original_document(self, path, app_id):
+        mount = Path(self.backend.environment['XDG_RUNTIME_DIR'])/'doc'
+        if not path.is_relative_to(mount):
+            return None
+        parts = path.relative_to(mount).parts
+        scoped = ''
+        if len(parts) >= 4 and parts[0] == 'by-app':
+            scoped, document, name, *relative = parts[1:]
+            if app_id and scoped != app_id:
+                raise ValueError('The document view belongs to another application')
+        elif len(parts) >= 2 and parts[0] != 'by-app' and not app_id:
+            document, name, *relative = parts
+        else:
+            raise ValueError('Invalid original document view')
+        reply = await self.backend.bus.call(Message(destination=DOCUMENTS,
+            path='/org/freedesktop/portal/documents', interface=DOCUMENTS, member='Info',
+            signature='s', body=[document]))
+        if reply.message_type != MessageType.METHOD_RETURN or reply.signature != 'aya{sas}':
+            raise ValueError('The original document grant is unavailable')
+        raw, permissions = reply.body
+        if scoped and 'read' not in permissions.get(scoped, ()):
+            raise ValueError('The application cannot read the original document')
+        if not raw.endswith(b'\0') or b'\0' in raw[:-1] or not raw.startswith(b'/'):
+            raise ValueError('Invalid original document path')
+        original = Path(os.fsdecode(raw[:-1]))
+        if original.name != name or any(part == '..' for part in (*original.parts, *relative)):
+            raise ValueError('The source path does not match the document grant')
+        return original, relative
+
+    async def dispatch_launch(self, desktop_id, content, fingerprint):
+        loop = asyncio.get_running_loop()
+        request = secrets.token_hex(16)
+        packet = json.dumps([request, desktop_id, content.public(), fingerprint,
+                             time.monotonic_ns()+5_000_000_000]).encode()
+        try:
+            await asyncio.wait_for(loop.sock_sendall(self.channel, packet), 1)
+            async with asyncio.timeout(6):
+                while True:
+                    reply = await loop.sock_recv(self.channel, 34)
+                    if len(reply) != 33:
+                        raise OSError('Invalid portal launch reply')
+                    if reply[:-1] == request.encode():
+                        return reply[-1:] == b'1'
+        except TimeoutError:
+            return False
+        except OSError:
+            self.channel.close()
+            return False
 
     async def choose(self, message):
         backend = self.backend
