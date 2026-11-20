@@ -189,6 +189,8 @@ System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独�
 
 **Application background blur** 允许实现了 `ext-background-effect-v1` 的 Wayland 应用请求模糊透出窗口下方的场景。开关默认关闭。开启高对比度时，合成器会实时通知已连接的应用暂停该效果。[应用背景模糊验证](docs/verification/2026-11-20-m2-application-material.md)
 
+开启后，Notes、Files 和 System Settings 的浮动窗口标题栏也会使用该效果。窗口填满、全屏或进入高对比度时，标题栏恢复实色。[Qt 标题栏材质验证](docs/verification/2026-11-20-m2-titlebar-material.md)
+
 原生中文输入可使用本会话独立的 Fcitx：
 
 ```bash
