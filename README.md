@@ -158,6 +158,8 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)
 
+Wayland 宿主提供直接触摸时，Luma 会把接触、移动和释放送给应用。切换工作区、宿主失焦或锁屏会取消当前触摸序列。[直接触摸验证](docs/verification/2026-11-20-m5-native-touch.md)
+
 在隔离会话里可用 `scripts/run-session.sh --with-lock-screen` 启用内置 **Super+L** 锁屏。
 也可从菜单栏的 **Controls → Lock Screen** 锁定会话。
 键入当前系统账号的密码并按 Enter，或按 Esc 清空。认证使用管理员配置的
