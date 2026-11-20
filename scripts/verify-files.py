@@ -18,6 +18,7 @@ from desktop_catalog import read_entry
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput, _transport
+from validation_shell_supervision import presented_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,7 +46,8 @@ def main():
         *[ROOT/'scripts'/name for name in ('appearance.py', 'appearance_preferences.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
           'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
-          'validation_remote.py', 'validation_dock.py', 'preview_runtime.py', 'preview_fixtures.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
+          'validation_remote.py', 'validation_dock.py', 'validation_shell_supervision.py', 'preview_runtime.py',
+          'preview_fixtures.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
     sources.append(ROOT/'dependencies/preview/source.json')
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
@@ -832,9 +834,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 try:signal.pidfd_send_signal(fd,signal.SIGKILL)
                 finally:os.close(fd)
                 result['replaced_shell_pids']=[old]
-                wait(lambda:read('session.json')['shell_pid']!=old and read('shell-state.json').get('application_service_ready')and
-                    any(w['role']=='shell'and w['mapped']and w['buffer']and w['pid']==read('session.json')['shell_pid']for w in state()['windows']),'actual Shell replacement and fresh root',25)
-                result['replaced_shell_pids'].append(read('session.json')['shell_pid'])
+                replacement, _, _, _ = wait(lambda: presented_shell(control, run, previous=old),
+                                             'replacement Shell presents fresh registered panels', 25)
+                result['replaced_shell_pids'].append(replacement['shell_pid'])
                 assert window()['id']==original['id']and window()['pid']==app_pid and files()['path']==original_state['path']and files()['tabs']==original_state['tabs']
                 activate_window_menu(control,run,original['id'],ev)
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Alpha'));ev('key','Return')

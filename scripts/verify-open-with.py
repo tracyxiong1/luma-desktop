@@ -17,6 +17,7 @@ from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput,_transport
+from validation_shell_supervision import presented_shell
 from capture import capture
 from qt_runtime import BUILD_INPUTS
 
@@ -44,7 +45,8 @@ shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit
 raise SystemExit(app.exec())
 '''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))))
     sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
-    sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')), ROOT/'scripts/validation_dock.py'])
+    sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
+                    ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_shell_supervision.py'])
     if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults)
@@ -279,10 +281,13 @@ builtins.__import__=importing
             assert _transport.identity(old_shell)['start_ticks']==before_shell['start_ticks']
             signal.pidfd_send_signal(fd,signal.SIGKILL)
         finally:os.close(fd)
-        def replacement():
-            latest=read(desktop/'session.json');value=read(desktop/'shell-state.json')
-            return latest['shell_pid']if latest.get('shell_pid')!=old_shell and value.get('application_service_ready')and not value.get('content_open',{}).get('request')else None
-        new_shell=wait(replacement,'actual new registered Shell after SIGKILL',20)
+        ready_session, roots, ui, generation = wait(
+            lambda: presented_shell(control, desktop, previous=old_shell),
+            'replacement Shell has its own registered and presented panels', 20)
+        new_shell = ready_session['shell_pid']
+        assert not ui.get('content_open', {}).get('request')
+        result['replacement_ready'] = dict(pid=new_shell, generation=generation, ready_ns=ready_session['shell_ready_ns'],
+                                          dock=roots['dock']['id'], menu_bar=roots['menu_bar']['id'])
         assert _transport.identity(new_shell)and _transport.identity(original_files['pid'])['start_ticks']==original_files['start_ticks']
         c=focus_selection(True)
         if args.default_applications:assert c['handlers'][c['selected']]['desktop_id']=='org.luma.AlternateProbe.desktop'and c['handlers'][c['selected']]['default']

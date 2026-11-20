@@ -1,4 +1,5 @@
 """Pause exact owned generations and verify Shell supervision with real input."""
+import json
 import os
 from pathlib import Path
 import signal
@@ -12,6 +13,43 @@ STARTUP_NS = 10_000_000_000
 PROBE_TIMEOUT_NS = 5_000_000_000
 RESTART_GRACE_NS = 2_000_000_000
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def presented_shell(control, run, *, previous=None):
+    """Observe the acknowledged Shell and its own presented Dock and menu bar."""
+    try:
+        session = json.loads((run/'session.json').read_text())
+    except FileNotFoundError:
+        return None
+    pid = session['shell_pid']
+    if pid == previous or session['shell_status'] != 'running' or session['shell_ready_ns'] is None:
+        return None
+
+    def panels(state):
+        return {window['shell_panel']: window for window in state['windows']
+                if window['pid'] == pid and window['mapped'] and window['visible'] and window['buffer']}
+
+    state = control.state()['state']
+    roots = panels(state)
+    required = {'dock', 'menu_bar'}
+    if not state['shell_connected'] or not required <= roots.keys():
+        return None
+    try:
+        ui = json.loads((run/'shell-state.json').read_text())
+    except FileNotFoundError:
+        return None
+    if not ui.get('application_service_ready') or not required <= panels(ui['state']).keys():
+        return None
+    metrics = control.request('metrics')
+    registration = metrics['shell_registration']
+    if not registration or registration['pid'] != pid:
+        return None
+    generation = registration['generation']
+    if str(ui['dock_actions'].get('shell_generation')) != str(generation):
+        return None
+    if not all(roots[role]['id'] in metrics['presented_windows'] for role in required):
+        return None
+    return session, roots, ui, generation
 
 
 def send_owned(pid, sig):

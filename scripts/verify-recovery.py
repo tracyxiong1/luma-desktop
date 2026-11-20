@@ -18,6 +18,7 @@ from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_shell_supervision import pause_shell, presented_shell, send_owned
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,11 +26,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def digest(path):
     with Path(path).open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def panels(state, pid):
-    return {w['shell_panel']: w for w in state['windows']
-            if w['pid'] == pid and w['mapped'] and w['visible'] and w['buffer']}
 
 
 def original_windows(state, pids):
@@ -44,6 +40,8 @@ def main():
     parser.add_argument('--cycles', type=int, default=3)
     parser.add_argument('--toolkits', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--dock-startup', action='store_true',
+                        help='pause the replacement before readiness and exercise the first fresh Dock shortcut')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
@@ -51,12 +49,13 @@ def main():
     source_files = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')),
                     *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json',
                     *[ROOT/'scripts'/name for name in ('run-session.py', 'run-session.sh', 'control_client.py',
-                                                      'validation_remote.py', 'validation_dock.py', 'capture.py')],
+                                                      'validation_remote.py', 'validation_dock.py',
+                                                      'validation_shell_supervision.py', 'capture.py')],
                     *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in source_files}
     result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
                   input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits,
-                  gpu_validation=False, checks=[], cycles=[], source_sha256=hashes)
+                  gpu_validation=False, dock_startup=args.dock_startup, checks=[], cycles=[], source_sha256=hashes)
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
     if args.remote_input:
         flags.append('--with-remote')
@@ -101,27 +100,7 @@ def main():
             def state():
                 return control.state()['state']
 
-            def ready(previous=None):
-                details = manifest()
-                pid = details['shell_pid']
-                if pid == previous or details['shell_status'] != 'running' or not details['shell_ready_ns']:
-                    return None
-                view = state()
-                roots = panels(view, pid)
-                if not {'dock', 'menu_bar'} <= roots.keys() or not view['shell_connected']:
-                    return None
-                ui = json.loads((run/'shell-state.json').read_text())
-                if not ui.get('application_service_ready') or not {'dock', 'menu_bar'} <= panels(ui['state'], pid).keys():
-                    return None
-                metrics = control.request('metrics')
-                registration = metrics['shell_registration']
-                if not registration or registration['pid'] != pid:
-                    return None
-                if not all(roots[role]['id'] in metrics['presented_windows'] for role in ('dock', 'menu_bar')):
-                    return None
-                return details, roots, ui, registration['generation']
-
-            initial = wait(ready, 'original ready Shell with both presented panels', 25)
+            initial = wait(lambda: presented_shell(control, run), 'original ready Shell with both presented panels', 25)
             result['initial_shell'] = initial[0]['shell_pid']
             result['initial_ready_ns'] = initial[0]['shell_ready_ns']
             last_generation = initial[3]
@@ -154,7 +133,34 @@ def main():
                 finally:
                     os.close(fd)
                 next_failure = failed_ns/1e9 + 2.1
-                details, roots, ui, shell_generation = wait(lambda: ready(previous),
+                early = None
+                if args.dock_startup:
+                    pending = wait(lambda: view if (view := manifest())['shell_pid'] != previous
+                                   and view['shell_status'] == 'restarting' else None, 'replacement PID before readiness', 4)
+                    pid = pending['shell_pid']
+                    pause_shell(pid)
+                    try:
+                        stale = json.loads((run/'shell-state.json').read_text())
+                        assert stale['application_service_ready'] and not stale.get('content_open', {}).get('request')
+                        assert any(w['pid'] == previous and w['shell_panel'] == 'dock'
+                                   for w in stale['state']['windows'])
+                        assert not any(w['pid'] == pid and w['shell_panel'] == 'dock' and w['buffer']
+                                       for w in state()['windows'])
+                        assert presented_shell(control, run, previous=previous) is None
+                        before = state()['dock_keyboard']
+                        assert not before['active']
+                        early = dict(pid=pid, sent_ns=time.monotonic_ns(), old_snapshot_ready=True,
+                                     generation=before['generation'])
+                        send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+                        suffix = '-before-ready'
+                        send('type', '--clearmodifiers', '--', suffix)
+                        text += suffix
+                        wait(lambda: text_path.read_text() == text, 'ordered input reaches the original editor', 3)
+                        assert state()['dock_keyboard'] == before
+                    finally:
+                        send_owned(pid, signal.SIGCONT)
+                details, roots, ui, shell_generation = wait(
+                    lambda: presented_shell(control, run, previous=previous),
                     f'generation {cycle} authenticated and presented', 5)
                 exit_record = details['shell_last_exit']
                 assert exit_record['pid'] == previous and exit_record['exit_code'] == -signal.SIGKILL
@@ -182,7 +188,17 @@ def main():
                     shell_generation=shell_generation, fault_sent_ns=failed_ns, detected_ns=exit_record['detected_ns'],
                     ready_ns=details['shell_ready_ns'], pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
                     dock=dock['id'], menu_bar=menu['id'], pixels=pixels))
-                assert duration < 2, result['cycles'][-1]
+                if early is None:
+                    assert duration < 2, result['cycles'][-1]
+                else:
+                    assert early['pid'] == details['shell_pid']
+                    assert early['sent_ns'] < details['shell_ready_ns']
+                    assert not state()['dock_keyboard']['active']
+                    assert state()['dock_keyboard']['generation'] == early['generation']
+                    entry = activate_window_menu(control, run, note['id'], send)
+                    result['cycles'][-1]['early_input'] = dict(**early, ready_ns=details['shell_ready_ns'],
+                                                              first_fresh_entry=entry)
+                    record('a stale directory snapshot can precede the replacement Dock; only a fresh shortcut enters it')
                 assert text_path.read_text() == text
                 suffix = str(cycle % 10)
                 send('type', '--clearmodifiers', suffix)
@@ -220,10 +236,12 @@ def main():
             if remote:
                 result['remote_terminal'] = remote.close(control)
             capture(session['display'], session['xauthority'], run/'recovered.png', session['host_window'])
-        durations = sorted(c['detected_to_pixels_seconds'] for c in result['cycles'])
-        result.update(passed=True, maximum_seconds=max(durations), median_seconds=statistics.median(durations),
-                      p95_seconds=durations[math.ceil(len(durations)*.95) - 1],
-                      p99_seconds=durations[math.ceil(len(durations)*.99) - 1])
+        result['passed'] = True
+        if not args.dock_startup:
+            durations = sorted(c['detected_to_pixels_seconds'] for c in result['cycles'])
+            result.update(maximum_seconds=max(durations), median_seconds=statistics.median(durations),
+                          p95_seconds=durations[math.ceil(len(durations)*.95) - 1],
+                          p99_seconds=durations[math.ceil(len(durations)*.99) - 1])
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
     finally:
