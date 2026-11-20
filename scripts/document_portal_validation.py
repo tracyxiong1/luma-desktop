@@ -1,15 +1,51 @@
 """Actual sandbox file access after genuine Qt FileChooser acceptance."""
 import base64
+import ctypes
 import json
 import os
 from pathlib import Path
 import signal
+import sys
 from urllib.parse import urlsplit,unquote_to_bytes
 from portal_sandbox import Client
 from document_portal_control import documents,sender_pid
 from validation import wait
 from validation_remote import _transport
 from capture import capture
+
+
+def enter_namespace(script):
+    from portal_documents import namespace
+    from display_lease import user_key
+
+    os.environ.setdefault('LUMA_DISPLAY_LEASE_UID', user_key())
+    try:
+        namespace()
+    except RuntimeError:
+        # The validator and bus must share a UID mapping for EXTERNAL authentication.
+        os.execv('/usr/bin/unshare', ['unshare', '--user', '--map-root-user', '--mount',
+                                    '--propagation', 'private', sys.executable, str(script), *sys.argv[1:]])
+    if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):
+        raise RuntimeError('Cannot supervise the original sandbox descendants')
+
+
+def reap_adopted():
+    reaped = []
+    children = Path('/proc/self/task', str(os.getpid()), 'children')
+
+    def reap():
+        for pid in map(int, children.read_text().split()):
+            before = _transport.identity(pid)
+            try:
+                ended, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                continue
+            if ended:
+                reaped.append(dict(process=before, wait_status=status))
+        return not children.read_text().split()
+
+    wait(reap, 'actual adopted portal/UI children reaped', 10)
+    return reaped
 
 
 def serial(value):
@@ -33,7 +69,7 @@ def descendants(roots):
     return result
 
 
-class Validation:
+class SandboxValidation:
     def __init__(self,**context):
         self.__dict__.update(context);self.clients=[];self.result['documents']=dict(calls=[],access=[],clients={})
         try:
@@ -54,16 +90,6 @@ class Validation:
         n=client.send(kind,path=path,**values);event=self.event(client,'access',n)
         self.result['documents']['access'].append(dict(app_id=client.app_id,event=event));return event
 
-    def request(self,client,method='OpenFile',**options):
-        n=client.send('request',method=method,options=options)
-        handle=self.event(client,'request',n)['handle'];self.adopt(handle);self.navigate(self.folder)
-        assert self.ui()['app_id']==client.app_id,self.ui()
-        return handle
-
-    def response(self,client,handle,expected):
-        event=self.event(client,'response',handle=handle);assert event['response']==expected,event
-        wait(lambda:not self.window(),'original sandbox chooser removed');return event['results']
-
     def call(self,member,signature='',body=[]):
         reply=documents(self.session,member,signature,body)
         self.result['documents']['calls'].append(dict(member=member,body=serial(body),reply=serial(reply)))
@@ -74,7 +100,7 @@ class Validation:
         relative=path.relative_to(Path(self.session['runtime'])/'doc');assert len(relative.parts)==2,uri
         return relative.parts[0]
 
-    def checks(self):
+    def check_identities(self):
         for client in self.clients:
             ready=self.event(client,'ready');assert ready['permission_store_error']=='org.freedesktop.DBus.Error.ServiceUnknown',ready
             assert int(ready['capabilities'].split(':')[1],16)==0,ready
@@ -82,8 +108,39 @@ class Validation:
             pid=sender_pid(self.session,ready['sender']);tree=descendants([client.proxy.pid]);assert pid in tree,(pid,tree)
             metadata=Path('/proc',str(pid),'root/.flatpak-info').read_text();assert metadata==(client.path/'flatpak-info').read_text()
             self.result['documents']['clients'][client.app_id]=dict(ready=ready,proxy_pid=pid,proxy_process=tree[pid],proxy_metadata=metadata)
-            assert not self.access(client,'read',str(self.folder/'01 <b>中文.txt'))['allowed']
             assert not self.access(client,'writable','/.flatpak-info')['allowed']
+
+    def close(self):
+        original=descendants([p.pid for c in self.clients for p in c.processes])
+        for client in reversed(self.clients):client.close()
+        def retired():
+            for pid,before in original.items():
+                value=_transport.identity(pid)
+                if value and value['start_ticks']==before['start_ticks']and value['state']=='Z':
+                    # Only an original descendant adopted by this validator's
+                    # subreaper may be reaped; never accept a zombie as gone.
+                    try:os.waitpid(pid,os.WNOHANG)
+                    except ChildProcessError:pass
+            return all(not(v:=_transport.identity(pid))or v['start_ticks']!=before['start_ticks']for pid,before in original.items())
+        wait(retired,'actual sandbox and proxy processes reaped',10)
+        self.result.setdefault('documents',{})['cleanup']=dict(processes=original,all_retired=True)
+
+
+class Validation(SandboxValidation):
+    def request(self,client,method='OpenFile',**options):
+        n=client.send('request',method=method,options=options)
+        handle=self.event(client,'request',n)['handle'];self.adopt(handle);self.navigate(self.folder)
+        assert self.ui()['app_id']==client.app_id,self.ui()
+        return handle
+
+    def response(self,client,handle,expected):
+        event=self.event(client,'response',handle=handle);assert event['response']==expected,event
+        wait(lambda:not self.window(),'original sandbox chooser removed');return event['results']
+
+    def checks(self):
+        self.check_identities()
+        for client in self.clients:
+            assert not self.access(client,'read',str(self.folder/'01 <b>中文.txt'))['allowed']
         self.record('two real private-root clients cannot read the host fixture or change their metadata, have zero effective capabilities and are denied the private permission-store bus name')
         h=self.request(self.a);self.choose('01 <b>中文.txt')
         capture(self.session['display'],self.session['xauthority'],self.run/'chooser-sandbox-open.png',self.session['host_window'])
@@ -138,18 +195,3 @@ class Validation:
         n=self.a.send('request');h=self.event(self.a,'request',n)['handle'];event=self.event(self.a,'response',handle=h)
         assert event['response']==2,event
         self.record('a later sandbox request after document-store loss returns frontend failure and cannot fall back to a successful raw host location')
-
-    def close(self):
-        original=descendants([p.pid for c in self.clients for p in c.processes])
-        for client in reversed(self.clients):client.close()
-        def retired():
-            for pid,before in original.items():
-                value=_transport.identity(pid)
-                if value and value['start_ticks']==before['start_ticks']and value['state']=='Z':
-                    # Only an original descendant adopted by this validator's
-                    # subreaper may be reaped; never accept a zombie as gone.
-                    try:os.waitpid(pid,os.WNOHANG)
-                    except ChildProcessError:pass
-            return all(not(v:=_transport.identity(pid))or v['start_ticks']!=before['start_ticks']for pid,before in original.items())
-        wait(retired,'actual sandbox and proxy processes reaped',10)
-        self.result.setdefault('documents',{})['cleanup']=dict(processes=original,all_retired=True)

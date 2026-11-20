@@ -1,6 +1,7 @@
 """A real sandbox consumer; all responses and file access come from the system."""
 import asyncio
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -54,18 +55,33 @@ async def main():
                 reply=await bus.call(Message(destination='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',interface='org.freedesktop.portal.FileChooser',member=command.get('method','OpenFile'),signature='ssa{sv}',body=['',command.get('title','Sandbox document selection'),values]))
                 if reply.message_type==MessageType.ERROR:emit('request-error',id=identifier,error=reply.error_name,message=reply.body)
                 else:handles.add(reply.body[0]);emit('request',id=identifier,handle=reply.body[0])
+            elif kind=='screenshot':
+                values = {'handle_token': Variant('s', f'sandbox_{identifier}'),
+                          'interactive': Variant('b', command.get('interactive', False))}
+                reply = await bus.call(Message(destination='org.freedesktop.portal.Desktop',
+                    path='/org/freedesktop/portal/desktop', interface='org.freedesktop.portal.Screenshot',
+                    member='Screenshot', signature='sa{sv}', body=['', values]))
+                if reply.message_type == MessageType.ERROR:
+                    emit('request-error', id=identifier, error=reply.error_name, message=reply.body)
+                else:
+                    handles.add(reply.body[0])
+                    emit('request', id=identifier, handle=reply.body[0])
             elif kind=='close':
                 handle=command['handle']
                 if handle not in handles:raise ValueError('Not an original request')
                 reply=await bus.call(Message(destination='org.freedesktop.portal.Desktop',path=handle,interface='org.freedesktop.portal.Request',member='Close'))
                 emit('closed',id=identifier,error=reply.error_name)
-            elif kind in ('read','writable','write'):
+            elif kind in ('read','digest','writable','write'):
                 path=local(command['path'])
                 try:
                     if kind=='read':
                         with open(path,'rb')as stream:data=stream.read(65537)
                         if len(data)>65536:raise ValueError('Fixture contents exceed the read limit')
                         emit('access',id=identifier,command=kind,path=path,allowed=True,data=base64.b64encode(data).decode())
+                    elif kind=='digest':
+                        with open(path, 'rb') as stream:
+                            checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+                        emit('access', id=identifier, command=kind, path=path, allowed=True, sha256=checksum)
                     else:
                         flags=os.O_WRONLY|os.O_CLOEXEC
                         if kind=='write':flags|=os.O_CREAT|os.O_EXCL

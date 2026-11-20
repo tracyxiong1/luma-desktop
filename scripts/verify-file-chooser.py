@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Real standard frontend -> Luma Qt Quick chooser -> client response checks."""
 import argparse
-import ctypes
 import hashlib
 import json
 import os
@@ -26,16 +25,8 @@ def main():
     parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
     args=parser.parse_args()
     if args.document_portal:
-        from portal_documents import namespace
-        from display_lease import user_key
-        os.environ.setdefault('LUMA_DISPLAY_LEASE_UID',user_key())
-        try:namespace()
-        except RuntimeError:
-            # EXTERNAL bus authentication uses the caller UID as seen by the
-            # bus daemon. Keep the validators and their daemon in the same
-            # mapping, without overriding or weakening authentication.
-            os.execv('/usr/bin/unshare',['unshare','--user','--map-root-user','--mount','--propagation','private',sys.executable,str(Path(__file__).resolve()),*sys.argv[1:]])
-        if ctypes.CDLL(None).prctl(36,1,0,0,0):raise RuntimeError('Cannot supervise the original sandbox descendants')
+        from document_portal_validation import enter_namespace, reap_adopted
+        enter_namespace(Path(__file__).resolve())
     run=ROOT/'.local/verification'/f'file-chooser-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True,mode=0o700);desktop=run/'desktop';home=run/'home';folder=home/'Source';folder.mkdir(parents=True)
     (folder/'01 <b>中文.txt').write_text('original literal filename');(folder/'02-other.txt').write_text('second original');(folder/'03-image.png').write_bytes(b'not an image')
@@ -372,18 +363,8 @@ asyncio.run(probe())
         if args.document_portal:
             # Core and all Popen owners have exited. Reap only actual children
             # adopted by this validator's subreaper, including killed UI readers.
-            reaped=[]
-            def reap_adopted():
-                children=Path('/proc/self/task/'+str(os.getpid())+'/children').read_text().split()
-                for value in children:
-                    pid=int(value);before=_transport.identity(pid)
-                    try:ended,status=os.waitpid(pid,os.WNOHANG)
-                    except ChildProcessError:continue
-                    if ended:reaped.append(dict(process=before,wait_status=status))
-                return not Path('/proc/self/task/'+str(os.getpid())+'/children').read_text().split()
-            try:wait(reap_adopted,'actual adopted portal/UI children reaped',10)
+            try:result['adopted_children_reaped']=reap_adopted()
             except AssertionError as error:result['document_cleanup_error']=str(error)
-            result['adopted_children_reaped']=reaped
         result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']}
         result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==v['start_ticks']for pid,v in result['references'].items())
         result['uis']=uis;result['readers']=readers
