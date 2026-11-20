@@ -28,6 +28,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 外部链接可通过标准 OpenURI 交给默认应用。调用方要求选择时，**Open Link With** 会显示关联应用。本地和认证 RFB 已验证普通及隔离客户端。[OpenURI 验证](docs/verification/2026-11-20-m1-open-uri.md)
 
+普通和隔离应用可通过 **OpenFile** 传入文件描述符，向关联应用打开本地文件。确认期间替换文件、撤销沙箱读取授权或锁屏，会撤销本次打开。[OpenFile 验证](docs/verification/2026-11-20-m1-portal-open-file.md)
+
 应用也可通过 **PickColor** 请求单个像素的 RGB。选择 **Choose Color** 后，可在同一帧快照中通过放大镜或方向键定位，再选择 **Use Color** 交付颜色。[取色验证](docs/verification/2026-11-20-m1-portal-pick-color.md)
 
 System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开。交互、冲突和范围见[设置说明](settings/README.md)及[实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md)。
