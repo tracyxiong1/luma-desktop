@@ -489,6 +489,7 @@ impl Control {
                         "metrics" => {
                             reply["status"] = json!("accepted");
                             reply["session_lock"] = json!(state.lock_status());
+                            reply["sleep_lock"] = json!(state.sleep_lock_status());
                             reply["shell_popup_geometry"] = json!(state.shell_popup_geometry());
                             let origin = state.capture_shell_input_origin();
                             reply["shell_input"] = state.shell_input.snapshot(origin, &state.seat);

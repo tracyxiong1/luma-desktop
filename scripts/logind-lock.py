@@ -21,6 +21,7 @@ BUS_PATH = '/org/freedesktop/DBus'
 LOGIN = 'org.freedesktop.login1'
 LOGIN_PATH = '/org/freedesktop/login1'
 SESSION = LOGIN + '.Session'
+MANAGER = LOGIN + '.Manager'
 SESSION_PATH = LOGIN_PATH + '/session/'
 TIMEOUT = 3
 
@@ -35,9 +36,13 @@ class Report:
         self.requests = 0
         self.last = None
         self.write_failed = False
+        self.sleep_state = None
+        self.sleep_sequence = 0
 
     def publish(self, state, **values):
         result = dict(state=state, lock_requests=self.requests, **values)
+        if self.sleep_state is not None:
+            result.update(sleep=self.sleep_state, sleep_sequence=self.sleep_sequence)
         if result == self.last:
             return
         temporary = self.path.with_suffix('.tmp')
@@ -53,11 +58,34 @@ class Report:
         self.last = result
 
 
+def discard_reply(task):
+    if not task.cancelled() and task.exception() is None:
+        for fd in task.result().unix_fds:
+            os.close(fd)
+
+
 async def call(bus, destination, path, interface, member, signature, body, result_signature):
     request = Message(destination=destination, path=path, interface=interface, member=member,
                       signature=signature, body=body, flags=MessageFlag.NO_AUTOSTART)
-    reply = await asyncio.wait_for(bus.call(request), TIMEOUT)
-    if reply.message_type != MessageType.METHOD_RETURN or reply.signature != result_signature:
+    pending = asyncio.create_task(bus.call(request))
+    try:
+        reply = await asyncio.wait_for(asyncio.shield(pending), TIMEOUT)
+    except BaseException:
+        pending.add_done_callback(discard_reply)
+        raise
+    valid = (reply.sender == destination and reply.message_type == MessageType.METHOD_RETURN
+             and reply.signature == result_signature)
+    if valid and result_signature == 'h' and reply.body == [0] and len(reply.unix_fds) == 1:
+        fd, = reply.unix_fds
+        try:
+            os.set_inheritable(fd, False)
+        except OSError:
+            os.close(fd)
+            raise
+        return fd
+    for fd in reply.unix_fds:
+        os.close(fd)
+    if not valid or reply.unix_fds or result_signature == 'h':
         raise Unavailable(reply.error_name or 'unexpected_dbus_reply')
     return reply.body[0] if result_signature else None
 
@@ -66,12 +94,99 @@ async def daemon(bus, method, argument, signature=''):
     return await call(bus, BUS, BUS_PATH, BUS, method, 's', [argument], signature)
 
 
-async def watch(address, pid, channel, report):
-    bus = MessageBus(bus_address=address)
+async def cancel_tasks(tasks):
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def until_signal(events, expected):
+    while await events.get() != expected:
+        pass
+
+
+async def wait_frame(channel, packet):
+    loop = asyncio.get_running_loop()
+    while True:
+        reply = await loop.sock_recv(channel, 16)
+        if not reply:
+            raise ConnectionError('Core lock socket closed')
+        if reply == packet:
+            return
+
+
+async def sleep_cycles(bus, owner, events, channel, report, publish):
+    loop = asyncio.get_running_loop()
+    inhibitor = None
+
+    def release_inhibitor():
+        nonlocal inhibitor
+        if inhibitor is not None:
+            os.close(inhibitor)
+            inhibitor = None
+
+    def update(state):
+        report.sleep_state = state
+        publish()
+
+    # Reconcile after reconnect. A signal delivered during this lookup enters
+    # the queue first, preserving even a short prepare/cancel pair.
+    property_value = await call(bus, owner, LOGIN_PATH, 'org.freedesktop.DBus.Properties',
+                                'Get', 'ss', [MANAGER, 'PreparingForSleep'], 'v')
+    if property_value.signature != 'b':
+        raise Unavailable('invalid_logind_sleep_state')
+    preparing = events.get_nowait() if not events.empty() else property_value.value
+    try:
+        while True:
+            if not preparing:
+                await loop.sock_sendall(channel, b'W')
+                try:
+                    inhibitor = await call(bus, owner, LOGIN_PATH, MANAGER, 'Inhibit', 'ssss',
+                                           ['sleep', 'Luma Desktop', 'Cover the session before sleep', 'delay'], 'h')
+                except Unavailable:
+                    update('inhibitor_unavailable')
+                else:
+                    update('armed')
+                await until_signal(events, True)
+
+            report.sleep_sequence += 1
+            token = report.sleep_sequence.to_bytes(8, 'big')
+            await loop.sock_sendall(channel, b'S'+token)
+            update('preparing')
+            awake = asyncio.create_task(until_signal(events, False))
+            frame = asyncio.create_task(wait_frame(channel, b'F'+token))
+            tasks = (awake, frame)
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if frame in done:
+                    frame.result()
+                    release_inhibitor()
+                    update('covered')
+                await awake
+            finally:
+                await cancel_tasks(tasks)
+            release_inhibitor()
+            preparing = False
+    finally:
+        release_inhibitor()
+
+
+async def watch(address, pid, channel, report, sleep_enabled):
+    bus = MessageBus(bus_address=address, negotiate_unix_fd=sleep_enabled)
     changed = asyncio.Event()
+    sleep_events = asyncio.Queue(maxsize=32) if sleep_enabled else None
     owner = path = None
+    tasks = []
+
+    def publish():
+        report.publish('active', owner=owner, session_path=path)
 
     def receive(message):
+        if message.unix_fds and message.message_type not in (MessageType.METHOD_RETURN, MessageType.ERROR):
+            for fd in message.unix_fds:
+                os.close(fd)
+            return
         if message.message_type != MessageType.SIGNAL:
             return
         if (message.sender == BUS and message.path == BUS_PATH and message.interface == BUS
@@ -89,7 +204,14 @@ async def watch(address, pid, channel, report):
                 changed.set()
                 return
             report.requests += 1
-            report.publish('active', owner=owner, session_path=path)
+            publish()
+        if (sleep_events is not None and not changed.is_set() and path is not None
+                and message.sender == owner and message.path == LOGIN_PATH and message.interface == MANAGER
+                and message.member == 'PrepareForSleep' and message.signature == 'b'):
+            if sleep_events.full():
+                changed.set()
+            else:
+                sleep_events.put_nowait(message.body[0])
 
     try:
         await asyncio.wait_for(bus.connect(), TIMEOUT)
@@ -103,43 +225,48 @@ async def watch(address, pid, channel, report):
         # Query the actual Core PID on the same connection that authenticates
         # the sender. An environment session ID or convenience path can name
         # a different login and does not identify the signal object.
-        path = await call(bus, owner, LOGIN_PATH, LOGIN + '.Manager', 'GetSessionByPID', 'u', [pid], 'o')
+        path = await call(bus, owner, LOGIN_PATH, MANAGER, 'GetSessionByPID', 'u', [pid], 'o')
         if not re.fullmatch(SESSION_PATH + r'[A-Za-z0-9_]+', path) or path in {
                 SESSION_PATH+'self', SESSION_PATH+'auto'}:
             raise Unavailable('invalid_logind_session_path')
         await daemon(bus, 'AddMatch', f"type='signal',sender='{owner}',path='{path}',"
                                      f"interface='{SESSION}',member='Lock'")
+        if sleep_enabled:
+            await daemon(bus, 'AddMatch', f"type='signal',sender='{owner}',path='{LOGIN_PATH}',"
+                                         f"interface='{MANAGER}',member='PrepareForSleep'")
         if changed.is_set():
             return
-        report.publish('active', owner=owner, session_path=path)
-        disconnected = asyncio.create_task(bus.wait_for_disconnect())
-        replaced = asyncio.create_task(changed.wait())
-        _, pending = await asyncio.wait((disconnected, replaced), return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        outcomes = await asyncio.gather(disconnected, replaced, return_exceptions=True)
-        if isinstance(outcomes[0], Exception):
-            raise outcomes[0]
+        report.sleep_state = 'waiting' if sleep_enabled else None
+        publish()
+        tasks = [asyncio.create_task(bus.wait_for_disconnect()), asyncio.create_task(changed.wait())]
+        if sleep_enabled:
+            tasks.append(asyncio.create_task(sleep_cycles(bus, owner, sleep_events, channel, report, publish)))
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+        report.sleep_state = 'waiting' if sleep_enabled else None
         report.publish('waiting', reason='logind_binding_changed')
     finally:
+        await cancel_tasks(tasks)
         bus.remove_message_handler(receive)
         if bus.connected:
             bus.disconnect()
 
 
-async def monitor(bus_socket, pid, channel, report):
+async def monitor(bus_socket, pid, channel, report, sleep_enabled):
     address = 'unix:path=' + quote_from_bytes(os.fsencode(bus_socket), safe='/')
     while True:
         try:
-            await watch(address, pid, channel, report)
+            await watch(address, pid, channel, report, sleep_enabled)
         except (AuthError, InvalidMessageError, OSError, EOFError, TimeoutError, Unavailable) as error:
+            report.sleep_state = 'waiting' if sleep_enabled else None
             report.publish('waiting', reason=(str(error) if isinstance(error, Unavailable)
                                              else type(error).__name__))
         await asyncio.sleep(0.5)
 
 
 if __name__ == '__main__':
-    fd, pid, bus_socket, status = sys.argv[1:]
+    fd, pid, bus_socket, status, mode = sys.argv[1:]
     with socket.socket(fileno=int(fd)) as channel:
         channel.setblocking(False)
-        asyncio.run(monitor(bus_socket, int(pid), channel, Report(Path(status))))
+        asyncio.run(monitor(bus_socket, int(pid), channel, Report(Path(status)), mode == 'sleep'))

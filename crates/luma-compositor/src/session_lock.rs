@@ -2,7 +2,7 @@
 use std::{
     io,
     os::{
-        fd::{AsRawFd, BorrowedFd},
+        fd::{AsRawFd, BorrowedFd, OwnedFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     path::{Path, PathBuf},
@@ -25,7 +25,7 @@ use smithay::{
             ext_session_lock_v1::{Error, ExtSessionLockV1, Request},
         },
         wayland_server::{
-            backend::ClientId,
+            backend::{ClientId, DisconnectReason},
             delegate_dispatch, delegate_global_dispatch,
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
             Client, DataInit, Dispatch, DisplayHandle, Resource,
@@ -40,6 +40,13 @@ use smithay::{
 
 use crate::{focus::KeyboardFocus, state::ClientState, Luma};
 
+enum SleepProtection {
+    Awake,
+    WaitingFrame { socket: OwnedFd, packet: [u8; 9] },
+    Covered,
+    Resuming,
+}
+
 pub(crate) struct SessionProtection {
     manager: SessionLockManagerState,
     executable: Option<PathBuf>,
@@ -50,6 +57,7 @@ pub(crate) struct SessionProtection {
     pending: Option<SessionLocker>,
     surfaces: Vec<(Output, LockSurface)>,
     restore_focus: Option<Window>,
+    sleep: SleepProtection,
 }
 
 impl SessionProtection {
@@ -68,6 +76,7 @@ impl SessionProtection {
             pending: None,
             surfaces: Vec::new(),
             restore_focus: None,
+            sleep: SleepProtection::Awake,
         }
     }
 }
@@ -129,21 +138,33 @@ impl Luma {
     }
 
     pub(crate) fn start_session_lock(&mut self) -> bool {
-        let Some(executable) = self.session_lock.executable.clone() else {
+        if !self.session_lock_available() {
             return false;
-        };
+        }
         if self.session_locked() {
             return true;
         }
-        if let Some(mut previous) = self.session_lock.child.take() {
-            let _ = previous.kill();
-            let _ = previous.wait();
-        }
+        self.seal_session();
+        self.launch_session_locker();
+        true
+    }
+
+    fn seal_session(&mut self) {
         self.session_lock.restore_focus = self.remote_focus_target();
         self.quarantine_seat(false);
         self.session_lock.active = true;
         self.dock_thumbnail = None;
         self.needs_redraw = true;
+    }
+
+    fn launch_session_locker(&mut self) {
+        let Some(executable) = self.session_lock.executable.clone() else {
+            return;
+        };
+        if let Some(mut previous) = self.session_lock.child.take() {
+            let _ = previous.kill();
+            let _ = previous.wait();
+        }
         let started = (|| {
             let (server, client) = UnixStream::pair()?;
             let mut child = spawn(&executable, &client)?;
@@ -166,7 +187,48 @@ impl Luma {
         if let Err(error) = started {
             tracing::warn!(%error, "Session remains locked after the locker could not start");
         }
-        true
+    }
+
+    pub(crate) fn prepare_session_sleep(&mut self, replies: OwnedFd, packet: [u8; 9]) {
+        if !self.session_locked() {
+            self.seal_session();
+        } else {
+            self.quarantine_seat(false);
+        }
+        self.session_lock.sleep = SleepProtection::WaitingFrame {
+            socket: replies,
+            packet,
+        };
+        self.session_lock.owner = None;
+        self.session_lock.pending = None;
+        self.session_lock.surfaces.clear();
+        if let Some(connection) = self.session_lock.connection.take() {
+            self.display_handle
+                .backend_handle()
+                .kill_client(connection, DisconnectReason::ConnectionClosed);
+        }
+        if let Some(child) = self.session_lock.child.as_mut() {
+            let _ = child.kill();
+        }
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn resume_session_from_sleep(&mut self) {
+        if matches!(
+            self.session_lock.sleep,
+            SleepProtection::WaitingFrame { .. } | SleepProtection::Covered
+        ) {
+            self.session_lock.sleep = SleepProtection::Resuming;
+        }
+    }
+
+    pub(crate) fn sleep_lock_status(&self) -> &'static str {
+        match self.session_lock.sleep {
+            SleepProtection::Awake => "awake",
+            SleepProtection::WaitingFrame { .. } => "waiting_frame",
+            SleepProtection::Covered => "covered",
+            SleepProtection::Resuming => "resuming",
+        }
     }
 
     pub(crate) fn refresh_session_lock(&mut self) {
@@ -197,6 +259,12 @@ impl Luma {
                 self.needs_redraw = true;
             }
         }
+        if matches!(self.session_lock.sleep, SleepProtection::Resuming)
+            && self.session_lock.child.is_none()
+        {
+            self.session_lock.sleep = SleepProtection::Awake;
+            self.launch_session_locker();
+        }
         let surface_count = self.session_lock.surfaces.len();
         self.session_lock
             .surfaces
@@ -213,6 +281,17 @@ impl Luma {
     }
 
     pub(crate) fn confirm_session_lock_frame(&mut self) {
+        if let SleepProtection::WaitingFrame { socket, packet } = &self.session_lock.sleep {
+            match rustix::io::write(socket, packet) {
+                Err(rustix::io::Errno::AGAIN) => self.needs_redraw = true,
+                result => {
+                    if result != Ok(packet.len()) {
+                        tracing::warn!(?result, "Protected sleep frame could not be acknowledged");
+                    }
+                    self.session_lock.sleep = SleepProtection::Covered;
+                }
+            }
+        }
         if let Some(pending) = self.session_lock.pending.take() {
             if pending.ext_session_lock().is_alive() {
                 pending.lock();
@@ -291,6 +370,8 @@ impl Luma {
     pub(crate) fn lock_status(&self) -> &'static str {
         if !self.session_locked() {
             "unlocked"
+        } else if !matches!(self.session_lock.sleep, SleepProtection::Awake) {
+            "sleep_protected"
         } else if self.session_lock.child.is_none() {
             "locker_unavailable"
         } else if self.session_lock.owner.is_none() || self.session_lock.pending.is_some() {
@@ -308,8 +389,19 @@ impl SessionLockHandler for Luma {
 
     fn lock(&mut self, confirmation: SessionLocker) {
         if self.session_locked()
+            && matches!(self.session_lock.sleep, SleepProtection::Awake)
             && self.session_lock.owner.is_none()
             && self.session_lock.child.is_some()
+            && self
+                .session_lock
+                .connection
+                .as_ref()
+                .is_some_and(|connection| {
+                    confirmation
+                        .ext_session_lock()
+                        .client()
+                        .is_some_and(|client| client.id() == *connection)
+                })
         {
             self.session_lock.owner = Some(confirmation.ext_session_lock().clone());
             self.session_lock.pending = Some(confirmation);

@@ -181,6 +181,8 @@ def main():
                          help="enable Super+L using this trusted foreground Wayland lock program")
     parser.add_argument("--with-logind-lock", action="store_true",
                         help="accept system lock requests for this process's logind session")
+    parser.add_argument("--with-logind-sleep-lock", action="store_true",
+                        help="also acquire a logind sleep delay inhibitor for a protected frame")
     parser.add_argument("--logind-lock-socket", type=Path,
                         help="use a private D-Bus Unix socket for logind lock integration")
     parser.add_argument("--restore-apps", action="store_true", help="reopen supported applications saved in the session profile")
@@ -225,6 +227,8 @@ def main():
             parser.error(checked.stderr.strip() or 'The built-in lock screen could not be started')
     if args.with_logind_lock and args.session_locker is None:
         parser.error('--with-logind-lock requires a configured session locker')
+    if args.with_logind_sleep_lock and not args.with_logind_lock:
+        parser.error('--with-logind-sleep-lock requires --with-logind-lock')
     if args.logind_lock_socket is not None:
         if not args.with_logind_lock or not args.logind_lock_socket.is_socket():
             parser.error('--logind-lock-socket requires --with-logind-lock and a Unix socket')
@@ -511,7 +515,7 @@ def main():
             compositor_env['LUMA_CORE_HEALTH_FD'] = str(watchdog_fd)
             core_fds = (*compositor_fds, watchdog_fd)
             if args.with_logind_lock:
-                lock_core, lock_monitor = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                lock_core, lock_monitor = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 lock_fd = peers.enter_context(lock_core).fileno()
                 monitor_fd = peers.enter_context(lock_monitor).fileno()
                 compositor_env['LUMA_LOGIND_LOCK_FD'] = str(lock_fd)
@@ -521,7 +525,8 @@ def main():
             if args.with_logind_lock:
                 bus = args.logind_lock_socket or Path('/run/dbus/system_bus_socket')
                 logind_monitor = launch(['/usr/bin/python3', ROOT/'scripts/logind-lock.py', str(monitor_fd),
-                                         str(compositor.pid), bus, run/'logind-lock.json'],
+                                         str(compositor.pid), bus, run/'logind-lock.json',
+                                         'sleep' if args.with_logind_sleep_lock else 'lock'],
                                         'logind-lock', pass_fds=(monitor_fd,))
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
         if source_epoch is not None:
@@ -908,6 +913,7 @@ def main():
                     "session_lock": "pam" if args.with_lock_screen else
                                     "external" if args.session_locker else "disabled",
                     "logind_lock": args.with_logind_lock,
+                    "logind_sleep_lock": args.with_logind_sleep_lock,
                     "logind_lock_pid": logind_monitor.pid if logind_monitor else None,
                     "dbus_pid": session_bus.pid,
                     "compositor_build": compositor_build,

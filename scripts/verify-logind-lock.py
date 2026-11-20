@@ -57,10 +57,12 @@ class FixtureBus:
                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         wait(lambda: self.socket.is_socket() and self.process.poll() is None, 'private D-Bus socket')
 
-    def add(self, owner=False):
+    def add(self, owner=False, handler=None):
         async def connect():
-            bus = await MessageBus(bus_address=self.address).connect()
+            bus = await MessageBus(bus_address=self.address, negotiate_unix_fd=handler is not None).connect()
             self.peers.append(bus)
+            if handler is not None:
+                bus.add_message_handler(lambda message: handler(bus, message))
 
             def invoke(message):
                 if (message.message_type != MessageType.METHOD_CALL or message.path != PATH
@@ -107,7 +109,7 @@ class FixtureBus:
 
 
 @contextmanager
-def launch(base, binary, remote, bus=None):
+def launch(base, binary, remote, bus=None, *, sleep=False):
     home, commands, run = base/'home', base/'commands', base/'live'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -117,9 +119,13 @@ def launch(base, binary, remote, bus=None):
     args = ['--session-locker', str(launcher), '--with-logind-lock']
     if bus:
         args += ['--logind-lock-socket', str(bus.socket)]
+    if sleep:
+        assert bus is not None
+        args.append('--with-logind-sleep-lock')
     with HELPERS['launch'](run, home, None, remote=remote, extra_args=args,
                            extra_env={'XDG_SESSION_ID':'irrelevant-environment-id'}) as (_, session):
         assert session['display'] != ':1' and session['logind_lock'] is True
+        assert session['logind_sleep_lock'] == sleep
         with ControlClient(session['runtime']) as control:
             yield session, run, commands, control
 
