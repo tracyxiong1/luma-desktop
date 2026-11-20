@@ -30,6 +30,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 普通和隔离应用可通过 **OpenFile** 传入文件描述符，向关联应用打开本地文件。确认期间替换文件、撤销沙箱读取授权或锁屏，会撤销本次打开。[OpenFile 验证](docs/verification/2026-11-20-m1-portal-open-file.md)
 
+**OpenURI** 和 **OpenFile** 都支持 `DBusActivatable=true` 的处理器。门户使用私有会话总线发送 URI，可冷启动只提供 D-Bus 服务的应用，也可复用原进程和窗口。[D-Bus 门户验证](docs/verification/2026-11-20-m1-portal-dbus-open.md)
+
 应用可通过 **OpenDirectory** 传入文件描述符，在 Files 中打开文件所在目录并选中该文件。经文档门户导出的文件会定位到原始目录。普通和隔离应用均已通过本地和认证 RFB 会话验证。[OpenDirectory 验证](docs/verification/2026-11-20-m1-portal-open-directory.md)
 
 应用也可通过 **PickColor** 请求单个像素的 RGB。选择 **Choose Color** 后，可在同一帧快照中通过放大镜或方向键定位，再选择 **Use Color** 交付颜色。[取色验证](docs/verification/2026-11-20-m1-portal-pick-color.md)
