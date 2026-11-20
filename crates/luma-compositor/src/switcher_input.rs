@@ -3,7 +3,12 @@ use std::collections::HashSet;
 
 use smithay::backend::input::{KeyState, Keycode};
 
-use crate::{dock_keyboard::ShellEntryTarget, ime_gate::KeyEvent, Luma};
+use crate::{
+    dock_keyboard::ShellEntryTarget,
+    grouped_work::{RailKey, WORK_RAIL_SHORTCUT},
+    ime_gate::KeyEvent,
+    Luma,
+};
 
 const PREFIX_LIMIT: usize = 32;
 const SHOW_DESKTOP_KEY: u32 = 40; // D on the current US host mapping.
@@ -127,6 +132,7 @@ impl Luma {
         if self.system_keys.is_cancel_marker(event.code) {
             if pressed {
                 self.screen_keyboard.cancel_pointer();
+                self.cancel_work_rail_keyboard();
                 self.cancel_switcher_input();
                 self.cancel_overview();
             }
@@ -193,6 +199,26 @@ impl Luma {
                 return true;
             }
             return false;
+        }
+        if pressed && self.grouped_work.keyboard_active() {
+            if logo(event.code) {
+                // A fresh Super chord can still reach the global shortcuts.
+                self.cancel_work_rail_keyboard();
+            } else {
+                self.system_keys.consumed.insert(event.code);
+                if self
+                    .shell_input
+                    .fresh_key_press(event, self.capture_shell_input_origin())
+                {
+                    if let Some(key) = RailKey::from_code(event.code.raw()) {
+                        if matches!(key, RailKey::Activate | RailKey::Combine) {
+                            self.note_input_focus_choice(event.gesture);
+                        }
+                        self.work_rail_key(key);
+                    }
+                }
+                return true;
+            }
         }
         if self.system_keys.passthrough && !self.switcher.active {
             if !prefix_down {
@@ -346,8 +372,10 @@ impl Luma {
             && (matches!(event.code.raw(), 113 | 114)
                 || (!reverse
                     && (matches!(event.code.raw(), SHOW_DESKTOP_KEY | GROUPED_WORK_KEY)
-                        || (event.code.raw() == SEPARATE_WORK_APP_KEY
-                            && self.grouped_work.enabled))))
+                        || (matches!(
+                            event.code.raw(),
+                            SEPARATE_WORK_APP_KEY | WORK_RAIL_SHORTCUT
+                        ) && self.grouped_work.enabled))))
             && self.switcher_pointer_ready()
             && self
                 .system_keys
@@ -361,11 +389,15 @@ impl Luma {
                 self.shell_input
                     .fresh_key_press(*prefix, self.capture_shell_input_origin())
             })
+            && (event.code.raw() != WORK_RAIL_SHORTCUT || self.start_work_rail_keyboard())
         {
             self.system_keys.prefix.clear();
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
             self.note_input_focus_choice(event.gesture);
+            if event.code.raw() == WORK_RAIL_SHORTCUT {
+                return true;
+            }
             if event.code.raw() == SEPARATE_WORK_APP_KEY {
                 self.separate_focused_work_group();
             } else if event.code.raw() == GROUPED_WORK_KEY {

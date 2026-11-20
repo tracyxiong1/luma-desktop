@@ -255,6 +255,7 @@ impl Luma {
             button_state == ButtonState::Pressed,
         );
         if button_state == ButtonState::Pressed {
+            self.cancel_work_rail_keyboard();
             self.pressed_pointer_buttons.insert(button);
         } else {
             self.pressed_pointer_buttons.remove(&button);

@@ -363,6 +363,78 @@ def exercise_overflow(desk, record):
     assert active() in original
     record('enlarging the output exposes every group and clears the scroll offset without changing focus')
 
+    activate_window_menu(desk.control, desk.run, note, desk.send)
+    scale = 1.25 if desk.remote else 1.0
+    configure(960, 560, scale)
+    wait(lambda: active() == note and offset() == 0, 'Notes and the compact rail are ready for keyboard input')
+    initial = card_ids()
+
+    def open_keyboard():
+        desk.send('key', 'Super_L+F8')
+        return wait(lambda: scene().get('keyboard_selected'), 'keyboard selects an actual work group')
+
+    assert open_keyboard() == initial[0]
+    first = cards()[0]
+    ring_point = (round((first['x']+1)*scale), round((first['y']+12)*scale))
+
+    def focus_ring():
+        pixel = screenshot('04-rail-keyboard.png').getpixel(ring_point)
+        return pixel if pixel[2] >= 230 and 110 <= pixel[1] <= 170 else None
+
+    ring = wait(focus_ring, 'the keyboard selection has a rendered focus ring')
+    desk.send('key', 'Down')
+    wait(lambda: scene().get('keyboard_selected') == initial[1], 'Down selects the next group without activating')
+    desk.send('key', 'End')
+    last = wait(lambda: selected if (selected := scene().get('keyboard_selected')) not in [None, *initial] else None,
+                'End reveals a group beyond the first viewport')
+    group = next(identities for identities in fixtures if last in identities)
+    assert offset() == limit and active() == note
+    desk.send('key', 'z', 'Escape', 't')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'rst', 'only the key after Escape reaches Notes')
+    assert not scene()['keyboard_active'] and active() == note
+    record('keyboard shows a focus ring, reveals groups beyond the viewport and returns typing to Notes on Escape',
+           highlighted_pixel=ring)
+
+    open_keyboard()
+    desk.send('key', 'Home')
+    wait(lambda: offset() == 0 and scene().get('keyboard_selected') == initial[0], 'Home returns to the first group')
+    desk.send('key', 'End', 'space')
+    wait(lambda: group <= {w['id'] for w in desk.state()['windows'] if w['visible']} and active() == note
+         and not scene()['keyboard_active'], 'Space joins the selected group without transferring focus')
+    desk.send('key', 'Super_L+F11')
+    wait(lambda: not any(w['id'] in group and w['visible'] for w in desk.state()['windows']),
+         'keyboard split hides the original group again')
+    open_keyboard()
+    desk.send('key', 'End', 'Return')
+    wait(lambda: active() in group and not scene()['keyboard_active'], 'Enter activates the exact selected group')
+    record('keyboard Space merges the selected group and Enter activates it after splitting')
+
+    activate_window_menu(desk.control, desk.run, note, desk.send)
+    wait(lambda: active() == note, 'Notes focus before original group exits')
+    open_keyboard()
+    desk.send('key', 'End')
+    wait(lambda: scene().get('keyboard_selected') in group, 'the original group is selected before it exits')
+    commands = desk.run/'applications'/launch['instance']
+    (commands/'command.json').write_text(json.dumps(dict(operation='quit', window=0, sequence=1)))
+    wait(lambda: scene()['keyboard_active'] and scene()['keyboard_selected'] is None
+         and not any(w['id'] in group for w in desk.state()['windows']),
+         'a closed group leaves the old selection invalid')
+    desk.send('key', 'Return', 'u')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'rstu',
+         'the stale Enter neither activates the neighboring group nor reaches Notes')
+    assert active() == note and not scene()['keyboard_active']
+    record('closing the keyboard-selected group retires its exact selection and preserves the original app')
+
+    if desk.remote:
+        open_keyboard()
+        desk.remote.close(desk.control)
+        assert not scene()['keyboard_active']
+        desk.remote = RemoteInput(desk.session, desk.run, desk.control)
+        desk.send('key', 'v')
+        wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'rstuv',
+             'the next lease types in the original Notes window')
+        record('retiring the authenticated RFB lease cancels navigation and the next lease restores Notes')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -396,12 +468,13 @@ def main():
             assert result['running_core_sha256'] == session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
+                desk = helpers.Desktop(run, session, control, remote)
                 try:
                     validate = exercise_overflow if args.overflow else exercise
-                    validate(helpers.Desktop(run, session, control, remote), record)
+                    validate(desk, record)
                 finally:
-                    if remote:
-                        remote.close(control)
+                    if desk.remote:
+                        desk.remote.close(control)
         result['reference_after'] = [path_identity(path) for path in reference]
         assert process.returncode == 0 and result['reference_after'] == result['reference_before']
         assert all(digest(ROOT/name) == expected for name, expected in result['source_sha256'].items())

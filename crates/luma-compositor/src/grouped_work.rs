@@ -20,6 +20,34 @@ const PRIMARY_BUTTON: u32 = 0x110;
 const SCROLL_TRACK_WIDTH: i32 = 3;
 const SCROLL_TRACK_GAP: i32 = 5;
 
+pub(crate) const WORK_RAIL_SHORTCUT: u32 = 74; // F8
+
+#[derive(Clone, Copy)]
+pub(crate) enum RailKey {
+    Previous,
+    Next,
+    First,
+    Last,
+    Activate,
+    Combine,
+    Cancel,
+}
+
+impl RailKey {
+    pub(crate) fn from_code(code: u32) -> Option<Self> {
+        match code {
+            111 => Some(Self::Previous),      // Up
+            116 => Some(Self::Next),          // Down
+            110 => Some(Self::First),         // Home
+            115 => Some(Self::Last),          // End
+            36 | 104 => Some(Self::Activate), // Return / keypad Enter
+            65 => Some(Self::Combine),        // Space
+            9 => Some(Self::Cancel),          // Escape
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Group {
     Application(u64),
@@ -105,9 +133,14 @@ pub(crate) struct WorkRail {
     pub(crate) cards: Vec<Card>,
     offset: usize,
     total: usize,
+    selected: Option<WorkGroup>,
 }
 
 impl WorkRail {
+    pub(crate) fn card_selected(&self, card: &Card) -> bool {
+        self.selected == Some(card.group)
+    }
+
     fn max_offset(&self) -> usize {
         self.total.saturating_sub(self.cards.len())
     }
@@ -182,6 +215,7 @@ pub(crate) struct GroupedWork {
     press: Option<Press>,
     membership: Membership,
     scroll: RailScroll,
+    keyboard: Option<WorkGroup>,
 }
 
 impl GroupedWork {
@@ -201,6 +235,10 @@ impl GroupedWork {
 
     pub(crate) fn reset_rail_scroll(&mut self) {
         self.scroll = RailScroll::default();
+    }
+
+    pub(crate) fn keyboard_active(&self) -> bool {
+        self.keyboard.is_some()
     }
 }
 
@@ -366,7 +404,7 @@ impl Luma {
         })
     }
 
-    fn build_work_rail(&self, area: Rectangle<i32, Logical>) -> WorkRail {
+    fn background_work_groups(&self) -> Vec<(WorkGroup, &Window)> {
         let foreground = self.foreground_work_group();
         let mut groups = HashSet::new();
         let mut windows: Vec<_> = self
@@ -384,14 +422,28 @@ impl Luma {
         // Raising a window within a group changes the preview without moving
         // other groups' cards.
         windows.sort_unstable_by_key(|(group, _)| *group);
-        let capacity =
-            (((area.size.h + CARD_GAP) / (CARD_HEIGHT + CARD_GAP)) as usize).min(MAX_CARDS);
+        windows
+    }
+
+    fn rail_capacity(area: Rectangle<i32, Logical>) -> usize {
+        (((area.size.h + CARD_GAP) / (CARD_HEIGHT + CARD_GAP)) as usize).min(MAX_CARDS)
+    }
+
+    fn build_work_rail(&self, area: Rectangle<i32, Logical>) -> WorkRail {
+        let windows = self.background_work_groups();
+        let capacity = Self::rail_capacity(area);
         let total = windows.len();
-        let offset = self
+        let mut offset = self
             .grouped_work
             .scroll
             .offset
             .min(total.saturating_sub(capacity));
+        if let Some(index) = windows
+            .iter()
+            .position(|(group, _)| self.grouped_work.keyboard == Some(*group))
+        {
+            offset = offset.clamp(index.saturating_sub(capacity - 1), index);
+        }
         let cards = windows
             .into_iter()
             .skip(offset)
@@ -411,6 +463,83 @@ impl Luma {
             cards,
             offset,
             total,
+            selected: self.grouped_work.keyboard,
+        }
+    }
+
+    pub(crate) fn start_work_rail_keyboard(&mut self) -> bool {
+        let first = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.grouped_work_rail(output))
+            .and_then(|rail| rail.cards.first().map(|card| card.group));
+        let Some(first) = first else {
+            return false;
+        };
+        self.cancel_touch_sequence();
+        self.discard_pending_ime_keys();
+        self.grouped_work.cancel_rail_input();
+        self.grouped_work.keyboard = Some(first);
+        self.needs_redraw = true;
+        true
+    }
+
+    pub(crate) fn cancel_work_rail_keyboard(&mut self) {
+        self.needs_redraw |= self.grouped_work.keyboard.take().is_some();
+    }
+
+    pub(crate) fn work_rail_key(&mut self, key: RailKey) {
+        let Some(selected) = self.grouped_work.keyboard else {
+            return;
+        };
+        if matches!(key, RailKey::Cancel) {
+            self.cancel_work_rail_keyboard();
+            return;
+        }
+        let Some(area) = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.work_rail_area(output))
+        else {
+            self.cancel_work_rail_keyboard();
+            return;
+        };
+        let groups = self.background_work_groups();
+        let current = groups.iter().position(|(group, _)| *group == selected);
+        match key {
+            RailKey::Activate | RailKey::Combine => {
+                let target = current.map(|index| groups[index].1.clone());
+                self.cancel_work_rail_keyboard();
+                if let Some(window) = target {
+                    if matches!(key, RailKey::Combine) {
+                        self.combine_work_groups(&window);
+                    } else {
+                        self.activate(&window);
+                    }
+                }
+            }
+            _ => {
+                let Some(last) = groups.len().checked_sub(1) else {
+                    self.cancel_work_rail_keyboard();
+                    return;
+                };
+                let index = match (key, current) {
+                    (RailKey::Previous, Some(index)) => index.saturating_sub(1),
+                    (RailKey::Next, Some(index)) => (index + 1).min(last),
+                    (RailKey::Last, _) => last,
+                    _ => 0,
+                };
+                let capacity = Self::rail_capacity(area);
+                self.grouped_work.keyboard = Some(groups[index].0);
+                self.grouped_work.scroll.offset = self
+                    .grouped_work
+                    .scroll
+                    .offset
+                    .clamp(index.saturating_sub(capacity - 1), index);
+                self.needs_redraw = true;
+            }
         }
     }
 
@@ -469,6 +598,7 @@ impl Luma {
             // Leave the button fence in place so the old release cannot reach
             // either the new card or the application behind the rail.
             self.grouped_work.cancel_press();
+            self.cancel_work_rail_keyboard();
             self.needs_redraw = true;
         }
         true
@@ -545,6 +675,9 @@ impl Luma {
         );
         json!({
             "anchor": self.grouped_work.anchor.as_ref().and_then(|window| self.window_ids.get(window)),
+            "keyboard_active": self.grouped_work.keyboard_active(),
+            "keyboard_selected": cards.iter().find(|card| self.grouped_work.keyboard == Some(card.group))
+                .and_then(|card| self.window_ids.get(&card.window)),
             "scroll": scroll,
             "cards": cards.into_iter().map(|card| json!({
                 "window": self.window_ids.get(&card.window),

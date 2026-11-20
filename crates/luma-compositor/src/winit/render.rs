@@ -46,6 +46,7 @@ const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 const LOCKED_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 static WORK_CARD_IDS: LazyLock<[Id; crate::grouped_work::MAX_CARDS]> =
     LazyLock::new(|| std::array::from_fn(|_| Id::new()));
+static WORK_KEYBOARD_RING: LazyLock<Id> = LazyLock::new(Id::new);
 static WORK_SCROLLBAR_IDS: LazyLock<[Id; 2]> = LazyLock::new(|| std::array::from_fn(|_| Id::new()));
 
 struct OffscreenTarget {
@@ -352,7 +353,7 @@ fn output_elements(
                 );
             }
         }
-        for (index, card) in rail.cards.into_iter().enumerate() {
+        for (index, card) in rail.cards.iter().enumerate() {
             let bounds = output_pixels(card.rect, logical.loc, clip.loc, scale);
             let inset = (scale * 5.0).round() as i32;
             let viewport = Rectangle::new(
@@ -360,12 +361,30 @@ fn output_elements(
                 (bounds.size.w - 2 * inset, bounds.size.h - 2 * inset).into(),
             );
             render_thumbnail(renderer, &card.window, viewport, clip, elements);
+            let selected = rail.card_selected(card);
+            let background = if selected {
+                let inset = (scale * 2.0).round() as i32;
+                Rectangle::new(
+                    bounds.loc + Point::from((inset, inset)),
+                    (bounds.size.w - 2 * inset, bounds.size.h - 2 * inset).into(),
+                )
+            } else {
+                bounds
+            };
             fill(
                 elements,
                 &WORK_CARD_IDS[index],
-                bounds,
+                background,
                 [0.09, 0.13, 0.21, 1.0],
             );
+            if selected {
+                fill(
+                    elements,
+                    &WORK_KEYBOARD_RING,
+                    bounds,
+                    [0.36, 0.57, 0.99, 1.0],
+                );
+            }
         }
     }
     let mut materials = Vec::new();
