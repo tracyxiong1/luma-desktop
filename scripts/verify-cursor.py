@@ -174,6 +174,31 @@ def exercise(desk, native, frames, home, record):
         send('mousemove', *p)
         wait(lambda: actual_cursor() == resting, 'default cursor in the probe')
         remote_default = remotely_visible(p)
+
+        def rendered_frames():
+            return desk.control.request('metrics')['rendered_frames']
+
+        def wait_for_idle():
+            before = rendered_frames()
+            time.sleep(.2)
+            return before if before == rendered_frames() else None
+
+        def delivered_motions():
+            return sum('wl_pointer@' in line and '.motion(' in line for line in log.read_text().splitlines())
+
+        before = wait(wait_for_idle, 'initial cursor change has settled')
+        motions_before = delivered_motions()
+        steps = 10
+        for step in range(steps):
+            send('mousemove', *point(probe_window, 60 + step*3, 55), 'sleep', .06)
+        time.sleep(.2)
+        after = rendered_frames()
+        delivered = delivered_motions() - motions_before
+        assert delivered == steps and actual_cursor() == resting, (delivered, actual_cursor())
+        assert after == before, f'{delivered} host-cursor motions caused {after-before} compositor frames'
+        record('named cursor motion reaches the client without repainting the unchanged scene',
+               motions=delivered, rendered_frames=after-before)
+
         p = point(probe_window, 150, 55)
         send('mousemove', *p)
         loader = wait(lambda: (value := actual_cursor()) not in (horizontal, resting, 'hidden') and value, 'busy cursor')
@@ -208,8 +233,26 @@ def exercise(desk, native, frames, home, record):
                 remotely_visible(p, hidden=True)
             return p, path.name
 
-        _, snapshot = verify_bitmap(1.0, 'custom-cursor')
+        old, snapshot = verify_bitmap(1.0, 'custom-cursor')
         record('client cursor surface renders with its hotspot', capture=snapshot)
+        moved = point(probe_window, 280, 75)
+        send('mousemove', *moved)
+
+        def moved_bitmap():
+            frame = capture(session['display'], session['xauthority'], run/'custom-cursor-moved.png',
+                            session['host_window'])
+            return frame.getpixel(moved) == MAGENTA and frame.getpixel(old) != MAGENTA
+
+        wait(moved_bitmap, 'client bitmap moves and leaves no residue')
+        if frames:
+            def rfb_bitmap_moved():
+                bgr = bytes(reversed(MAGENTA))
+                new_pixels = frames.read(moved[0], moved[1], 1, 1)
+                old_pixels = frames.read(old[0], old[1], 1, 1)
+                return new_pixels[:3] == bgr and old_pixels[:3] != bgr
+
+            wait(rfb_bitmap_moved, 'authenticated RFB shows the new cursor and clears the old one')
+        record('moving the same client cursor redraws the new position and erases the old one')
         p = point(probe_window, 350, 55)
         send('mousemove', *p)
         wait(lambda: 'nil' in log.read_text().split('set_cursor(')[-1] and actual_cursor() == 'hidden',
@@ -252,7 +295,11 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
-    result = dict(passed=False, remote=args.remote_input, checks=[])
+    sources = [Path(__file__).resolve(), ROOT/'tests/clients/cursor_probe.py',
+               ROOT/'crates/luma-compositor/src/input.rs', ROOT/'crates/luma-compositor/src/cursor.rs',
+               ROOT/'crates/luma-compositor/src/winit.rs']
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **fields):
         result['checks'].append(dict(name=name, passed=True, **fields))
@@ -276,6 +323,9 @@ def main():
         assert [path_identity(path) for path in references] == before
         record('isolated cursor session exits with the reference display intact')
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)

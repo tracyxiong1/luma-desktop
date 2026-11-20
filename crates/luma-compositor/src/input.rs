@@ -75,7 +75,10 @@ impl Luma {
         // Freeze authority before any focus, prefix or IME side effect. The
         // corresponding queue entries retain this value until actual delivery.
         let origin = self.capture_shell_input_origin();
-        self.needs_redraw = true;
+        self.needs_redraw |= !matches!(
+            &event,
+            InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+        );
         match event {
             InputEvent::Keyboard { event, .. } => {
                 if event.key_code().raw().saturating_sub(8) == 1
@@ -110,9 +113,11 @@ impl Luma {
             }
             InputEvent::PointerMotion { .. } => {}
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                if !self.pressed_pointer_buttons.is_empty() {
+                let button_held = !self.pressed_pointer_buttons.is_empty();
+                if button_held {
                     self.flush_system_prefix();
                 }
+                self.needs_redraw |= button_held || self.overview.scene.is_some();
                 let Some(size) = self.host_canvas_size() else {
                     return;
                 };
@@ -123,13 +128,13 @@ impl Luma {
                     return;
                 };
                 self.cursor.inside = true;
-                self.needs_redraw |= self.cursor.surface().is_some();
+                let pointer = self.seat.get_pointer().unwrap();
+                // The host moves named cursors independently of the scene.
+                // Grabs and client cursor surfaces can change compositor pixels.
+                self.needs_redraw |= pointer.is_grabbed() || self.cursor.surface().is_some();
                 let cursor_before_motion = self.host_cursor_icon();
 
                 let serial = SERIAL_COUNTER.next_serial();
-
-                let pointer = self.seat.get_pointer().unwrap();
-
                 let under = self.surface_under(pos);
                 self.move_xwayland_file_drag(pos, serial, event.time_msec());
 
