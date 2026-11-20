@@ -29,6 +29,7 @@ XML = f'<interface name="{INTERFACE}">' + ''.join(f'''<method name="{name}">
 FRAME_TIMEOUT = 3
 MAX_PIXELS = 3200 * 2400
 MAX_SCREENSHOTS = 32
+DISPLAY_REPLY_SIZES = (24, 40)
 
 
 class Screenshot:
@@ -38,7 +39,7 @@ class Screenshot:
         self.directory = Path(os.environ['XDG_RUNTIME_DIR'])/'screenshots'
         self.directory.mkdir(mode=0o700)
 
-    async def exchange(self, packet, fd=None, *, timeout=FRAME_TIMEOUT):
+    async def exchange(self, packet, fd=None, *, timeout=FRAME_TIMEOUT, reply_sizes=(8,)):
         receiver, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with receiver, peer:
             fds = array('i', [peer.fileno()])
@@ -52,8 +53,8 @@ class Screenshot:
             loop.add_reader(receiver, readable.set)
             try:
                 await asyncio.wait_for(readable.wait(), timeout)
-                reply = receiver.recv(9)
-                if len(reply) != 8:
+                reply = receiver.recv(max(reply_sizes) + 1)
+                if len(reply) not in reply_sizes:
                     raise OSError('The compositor rejected the screenshot request')
                 return reply
             finally:
@@ -64,12 +65,17 @@ class Screenshot:
             raise OSError('Screenshot storage limit reached')
         return await self.exchange(b'P', review_socket.fileno())
 
-    async def capture_frame(self, epoch):
+    async def capture_frame(self, epoch, *, include_outputs=False):
         fd = os.memfd_create('luma-screenshot', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         try:
-            dims = await self.exchange(b'S' + epoch, fd)
-            width, height = struct.unpack('<II', dims)
+            if include_outputs:
+                reply = await self.exchange(b'T' + epoch, fd, reply_sizes=DISPLAY_REPLY_SIZES)
+            else:
+                reply = await self.exchange(b'S' + epoch, fd)
+            width, height = struct.unpack_from('<II', reply)
             validate_frame(fd, width, height)
+            if include_outputs:
+                return fd, width, height, display_regions(reply[8:], width, height)
         except BaseException:
             os.close(fd)
             raise
@@ -116,6 +122,21 @@ def validate_frame(fd, width, height):
         raise OSError('The screenshot framebuffer is mutable')
     if not width or not height or width * height > MAX_PIXELS or os.fstat(fd).st_size != width * height * 4:
         raise OSError('Invalid screenshot dimensions')
+
+
+def display_regions(data, width, height):
+    regions = list(struct.iter_unpack('<IIII', data))
+    # The renderer currently lays out one or two side-by-side regions in
+    # physical pixels. A frame between host and output resizes is not a
+    # suitable source for display selection.
+    seam = 0
+    for x, y, w, h in regions:
+        if x != seam or y != 0 or not w or h != height:
+            raise OSError('Invalid screenshot display layout')
+        seam += w
+    if seam != width:
+        raise OSError('Screenshot displays do not match the frame width')
+    return regions
 
 
 def selection_bounds(decision, frame_width, frame_height, *, color):

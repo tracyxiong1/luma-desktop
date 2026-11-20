@@ -42,6 +42,7 @@ use crate::{state::ClientState, Luma};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PIXELS: u64 = 3200 * 2400;
+const MAX_CAPTURE_OUTPUTS: usize = 2;
 
 #[derive(Default)]
 pub(crate) struct Screenshot {
@@ -61,6 +62,7 @@ pub(crate) struct Request {
     pixels: OwnedFd,
     review: ClientId,
     expires: Instant,
+    regions: Option<Vec<Rectangle<i32, Physical>>>,
 }
 
 pub(crate) struct Captured {
@@ -68,6 +70,7 @@ pub(crate) struct Captured {
     pixels: OwnedFd,
     mapping: Option<GlesMapping>,
     size: Size<i32, Physical>,
+    regions: Option<Vec<Rectangle<i32, Physical>>>,
 }
 
 impl Screenshot {
@@ -153,7 +156,7 @@ impl Luma {
     }
 
     pub(crate) fn take_screenshot_request(&mut self, presented: &[Window]) -> Option<Request> {
-        let request = self.screenshot.pending.take()?;
+        let mut request = self.screenshot.pending.take()?;
         if self.session_locked()
             || request.expires <= Instant::now()
             || !peer_waiting(&request.peer)
@@ -176,6 +179,12 @@ impl Luma {
             self.screenshot.pending = Some(request);
             self.needs_redraw = true;
             return None;
+        }
+        if let Some(regions) = &mut request.regions {
+            regions.extend(self.host_output_regions().map(|(_, region)| region));
+            if regions.is_empty() || regions.len() > MAX_CAPTURE_OUTPUTS {
+                return None;
+            }
         }
         Some(request)
     }
@@ -205,6 +214,7 @@ impl Request {
             pixels: self.pixels,
             mapping,
             size,
+            regions: self.regions,
         }
     }
 }
@@ -247,8 +257,19 @@ impl Captured {
             tracing::warn!(%error, "Cannot read the screenshot framebuffer");
             return;
         }
-        let dims = [self.size.w.to_le_bytes(), self.size.h.to_le_bytes()].concat();
-        if let Err(error) = send(&self.peer, &dims, SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
+        let mut reply = [self.size.w.to_le_bytes(), self.size.h.to_le_bytes()].concat();
+        if let Some(regions) = self.regions {
+            for region in regions {
+                for edge in [region.loc.x, region.loc.y, region.size.w, region.size.h] {
+                    reply.extend(edge.to_le_bytes());
+                }
+            }
+        }
+        if let Err(error) = send(
+            &self.peer,
+            &reply,
+            SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+        ) {
             tracing::debug!(%error, "Screenshot receiver closed");
         }
     }
@@ -352,7 +373,7 @@ pub(crate) fn install(
                         SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
                     );
                 }
-                ([b'S', epoch @ ..], Some(pixels), None)
+                ([opcode @ (b'S' | b'T'), epoch @ ..], Some(pixels), None)
                     if epoch == state.screenshot.epoch.to_le_bytes()
                         && state.screenshot.pending.is_none() =>
                 {
@@ -366,6 +387,7 @@ pub(crate) fn install(
                             pixels,
                             review: review.client,
                             expires: Instant::now() + FRAME_TIMEOUT,
+                            regions: (*opcode == b'T').then(Vec::new),
                         });
                         state.needs_redraw = true;
                     }

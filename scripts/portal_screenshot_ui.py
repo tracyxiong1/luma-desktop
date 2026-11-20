@@ -14,6 +14,7 @@ def frame_picker(app, engine, request):
     from PySide6.QtQuick import QQuickImageProvider
 
     width, height = request['width'], request['height']
+    outputs = request.get('outputs', [])
     with os.fdopen(request['frame_fd'], 'rb') as frame:
         frame.seek(0)
         rgba = frame.read()
@@ -65,6 +66,7 @@ def frame_picker(app, engine, request):
         def __init__(self):
             super().__init__()
             self.rectangle = [width//4, height//4, max(1, width//2), max(1, height//2)]
+            self.scope_index = 0
             self.drag = None
             self.decision = None
 
@@ -72,20 +74,25 @@ def frame_picker(app, engine, request):
         def bounds(self):
             return self.rectangle
 
-        def update(self, bounds):
-            if bounds != self.rectangle:
+        @Property(int, notify=changed)
+        def scopeIndex(self):
+            return self.scope_index
+
+        def update(self, bounds, scope=0):
+            if bounds != self.rectangle or scope != self.scope_index:
                 self.rectangle = bounds
+                self.scope_index = scope
                 self.changed.emit()
 
         @Slot(int, int)
         def beginDrag(self, x, y):
-            self.drag = x, y, self.rectangle
+            self.drag = x, y, self.rectangle, self.scope_index
             self.update([x, y, 1, 1])
 
         @Slot(int, int)
         def updateDrag(self, x, y):
             if self.drag is not None:
-                start_x, start_y, _ = self.drag
+                start_x, start_y, _, _ = self.drag
                 self.update([min(x, start_x), min(y, start_y), abs(x-start_x)+1, abs(y-start_y)+1])
 
         @Slot(int, int)
@@ -96,7 +103,7 @@ def frame_picker(app, engine, request):
         @Slot()
         def cancelDrag(self):
             if self.drag is not None:
-                self.update(self.drag[2])
+                self.update(self.drag[2], self.drag[3])
                 self.drag = None
 
         @Slot(int, int, bool)
@@ -112,7 +119,16 @@ def frame_picker(app, engine, request):
 
         @Slot()
         def selectAll(self):
-            self.update([0, 0, width, height])
+            self.update([0, 0, width, height], len(outputs)+1)
+
+        @Slot(int)
+        def selectScope(self, index):
+            if index == len(outputs)+1:
+                self.selectAll()
+            elif 0 < index <= len(outputs):
+                self.update(outputs[index-1], index)
+            elif index == 0:
+                self.update(self.rectangle)
 
         @Slot(bool)
         def finish(self, allowed):
@@ -127,6 +143,7 @@ def frame_picker(app, engine, request):
     context.setContextProperty('picker', picker)
     context.setContextProperty('frameWidth', width)
     context.setContextProperty('frameHeight', height)
+    context.setContextProperty('captureDisplayCount', len(outputs))
     return picker
 
 

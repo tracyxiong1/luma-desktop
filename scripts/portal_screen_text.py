@@ -30,11 +30,12 @@ def crop_selection(fd, frame_width, rectangle, output):
     os.lseek(output, 0, os.SEEK_SET)
 
 
-async def recognize(fd, rectangle):
+async def recognize(fd, rectangle, *, sparse):
     _, _, width, height = rectangle
     process = await asyncio.create_subprocess_exec(
         '/usr/bin/python3', '-IB', str(ROOT/'scripts/screen_text_worker.py'),
-        str(fd), str(width), str(height), str(os.getpid()), stdin=asyncio.subprocess.DEVNULL,
+        str(fd), str(width), str(height), str(os.getpid()),
+        *(['--sparse'] if sparse else []), stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, pass_fds=(fd,),
         env={'LANG': 'C.UTF-8', 'OMP_THREAD_LIMIT': '1'}, cwd='/',
     )
@@ -145,9 +146,10 @@ class ScreenTextService:
             return None
         if decision != b'approved\n':
             raise OSError('Invalid screen text confirmation')
-        frame, width, height = await self.capture.capture_frame(epoch)
+        frame, width, height, outputs = await self.capture.capture_frame(epoch, include_outputs=True)
         selected = None
         try:
+            request['outputs'] = outputs
             _, decision = await self.backend.screenshot_ui(value, request, epoch, (frame, width, height))
             if decision is None:
                 return None
@@ -162,7 +164,8 @@ class ScreenTextService:
         finally:
             os.close(frame)
         try:
-            text = await recognize(selected, rectangle)
+            sparse = rectangle in outputs or rectangle == (0, 0, width, height)
+            text = await recognize(selected, rectangle, sparse=sparse)
             return epoch, text
         finally:
             os.close(selected)

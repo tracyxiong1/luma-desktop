@@ -34,6 +34,23 @@ ApplicationWindow {
             color: theme.tokens.colors.text
             wrapMode: Text.WordWrap
         }
+        ComboBox {
+            id: captureArea
+            visible: forTextRecognition && captureDisplayCount > 0
+            Accessible.name: qsTr("Capture area")
+            model: {
+                const options = [qsTr("Custom area")]
+                for (let i = 1; i <= captureDisplayCount; ++i)
+                    options.push(qsTr("Display %1").arg(i))
+                options.push(qsTr("All displays"))
+                return options
+            }
+            onActivated: index => picker.selectScope(index)
+            Connections {
+                target: picker
+                function onChanged() { captureArea.currentIndex = picker.scopeIndex }
+            }
+        }
 
         Rectangle {
             Layout.fillWidth: true
@@ -127,7 +144,11 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            ConsentButton { label: qsTr("Select All"); onActivated: picker.selectAll() }
+            ConsentButton {
+                visible: !captureArea.visible
+                label: qsTr("Select All")
+                onActivated: picker.selectAll()
+            }
             Label {
                 Layout.fillWidth: true
                 text: qsTr("%1, %2 · %3 × %4").arg(picker.bounds[0]).arg(picker.bounds[1])
