@@ -420,6 +420,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 在 **System Settings → Wallpaper** 勾选 **Show Calendar Widget** 可显示当月月历。月历按会话本地时间高亮今天，开关独立于壁纸和桌面图标，随会话配置保存。[月历验证](docs/verification/2026-11-19-m2-desktop-calendar.md)
 
+用 `scripts/run-session.sh --with-widgets` 启动会话，可在主屏桌面显示本地时钟和系统运行时长。也可以用 `--widget-manifest <JSON>` 声明最多四张卡片及各自的读取权限。两种入口均需显式启用。[清单格式与运行验证](docs/verification/2026-11-20-m5-widget-host.md)
+
 运行 `python3 scripts/verify-workspaces.py`，附加 `--remote-input`、`--pointer`、`--atspi-actions`、`--capacity`、`--hidden-output` 或 `--toolkits` 可分别检查对应路径，范围和原失败见[工作区验证](docs/verification/2026-11-16-m1-workspaces.md)。
 [首次键盘入口验证](docs/verification/2026-11-06-m1-dock-keyboard.md)记录正常、弹窗、全屏、重启及远程场景。
 运行脚本新建的私有 Xvfb 会话已验证窗口外松键后首次恢复。[原生输入验证](docs/verification/2026-11-06-m1-native-host-keys.md)
