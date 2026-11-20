@@ -302,7 +302,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 
 远程文本剪贴板默认关闭。启动时合用 `--with-remote --with-remote-clipboard`，即可从浏览器工具栏打开“剪贴板”。输入或粘贴文本后点“发送到远端”，再在远端应用内粘贴。要取回文本，先在远端 Wayland 应用中复制，再点“读取远端”和“复制到本机”。单次上限为 3 KiB UTF-8。锁屏和断开会撤回浏览器发来的剪贴板内容。[远程文本剪贴板验证](docs/verification/2026-11-20-m4-remote-clipboard.md)
 
-远程文件传输默认关闭。启动时合用 `--with-remote --with-remote-files`，连接后点工具栏的“文件”。上传进入 Files 的 **Remote Inbox**。要取回文件，先将文件放进 Files 的 **Remote Outbox**，再在浏览器刷新并点击文件名。单个文件上限 32 MiB，上传保留已有同名文件。[远程文件验证](docs/verification/2026-11-20-m4-remote-files.md)
+远程文件传输默认关闭。启动时合用 `--with-remote --with-remote-files`，连接后点工具栏的“文件”。上传进入 Files 的 **Remote Inbox**。要取回文件，先将文件放进 Files 的 **Remote Outbox**，再在浏览器刷新并点击文件名。单个文件上限 32 MiB，上传保留已有同名文件。[远程文件验证](docs/verification/2026-11-20-m4-remote-files.md) 可同时上传多个文件，或在发件箱勾选文件后下载一个 ZIP。每批最多 16 个文件、128 MiB。[批量传输验证](docs/verification/2026-11-20-m4-remote-file-batches.md)
 
 浏览器关闭后应用继续运行；使用原链接重新连接。新连接须等待核心确认旧输入已经结束，
 等待期间页面暂停操作。网关退出时仅重启网关，保留同一导出器；端口和认证链接更新，需重新读取 `remote-url`。
