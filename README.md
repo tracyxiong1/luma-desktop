@@ -32,6 +32,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 在 Launcher 输入 `>> show desktop then restore windows` 可预览并修改桌面操作。选择 **Review plan** 后逐步确认，也可随时取消尚未提交的步骤。[可审阅自动化](docs/verification/2026-11-20-m5-review-automation.md)
 
+用 `--with-usage-time` 启动后，可在 **System Settings → Usage Time** 开启本地前台用时统计、查看最近七天和清除历史。记录归属当前会话配置。[使用时间](docs/verification/2026-11-20-m5-usage-time.md)
+
 在 `--with-document-portal` 会话中，沙箱应用可通过自己的 FUSE 视图读取经确认的整屏或区域截图。跨应用访问、撤销和取消已经实测。[沙箱截图验证](docs/verification/2026-11-20-m1-sandbox-screenshot.md)
 
 确认截图后，文档导出失败会返回标准失败状态。已用真实隔离应用在本地和认证 RFB 验证整屏和区域请求。[导出失败验证](docs/verification/2026-11-20-m1-screenshot-export-failure.md)
