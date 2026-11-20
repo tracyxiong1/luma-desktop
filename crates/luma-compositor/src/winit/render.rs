@@ -793,6 +793,19 @@ pub(super) fn capture_thumbnail(
     } else {
         size.to_physical(1)
     };
+    let texture = render_window_snapshot(renderer, window, size, [0.0; 4])?;
+    Some(RetainedDockThumbnail {
+        size,
+        texture: TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None),
+    })
+}
+
+fn render_window_snapshot(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    size: Size<i32, Physical>,
+    clear: [f32; 4],
+) -> Option<GlesTexture> {
     let extent = Rectangle::from_size(size);
     let mut elements = Vec::new();
     render_thumbnail(renderer, window, extent, extent, &mut elements);
@@ -805,11 +818,40 @@ pub(super) fn capture_thumbnail(
     {
         let mut framebuffer = renderer.bind(&mut texture).ok()?;
         OutputDamageTracker::new(size, 1.0, Transform::Normal)
-            .render_output(renderer, &mut framebuffer, 0, &elements, [0.0; 4])
+            .render_output(renderer, &mut framebuffer, 0, &elements, clear)
             .ok()?;
     }
-    Some(RetainedDockThumbnail {
-        size,
-        texture: TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None),
-    })
+    Some(texture)
+}
+
+pub(super) fn capture_screenshot_window(
+    renderer: &mut GlesRenderer,
+    request: crate::screenshot::Request,
+    scale: f64,
+) {
+    let Some(window) = request.window() else {
+        return;
+    };
+    let logical = window.geometry().size;
+    if logical.is_empty() {
+        return;
+    }
+    let limit = crate::screenshot::MAX_CAPTURE_SIZE;
+    let ratio = scale
+        .min(f64::from(limit.0) / f64::from(logical.w))
+        .min(f64::from(limit.1) / f64::from(logical.h));
+    let size = logical.to_physical_precise_round(ratio);
+    if size.is_empty() {
+        return;
+    }
+    let Some(mut texture) = render_window_snapshot(renderer, window, size, [1.0; 4]) else {
+        return;
+    };
+    let captured = {
+        let Ok(framebuffer) = renderer.bind(&mut texture) else {
+            return;
+        };
+        request.read(renderer, &framebuffer, size)
+    };
+    captured.deliver(renderer);
 }

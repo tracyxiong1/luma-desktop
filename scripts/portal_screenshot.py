@@ -30,6 +30,8 @@ FRAME_TIMEOUT = 3
 MAX_PIXELS = 3200 * 2400
 MAX_SCREENSHOTS = 32
 DISPLAY_REPLY_SIZES = (24, 40)
+WINDOW_LIST_REPLY_SIZES = range(10, 24 * 1024 + 9)
+MAX_WINDOW_CHOICES = 32
 
 
 class Screenshot:
@@ -53,7 +55,7 @@ class Screenshot:
             loop.add_reader(receiver, readable.set)
             try:
                 await asyncio.wait_for(readable.wait(), timeout)
-                reply = receiver.recv(max(reply_sizes) + 1)
+                reply = receiver.recv(reply_sizes[-1] + 1)
                 if len(reply) not in reply_sizes:
                     raise OSError('The compositor rejected the screenshot request')
                 return reply
@@ -65,10 +67,23 @@ class Screenshot:
             raise OSError('Screenshot storage limit reached')
         return await self.exchange(b'P', review_socket.fileno())
 
-    async def capture_frame(self, epoch, *, include_outputs=False):
+    async def start_window_list(self, review_socket, requester):
+        reply = await self.exchange(b'L' + struct.pack('<i', requester), review_socket.fileno(),
+                                    reply_sizes=WINDOW_LIST_REPLY_SIZES)
+        labels = json.loads(reply[8:])
+        if (not isinstance(labels, list) or len(labels) > MAX_WINDOW_CHOICES
+                or any(not isinstance(row, dict) or row.keys() != {'title', 'application'}
+                       or any(not isinstance(value, str) or len(value) > 64 for value in row.values())
+                       for row in labels)):
+            raise OSError('The compositor returned invalid window choices')
+        return reply[:8], labels
+
+    async def capture_frame(self, epoch, *, include_outputs=False, window_index=None):
         fd = os.memfd_create('luma-screenshot', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         try:
-            if include_outputs:
+            if window_index is not None:
+                reply = await self.exchange(b'W' + epoch + struct.pack('<Q', window_index), fd)
+            elif include_outputs:
                 reply = await self.exchange(b'T' + epoch, fd, reply_sizes=DISPLAY_REPLY_SIZES)
             else:
                 reply = await self.exchange(b'S' + epoch, fd)

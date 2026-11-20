@@ -113,7 +113,10 @@ class Backend:
     async def screenshot_ui(self, value, request, epoch=None, frame=None):
         server, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with server, child:
-            if frame is None:
+            if request['mode'] == 'window-list':
+                epoch, windows = await self.screenshot.start_window_list(server, request['requester'])
+                request = dict(request, windows=windows)
+            elif frame is None:
                 require_storage = request['mode'] != 'color' and request.get('purpose') != 'screen-text'
                 epoch = await self.screenshot.start(server, require_storage=require_storage)
             else:

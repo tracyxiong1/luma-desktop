@@ -11,7 +11,8 @@ ApplicationWindow {
     height: Math.min(590, Screen.height - 72)
     minimumWidth: 410
     minimumHeight: 285
-    title: forTextRecognition ? qsTr("Select Screen Text Area") : qsTr("Select Screenshot Area")
+    title: windowCapture ? qsTr("Preview Window Text")
+         : forTextRecognition ? qsTr("Select Screen Text Area") : qsTr("Select Screenshot Area")
     color: "transparent"
     font: theme.uiFont
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -30,7 +31,8 @@ ApplicationWindow {
 
         Label {
             Layout.fillWidth: true
-            text: qsTr("Drag to select an area. Use arrow keys to move it or Shift + arrow keys to resize.")
+            text: windowCapture ? qsTr("Read this window, or drag to select a smaller area within it.")
+                : qsTr("Drag to select an area. Use arrow keys to move it or Shift + arrow keys to resize.")
             color: theme.tokens.colors.text
             wrapMode: Text.WordWrap
         }
@@ -146,7 +148,7 @@ ApplicationWindow {
             spacing: 8
             ConsentButton {
                 visible: !captureArea.visible
-                label: qsTr("Select All")
+                label: windowCapture ? qsTr("Entire Window") : qsTr("Select All")
                 onActivated: picker.selectAll()
             }
             Label {

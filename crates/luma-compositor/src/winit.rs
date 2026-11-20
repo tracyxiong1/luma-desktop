@@ -716,6 +716,10 @@ pub fn init_winit(
                         }
                     });
                     let screenshot = state.take_screenshot_request(&presented);
+                    let (window_screenshot, screenshot) = match screenshot {
+                        Some(request) if request.window().is_some() => (Some(request), None),
+                        other => (None, other),
+                    };
                     let screenshot = {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         canvas.render(state, &presented, renderer, &mut framebuffer, size);
@@ -728,6 +732,13 @@ pub fn init_winit(
                     backend.submit(Some(&[damage])).unwrap();
                     if let Some(screenshot) = screenshot {
                         screenshot.deliver(backend.renderer());
+                    }
+                    if let Some(request) = window_screenshot {
+                        let scale = request
+                            .window()
+                            .and_then(|window| state.window_output(window))
+                            .map_or(1.0, |output| output.current_scale().fractional_scale());
+                        render::capture_screenshot_window(backend.renderer(), request, scale);
                     }
                     state.confirm_session_lock_frame(locked);
                     if state.virtual_secondary.is_some()

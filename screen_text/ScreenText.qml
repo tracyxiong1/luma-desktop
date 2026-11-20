@@ -10,7 +10,7 @@ ApplicationWindow {
     height: 355
     minimumWidth: 360
     minimumHeight: 240
-    visible: !reader.waiting
+    visible: !reader.hiddenForCapture
     color: "transparent"
     font: theme.uiFont
     palette: Luma.ControlPalette { appearance: theme }
@@ -27,7 +27,13 @@ ApplicationWindow {
             Layout.fillWidth: true
             Button {
                 text: qsTr("Read Screen…")
+                enabled: !reader.waiting
                 onClicked: reader.readScreen()
+            }
+            Button {
+                text: qsTr("Read Window…")
+                enabled: !reader.waiting
+                onClicked: reader.readWindow()
             }
             Button {
                 text: qsTr("Clear")

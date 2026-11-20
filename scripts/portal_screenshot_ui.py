@@ -65,7 +65,10 @@ def frame_picker(app, engine, request):
 
         def __init__(self):
             super().__init__()
-            self.rectangle = [width//4, height//4, max(1, width//2), max(1, height//2)]
+            if request.get('window_capture'):
+                self.rectangle = [0, 0, width, height]
+            else:
+                self.rectangle = [width//4, height//4, max(1, width//2), max(1, height//2)]
             self.scope_index = 0
             self.drag = None
             self.decision = None
@@ -151,7 +154,7 @@ def main():
     parent = os.getppid()
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != parent:
         return 2
-    request = json.loads(sys.stdin.buffer.readline(2048))
+    request = json.loads(sys.stdin.buffer.readline(64 * 1024))
     preload_python_gui()
 
     from PySide6.QtCore import QObject, QUrl, Slot
@@ -172,15 +175,30 @@ def main():
             self.allowed = allowed
             app.quit()
 
+    class WindowReview(QObject):
+        decision = None
+
+        @Slot(int)
+        def finish(self, choice):
+            if 0 <= choice < len(request['windows']):
+                self.decision = choice
+            app.quit()
+
     appearance = Appearance(app)
     engine = QQmlApplicationEngine()
     context = engine.rootContext()
     context.setContextProperty('theme', appearance)
     context.setContextProperty('requestingApplication', request['app_id'])
     context.setContextProperty('forTextRecognition', request.get('purpose') == 'screen-text')
+    context.setContextProperty('windowCapture', bool(request.get('window_capture')))
     if 'frame_fd' in request:
         picker = frame_picker(app, engine, request)
         qml = 'PickColor.qml' if request['mode'] == 'color' else 'SelectRegion.qml'
+    elif request['mode'] == 'window-list':
+        picker = WindowReview()
+        context.setContextProperty('windowReview', picker)
+        context.setContextProperty('windowChoices', request['windows'])
+        qml = 'ChooseTextWindow.qml'
     else:
         picker = None
         review = Review()

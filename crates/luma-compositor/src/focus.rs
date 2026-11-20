@@ -549,6 +549,7 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
+        self.retire_selected_screenshot_window(window);
         if self.grouped_work.anchor.as_ref() == Some(window) {
             self.grouped_work.anchor = None;
             self.grouped_work.cancel_press();

@@ -17,6 +17,7 @@ use rustix::{
         SendFlags,
     },
 };
+use serde::Serialize;
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -34,27 +35,42 @@ use smithay::{
             Resource,
         },
     },
-    utils::{Physical, Rectangle, Size},
-    wayland::seat::WaylandFocus,
+    utils::{IsAlive, Physical, Rectangle, Size},
+    wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::XdgToplevelSurfaceData},
 };
 
 use crate::{state::ClientState, Luma};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_PIXELS: u64 = 3200 * 2400;
+pub(crate) const MAX_CAPTURE_SIZE: (i32, i32) = (3200, 2400);
+const MAX_PIXELS: u64 = MAX_CAPTURE_SIZE.0 as u64 * MAX_CAPTURE_SIZE.1 as u64;
 const MAX_CAPTURE_OUTPUTS: usize = 2;
+const MAX_WINDOW_CHOICES: usize = 32;
 
 #[derive(Default)]
 pub(crate) struct Screenshot {
     epoch: u64,
     review: Option<Review>,
     pending: Option<Request>,
+    selected_window: Option<Window>,
     application_choosers: Vec<ClientId>,
 }
 
 struct Review {
     client: ClientId,
-    picker: bool,
+    kind: ReviewKind,
+}
+
+enum ReviewKind {
+    Consent,
+    Region,
+    WindowList(Vec<Window>),
+}
+
+#[derive(Serialize)]
+struct WindowLabel {
+    title: String,
+    application: String,
 }
 
 pub(crate) struct Request {
@@ -63,6 +79,7 @@ pub(crate) struct Request {
     review: ClientId,
     expires: Instant,
     regions: Option<Vec<Rectangle<i32, Physical>>>,
+    window: Option<Window>,
 }
 
 pub(crate) struct Captured {
@@ -70,6 +87,7 @@ pub(crate) struct Captured {
     pixels: OwnedFd,
     mapping: Option<GlesMapping>,
     size: Size<i32, Physical>,
+    reverse_rows: bool,
     regions: Option<Vec<Rectangle<i32, Physical>>>,
 }
 
@@ -77,6 +95,7 @@ impl Screenshot {
     pub(crate) fn invalidate(&mut self) {
         self.epoch = self.epoch.saturating_add(1);
         self.pending = None;
+        self.selected_window = None;
     }
 
     pub(crate) fn trusted_portal_surface(&self, surface: &WlSurface) -> bool {
@@ -103,14 +122,29 @@ impl Luma {
     pub(crate) fn revoke_screenshot_on_lock(&mut self) {
         self.screenshot.invalidate();
         self.revoke_application_choosers();
-        if let Some(review) = self.screenshot.review.take_if(|review| review.picker) {
+        self.revoke_screenshot_picker();
+    }
+
+    pub(crate) fn retire_selected_screenshot_window(&mut self, window: &Window) {
+        if self.screenshot.selected_window.as_ref() == Some(window) {
+            self.screenshot.invalidate();
+            self.revoke_screenshot_picker();
+        }
+    }
+
+    fn revoke_screenshot_picker(&mut self) {
+        if let Some(review) = self
+            .screenshot
+            .review
+            .take_if(|review| !matches!(review.kind, ReviewKind::Consent))
+        {
             self.display_handle
                 .backend_handle()
                 .kill_client(review.client, DisconnectReason::ConnectionClosed);
         }
     }
 
-    fn attach_screenshot_review(&mut self, socket: OwnedFd, picker: bool) -> bool {
+    fn attach_screenshot_review(&mut self, socket: OwnedFd, kind: ReviewKind) -> bool {
         let Ok(client) = self
             .display_handle
             .insert_client(UnixStream::from(socket), Arc::new(ClientState::default()))
@@ -119,7 +153,7 @@ impl Luma {
         };
         self.screenshot.review = Some(Review {
             client: client.id(),
-            picker,
+            kind,
         });
         true
     }
@@ -155,11 +189,42 @@ impl Luma {
             .is_some_and(|surface| self.screenshot.trusted_portal_surface(&surface))
     }
 
+    fn window_capture_candidate(&self, window: &Window) -> bool {
+        window.alive()
+            && self.window_ids.contains_key(window)
+            && !self.is_shell(window)
+            && !self.is_trusted_portal_window(window)
+            && window
+                .x11_surface()
+                .is_none_or(|x11| !x11.is_override_redirect())
+            && self.window_is_presented(window)
+    }
+
+    fn selected_window_live(&self) -> bool {
+        self.screenshot
+            .selected_window
+            .as_ref()
+            .is_none_or(|window| self.window_capture_candidate(window))
+    }
+
+    fn window_choices(&self, requester: i32) -> (Vec<Window>, Vec<WindowLabel>) {
+        self.space
+            .elements()
+            .rev()
+            .filter(|window| {
+                self.window_capture_candidate(window) && self.window_pid(window) != Some(requester)
+            })
+            .take(MAX_WINDOW_CHOICES)
+            .map(|window| (window.clone(), window_label(window)))
+            .unzip()
+    }
+
     pub(crate) fn take_screenshot_request(&mut self, presented: &[Window]) -> Option<Request> {
         let mut request = self.screenshot.pending.take()?;
         if self.session_locked()
             || request.expires <= Instant::now()
             || !peer_waiting(&request.peer)
+            || !self.selected_window_live()
         {
             tracing::info!(
                 locked = self.session_locked(),
@@ -190,7 +255,48 @@ impl Luma {
     }
 }
 
+fn window_label(window: &Window) -> WindowLabel {
+    let (title, application) = if let Some(x11) = window.x11_surface() {
+        (x11.title(), x11.class())
+    } else {
+        window
+            .wl_surface()
+            .map(|surface| {
+                with_states(&surface, |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .map(|data| {
+                            let data = data.lock().unwrap();
+                            (
+                                data.title.clone().unwrap_or_default(),
+                                data.app_id.clone().unwrap_or_default(),
+                            )
+                        })
+                        .unwrap_or_default()
+                })
+            })
+            .unwrap_or_default()
+    };
+    fn display_label(text: &str, fallback: &str) -> String {
+        let display: String = text.chars().filter(|c| !c.is_control()).take(64).collect();
+        if display.trim().is_empty() {
+            fallback.to_owned()
+        } else {
+            display
+        }
+    }
+    WindowLabel {
+        title: display_label(&title, "Untitled window"),
+        application: display_label(&application, "Application"),
+    }
+}
+
 impl Request {
+    pub(crate) fn window(&self) -> Option<&Window> {
+        self.window.as_ref()
+    }
+
     pub(crate) fn read(
         self,
         renderer: &mut GlesRenderer,
@@ -209,11 +315,16 @@ impl Request {
                 .map_err(|error| tracing::warn!(%error, "Cannot copy the screenshot framebuffer"))
                 .ok()
         };
+        // The GLES renderer uses opposite projections for EGL windows and
+        // bound textures. An offscreen texture is already top-first here.
+        let reverse_rows =
+            self.window.is_none() && mapping.as_ref().is_some_and(TextureMapping::flipped);
         Captured {
             peer: self.peer,
             pixels: self.pixels,
             mapping,
             size,
+            reverse_rows,
             regions: self.regions,
         }
     }
@@ -223,6 +334,7 @@ fn read_frame(
     renderer: &mut GlesRenderer,
     mapping: &GlesMapping,
     size: Size<i32, Physical>,
+    reverse_rows: bool,
     file: &mut File,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // This wire format is tightly packed RGBA8888 with the top scanline first.
@@ -231,7 +343,7 @@ fn read_frame(
     if bytes.len() != stride * size.h as usize {
         return Err("The framebuffer layout does not match RGBA8888".into());
     }
-    if mapping.flipped() {
+    if reverse_rows {
         for row in bytes.chunks_exact(stride).rev() {
             file.write_all(row)?;
         }
@@ -252,8 +364,13 @@ impl Captured {
         };
         // Mapping the pixel buffer may unbind the EGL window. Wait until after
         // submit so the readback cannot destroy the current window surface.
-        if let Err(error) = read_frame(renderer, &mapping, self.size, &mut File::from(self.pixels))
-        {
+        if let Err(error) = read_frame(
+            renderer,
+            &mapping,
+            self.size,
+            self.reverse_rows,
+            &mut File::from(self.pixels),
+        ) {
             tracing::warn!(%error, "Cannot read the screenshot framebuffer");
             return;
         }
@@ -298,7 +415,7 @@ pub(crate) fn install(
     handle.insert_source(
         Generic::new(socket, Interest::READ, Mode::Level),
         |_, socket, state| {
-            let mut data = [0u8; 9];
+            let mut data = [0u8; 17];
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
             let mut ancillary = RecvAncillaryBuffer::new(&mut space);
             let message = match recvmsg(
@@ -346,6 +463,7 @@ pub(crate) fn install(
                 ([b'I', epoch @ ..], None, None) if epoch.len() == 8 => {
                     let reply: &[u8] = if !state.session_locked()
                         && epoch == state.screenshot.epoch.to_le_bytes()
+                        && state.selected_window_live()
                     {
                         epoch
                     } else {
@@ -359,7 +477,7 @@ pub(crate) fn install(
                     }
                 }
                 ([b'P'], Some(review_socket), None) if state.screenshot.pending.is_none() => {
-                    if !state.attach_screenshot_review(review_socket, false) {
+                    if !state.attach_screenshot_review(review_socket, ReviewKind::Consent) {
                         return Ok(PostAction::Continue);
                     }
                     state.screenshot.invalidate();
@@ -373,11 +491,33 @@ pub(crate) fn install(
                         SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
                     );
                 }
+                ([b'L', pid @ ..], Some(review_socket), None)
+                    if pid.len() == 4 && state.screenshot.pending.is_none() =>
+                {
+                    let requester = i32::from_le_bytes(pid.try_into().unwrap());
+                    let (windows, labels) = state.window_choices(requester);
+                    let Ok(labels) = serde_json::to_vec(&labels) else {
+                        return Ok(PostAction::Continue);
+                    };
+                    if !state
+                        .attach_screenshot_review(review_socket, ReviewKind::WindowList(windows))
+                    {
+                        return Ok(PostAction::Continue);
+                    }
+                    state.screenshot.invalidate();
+                    let mut reply = state.screenshot.epoch.to_le_bytes().to_vec();
+                    reply.extend(labels);
+                    let _ = send(&peer, &reply, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+                }
                 ([opcode @ (b'S' | b'T'), epoch @ ..], Some(pixels), None)
                     if epoch == state.screenshot.epoch.to_le_bytes()
                         && state.screenshot.pending.is_none() =>
                 {
-                    if let Some(review) = state.screenshot.review.take_if(|review| !review.picker) {
+                    if let Some(review) = state
+                        .screenshot
+                        .review
+                        .take_if(|review| matches!(review.kind, ReviewKind::Consent))
+                    {
                         tracing::info!(
                             epoch = state.screenshot.epoch,
                             "Queued a screenshot frame request"
@@ -388,26 +528,61 @@ pub(crate) fn install(
                             review: review.client,
                             expires: Instant::now() + FRAME_TIMEOUT,
                             regions: (*opcode == b'T').then(Vec::new),
+                            window: None,
                         });
                         state.needs_redraw = true;
+                    }
+                }
+                ([b'W', payload @ ..], Some(pixels), None)
+                    if payload.len() == 16
+                        && payload[..8] == state.screenshot.epoch.to_le_bytes()
+                        && state.screenshot.pending.is_none() =>
+                {
+                    let choice = u64::from_le_bytes(payload[8..].try_into().unwrap());
+                    if let Some(review) = state
+                        .screenshot
+                        .review
+                        .take_if(|review| matches!(review.kind, ReviewKind::WindowList(_)))
+                    {
+                        let ReviewKind::WindowList(windows) = review.kind else {
+                            unreachable!()
+                        };
+                        if let Some(window) = usize::try_from(choice)
+                            .ok()
+                            .and_then(|index| windows.get(index))
+                            .filter(|window| state.window_capture_candidate(window))
+                        {
+                            state.screenshot.selected_window = Some(window.clone());
+                            state.screenshot.pending = Some(Request {
+                                peer,
+                                pixels,
+                                review: review.client,
+                                expires: Instant::now() + FRAME_TIMEOUT,
+                                regions: None,
+                                window: Some(window.clone()),
+                            });
+                            state.needs_redraw = true;
+                        }
                     }
                 }
                 ([b'V', epoch @ ..], Some(review_socket), None)
                     if epoch == state.screenshot.epoch.to_le_bytes()
                         && state.screenshot.pending.is_none()
-                        && state.screenshot.review.is_none() =>
+                        && state.screenshot.review.is_none()
+                        && state.selected_window_live() =>
                 {
-                    if state.attach_screenshot_review(review_socket, true) {
+                    if state.attach_screenshot_review(review_socket, ReviewKind::Region) {
                         let _ = send(&peer, epoch, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }
                 }
                 ([b'C', epoch @ ..], None, None)
-                    if epoch == state.screenshot.epoch.to_le_bytes() =>
+                    if epoch == state.screenshot.epoch.to_le_bytes()
+                        && state.selected_window_live() =>
                 {
                     if state
                         .screenshot
                         .review
-                        .take_if(|review| review.picker)
+                        .take_if(|review| matches!(review.kind, ReviewKind::Region))
                         .is_some()
                     {
                         let _ = send(&peer, epoch, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);

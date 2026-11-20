@@ -8,7 +8,7 @@ from pathlib import Path
 import socket
 import struct
 
-from portal_screenshot import selection_bounds
+from portal_screenshot import MAX_WINDOW_CHOICES, selection_bounds
 from screen_text_worker import MAX_TEXT
 
 
@@ -74,20 +74,21 @@ class ScreenTextService:
     def connect(self, reader, writer):
         peer = writer.get_extra_info('socket')
         credentials = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
-        _, uid, _ = struct.unpack('3i', credentials)
+        pid, uid, _ = struct.unpack('3i', credentials)
         if uid != os.getuid() or len(self.clients) >= 4:
             writer.close()
             return
-        task = asyncio.create_task(self.handle(reader, writer))
+        task = asyncio.create_task(self.handle(reader, writer, pid))
         self.clients.add(task)
         task.add_done_callback(self.clients.discard)
 
-    async def handle(self, reader, writer):
+    async def handle(self, reader, writer, pid):
         request = disconnect = None
         try:
-            if await asyncio.wait_for(reader.read(1), 1) != b'T':
+            mode = await asyncio.wait_for(reader.read(1), 1)
+            if mode not in (b'T', b'W'):
                 return
-            request = asyncio.create_task(self.review(writer))
+            request = asyncio.create_task(self.review(writer, pid, mode == b'W'))
             disconnect = asyncio.create_task(reader.read(1))
             done, _ = await asyncio.wait((request, disconnect), return_when=asyncio.FIRST_COMPLETED)
             if request in done:
@@ -102,7 +103,7 @@ class ScreenTextService:
                 await asyncio.gather(*tasks, return_exceptions=True)
             writer.close()
 
-    async def review(self, writer):
+    async def review(self, writer, pid, for_window):
         if self.backend.stopping or self.backend.screenshot_handle is not None:
             await send(writer, 'busy')
             return
@@ -111,8 +112,8 @@ class ScreenTextService:
         self.backend.active['screen-text'] = value
         self.backend.record()
         try:
-            result = await self.read_text(value)
-        except (OSError, TimeoutError, UnicodeError):
+            result = await self.read_text(value, pid, for_window)
+        except (OSError, TimeoutError, ValueError):
             await send(writer, 'unavailable')
             return
         finally:
@@ -139,14 +140,26 @@ class ScreenTextService:
                 return
         await send(writer, 'expired')
 
-    async def read_text(self, value):
+    async def read_text(self, value, pid, for_window):
         request = {'app_id': 'Local session app', 'mode': 'region', 'purpose': 'screen-text'}
-        epoch, decision = await self.backend.screenshot_ui(value, request)
+        if for_window:
+            consent = dict(request, mode='window-list', requester=pid)
+        else:
+            consent = request
+        epoch, decision = await self.backend.screenshot_ui(value, consent)
         if decision is None:
             return None
-        if decision != b'approved\n':
-            raise OSError('Invalid screen text confirmation')
-        frame, width, height, outputs = await self.capture.capture_frame(epoch, include_outputs=True)
+        if for_window:
+            choice = json.loads(decision)
+            if type(choice) is not int or not 0 <= choice < MAX_WINDOW_CHOICES:
+                raise OSError('Invalid window choice')
+            frame, width, height = await self.capture.capture_frame(epoch, window_index=choice)
+            request['window_capture'] = True
+            outputs = []
+        else:
+            if decision != b'approved\n':
+                raise OSError('Invalid screen text confirmation')
+            frame, width, height, outputs = await self.capture.capture_frame(epoch, include_outputs=True)
         selected = None
         try:
             request['outputs'] = outputs
