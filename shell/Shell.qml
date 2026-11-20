@@ -347,6 +347,14 @@ ApplicationWindow {
                     property string keyboardHandle: ""
                     property int keyboardKey: 0
                     readonly property string searchMode: desktop.directory.fileMode ? "file" : desktop.directory.systemMode ? "system" : "app"
+                    readonly property bool automationMode: desktop.directory.automationMode
+                    readonly property var automation: desktop.directory.automation
+                    onAutomationChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                    function focusAfterSearch() {
+                        if (reviewPlan.visible && reviewPlan.enabled) reviewPlan.forceActiveFocus()
+                        else if (applicationList.count > 0) applicationList.focusResult(applicationList.currentIndex)
+                        else directoryClose.forceActiveFocus()
+                    }
                     readonly property string fileSearchName: desktop.directory.contentSearch ? "Search document text" : "Search filenames"
                     readonly property string fileAnnouncement: opened && desktop.directory.fileMode && !desktop.directory.fileBusy
                         ? fileSearchName + ". " + desktop.directory.fileFeedback : ""
@@ -373,6 +381,9 @@ ApplicationWindow {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
+                            review: shellWindow.buttonGeometry(reviewPlan, opened),
+                            review_focused: reviewPlan.activeFocus,
+                            cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
                             search_focused: applicationSearch.activeFocus,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
                             error: actionError
@@ -513,6 +524,7 @@ ApplicationWindow {
                                     ? desktop.directory.actionAppName || "Application actions"
                                     : desktop.directory.contentSearch ? "Search File Contents"
                                     : desktop.directory.fileMode ? "Search Files"
+                                    : applicationDirectory.automationMode ? "Review Automation"
                                     : desktop.directory.systemMode ? "Desktop Actions" : applicationDirectory.title
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
@@ -540,16 +552,19 @@ ApplicationWindow {
                             id: applicationSearch
                             Layout.fillWidth: true
                             visible: !applicationDirectory.showingActions
-                            placeholderText: "Search apps, > actions, ? files, ?? text"
-                            Accessible.name: desktop.directory.fileMode ? applicationDirectory.fileSearchName : "Search applications"
-                            Accessible.description: "Type greater-than for desktop actions, one question mark for filenames, or two for document text."
+                            readOnly: applicationDirectory.automationMode && applicationDirectory.automation.status === "running"
+                            placeholderText: "Search apps, > actions, >> plans, ? files, ?? text"
+                            Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
+                                : desktop.directory.fileMode ? applicationDirectory.fileSearchName : "Search applications"
+                            Accessible.description: applicationDirectory.automationMode ? "Edit the instructions to update the preview."
+                                : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
                             readonly property var unavailableItem: {
                                 const item = applicationList.currentItem
                                 return unavailableTarget && item && item.launchTarget === unavailableTarget && item.launchError
                                     ? item : null
                             }
                             onUnavailableItemChanged: if (!unavailableItem) unavailableTarget = ""
-                            readonly property bool emptyResults: applicationDirectory.opened
+                            readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
                                 && !desktop.directory.fileMode
                                 && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
                                 && desktop.directory.count === 0
@@ -601,13 +616,64 @@ ApplicationWindow {
                                 } else event.accepted = false
                             }
                             Keys.onDownPressed: applicationList.focusResult(0)
-                            Keys.onTabPressed: {
-                                if (applicationList.count > 0)
-                                    applicationList.focusResult(applicationList.currentIndex)
-                                else
-                                    directoryClose.forceActiveFocus()
-                            }
+                            Keys.onTabPressed: applicationDirectory.focusAfterSearch()
                             Keys.onBacktabPressed: directoryClose.forceActiveFocus()
+                        }
+                        ScrollView {
+                            visible: applicationDirectory.automationMode && applicationDirectory.automation.steps.length > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible ? Math.min(125, planRows.implicitHeight) : 0
+                            contentWidth: availableWidth
+                            clip: true
+                            Column {
+                                id: planRows
+                                width: parent.width
+                                spacing: theme.tokens.space.xxs
+                                Repeater {
+                                    model: applicationDirectory.automationMode ? applicationDirectory.automation.steps : []
+                                    Label {
+                                        required property int index
+                                        required property var modelData
+                                        width: planRows.width
+                                        padding: theme.tokens.space.xxs
+                                        text: (index + 1) + ". " + modelData.name + " · " + modelData.status
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        color: theme.tokens.colors.text
+                                    }
+                                }
+                            }
+                        }
+                        RowLayout {
+                            id: planControls
+                            visible: applicationDirectory.automationMode
+                            Layout.fillWidth: true
+                            onYChanged: if (applicationDirectory.opened && visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                            Button {
+                                id: reviewPlan
+                                visible: applicationDirectory.automation.status === "draft"
+                                enabled: desktop.ready && applicationDirectory.automation.canReview
+                                text: "Review plan"
+                                onClicked: {
+                                    applicationDirectory.cancelAttempt()
+                                    desktop.directory.reviewAutomation()
+                                    applicationSearch.forceActiveFocus()
+                                }
+                                Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
+                            }
+                            Button {
+                                id: cancelPlan
+                                visible: applicationDirectory.automation.status === "ready"
+                                text: "Cancel remaining steps"
+                                onClicked: {
+                                    applicationDirectory.cancelAttempt()
+                                    desktop.directory.cancelAutomation()
+                                    applicationSearch.forceActiveFocus()
+                                }
+                                Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                Keys.onBacktabPressed: applicationList.focusResult(applicationList.currentIndex)
+                            }
                         }
                         ListView {
                             id: applicationList
@@ -675,7 +741,10 @@ ApplicationWindow {
                                     if (!event.isAutoRepeat) applicationDirectory.finishCurrent(event.key)
                                 } else event.accepted = false
                             }
-                            Keys.onTabPressed: directoryClose.forceActiveFocus()
+                            Keys.onTabPressed: {
+                                if (cancelPlan.visible) cancelPlan.forceActiveFocus()
+                                else directoryClose.forceActiveFocus()
+                            }
                             Keys.onBacktabPressed: {
                                 if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                 else applicationSearch.forceActiveFocus()
@@ -687,7 +756,7 @@ ApplicationWindow {
                                 readonly property string launchError: catalogInfo.launch_blocked ? catalogInfo.detail : ""
                                 readonly property string actionText: launchError.length ? "Unavailable"
                                     : fileResult.length ? "Open…"
-                                    : systemAction.length ? "Run"
+                                    : systemAction.length ? (applicationDirectory.automationMode ? "Run step" : "Run")
                                     : catalogInfo.state === "failed" ? "Retry"
                                     : catalogInfo.state === "running" ? "Show"
                                     : catalogInfo.state === "starting" ? "Starting…"
@@ -797,6 +866,7 @@ ApplicationWindow {
                                 }
                                 Keys.onTabPressed: {
                                     if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
+                                    else if (cancelPlan.visible) cancelPlan.forceActiveFocus()
                                     else directoryClose.forceActiveFocus()
                                 }
                                 Keys.onBacktabPressed: {
@@ -836,7 +906,7 @@ ApplicationWindow {
                             }
                             Label {
                                 anchors.centerIn: parent
-                                visible: !desktop.directory.fileMode && desktop.directory.count === 0
+                                visible: !desktop.directory.fileMode && !applicationDirectory.automationMode && desktop.directory.count === 0
                                 text: applicationDirectory.showingActions ? "No actions available"
                                     : desktop.directory.systemMode ? "No desktop actions found" : applicationDirectory.emptyMessage
                                 color: theme.tokens.colors.muted
@@ -852,7 +922,8 @@ ApplicationWindow {
                                     id: catalogStatus
                                     width: parent.width
                                     visible: !catalogFeedback.visible
-                                    text: desktop.directory.fileMode ? desktop.directory.fileFeedback
+                                    text: applicationDirectory.automationMode ? applicationDirectory.automation.summary
+                                        : desktop.directory.fileMode ? desktop.directory.fileFeedback
                                         : desktop.directory.systemMode ? desktop.directory.systemFeedback
                                         : desktop.directory.message || (applicationDirectory.showingActions
                                         ? (desktop.directory.count ? "" : "No actions available") : desktop.directory.count === 0
@@ -864,8 +935,9 @@ ApplicationWindow {
                                     Accessible.name: desktop.directory.fileMode ? "File search status" : text
                                     Accessible.ignored: desktop.directory.fileMode
                                     onTextChanged: {
-                                        if (!desktop.directory.fileMode && applicationDirectory.visible && text && text !== applicationDirectory.emptyMessage)
-                                            Accessible.announce(text, Accessible.Polite)
+                                        if (!desktop.directory.fileMode && applicationDirectory.visible && catalogStatus.text
+                                                && catalogStatus.text !== applicationDirectory.emptyMessage)
+                                            Accessible.announce(catalogStatus.text, Accessible.Polite)
                                     }
                                 }
                                 Label {

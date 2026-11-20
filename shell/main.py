@@ -31,6 +31,7 @@ from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile
                             tile_size_summary)
 from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
+from automation import Automation
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from clipboard_history import ClipboardHistory
@@ -229,6 +230,28 @@ class ApplicationDirectory(QObject):
     def systemMode(self):
         return self.query.lstrip().startswith('>')
 
+    @Property(bool, notify=changed)
+    def automationMode(self):
+        return self.query.lstrip().startswith('>>')
+
+    @Property('QVariantMap', notify=changed)
+    def automation(self):
+        desktop = self.parent()
+        return desktop._automation.view(desktop.workspaces)
+
+    @Slot()
+    def reviewAutomation(self):
+        desktop = self.parent()
+        if self.automationMode and self.popup_visible and desktop.ready:
+            desktop._automation.review(desktop.workspaces)
+            self.search_changed()
+
+    @Slot()
+    def cancelAutomation(self):
+        if self.automationMode and self.popup_visible:
+            self.parent()._automation.cancel()
+            self.search_changed()
+
     @Property(str, notify=changed)
     def systemFeedback(self):
         return self.parent()._system_actions.feedback
@@ -302,6 +325,8 @@ class ApplicationDirectory(QObject):
     @Slot(str)
     def search(self, query):
         self.query = query
+        if self.automationMode:
+            self.parent()._automation.edit(query.lstrip()[2:].strip())
         self.sync_search()
 
     @Slot(bool)
@@ -328,11 +353,15 @@ class ApplicationDirectory(QObject):
         if self.systemMode:
             desktop = self.parent()
             state = desktop.workspaces
-            query = search_text(self.query.lstrip()[1:])
-            first = query.partition(' ')[0]
-            explicit_undo = 'undo'.startswith(first) or '撤销'.startswith(first)
-            entries = ranked_entries([choice.row(state['revision']) for choice in desktop._system_actions.choices(state)
-                                      if choice.key != UNDO or explicit_undo], query)
+            if self.automationMode:
+                step = desktop._automation.next_step()
+                entries = [step.row((state['revision'], desktop._automation.generation))] if step and state else []
+            else:
+                query = search_text(self.query.lstrip()[1:])
+                first = query.partition(' ')[0]
+                explicit_undo = 'undo'.startswith(first) or '撤销'.startswith(first)
+                entries = ranked_entries([choice.row(state['revision']) for choice in desktop._system_actions.choices(state)
+                                          if choice.key != UNDO or explicit_undo], query)
         elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in entry.get('actions', [])]
@@ -525,6 +554,7 @@ class Desktop(QObject):
         self._preview_actions = PreviewActions(self._dock_actions)
         self._workspace_actions = WorkspaceActions(self._dock_actions)
         self._system_actions = SystemActions(self._dock_actions)
+        self._automation = Automation()
         self._workspaces_model = WorkspaceModel(self)
         self._launch_actions = LaunchActions(self._dock_actions)
         self.revision = -1
@@ -1011,6 +1041,7 @@ class Desktop(QObject):
                         if command == 'system_action':
                             result = self._system_actions.reply(message.get('id'), message)
                             if result:
+                                self._automation.reply(*result)
                                 self.refresh_system_results()
                                 self.systemActionFinished.emit(*result)
                         elif command == 'workspace_action':
@@ -1063,6 +1094,7 @@ class Desktop(QObject):
                 self.record_state()
 
     def refresh_system_results(self):
+        self._automation.observe(self.workspaces)
         if self._directory.systemMode:
             self._directory.filter()
             self._directory.changed.emit()
@@ -1091,7 +1123,7 @@ class Desktop(QObject):
                 {key: value for key, value in row.items() if key != 'windowsModel'}
                 for row in self._applications.rows], application_catalog=self._directory.entries,
                 launches=self._directory.launches, application_service_ready=self._directory.ready,
-                catalog_query='??' if self._directory.contentSearch else self._directory.query,
+                catalog_query='??' if self._directory.contentSearch else '>>' if self._directory.automationMode else self._directory.query,
                 filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
                 shell_root_focused=self._root_focused,
@@ -1105,6 +1137,7 @@ class Desktop(QObject):
                 preview_actions=self._preview_actions.snapshot(),
                 workspace_actions=self._workspace_actions.snapshot(),
                 system_actions=dict(self._system_actions.snapshot(), feedback=self._system_actions.feedback),
+                automation=self._directory.automation,
                 file_search=dict(busy=self._file_search.busy, limited=self._file_search.limited,
                                  contents=self._file_search.contents, request=self._file_search.request,
                                  locations=self._file_search.locations.enabledLocations,
@@ -1140,6 +1173,7 @@ class Desktop(QObject):
         self._preview_actions.disconnect()
         self._workspace_actions.disconnect()
         self._system_actions.disconnect()
+        self._automation.disconnected()
         self._workspaces_model.update([])
         self._window_actions.disconnect()
         self._launch_actions.disconnect()
@@ -1158,6 +1192,7 @@ class Desktop(QObject):
         self._thumbnail_request = None
         if self._content_open.folder_stage:
             self._content_open.cancel()
+        self.refresh_system_results()
         self.changed.emit()
         if not self._retiring:
             QTimer.singleShot(500, lambda: self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock")))
@@ -1550,9 +1585,10 @@ class Desktop(QObject):
         context = self._launch_owners.context(owner)
         if not context:
             raise ActionError('popup_context_required')
-        choice = next((choice for choice in self._system_actions.choices(self.workspaces)
-                       if choice.key == target), None)
-        if choice is None:
+        choice = (self._automation.next_step() if self._directory.automationMode else
+                  next((choice for choice in self._system_actions.choices(self.workspaces)
+                        if choice.key == target), None))
+        if choice is None or choice.key != target:
             raise ActionError('desktop_action_unavailable')
         return owner, context, choice
 
@@ -1585,8 +1621,14 @@ class Desktop(QObject):
 
     def submit_system_action(self, action, context, choice):
         plan = choice, self._system_actions.inverse(choice, self.workspaces)
+        automation = choice.key.startswith('system:automation.')
+        if automation and self._automation.next_step() != choice:
+            raise ActionError('automation_step_changed')
         action_id = self.send_workspace_action(replace(action, popup_context=context), system=True)
         self._system_actions.plans[action_id] = plan
+        if automation:
+            self._automation.submitted(action_id)
+            self.refresh_system_results()
         return action_id
 
     @Slot(str, str, str, result=str)

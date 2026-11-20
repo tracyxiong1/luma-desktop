@@ -48,8 +48,15 @@ class SystemActions(WorkspaceActions):
     def inverse(self, choice, state):
         if choice.key == UNDO or (choice.operation == 'switch' and state['desktop_shown']):
             return None
-        operation, destination = (('switch', state['active']) if choice.operation == 'switch'
-                                  else (RESTORE.operation if choice == SHOW else SHOW.operation, ''))
+        if choice.operation == 'switch':
+            if choice.destination == state['active']:
+                return None
+            operation, destination = 'switch', state['active']
+        else:
+            shows_desktop = choice.operation == SHOW.operation
+            if shows_desktop == state['desktop_shown']:
+                return None
+            operation, destination = (RESTORE.operation if shows_desktop else SHOW.operation), ''
         revision = str(int(state['revision']) + 1)
         return revision, Choice(UNDO, 'Undo ' + choice.name, operation, destination, ('撤销',))
 
@@ -78,7 +85,7 @@ class SystemActions(WorkspaceActions):
         if applied:
             self.undo = inverse
             self.feedback = 'Completed: ' + choice.name
-            if inverse is None and choice.key != UNDO:
+            if inverse is None and choice.key.startswith('system:workspace.'):
                 self.feedback += ' · Undo unavailable for this switch from Show Desktop.'
         else:
             self.feedback = 'Desktop action could not be applied. Search again and retry.'
