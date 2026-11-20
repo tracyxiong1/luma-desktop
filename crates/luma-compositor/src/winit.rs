@@ -654,6 +654,7 @@ pub fn init_winit(
                 }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
+                    state.screen_keyboard.cancel_pointer();
                     state.cancel_host_pointer_gesture();
                     state.cancel_touch_sequence();
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();

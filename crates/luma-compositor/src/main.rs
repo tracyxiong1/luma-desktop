@@ -31,6 +31,7 @@ mod qt_appmenu;
 mod remote_clipboard;
 mod remote_input;
 mod remote_seat;
+mod screen_keyboard;
 mod screenshot;
 mod session_lock;
 mod session_watchdog;

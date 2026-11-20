@@ -46,6 +46,10 @@ impl Default for SystemKeys {
 }
 
 impl SystemKeys {
+    pub(crate) fn physical_idle(&self) -> bool {
+        self.physical.is_empty()
+    }
+
     pub(crate) fn is_cancel_marker(&self, key: Keycode) -> bool {
         self.cancel_key == Some(key.raw())
     }
@@ -116,6 +120,7 @@ impl Luma {
         let pressed = event.state == KeyState::Pressed;
         if self.system_keys.is_cancel_marker(event.code) {
             if pressed {
+                self.screen_keyboard.cancel_pointer();
                 self.cancel_switcher_input();
                 self.cancel_overview();
             }

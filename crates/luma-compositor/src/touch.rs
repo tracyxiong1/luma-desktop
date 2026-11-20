@@ -49,6 +49,9 @@ impl Luma {
             self.cancel_touch_sequence();
             return;
         };
+        if first && self.screen_keyboard_touch_down(slot, location) {
+            return;
+        }
         let mut focus = None;
         if first && self.overview.scene.is_none() && self.popup_grab.is_none() {
             if let Some(((window, _), (target, origin))) = self
@@ -92,6 +95,7 @@ impl Luma {
         time: u32,
     ) {
         self.validate_touch_target();
+        self.screen_keyboard_touch_motion(slot, position);
         if !self.touch_sequence.slots.contains(&slot) || self.touch_sequence.target.is_none() {
             return;
         }
@@ -115,6 +119,7 @@ impl Luma {
         if !self.touch_sequence.slots.remove(&slot) {
             return;
         }
+        self.screen_keyboard_touch_up(slot, time);
         if self.touch_sequence.target.is_some() {
             let touch = self.seat.get_touch().unwrap();
             touch.up(
@@ -133,6 +138,7 @@ impl Luma {
     }
 
     pub(crate) fn cancel_touch_sequence(&mut self) {
+        self.screen_keyboard.cancel_touch();
         self.touch_sequence.slots.clear();
         if self.touch_sequence.target.take().is_some() {
             self.seat.get_touch().unwrap().cancel(self);

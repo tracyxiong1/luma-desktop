@@ -82,6 +82,10 @@ pub struct ImeGate {
 }
 
 impl ImeGate {
+    pub(crate) fn focus_epoch(&self) -> u64 {
+        self.focus_epoch
+    }
+
     pub(crate) fn quarantine(&mut self) {
         if let Some(pending) = self.pending.take() {
             self.counters.discarded_keys += pending.keys.len() as u64;

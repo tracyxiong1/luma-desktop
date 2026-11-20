@@ -820,6 +820,7 @@ impl Luma {
             && !self.is_menu_bar(window)
             && !self.is_overview_status(window)
             && !self.is_notification(window)
+            && !self.is_screen_keyboard(window)
             && !self.is_content_dialog(window)
             && !self.is_desktop_background(window)
     }
@@ -829,6 +830,10 @@ impl Luma {
     }
     pub(crate) fn is_notification(&self, window: &Window) -> bool {
         self.shell_title_matches(window, "Luma Notification")
+    }
+
+    pub(crate) fn is_screen_keyboard(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Screen Keyboard")
     }
 
     pub(crate) fn is_content_dialog(&self, window: &Window) -> bool {
@@ -970,6 +975,7 @@ impl Luma {
             let content = self.is_content_dialog(&window);
             let overview = self.is_overview_status(&window);
             let notification = self.is_notification(&window);
+            let keyboard = self.is_screen_keyboard(&window);
             let background = self.is_desktop_background(&window);
             let geometry = if self.is_wallpaper(&window) {
                 let Some(geometry) = self
@@ -996,6 +1002,8 @@ impl Luma {
                 )
             } else if notification {
                 ((geometry.size.w - 32).clamp(1, 380), 156)
+            } else if keyboard {
+                self.screen_keyboard.panel_size(geometry.size)
             } else if overview {
                 (
                     (geometry.size.w - 32).clamp(1, 560),
@@ -1020,6 +1028,8 @@ impl Luma {
                         geometry.loc.x + geometry.size.w - size.0 - 16,
                         geometry.loc.y + crate::window_layout::MENU_BAR_HEIGHT + 12,
                     )
+                } else if keyboard {
+                    self.screen_keyboard.panel_origin(geometry)
                 } else if content {
                     (
                         (geometry.size.w - size.0) / 2,
@@ -1094,7 +1104,7 @@ impl Luma {
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
-                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_notification(window) {Some("notification")} else if self.is_dock(window) {Some("dock")} else {None},
+                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_notification(window) {Some("notification")} else if self.is_screen_keyboard(window) {Some("screen_keyboard")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),
@@ -1222,6 +1232,9 @@ impl Luma {
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});
         if let Some(overview) = self.overview_summary(model["windows"].as_array().unwrap()) {
             model["overview"] = overview;
+        }
+        if self.screen_keyboard.enabled() {
+            model["screen_keyboard"] = self.screen_keyboard_model();
         }
         while self.switcher.active
             && serde_json::to_vec(&model)

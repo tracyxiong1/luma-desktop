@@ -606,6 +606,13 @@ impl Luma {
         output: &Output,
         fullscreen: Option<&Window>,
     ) -> bool {
+        if self.is_screen_keyboard(window) {
+            return self.screen_keyboard_visible()
+                && self.space.outputs().next() == Some(output)
+                && self.mapped_windows.contains(window)
+                && self.space.element_location(window).is_some()
+                && self.window_has_buffer(window);
+        }
         if self.is_overview_status(window) || self.is_notification(window) {
             return (self.overview.scene.is_some() || self.is_notification(window))
                 && self.space.outputs().next() == Some(output)

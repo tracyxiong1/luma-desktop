@@ -1853,6 +1853,10 @@ class Desktop(QObject):
     def workspaces(self):
         return (self.last_snapshot or {}).get('state',{}).get('workspaces',{})
 
+    @Property('QVariantMap', notify=changed)
+    def screenKeyboard(self):
+        return (self.last_snapshot or {}).get('state', {}).get('screen_keyboard', {})
+
     @Slot(str,str,str,str,result=str)
     def beginWorkspaceAction(self, operation, destination, window, receipt):
         try:return self._workspace_actions.begin(self.workspaces,operation,destination,window,receipt)

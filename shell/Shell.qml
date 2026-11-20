@@ -18,6 +18,7 @@ ApplicationWindow {
     DesktopItemsWindow { bridge: desktop }
     TopPanel { id: topPanel; bridge: desktop }
     OverviewStatus { bridge: desktop; model: desktop.overview }
+    ScreenKeyboard { bridge: desktop }
     NotificationBanner { bridge: desktop; controller: notifications; centerOpen: topPanel.notificationCenterOpen }
     ContentOpenWindow { controller: desktop.contentOpen }
     visible: desktop.ready

@@ -153,6 +153,15 @@ impl Luma {
                 let button = event.button_code();
 
                 let button_state = event.state();
+                if button == 0x110
+                    && self.screen_keyboard_pointer(
+                        button_state,
+                        pointer.current_location(),
+                        event.time_msec(),
+                    )
+                {
+                    return;
+                }
                 let gesture = self.shell_input.observe(
                     origin,
                     crate::shell_gestures::GestureKind::Button,

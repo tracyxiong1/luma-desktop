@@ -201,6 +201,7 @@ def main():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--with-screen-keyboard", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
@@ -327,6 +328,7 @@ def main():
     env.pop('LUMA_LOGIND_LOCK_FD', None)
     env.pop('LUMA_SCREENSHOT_FD', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
+    env.pop('LUMA_SCREEN_KEYBOARD', None)
     env.pop('LUMA_REMOTE_CLIPBOARD', None)
     env.pop('LUMA_WINDOW_PLACEMENT_PATH', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
@@ -544,6 +546,8 @@ def main():
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        if args.with_screen_keyboard:
+            compositor_env['LUMA_SCREEN_KEYBOARD'] = '1'
         if args.with_remote_clipboard:
             compositor_env['LUMA_REMOTE_CLIPBOARD'] = '1'
         if args.session_locker is not None:

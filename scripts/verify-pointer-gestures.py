@@ -204,8 +204,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
+    parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     core = ROOT/'target/debug/luma-compositor'
     args = parser.parse_args()
+    args.touch |= args.screen_keyboard
     run = Path(tempfile.mkdtemp(prefix='pointer-gestures-', dir=ROOT/'.local/verification'))
     print(run, flush=True)
     probe = build_probe(run)
@@ -217,6 +219,8 @@ def main():
         sources.extend((directory/'source.json', *sorted(directory.glob('*.patch'))))
     if args.touch:
         sources.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
+    if args.screen_keyboard:
+        sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py', 'shell/ScreenKeyboard.qml'))
     result = dict(passed=False, gpu_validation=False, direct_touch=args.touch, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in sources},
                   binaries={name: digest(path) for name, path in
@@ -405,6 +409,8 @@ def main():
                 locker.chmod(0o700)
                 options = ['--session-locker', locker]
                 session_env['WAYLAND_DEBUG'] = 'client'
+            if args.screen_keyboard:
+                options.append('--with-screen-keyboard')
             session = launch(stack, session_log, [ROOT/'scripts/run-session.sh', '--host-wayland',
                              host_socket, '--with-demo', '--session-profile', profile,
                              '--output-dir', session_path, *options], session_env)
@@ -466,6 +472,36 @@ def main():
                      and (session_path/'input.txt').read_text() == 'Luma touch', 'Qt Notes accepts keyboard after touch')
                 record('the standard Wayland session delivers native touch to Qt Notes and accepts typing')
 
+                expected_text = 'Luma touch'
+                if args.screen_keyboard:
+                    def screen_keys(expanded):
+                        session_state = guest_control.state()['state']
+                        keys = session_state.get('screen_keyboard', {})
+                        if keys.get('expanded') != expanded:
+                            return None
+                        return next(((w, keys) for w in session_state['windows']
+                                     if w.get('shell_panel') == 'screen_keyboard' and w['visible']
+                                     and w['buffer'] and [w['width'], w['height']] == keys['size']), None)
+
+                    def tap_panel(window, x, y):
+                        outer = host_target['geometry_offset']
+                        inner = window['geometry_offset']
+                        send('touch_down', id=50, x=host_target['x']-outer['x']+window['x']-inner['x']+x,
+                             y=host_target['y']-outer['y']+window['y']-inner['y']+y)
+                        send('touch_up', id=50)
+
+                    window, _ = wait(lambda: screen_keys(False), 'actual keyboard pill appears')
+                    tap_panel(window, window['width']/2, window['height']/2)
+                    window, model = wait(lambda: screen_keys(True), 'touch alone opens the keyboard')
+                    key = next(k for k in model['keys'] if k['label'] == 'x' and k['enabled'])
+                    tap_panel(window, (key['x']+key['span']/2)*window['width']/model['columns'],
+                              (key['row']+.5)*window['height']/model['rows'])
+                    expected_text += 'x'
+                    wait(lambda: (session_path/'input.txt').read_text() == expected_text,
+                         'touching an on-screen key edits the original Qt Notes')
+                    assert len(touch_wire(demo_log, '.down(')) == 1
+                    record('direct Wayland touch opens the screen keyboard and types into Notes')
+
                 tap_notes(41)
                 wait(lambda: len(touch_wire(demo_log, '.down(')) == 2, 'Qt sees a new held touch before lock')
                 native_keyboard('key', 'Super_L+l')
@@ -479,7 +515,7 @@ def main():
                 wait(lambda: len(touch_wire(compositor_log, '.up(')) >= host_ups+2,
                      'the locked guest has read both releases from the host')
                 assert len(touch_wire(demo_log, '.down(')) == 2 and len(touch_wire(demo_log, '.up(')) == 1
-                assert (session_path/'input.txt').read_text() == 'Luma touch'
+                assert (session_path/'input.txt').read_text() == expected_text
                 record('session lock cancels the held Qt stream and blocks later touch from the same host')
 
         assert before == [path_identity(path) for path in reference]
