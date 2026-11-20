@@ -140,6 +140,9 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 `/etc/pam.d/luma-lock`。构建和启动脚本保留宿主机的 PAM 配置。
 [内置锁屏配置与验证](docs/verification/2026-11-20-m1-pam-lock-screen.md)
 
+会话启用 Orca 时，内置锁屏可读出密码框、检查中、认证拒绝与认证不可用。密码仍通过键盘提交给
+PAM。[锁屏读屏验证](docs/verification/2026-11-20-m1-lock-screen-orca.md)
+
 如需接收系统会话的锁定请求，可同时传入 `--with-logind-lock`。Luma 按 Core 进程的
 PID 解析所属的 logind 会话，只接收该会话的 Lock 信号。绑定状态记录在会话输出目录的
 `logind-lock.json`。[logind 接入验证](docs/verification/2026-11-20-m1-logind-lock.md)
