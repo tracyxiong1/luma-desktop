@@ -11,6 +11,10 @@
     {
       "path": "dependencies/winit/0002-wayland-pointer-gestures.patch",
       "sha256": "60d1bfb55833149a4cc91d5693731a8732224b36dede94a6a5d275095ce00458"
+    },
+    {
+      "path": "dependencies/winit/0003-x11-wheel-button-release.patch",
+      "sha256": "1e3e6ba9b361ec152379d83de79456bc96334377da3f5339aad07137e6152348"
     }
   ]
 }
