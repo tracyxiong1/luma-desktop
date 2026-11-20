@@ -66,6 +66,84 @@ def frame_match(desk, evidence):
     return wait(capture_frames,'pixel-exact Qt and desktop sample in Firefox',15)
 
 
+def observe_releases(page):
+    # Install ahead of the viewer so a trusted release can be omitted without
+    # changing the browser's physical input state or the RFB transport.
+    source = '''
+      window.releaseProbe = { omit: [], omitted: [] };
+      window.addEventListener('pointerdown', event => {
+        if (event.isTrusted && event.target.tagName === 'CANVAS') {
+          window.releaseProbe.canvasPoint = [event.clientX, event.clientY];
+        }
+      }, true);
+      for (const type of ['keyup', 'pointerup', 'mouseup']) {
+        window.addEventListener(type, event => {
+          const probe = window.releaseProbe;
+          if (event.isTrusted && probe.omit.includes(type)) {
+            probe.omitted.push([type, event.code ?? event.button]);
+            event.stopImmediatePropagation();
+          }
+        }, true);
+      }
+    '''
+
+    def prepend(route):
+        response = route.fetch()
+        route.fulfill(response=response, body=source+response.text())
+
+    page.route('**/viewer.js', prepend, times=1)
+
+
+def recover_missed_releases(page, held, notes, record):
+    x, y = page.evaluate('window.releaseProbe.canvasPoint')
+    # Keep the held press in the editor, away from the preceding focus click.
+    x += 24
+    original_text = notes()['text']
+
+    def omit(types):
+        page.evaluate('(types) => { window.releaseProbe.omit = types; }', types)
+
+    def expect_held(keys, buttons, description):
+        return wait(lambda: counts if (counts := held()) == [keys, buttons] else None, description)
+
+    page.mouse.move(x, y)
+    page.keyboard.down('Control')
+    page.mouse.down()
+    initial = expect_held(1, 1, 'Core sees the actual Control and left button')
+    page.mouse.move(x+4, y)
+    page.keyboard.down('Alt')
+    chord = expect_held(2, 1, 'movement and a second modifier preserve the original chord')
+    page.keyboard.up('Alt')
+    expect_held(1, 1, 'explicit Alt release preserves Control and the button')
+
+    omit(['keyup'])
+    page.keyboard.up('Control')
+    omit([])
+    before_key_repair = held()
+    assert before_key_repair == [1, 1], before_key_repair
+    page.mouse.move(x+8, y)
+    key_repaired = expect_held(0, 1, 'a real move repairs Control and preserves the held button')
+
+    omit(['pointerup', 'mouseup'])
+    page.mouse.up()
+    omit([])
+    before_pointer_repair = held()
+    assert before_pointer_repair == [0, 1], before_pointer_repair
+    page.mouse.move(x+12, y)
+    pointer_repaired = expect_held(0, 0, 'a real move clears the stale button')
+    omitted = page.evaluate('window.releaseProbe.omitted')
+    assert omitted == [['keyup', 'ControlLeft'], ['pointerup', 0], ['mouseup', 0]], omitted
+
+    assert notes().get('focused') and notes().get('text') == original_text
+    page.keyboard.press('z')
+    wait(lambda: notes().get('text') == original_text+'z', 'first plain key reaches the original editor')
+    page.keyboard.press('Backspace')
+    wait(lambda: notes().get('text') == original_text, 'ordinary input restored before the rest of the test')
+    record('Firefox repairs omitted modifier and button releases independently and preserves a live chord',
+           initial=initial, chord=chord, before_key_repair=before_key_repair, key_repaired=key_repaired,
+           before_pointer_repair=before_pointer_repair, pointer_repaired=pointer_repaired, omitted=omitted)
+
+
 def exercise_firefox(desk, browser, run, browser_home, record):
     page, control = desk.page, desk.control
     link = (run/'remote-url').read_text().strip()
@@ -92,6 +170,7 @@ def exercise_firefox(desk, browser, run, browser_home, record):
         ws.on('framesent',sent)
 
     page.on('websocket',track)
+    observe_releases(page)
     page.goto(link)
     desk.ready()
     browser.focus()
@@ -114,8 +193,8 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     def notes():
         return READ(run/'qt-ime.json')
 
-    def editor():
-        desk.click_window(APP,100,180)
+    def editor(x=100):
+        desk.click_window(APP,x,180)
         wait(lambda:notes().get('focused'),'actual Notes editor receives browser click')
 
     editor()
@@ -155,6 +234,9 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     page.keyboard.up('Control')
     assert desk.window(APP)['id']==first_window
     record('moving Firefox focus from the canvas to the toolbar clears the real held modifier and pointer button')
+
+    editor(240)
+    recover_missed_releases(page, held, notes, record)
 
     page.locator('#resize').check()
     page.set_viewport_size({'width':1044,'height':756})
@@ -266,7 +348,7 @@ def owned_process(argv, environment, log=subprocess.DEVNULL):
                 process.wait()
 
 
-def standalone_focus(run, control, browser, directory, binary, record):
+def standalone_focus(run, control, browser, directory, binary, record, recover_missed_focus=False):
     profile = directory/'profile'
     profile.mkdir(mode=0o700)
     (profile/'user.js').write_text(
@@ -335,9 +417,27 @@ def standalone_focus(run, control, browser, directory, binary, record):
                         target = wait(target_window,'owned native focus target')
                         xdotool('windowactivate','--sync',target)
                         assert xdotool('getwindowfocus')==target
-                        wait(lambda:pressed()==[0,0],'actual native window focus clears both remote inputs',8)
-                        record('standalone Firefox releases held keyboard and pointer after a real X11 window switch',
-                               runtime=subprocess.check_output([binary,'--version'],env=environment,text=True).strip(),
+                        if recover_missed_focus:
+                            # Release the actual X11 input in the other window, before returning.
+                            xdotool('mousemove','--window',target,12,16,'keyup','Control_L','mouseup',1)
+                            outside = pressed()
+                            assert outside[0]==1, 'Firefox delivered the Ctrl release rather than missing it'
+                            observation = {'pressed':before,'while_outside':outside}
+                            try:
+                                xdotool('windowactivate','--sync',wid,'mousemove','--window',wid,420,420)
+                                wait(lambda:pressed()==[0,0],
+                                     'first real pointer movement repairs state after missing blur',5)
+                                xdotool('key','z')
+                                wait(lambda:READ(run/'qt-ime.json').get('text','').endswith('z'),
+                                     'the first key reaches the original Notes as plain text')
+                            finally:
+                                observation['after_return'] = pressed()
+                                (directory/'missed-focus.json').write_text(json.dumps(observation,indent=2)+'\n')
+                            name = 'Firefox returning to the canvas recovers input after missing native blur'
+                        else:
+                            wait(lambda:pressed()==[0,0],'actual native window focus clears both remote inputs',8)
+                            name = 'standalone Firefox releases held keyboard and pointer after a real X11 window switch'
+                        record(name,runtime=subprocess.check_output([binary,'--version'],env=environment,text=True).strip(),
                                executable_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                                pressed_before=before,pressed_after=pressed())
                 finally:
@@ -350,7 +450,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox-executable',type=Path,help='use this explicitly selected Playwright-patched Firefox')
     parser.add_argument('--native-firefox',type=Path,help='also test physical X11 focus in this standalone Firefox')
+    parser.add_argument('--recover-missed-focus',action='store_true',
+                        help='validate return input after a standalone browser misses native blur')
     args=parser.parse_args()
+    if args.recover_missed_focus and not args.native_firefox:
+        parser.error('--recover-missed-focus requires --native-firefox')
     base=Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-firefox-'))
     print(base,flush=True)
     home, browser_home, chrome_home, run = (base/name for name in
@@ -388,7 +492,7 @@ def main():
                     with LAUNCH(directory/'session',native_home,None,remote=True) as (_,native), \
                             ControlClient(native['runtime']) as native_control:
                         standalone_focus(directory/'session',native_control,browser,directory,
-                                         args.native_firefox.resolve(),record)
+                                         args.native_firefox.resolve(),record,args.recover_missed_focus)
                         assert native['compositor_build']==session['compositor_build']
             finally:
                 browser.close()

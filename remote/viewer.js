@@ -5,6 +5,15 @@ import { ConnectionHealth } from '/connection-health.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteFiles } from '/files.js';
 
+const modifierFlags = new Map([
+  ['ControlLeft', 'ctrlKey'], ['ControlRight', 'ctrlKey'],
+  ['ShiftLeft', 'shiftKey'], ['ShiftRight', 'shiftKey'],
+  ['AltLeft', 'altKey'], ['AltRight', 'altKey'],
+  ['MetaLeft', 'metaKey'], ['MetaRight', 'metaKey'],
+]);
+// DOM orders right before middle in buttons. RFB orders them by button number.
+const mouseButtonBits = [1, 4, 2];
+
 // noVNC 1.3 has no public encoding-order option. Keep this small adapter pinned
 // and tested: never negotiate Tight/JPEG for the static lossless reference.
 class ClearRFB extends RFB {
@@ -33,16 +42,69 @@ class ClearRFB extends RFB {
     }
     this._fixScrollbars();
   }
+  inputConnected() {
+    return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
+  }
+  _sendMouse(x, y, mask) {
+    super._sendMouse(x, y, mask);
+    if (this.inputConnected()) {
+      this.lastPointer = [this._display.absX(x), this._display.absY(y)];
+    }
+  }
+  cancelInputGesture() {
+    // The private X display maps F24 to the core's cancellation marker.
+    // Keep it in the same RFB stream, before the synthetic releases.
+    RFB.messages.keyEvent(this._sock, 0xffd5, 1);
+    RFB.messages.keyEvent(this._sock, 0xffd5, 0);
+  }
+  clearPendingMouseMove() {
+    if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
+    this._mouseMoveTimer = null;
+  }
+  reconcileInput(event) {
+    if (!event.isTrusted || !this.inputConnected()) return;
+    const pointer = event instanceof PointerEvent;
+    if (pointer && (event.pointerType !== 'mouse' ||
+        (event.type === 'pointermove' && event.button !== -1))) return;
+    if (!pointer && event.isComposing) return;
+
+    const keys = this._keyboard._keyDownList;
+    const currentModifier = modifierFlags.get(event.code);
+    const altGraph = event.getModifierState('AltGraph');
+    const stale = [];
+    for (const code of Object.keys(keys)) {
+      const flag = modifierFlags.get(code);
+      if (flag && flag !== currentModifier && !event[flag] &&
+          !(altGraph && (flag === 'ctrlKey' || flag === 'altKey'))) stale.push(code);
+    }
+
+    let mask = this._mouseButtonMask;
+    if (pointer) {
+      let buttons = event.buttons;
+      const changed = mouseButtonBits[event.button] ?? 0;
+      // Compare the state before the event. noVNC will forward the actual
+      // down/up after this capture handler, including the last button release.
+      if (event.type === 'pointerdown') buttons &= ~changed;
+      if (event.type === 'pointerup') buttons |= changed;
+      const observed = (buttons & 1) | ((buttons & 4) >> 1) | ((buttons & 2) << 1);
+      mask &= observed | ~7;
+    }
+    if (!stale.length && mask === this._mouseButtonMask) return;
+    if (!this.health?.check()) return;
+    this.cancelInputGesture();
+    for (const code of stale) this._keyboard._sendKeyEvent(keys[code], code, false);
+    if (mask !== this._mouseButtonMask) {
+      this.clearPendingMouseMove();
+      this._mouseButtonMask = mask;
+      // Release at the last sent position before the new physical movement.
+      if (this.lastPointer) RFB.messages.pointerEvent(this._sock, ...this.lastPointer, mask);
+      if (mask === 0) releaseCapture();
+    }
+  }
   releaseInput() {
-    const canSend = this.transportConnected && this._rfbConnectionState === 'connected' &&
-      !this.viewOnly && this.health?.check();
+    const canSend = this.inputConnected() && this.health?.check();
     if (canSend) {
-      // The private X display maps F24 to the core's cancellation marker.
-      // Keep it in the same RFB stream, ahead of noVNC's synthetic keyups.
-      // Delivery is not acknowledged here: closing a failed connection can
-      // still discard these bytes before the exporter processes them.
-      RFB.messages.keyEvent(this._sock, 0xffd5, 1);
-      RFB.messages.keyEvent(this._sock, 0xffd5, 0);
+      this.cancelInputGesture();
       this._keyboard._allKeysUp();
     } else {
       // A lost/view-only client must clear local state without queuing input.
@@ -51,11 +113,9 @@ class ClearRFB extends RFB {
       try { this._keyboard._allKeysUp(); }
       finally { this._keyboard.onkeyevent = onkeyevent; }
     }
-    if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
-    this._mouseMoveTimer = null;
+    this.clearPendingMouseMove();
     this._mouseButtonMask = 0;
-    // Unlike sendKey(), noVNC's _sendMouse() has no connection/viewOnly guard.
-    if (canSend && this.transportConnected && !this.viewOnly && Number.isFinite(this._mousePos.x)) {
+    if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
       this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
     }
     releaseCapture();
@@ -520,6 +580,11 @@ ime.addEventListener('click', () => {
 // cancellation first and empty that key list before its handler can run.
 window.addEventListener('blur', release, true);
 document.addEventListener('visibilitychange', () => { if (document.hidden) release(); }, true);
+// A browser can miss focus loss or the hardware release while another window
+// owns focus. Reconcile at the next trusted event, before noVNC handles it.
+for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup']) {
+  window.addEventListener(type, event => { if (connected) rfb?.reconcileInput(event); }, true);
+}
 window.addEventListener('pagehide', () => {
   connectGeneration++;
   connectAbort?.abort();
