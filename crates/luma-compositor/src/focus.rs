@@ -554,7 +554,10 @@ impl Luma {
             self.grouped_work.cancel_press();
         }
         if self.mapped_windows.contains(window) {
-            if self.is_notification(window) || self.is_overview_status(window) {
+            if self.is_notification(window)
+                || self.is_overview_status(window)
+                || self.is_work_rail_status(window)
+            {
                 // Qt withdraws these panels asynchronously. Retire their own
                 // authority without invalidating a new host shortcut or input
                 // already delivered to another Shell root.

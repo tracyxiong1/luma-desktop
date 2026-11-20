@@ -1,5 +1,5 @@
 //! An optional presentation filter over the ordinary workspace and window layouts.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Value};
 use smithay::{
@@ -243,6 +243,25 @@ impl GroupedWork {
 }
 
 impl Luma {
+    pub(crate) fn work_rail_status_rect(
+        geometry: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let available = geometry.size.w - CARD_WIDTH - 2 * RAIL_MARGIN;
+        let width = (available - RAIL_MARGIN).clamp(1, 360);
+        Rectangle::new(
+            geometry.loc
+                + Point::from((
+                    (available - width) / 2,
+                    crate::window_layout::MENU_BAR_HEIGHT + 12,
+                )),
+            (width, 54).into(),
+        )
+    }
+
+    pub(crate) fn work_rail_status_visible_on(&self, output: &Output) -> bool {
+        self.grouped_work.keyboard_active() && self.work_rail_area(output).is_some()
+    }
+
     pub(crate) fn grouped_work_window(&self, window: &Window) -> bool {
         !self.is_shell(window)
             && !self.is_trusted_portal_window(window)
@@ -656,12 +675,63 @@ impl Luma {
         true
     }
 
-    pub(crate) fn grouped_work_model(&mut self) -> Value {
+    fn work_rail_status(&self, windows: &[Value]) -> Value {
+        let Some(selected) = self.grouped_work.keyboard else {
+            return Value::Null;
+        };
+        let groups = self.background_work_groups();
+        let Some(position) = groups.iter().position(|(group, _)| *group == selected) else {
+            return json!({"active": true, "selection": null});
+        };
+        let mut names = BTreeMap::new();
+        // Prefer the newest visible window of each member when the application
+        // worker has no trusted display name for it.
+        for window in self.space.elements().rev().filter(|window| {
+            self.grouped_work_window(window) && self.work_group(window) == Some(selected)
+        }) {
+            let Some(member) = self.automatic_work_group(window) else {
+                continue;
+            };
+            names.entry(member).or_insert_with(|| {
+                let application = match member {
+                    Group::Application(id) => self
+                        .applications
+                        .model
+                        .iter()
+                        .find(|app| app.id == id && app.desktop_id.is_some()),
+                    Group::Root(_) => None,
+                };
+                let name = application
+                    .map(|app| app.name.as_str())
+                    .or_else(|| {
+                        let id = self.window_ids.get(window)?;
+                        windows.iter().find(|row| row["id"].as_u64() == Some(*id))?["title"]
+                            .as_str()
+                    })
+                    .unwrap_or_default();
+                name.trim()
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(80)
+                    .collect::<String>()
+            });
+        }
+        let more = names.len().saturating_sub(3);
+        json!({"active": true, "selection": {"names": names.into_values().take(3).collect::<Vec<_>>(),
+            "more": more, "position": position+1, "total": groups.len()}})
+    }
+
+    pub(crate) fn grouped_work_model(&mut self, windows: &[Value]) -> Value {
         let rail = self
             .space
             .outputs()
             .next()
             .and_then(|output| self.grouped_work_rail(output));
+        let status = if rail.is_some() {
+            self.work_rail_status(windows)
+        } else {
+            Value::Null
+        };
         let (cards, scroll) = rail.map_or_else(
             || (Vec::new(), Value::Null),
             |rail| {
@@ -676,6 +746,7 @@ impl Luma {
         json!({
             "anchor": self.grouped_work.anchor.as_ref().and_then(|window| self.window_ids.get(window)),
             "keyboard_active": self.grouped_work.keyboard_active(),
+            "keyboard_status": status,
             "keyboard_selected": cards.iter().find(|card| self.grouped_work.keyboard == Some(card.group))
                 .and_then(|card| self.window_ids.get(&card.window)),
             "scroll": scroll,

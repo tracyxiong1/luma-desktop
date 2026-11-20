@@ -799,6 +799,11 @@ class Desktop(QObject):
     def overview(self):
         return self.last_snapshot['state'].get('overview', {}) if self.last_snapshot else {}
 
+    @Property('QVariantMap', notify=changed)
+    def workRailStatus(self):
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        return state.get('grouped_work', {}).get('keyboard_status') or {}
+
     @Property(int, notify=changed)
     def outputWidth(self):
         outputs = self.last_snapshot['state']['outputs'] if self.last_snapshot else []
