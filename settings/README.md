@@ -18,7 +18,9 @@
 
 ## Mouse and Trackpad
 
-在侧栏打开页面，或搜索 `reverse scrolling`、「滚动」。勾选 **Reverse scrolling** 即可反转当前桌面收到的横向和纵向滚动。使用同一个 `--session-profile` 重开会话时会恢复已保存的选择。临时会话结束后会清理临时配置。
+从侧栏 **Mouse** 打开页面，或搜索 `reverse scrolling`、「滚动」。勾选 **Reverse scrolling** 即可反转当前桌面收到的横向和纵向滚动。使用同一个 `--session-profile` 重开会话时会恢复已保存的选择。临时会话结束后会清理临时配置。
+
+写入失败时，当前会话继续使用刚选的方向。Orca 会播报错误。按 Tab 到 **Retry**，再按 Space 重试保存当前选择。提交后焦点回到复选框。
 
 ## Recovery
 

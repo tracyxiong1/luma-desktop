@@ -105,7 +105,7 @@ ApplicationWindow {
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
-                : section === "mouse" ? [mousePage.reverseControl]
+                : section === "mouse" ? mousePage.focusControls
                 : section === "widgets" ? widgetsPage.focusControls()
                 : section === "usage" ? usagePage.focusControls
                 : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
@@ -257,7 +257,8 @@ ApplicationWindow {
                 ToolButton {
                     id: mouseNavigation
                     Layout.fillWidth: true
-                    text: qsTr("Mouse and Trackpad")
+                    text: qsTr("Mouse")
+                    Accessible.name: qsTr("Mouse and Trackpad")
                     onClicked: window.openSection("mouse")
                     background: Rectangle {
                         radius: theme.tokens.radius.medium
