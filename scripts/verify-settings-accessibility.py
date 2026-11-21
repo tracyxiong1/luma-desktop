@@ -17,12 +17,25 @@ from control_client import ControlClient
 from validation import wait
 from validation_remote import RemoteInput
 from validation_dock import activate_window_menu
+from validation_shell_supervision import presented_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('_shell_accessibility', ROOT/'scripts/verify-shell-accessibility.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 Accessibility = module.Accessibility
+
+
+def dock_checkpoint(control, run):
+    metrics = control.request('metrics')
+    state = control.state()['state']
+    ui = json.loads((run/'shell-state.json').read_text())
+    fields = ('shell_registration', 'presented_windows', 'native_host_keys', 'system_keys',
+              'pointer_buttons_pressed', 'pointer_grabbed')
+    return dict(monotonic_ns=time.monotonic_ns(), dock=state['dock_keyboard'],
+                shell_entry=ui.get('dock_entry'), shell_root_focused=ui.get('shell_root_focused'),
+                active_windows=[w['id'] for w in state['windows'] if w['active']],
+                metrics={key: metrics[key] for key in fields})
 
 
 def main():
@@ -38,7 +51,8 @@ def main():
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['verify-shell-accessibility.py','run-session.py','run-session.sh',
         'application_service.py','application_model.py','desktop_catalog.py','control_client.py','validation.py',
-        'validation_remote.py','validation_dock.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
+        'validation_remote.py','validation_dock.py','validation_shell_supervision.py',
+        'verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real Launcher keyboard entry and Settings keyboard/AT-SPI controls, private bus only',
         gpu_validation=False, input_mode='RFB' if args.remote_input else 'Native XTEST',
@@ -85,9 +99,21 @@ def main():
             else:
                 ev('windowfocus','--sync',session['host_window'])
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
-            wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
+            started, panels, _, generation = wait(lambda: presented_shell(control, run),
+                                                  'registered Shell with its own presented Dock and menu bar')
+            result['startup_shell'] = dict(pid=started['shell_pid'], shell_generation=generation,
+                                           shell_ready_ns=started['shell_ready_ns'],
+                                           dock=panels['dock']['id'], menu_bar=panels['menu_bar']['id'])
             note=next(w for w in state()['windows']if w['title']=='Luma Notes')
-            result['initial_note_activation']=activate_window_menu(control,run,note['id'],ev)
+            result['dock_before_first_entry'] = dock_checkpoint(control, run)
+            try:
+                result['initial_note_activation'] = activate_window_menu(control, run, note['id'], ev)
+            except Exception:
+                try:
+                    result['dock_entry_failure'] = dock_checkpoint(control, run)
+                except Exception as diagnostic_error:
+                    result['dock_diagnostic_error'] = str(diagnostic_error)
+                raise
             wait(lambda:read('qt-ime.json').get('focused'),'original Notes editor has actual Qt focus')
             ev('type','--clearmodifiers','before-settings')
             wait(lambda:(run/'input.txt').read_text()=='before-settings','original Notes has real initial text')
@@ -243,7 +269,8 @@ def main():
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
             n=session['display'][1:].split('.')[0]
-            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()and result.get('atspi_exit')==0
+            atspi_cleaned = accessibility is None or result.get('atspi_exit') == 0
+            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()and atspi_cleaned
             result['checks'].append(dict(name='owned session, AT observer, runtime, display and port cleanup',passed=result['cleanup']))
         result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
