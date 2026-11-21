@@ -1087,6 +1087,8 @@ ApplicationWindow {
                 contentWidth: apps.width
                 contentHeight: height
                 clip: true
+                // A stationary release can finish scrolling without another frame swap.
+                onMovementEnded: Qt.callLater(shellWindow.recordSwitcherUi)
                 Row {
                     id: apps
                     height: parent.height
