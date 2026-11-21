@@ -64,10 +64,16 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                     time.sleep(.03)
             finally:
                 send_input('mouseup', 1)
-            view = wait(lambda: (v if (v := ready())
-                        and not v['ui']['dock_scroll']['moving'] else None), 'Dock drag settles')
+            def settled():
+                current = ready()
+                if current:
+                    scroll = current['ui']['dock_scroll']
+                    if not scroll['dragging'] and not scroll['moving'] and abs(scroll['position'] - before) > 1:
+                        return current
+                return None
+
+            view = wait(settled, 'the original Dock drag moves and settles')
             after = view['ui']['dock_scroll']['position']
-            assert abs(after - before) > 1, 'Actual Dock pointer drag did not move content'
             drags.append(dict(start=[x, y], direction=direction, motions=12,
                               visible_width_before=visible_width, position_before=before, position_after=after))
         else:
