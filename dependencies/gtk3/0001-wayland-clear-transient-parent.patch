@@ -1,0 +1,79 @@
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -3246,9 +3246,22 @@
+ gtk_window_transient_parent_unrealized (GtkWidget *parent,
+ 					GtkWidget *window)
+ {
+-  if (_gtk_widget_get_realized (window))
+-    gdk_property_delete (_gtk_widget_get_window (window),
+-			 gdk_atom_intern_static_string ("WM_TRANSIENT_FOR"));
++  GdkWindow *gdk_window;
++
++  if (!_gtk_widget_get_realized (window))
++    return;
++
++  gdk_window = _gtk_widget_get_window (window);
++#ifdef GDK_WINDOWING_WAYLAND
++  if (GDK_IS_WAYLAND_WINDOW (gdk_window))
++    {
++      gdk_window_set_transient_for (gdk_window, NULL);
++      return;
++    }
++#endif
++
++  gdk_property_delete (gdk_window,
++                       gdk_atom_intern_static_string ("WM_TRANSIENT_FOR"));
+ }
+ 
+ static void
+--- a/gdk/wayland/gdkwindow-wayland.c
++++ b/gdk/wayland/gdkwindow-wayland.c
+@@ -148,6 +148,7 @@
+   unsigned int pending_commit : 1;
+   unsigned int awaiting_frame : 1;
+   unsigned int using_csd : 1;
++  unsigned int transient_parent_unset : 1;
+   GdkWindowTypeHint hint;
+   GdkWindow *transient_for;
+   GdkWindow *popup_parent;
+@@ -297,6 +298,10 @@
+ {
+   GdkWaylandDisplay *display_wayland =
+     GDK_WAYLAND_DISPLAY (gdk_window_get_display (window));
++  GdkWindowImplWayland *impl = GDK_WINDOW_IMPL_WAYLAND (window->impl);
++
++  if (impl->transient_for || impl->transient_parent_unset)
++    return;
+ 
+   if (!g_list_find (display_wayland->orphan_dialogs, window))
+     display_wayland->orphan_dialogs =
+@@ -4216,7 +4221,6 @@
+   GdkWindowImplWayland *impl = GDK_WINDOW_IMPL_WAYLAND (window->impl);
+   GdkWaylandDisplay *display_wayland =
+     GDK_WAYLAND_DISPLAY (gdk_window_get_display (window));
+-  GdkWindow *previous_parent;
+   gboolean was_subsurface = FALSE;
+ 
+   g_assert (parent == NULL ||
+@@ -4236,17 +4240,11 @@
+       unmap_subsurface (window);
+     }
+ 
+-  previous_parent = impl->transient_for;
+   impl->transient_for = parent;
+-
+-  if (impl->hint == GDK_WINDOW_TYPE_HINT_DIALOG)
+-    {
+-      if (!parent)
+-        _gdk_wayland_screen_add_orphan_dialog (window);
+-      else if (!previous_parent)
+-        display_wayland->orphan_dialogs =
+-          g_list_remove (display_wayland->orphan_dialogs, window);
+-    }
++  /* An explicit clear survives later focus changes and toplevel remapping. */
++  impl->transient_parent_unset = parent == NULL;
++  display_wayland->orphan_dialogs =
++    g_list_remove (display_wayland->orphan_dialogs, window);
+ 
+   gdk_wayland_window_sync_parent (window, NULL);
+ 

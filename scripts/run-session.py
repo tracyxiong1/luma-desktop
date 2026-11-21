@@ -25,6 +25,7 @@ from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
+from gtk3_runtime import apply as apply_gtk3, load as load_gtk3
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
 from remote_audio import AudioRuntime, AudioUnavailable
@@ -202,6 +203,8 @@ def main():
     parser.add_argument("--allow-widget-extensions", action="store_true",
                         help="allow explicitly declared programs in the isolated widget sandbox")
     parser.add_argument("--with-gtk", action="store_true")
+    parser.add_argument("--gtk3", choices=("system", "luma"), default="system",
+                        help="select the GTK3 runtime for applications in the private session")
     gtk4_backend = parser.add_mutually_exclusive_group()
     gtk4_backend.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
     gtk4_backend.add_argument("--with-gtk4-x11", action="store_true", help="start the GTK 4 menu sample on private XWayland")
@@ -324,6 +327,10 @@ def main():
     if not compositor_binary.is_file():
         parser.error('Build the selected compositor first with scripts/build.sh'
                      + (' --release' if args.profile == 'release' else ''))
+    try:
+        gtk3_runtime = load_gtk3() if args.gtk3 == 'luma' else None
+    except (OSError, ValueError) as error:
+        parser.error(f'Prepare the GTK3 runtime with scripts/bootstrap-gtk3.sh ({error})')
     qt_base_environment, qt_build = prepare_qt(os.environ, args.qt_wayland)
     # Upstream remains available for application diagnostics. The product
     # Shell always needs the pinned receipt ABI, even in those sessions.
@@ -693,6 +700,7 @@ def main():
             bus_env.pop(name, None)
         if xdisplay is not None:
             bus_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
+        apply_gtk3(bus_env, gtk3_runtime)
         session_bus = launch(['setpriv', '--pdeathsig', 'TERM', 'dbus-daemon', '--session', '--nofork',
                               f'--address={bus_address}'],
                              'session-bus', bus_env, hold_application=True)
@@ -867,7 +875,9 @@ def main():
                 install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.GtkProbe.desktop', 'GTK Probe',
                                       ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_probe.py')])
             if args.with_gtk:
-                gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env,
+                native_gtk_env = gtk_env.copy()
+                apply_gtk3(native_gtk_env, gtk3_runtime)
+                gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", native_gtk_env,
                              hold_application=True)
                 application_model.track(gtk, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['gtk_probe.py'])
             if args.with_gtk4 or args.with_gtk4_x11:
@@ -888,6 +898,7 @@ def main():
                 x11_env.pop("WAYLAND_DISPLAY", None)
                 # Native text-input-v3 does not provide XIM to X11 clients.
                 x11_env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
+                apply_gtk3(x11_env, gtk3_runtime)
                 x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env,
                              hold_application=True)
                 application_model.track(x11, 'org.luma.GtkProbe.desktop', 'validation-x11', 'GTK Probe', ['Gtk_probe.py'])
@@ -912,6 +923,7 @@ def main():
                      if args.restore_documents else None)
         if args.with_portal:
             portal_worker, portal_launcher = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        apply_gtk3(app_env, gtk3_runtime)
         application_service = ApplicationService(application_model, runtime, run, app_env,
             bootstrap_capability=worker_capability, recovery=recovery,
             document_recovery=documents, portal_socket=portal_worker,
@@ -1094,6 +1106,7 @@ def main():
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,
                     "qt_build": qt_build,
+                    "gtk3_runtime": gtk3_runtime,
                     "font_profile": env['LUMA_FONT_PROFILE'],
                     "shell_qt_build": shell_qt_build,
                     "gtk_pid": gtk.pid if gtk else None, "chromium_pid": chromium.pid if chromium else None,

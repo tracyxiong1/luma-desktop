@@ -14,6 +14,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from gtk3_runtime import apply as apply_gtk3
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -24,9 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--backend', choices=['wayland', 'x11'], default='wayland')
+    parser.add_argument('--gtk3', choices=['system', 'luma'], default='system')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--check-gtk-parent-unset', action='store_true',
-                        help='reproduce the upstream GtkWindow Wayland parent-unset failure')
+                        help='check explicit parent removal, including the native Wayland protocol request')
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f"modal-gtk-{args.backend}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     process = fixture = session = remote = None
@@ -37,7 +39,7 @@ def main():
     try:
         flags = ['--with-x11'] if args.backend == 'x11' else []
         flags += ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--gtk3', args.gtk3, *flags,
             '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -46,6 +48,7 @@ def main():
         wait(ready, 'session', 40)
         session = json.loads((run / 'session.json').read_text())
         result['compositor_build'] = session['compositor_build']
+        result['gtk3_runtime'] = session.get('gtk3_runtime')
         compat = ROOT / '.local/compat/usr'
         environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
             DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], GDK_BACKEND='wayland', GTK_CSD='1', GTK_IM_MODULE='simple',
@@ -61,6 +64,7 @@ def main():
             environment.update(GDK_BACKEND='x11', GTK_IM_MODULE='gtk-im-context-simple',
                                DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
             environment.pop('WAYLAND_DISPLAY', None)
+        apply_gtk3(environment, result['gtk3_runtime'])
         with (run / 'fixture.log').open('wb') as log:
             fixture = subprocess.Popen(['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_modal_probe.py')],
                 env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
@@ -129,6 +133,16 @@ def main():
                 assert dialog()['modal_hint'] and parent()['blocked_by'] == dialog()['id']
 
             wait(lambda: client() and parent() and window('Luma Notes'), 'clients mapped')
+            if args.gtk3 == 'luma':
+                runtime = result['gtk3_runtime']
+                maps = Path(f'/proc/{fixture.pid}/maps').read_text().splitlines()
+                loaded = {}
+                for name, expected in runtime['libraries'].items():
+                    path = Path(runtime['libdir']) / name
+                    assert any(row.endswith(' ' + str(path)) for row in maps), name
+                    loaded[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    assert loaded[name] == expected, name
+                record('GTK fixture maps both selected GTK3 libraries', libraries=loaded)
             def dock_ready():
                 path = run / 'shell-state.json'
                 if not path.is_file():
@@ -259,14 +273,13 @@ def main():
                 assert not client()['dialog_transient_parent'], 'GTK cleared its application-level parent'
                 try:
                     wait(lambda: dialog()['parent'] is None, 'GTK parent unset')
-                except AssertionError:
+                finally:
                     if args.backend == 'wayland':
                         with log.open('rb') as stream:
                             stream.seek(offset)
                             outbound = re.findall(rb'xdg_toplevel@\d+\.set_parent\([^\n]*\)', stream.read())
                         result['parent_unset'] = dict(gtk_parent=client()['dialog_transient_parent'],
                             compositor_parent=dialog()['parent'], parent_requests=[entry.decode() for entry in outbound])
-                    raise
                 if args.backend == 'x11':
                     def group_leader(w):
                         value = subprocess.check_output(['xprop', '-id', str(w['x11_id']), 'WM_HINTS'],
@@ -283,8 +296,24 @@ def main():
                     record('live GTK parent unset follows the verified X11 window group',
                            group_modal=group_modal, group_leader=group)
                 else:
+                    assert any(request.endswith('.set_parent(nil)')
+                               for request in result['parent_unset']['parent_requests'])
                     activate(parent(), 'Luma GTK Modal')
                     assert parent()['blocked_by'] is None
+                    command('prepare_parent')
+                    independent = wait(lambda: (w := window('Luma GTK Independent')) and w['visible'] and w,
+                                       'second GTK window is visible on the same connection')
+                    activate(independent, 'Luma GTK Independent')
+                    assert dialog()['parent'] is None
+                    command('hide')
+                    wait(lambda: not dialog(), 'detached GTK dialog withdraws')
+                    command('show')
+                    detached = wait(dialog, 'detached GTK dialog remaps')
+                    assert detached['parent'] is None and parent()['blocked_by'] is None
+                    activate(independent, 'Luma GTK Independent')
+                    assert dialog()['parent'] is None
+                    command('close_independent')
+                    record('a native parent clear reaches Wayland and survives same-client focus and remapping')
                 command('parent', enabled=True)
                 wait(lambda: dialog()['parent'] == parent()['id'], 'GTK parent restored')
                 activate(parent(), 'Luma GTK Modal Dialog')
@@ -309,7 +338,12 @@ def main():
             activate(parent(), 'Luma GTK Modal')
             assert parent()['blocked_by'] is None
             command('show')
-            wait(lambda: dialog() and dialog()['modal_hint'], 'GTK dialog remapped')
+            def remapped_modal():
+                child = dialog()
+                return (child and child['active'] and child['modal_hint']
+                        and child['parent'] == parent()['id'] and parent()['blocked_by'] == child['id'])
+
+            wait(remapped_modal, 'GTK dialog remapped and restored parent blocking')
             activate(parent(), 'Luma GTK Modal Dialog')
             command('close')
             wait(lambda: not dialog() and parent()['active'], 'GTK parent after close')
@@ -375,6 +409,8 @@ def main():
                  ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',
                  ROOT / 'scripts/x11-modal-state.py', ROOT / 'scripts/x11_minimize_checks.py', ROOT / 'scripts/x11_layout_checks.py',
                  ROOT / 'scripts/validation_dock.py', ROOT / 'scripts/validation_remote.py',
+                 ROOT / 'scripts/run-session.py', ROOT / 'scripts/gtk3_runtime.py', ROOT / 'scripts/bootstrap-gtk3.sh',
+                 *sorted((ROOT / 'dependencies/gtk3').glob('*')),
                  ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'shell/Probe.qml',
                  *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}

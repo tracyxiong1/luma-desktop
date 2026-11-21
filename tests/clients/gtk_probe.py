@@ -200,7 +200,7 @@ class Probe(Gtk.Application):
         self.dialog = None
         self.record()
 
-    def record(self, *_):
+    def recorded_state(self):
         data = {"text": self.entry.get_text(), "preedit": self.preedit, "selection": self.combo.get_active_text(),
                 "dialog_open": self.dialog is not None,
                 "dialog_text": self.dialog_entry.get_text() if self.dialog else ""}
@@ -214,9 +214,12 @@ class Probe(Gtk.Application):
                         file_drag_accepted=self.file_drag_accepted, file_drag_reads=self.file_drag_reads,
                         file_drop_active=self.file_drop_active,
                         file_drop_data=self.file_drop_data)
+        return data
+
+    def record(self, *_):
         destination = Path(os.environ["LUMA_GTK_STATE_LOG"])
         temporary = destination.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data))
+        temporary.write_text(json.dumps(self.recorded_state()))
         temporary.replace(destination)
 
     def preedit_changed(self, _entry, text):

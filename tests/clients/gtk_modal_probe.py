@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """GTK fixture with explicit test-only modal/lifecycle commands on stdin."""
 import json
-import os
-from pathlib import Path
 import sys
 
 from gtk_probe import Probe, GLib, Gtk
@@ -63,16 +61,12 @@ class ModalProbe(Probe):
         self.record()
         return True
 
-    def record(self, *_):
-        super().record()
-        path = Path(os.environ['LUMA_GTK_STATE_LOG'])
-        data = json.loads(path.read_text())
+    def recorded_state(self):
+        data = super().recorded_state()
         data.update(sequence=self.sequence, modal=self.dialog.get_modal() if self.dialog else False,
                     dialog_visible=self.dialog.is_visible() if self.dialog else False,
                     dialog_transient_parent=self.dialog.get_transient_for() is not None if self.dialog else False)
-        temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(data) + '\n')
-        temporary.replace(path)
+        return data
 
 
 raise SystemExit(ModalProbe().run(sys.argv))
