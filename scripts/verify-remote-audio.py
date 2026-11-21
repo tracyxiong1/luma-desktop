@@ -2,7 +2,7 @@
 """Exercise remote audio through actual PulseAudio capture and browser playback."""
 import argparse
 from array import array
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import math
@@ -14,9 +14,10 @@ import shlex
 import signal
 import subprocess
 import tempfile
+import time
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
@@ -129,6 +130,15 @@ class Viewer:
 
     def owner(self):
         return self.control.request('remote_input_status')['remote_input']
+
+    def status_snapshot(self):
+        return self.page.evaluate('''() => ({
+            state: document.body.dataset.state,
+            health_reason: document.body.dataset.healthReason ?? null,
+            audio_pressed: document.querySelector('#audio').getAttribute('aria-pressed'),
+            audio_status: document.querySelector('#audio-status').textContent,
+            input_disabled: document.querySelector('#desktop').inert
+        })''')
 
     def ready(self):
         self.page.wait_for_selector('body[data-state=connected] canvas', timeout=15000)
@@ -410,7 +420,42 @@ def speech_correlation(reference, browser):
     return matches
 
 
-def exercise_orca(desk, app, source, orca, browser_pcm, record):
+def freeze_exporter(desk, source, descriptor, record):
+    pid = descriptor['pid']
+    stat_path = Path('/proc', str(pid), 'stat')
+
+    def stat():
+        return stat_path.read_text().rsplit(') ', 1)[1].split()
+
+    lease = desk.leases[-1]
+    with os.fdopen(os.pidfd_open(pid), 'rb') as process:
+        assert stat()[19] == str(descriptor['start_ticks'])
+        signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+        started = time.monotonic()
+        try:
+            wait(lambda: stat()[0] == 'T', 'the private RFB exporter is paused')
+            assert desk.page.request.get(desk.base+'/session').ok
+            expect(desk.page.locator('body')).to_have_attribute('data-state', 'lost', timeout=5000)
+            status = desk.status_snapshot()
+            assert status['health_reason'] == 'graphics_timeout' and status['input_disabled'], status
+            assert status['audio_pressed'] == 'false', status
+            desk.stopped()
+            wait(lambda: not remote_capture(source), 'graphics loss releases the audio monitor')
+            wait(lambda: desk.owner()['phase'] == 'draining', 'the old exporter lease waits for its terminal')
+            assert desk.post(lease=lease) == (409, {'error': 'stale_connection'})
+            record('graphics loss stops actual audio capture and leaves the old lease draining',
+                   milliseconds=round((time.monotonic() - started) * 1000), browser=status)
+        finally:
+            signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
+
+    wait(lambda: desk.owner()['phase'] == 'fenced', 'the resumed exporter retires the old lease')
+    desk.page.locator('#reconnect').click()
+    desk.ready()
+    assert desk.leases[-1] != lease
+    desk.stopped()
+
+
+def exercise_orca(desk, app, source, orca, browser_pcm, record, *, exporter=None):
     page = desk.page
     canvas = page.locator('canvas')
     settings = app.open_app('System Settings', 'org.luma.Settings')
@@ -481,8 +526,19 @@ def exercise_orca(desk, app, source, orca, browser_pcm, record):
     resumed = input_speech('ArrowUp', 'Translucent Dock, Appearance. 2 of 3', audible=True)
     record('the new browser lease plays a new Orca utterance', **resumed)
 
+    if exporter:
+        freeze_exporter(desk, source, exporter, record)
+        silent = input_speech('ArrowDown', 'Translucent popups, Appearance. 3 of 3', audible=False)
+        assert app.window('org.luma.Settings')['id'] == settings['id']
+        record('after graphics recovery the same Settings window speaks while the reconnected browser is silent',
+               **silent)
+        desk.start()
+        wait(lambda: remote_capture(source), 'a new gesture resumes the recovered monitor')
+        recovered = input_speech('ArrowUp', 'Translucent Dock, Appearance. 2 of 3', audible=True)
+        record('a new gesture restores browser playback after graphics loss', **recovered)
 
-def orca_session(root, playwright, bundle, record, firefox):
+
+def orca_session(root, playwright, bundle, record, firefox, result, graphics_fault):
     home, run = root/'home', root/'session'
     home.mkdir()
     BrowserDesktop = runpy.run_path(str(ROOT/'scripts/verify-remote-dual-output.py'))['Viewer']
@@ -503,7 +559,12 @@ def orca_session(root, playwright, bundle, record, firefox):
             with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
                 try:
                     record('Orca starts with the private PulseAudio output', speech=orca.start())
-                    exercise_orca(desk, app, source, orca, browser_pcm, record)
+                    exporter = session['remote_exporter'] if graphics_fault else None
+                    exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
+                except Exception:
+                    with suppress(BrowserError):
+                        result['browser_failure'] = desk.status_snapshot()
+                    raise
                 finally:
                     clean = orca.close()
             assert clean
@@ -519,9 +580,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
+    parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
     args = parser.parse_args()
-    if args.firefox_executable and not args.orca_runtime:
-        parser.error('--firefox-executable requires --orca-runtime')
+    if (args.firefox_executable or args.graphics_fault) and not args.orca_runtime:
+        parser.error('--firefox-executable and --graphics-fault require --orca-runtime')
     prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local'))
     print(base, flush=True)
@@ -529,6 +591,7 @@ def main():
         'scripts/validation_orca.py', 'scripts/browser_fixture.py', 'scripts/verify-session-profile.py',
         'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
         'scripts/remote_audio.py', 'remote/gateway.py', 'remote/audio.js', 'remote/viewer.js',
+        'remote/connection-health.js',
         'settings/SettingsFinder.qml',
     )))
     result = dict(checks=[], passed=False, source_sha256={
@@ -544,7 +607,8 @@ def main():
         with sync_playwright() as playwright:
             if args.orca_runtime:
                 firefox = args.firefox_executable.resolve() if args.firefox_executable else None
-                result.update(orca_session(base, playwright, args.orca_runtime, record, firefox))
+                result.update(orca_session(base, playwright, args.orca_runtime, record, firefox, result,
+                                           args.graphics_fault))
             else:
                 default_session(base/'default', playwright, record)
                 result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record)
