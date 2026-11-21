@@ -10,11 +10,12 @@ import time
 
 from capture import capture
 from validation import wait
+from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check_layout(control, session, run, fixture, command, client, ev, record):
+def check_layout(control, session, run, command, client, ev, record, configure_output, work_area):
     xenv = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     def windows():
         return control.state()['state']['windows']
@@ -43,36 +44,40 @@ def check_layout(control, session, run, fixture, command, client, ev, record):
                              ('Width', geometry[2]), ('Height', geometry[3])]:
             assert re.search(re.escape(name) + r':\s+' + str(number) + r'\b', details), details
         return w
-    def hint(action, state, slot=1, second=None):
-        args = ['/usr/bin/python3', str(ROOT/'scripts/x11-modal-state.py'), str(parent()['x11_id']),
+    def hint(action, state, slot=1, second=None, target=parent):
+        args = ['/usr/bin/python3', str(ROOT/'scripts/x11-modal-state.py'), str(target()['x11_id']),
                 action, '--state', state, '--slot', str(slot)]
         if second:
             args += ['--second', second]
         subprocess.run(args, env=xenv, check=True)
     def layout(mode, target=parent):
-        assert control.request(mode, window=target()['id'])['status'] == 'accepted'
-    def activate(target=parent):
-        identity = target()['id']
-        assert control.request('activate', window=identity)['status'] == 'accepted'
-        wait(lambda: any(w['id'] == identity and w['active'] for w in windows()), 'X11 focus')
+        return activate_window_menu(control, run, target()['id'], ev, operation=mode)
+    def activate(target=parent, expected=None):
+        return activate_window_menu(control, run, target()['id'], ev,
+                                    expected_window_id=expected()['id'] if expected else None)
     def input_text(value, scale=1):
         command('geometry')
         w = parent(); box = json.loads((run/'gtk-geometry.json').read_text())['entry']
-        ev('mousemove', (w['x'] + box[0] + 12) * scale, (w['y'] + box[1] + box[3]//2) * scale, 'click', 1)
+        offset = w['geometry_offset']
+        ev('mousemove', (w['x'] - offset['x'] + box[0] + 12) * scale,
+           (w['y'] - offset['y'] + box[1] + box[3]//2) * scale, 'click', 1)
         ev('type', '--clearmodifiers', '--', value)
         wait(lambda: client()['text'] == value, 'X11 layout actual text')
         ev('key', 'ctrl+a', 'BackSpace'); wait(lambda: client()['text'] == '', 'clear layout text')
     floating = rect(parent())
     x, y, width, height = floating
-    hint('add', 'vertical', 2); expect([x, 0, width, 680], (False, True))
-    hint('add', 'horizontal'); expect([0, 0, 1280, 680], (True, True))
+    work = work_area()
+    horizontal = [work[0], y, work[2], height]
+    vertical = [x, work[1], width, work[3]]
+    hint('add', 'vertical', 2); expect(vertical, (False, True))
+    hint('add', 'horizontal'); expect(work, (True, True))
     capture(session['display'], session['xauthority'], run/'x11-layout-filled.png', session['host_window'])
     subprocess.run(['xdotool', 'windowsize', str(parent()['x11_id']), '400', '300'], env=xenv, check=True)
-    time.sleep(.15); expect([0, 0, 1280, 680], (True, True))
-    hint('remove', 'vertical'); expect([0, y, 1280, height], (True, False))
+    time.sleep(.15); expect(work, (True, True))
+    hint('remove', 'vertical'); expect(horizontal, (True, False))
     hint('toggle', 'horizontal', 2); expect(floating)
-    hint('toggle', 'horizontal', second='horizontal'); expect([0, y, 1280, height], (True, False))
-    hint('invalid', 'vertical'); time.sleep(.1); expect([0, y, 1280, height], (True, False))
+    hint('toggle', 'horizontal', second='horizontal'); expect(horizontal, (True, False))
+    hint('invalid', 'vertical'); time.sleep(.1); expect(horizontal, (True, False))
     hint('toggle', 'horizontal', second='horizontal'); expect(floating)
     record('independent EWMH axes, either slot, duplicate atoms and invalid action preserve floating geometry; constrained ConfigureRequest denied')
 
@@ -102,7 +107,7 @@ def check_layout(control, session, run, fixture, command, client, ev, record):
     ev('type', '--clearmodifiers', 'fullscreen-modal')
     wait(lambda: client()['dialog_text'] == 'fullscreen-modal', 'fullscreen modal keyboard')
     activate(lambda: titled('Luma Notes')); assert shell()['visible']
-    control.request('activate', window=parent()['id'])
+    activate(expected=lambda: titled('Luma GTK Modal Dialog'))
     wait(lambda: titled('Luma GTK Modal Dialog')['active'] and not shell()['visible'], 'fullscreen modal reactivation')
     command('close'); wait(lambda: parent()['active'], 'fullscreen parent after modal close')
     layout('unfullscreen'); expect(floating)
@@ -117,13 +122,14 @@ def check_layout(control, session, run, fixture, command, client, ev, record):
     def stopped():
         return Path('/proc', str(pid), 'stat').read_text().rsplit(') ', 1)[1].split()[0] == 'T'
     os.kill(pid, signal.SIGSTOP)
-    timer = threading.Timer(3, resume_server); timer.start()
+    timer = threading.Timer(12, resume_server); timer.start()
     try:
         wait(stopped, 'XWayland actually stopped', 1)
         for mode in ['maximize', 'fullscreen', 'unmaximize', 'unfullscreen']:
             started = time.monotonic()
-            layout(mode)
-            suspension['requests'].append({'command': mode, 'seconds': time.monotonic()-started, 'still_stopped': stopped()})
+            action = layout(mode)['window_action']
+            suspension['requests'].append({'command': mode, 'action_state': action['action_state'],
+                                           'seconds': time.monotonic()-started, 'still_stopped': stopped()})
         w = parent()
         suspension.update(snapshot=w, safety_timer_fired=resumed.is_set())
         assert not resumed.is_set() and stopped(), suspension
@@ -142,27 +148,27 @@ def check_layout(control, session, run, fixture, command, client, ev, record):
         command('prepare_parent', layout=initial)
         def independent():
             return titled('Luma GTK Independent')
-        expect([0, 0, 1280, 680 if initial == 'maximize' else 800],
+        expect(work if initial == 'maximize' else [0, 0, 1280, 800],
                (True, True) if initial == 'maximize' else (False, False), initial == 'fullscreen', independent)
-        layout('unmaximize' if initial == 'maximize' else 'unfullscreen', independent)
+        if initial == 'maximize':
+            hint('remove', 'horizontal', second='vertical', target=independent)
+        else:
+            hint('remove', 'fullscreen', target=independent)
         w = wait(lambda: (w := independent()) and not w['layout_pending'] and not w['fullscreen'] and not w['maximized'] and w, 'initial layout exit')
         assert 280 <= w['width'] <= 340 and 200 <= w['height'] <= 280, w
         command('close_independent'); wait(lambda: not independent(), 'initial layout client destroyed')
-        activate()
     record('GTK initial maximized and fullscreen properties are honored on first map and restore their requested normal size')
 
-    layout('maximize'); expect([0, 0, 1280, 680], (True, True))
+    layout('maximize'); expect(work, (True, True))
     command('minimize'); wait(lambda: parent()['minimized'] and not parent()['visible'], 'filled X11 hidden')
     command('deiconify'); wait(lambda: parent()['active'], 'filled X11 restored')
-    expect([0, 0, 1280, 680], (True, True)); input_text('filled-restored')
+    expect(work, (True, True)); input_text('filled-restored')
     layout('fullscreen'); expect([0, 0, 1280, 800], (True, True), True)
     command('minimize'); wait(lambda: parent()['minimized'], 'fullscreen X11 hidden')
-    configuration = control.request('configure_output', width=640, height=480, scale=2)
-    assert configuration['status'] == 'accepted'
-    wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], 'small 2x output')
+    configure_output(640, 480, 2)
     command('deiconify'); wait(lambda: parent()['active'], '2x fullscreen restoration')
     expect([0, 0, 640, 480], (True, True), True); input_text('scaled-fullscreen', 2)
-    layout('unfullscreen'); expect([0, 0, 640, 360], (True, True))
+    layout('unfullscreen'); expect(work_area(), (True, True))
     command('minimize'); wait(lambda: parent()['minimized'], 'before hidden layout exit')
     layout('unmaximize')
     wait(lambda: parent()['layout_pending'] and not parent()['visible'], 'hidden layout request waits for a buffer')
@@ -170,7 +176,6 @@ def check_layout(control, session, run, fixture, command, client, ev, record):
     expect([min(x, max(0, 640-width)), min(y, max(0, 480-height)), width, height])
     input_text('scaled-floating', 2)
     capture(session['display'], session['xauthority'], run/'x11-layout-restored-2x.png', session['host_window'])
-    configuration = control.request('configure_output', width=1280, height=800, scale=1)
-    wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], 'restore output')
+    configure_output(1280, 800, 1)
     command('geometry')
     record('filled/fullscreen minimize, hidden state exit and output shrink preserve X11 identity, original size and actual 2x-scaled input')

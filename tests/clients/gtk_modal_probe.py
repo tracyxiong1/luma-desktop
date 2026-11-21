@@ -68,7 +68,8 @@ class ModalProbe(Probe):
         path = Path(os.environ['LUMA_GTK_STATE_LOG'])
         data = json.loads(path.read_text())
         data.update(sequence=self.sequence, modal=self.dialog.get_modal() if self.dialog else False,
-                    dialog_visible=self.dialog.is_visible() if self.dialog else False)
+                    dialog_visible=self.dialog.is_visible() if self.dialog else False,
+                    dialog_transient_parent=self.dialog.get_transient_for() is not None if self.dialog else False)
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(data) + '\n')
         temporary.replace(path)

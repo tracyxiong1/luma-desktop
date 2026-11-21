@@ -1,17 +1,18 @@
 """X11 state, actual input and process-failure checks for the GTK integration run."""
 import json
 import os
+from pathlib import Path
 import re
 import signal
 import subprocess
 import threading
-import time
 
 from capture import capture
 from validation import wait
+from validation_dock import activate_window, activate_window_menu
 
 
-def check_minimize(control, session, run, fixture, command, client, ev, record):
+def check_minimize(control, session, run, command, client, ev, record):
     xenv = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     def windows():
         return control.state()['state']['windows']
@@ -45,8 +46,15 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
             assert set(ids) == expected, (value, expected)
         return value
     def activate(w, expected=None):
-        assert control.request('activate', window=w['id'])['status'] == 'accepted'
+        activate_window_menu(control, run, w['id'], ev, expected_window_id=(expected or w)['id'])
         wait(lambda: (v := by_id((expected or w)['id'])) and v['active'] and v['visible'], 'restored X11 focus')
+    def minimize(w):
+        activate_window_menu(control, run, w['id'], ev, operation='minimize')
+    def start_restore(original):
+        reply = activate_window_menu(control, run, original['id'], ev, wait_for_focus=False)
+        assert reply['window_action']['action_state'] == 'deferred', reply
+        pending = by_id(original['id'])
+        assert pending['restoring'] and not pending['visible'] and not pending['active'], pending
     def type_parent(value, expected):
         command('geometry')
         w = parent(); box = json.loads((run/'gtk-geometry.json').read_text())['entry']
@@ -62,9 +70,14 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
         # A timer resumes the owned server even if an unexpected synchronous X
         # round-trip stalls the compositor or the control request raises.
         pid = session['xwayland_pid']; os.kill(pid, signal.SIGSTOP)
-        timer = threading.Timer(2, lambda: os.kill(pid, signal.SIGCONT)); timer.start()
+        def stopped():
+            return Path('/proc', str(pid), 'stat').read_text().rsplit(') ', 1)[1].split()[0] == 'T'
+
+        timer = threading.Timer(12, lambda: os.kill(pid, signal.SIGCONT)); timer.start()
         try:
+            wait(stopped, 'private XWayland stops', 2)
             action()
+            assert stopped(), 'XWayland resumed before the requested actions completed'
         finally:
             os.kill(pid, signal.SIGCONT); timer.cancel(); timer.join()
 
@@ -78,8 +91,9 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
     old_shell = session['shell_pid']; os.kill(old_shell, signal.SIGKILL)
     def replacement_shell():
         current = json.loads((run/'session.json').read_text())
-        shell = titled('Luma')
-        return current['shell_pid'] != old_shell and shell and shell['pid'] == current['shell_pid'] and shell['role'] == 'shell' and shell['visible'] and shell['x'] == 380 and shell['y'] == 696 and shell
+        shell = next((w for w in windows() if w['shell_panel'] == 'dock'
+                      and w['pid'] == current['shell_pid'] and w['visible']), None)
+        return shell if current['shell_pid'] != old_shell else None
     shell = wait(replacement_shell, 'fresh Shell')
     session['shell_pid'] = shell['pid']
     wait(lambda: any(w['id'] == original['id'] and w['minimized'] for w in
@@ -88,8 +102,7 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
     wait(lambda: shell['id'] in control.request('metrics')['presented_windows'], 'registered Dock presented')
     (run/'dock-click.json').write_text(json.dumps(shell,indent=2)+'\n')
     capture(session['display'], session['xauthority'], run/'x11-minimized.png', session['host_window'])
-    # Only Notes and the minimized GTK parent remain; the latter is button two.
-    ev('mousemove', shell['x']+358, shell['y']+44, 'mousedown', 1, 'sleep', .3, 'mouseup', 1)
+    activate_window(control, run, original['id'], ev)
     wait(lambda: parent()['active'] and parent()['visible'], 'actual Dock restores X11')
     assert parent()['id'] == original['id'] and parent()['x11_id'] == original['x11_id']
     expected = client()['text'] + '-dock'; type_parent('-dock', expected)
@@ -98,15 +111,15 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
 
     for index in range(6):
         command('minimize'); wait(lambda: hidden(original), 'cycle minimized')
-        assert control.request('minimize', window=original['id'])['status'] == 'accepted'
+        minimize(parent())
         state(original, True); lists()
         if index % 2:
             command('deiconify')
             wait(lambda: parent()['active'] and parent()['visible'], 'GTK deiconify via MapWindow')
         else:
             activate(note())
-            ev('mousemove', shell['x']+358, shell['y']+44, 'mousedown', 1, 'sleep', .15, 'mouseup', 1)
-            wait(lambda: parent()['active'] and parent()['visible'], 'held Dock click after focus snapshot')
+            activate_window(control, run, original['id'], ev)
+            wait(lambda: parent()['active'] and parent()['visible'], 'Dock click after focus snapshot')
         expected += f'-{index}'; type_parent(f'-{index}', expected)
         state(parent(), False); lists()
         assert parent()['id'] == original['id']
@@ -121,7 +134,7 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
 
     command('open'); wait(lambda: dialog() and dialog()['active'], 'modal for minimize')
     child = dialog()
-    control.request('minimize', window=child['id'])
+    minimize(child)
     wait(lambda: hidden(original) and hidden(child), 'transient group minimized')
     state(original, True); state(child, True)
     type_note('-hidden', 'unrelated-hidden')
@@ -131,8 +144,9 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
     child = dialog()
     assert child['parent'] == original['id'] and note()['active']
     command('prepare_parent')
-    independent = wait(lambda: titled('Luma GTK Independent'), 'independent same process mapped')
-    assert independent['visible'] and not independent['minimized'] and hidden(original)
+    independent = wait(lambda: (w := titled('Luma GTK Independent')) and w['visible'] and w,
+                       'independent window is admitted and visible')
+    assert not independent['minimized'] and hidden(original)
     activate(original, child)
     ev('type', '--clearmodifiers', 'group-restored')
     wait(lambda: client()['dialog_text'] == 'group-restored', 'modal input after group restore')
@@ -144,9 +158,7 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
     command('minimize'); wait(lambda: hidden(original), 'before delayed restore')
     activate(note())
     def delayed_restore():
-        control.request('activate', window=original['id'])
-        pending = by_id(original['id'])
-        assert pending['restoring'] and not pending['visible'] and not pending['active'], pending
+        start_restore(original)
         activate(note())
     pause(delayed_restore)
     wait(lambda: parent()['visible'] and not parent()['restoring'], 'buffer after XWayland resume')
@@ -156,8 +168,8 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
 
     command('minimize'); wait(lambda: hidden(original), 'before canceled restore')
     def canceled_restore():
-        control.request('activate', window=original['id'])
-        control.request('minimize', window=original['id'])
+        start_restore(original)
+        minimize(parent())
         assert hidden(original)
     pause(canceled_restore)
     wait(lambda: hidden(original), 'late remap cannot resurrect minimized window')
@@ -175,9 +187,10 @@ def check_minimize(control, session, run, fixture, command, client, ev, record):
     assert denied['status'] == 'rejected'
     command('show_parent'); wait(lambda: parent() and parent()['visible'], 'withdrawn client remaps')
     assert parent()['id'] != original['id']
+    activate(parent())
     expected += '-withdraw'; type_parent('-withdraw', expected)
     lists()
-    control.request('minimize', window=independent['id'])
+    minimize(independent)
     wait(lambda: hidden(independent), 'independent minimized before destruction')
     command('close_independent'); wait(lambda: not by_id(independent['id']), 'destroy hidden X11 role')
     lists()

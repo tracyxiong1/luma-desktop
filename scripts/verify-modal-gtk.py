@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real GTK3 modal state changes, input, lifecycle and CSD resize."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -13,7 +14,9 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,15 +24,20 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--backend', choices=['wayland', 'x11'], default='wayland')
+    parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--check-gtk-parent-unset', action='store_true',
                         help='reproduce the upstream GtkWindow Wayland parent-unset failure')
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f"modal-gtk-{args.backend}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    process = fixture = session = None
-    result = {'scope': f'GTK 3.24.38 {args.backend} modal hints, software backend', 'checks': []}
+    process = fixture = session = remote = None
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    identities = [path_identity(path) for path in references]
+    result = {'scope': f'GTK 3.24.38 {args.backend} modal hints, software backend',
+              'remote_input': args.remote_input, 'checks': []}
     try:
         flags = ['--with-x11'] if args.backend == 'x11' else []
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-remote', *flags,
+        flags += ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
             '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -41,7 +49,7 @@ def main():
         compat = ROOT / '.local/compat/usr'
         environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
             DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], GDK_BACKEND='wayland', GTK_CSD='1', GTK_IM_MODULE='simple',
-            WAYLAND_DEBUG=os.environ.get('LUMA_GTK_MODAL_DEBUG', '0'),
+            WAYLAND_DEBUG='client' if args.check_gtk_parent_unset else os.environ.get('LUMA_GTK_MODAL_DEBUG', '0'),
             PYTHONPATH=str(compat / 'lib/python3/dist-packages'),
             GI_TYPELIB_PATH=str(compat / 'lib/x86_64-linux-gnu/girepository-1.0'),
             LD_LIBRARY_PATH=str(compat / 'lib/x86_64-linux-gnu') + ':' + os.environ.get('LD_LIBRARY_PATH', ''),
@@ -69,14 +77,35 @@ def main():
             fixture.stdin.flush()
             wait(lambda: client().get('sequence') == sequence, 'GTK command ' + op)
         def ev(*args):
-            subprocess.run(['xdotool', *map(str, args)], env=dict(os.environ, DISPLAY=session['display'],
-                XAUTHORITY=session['xauthority']), check=True, capture_output=True)
+            if remote:
+                remote.input(*args)
+            else:
+                subprocess.run(['xdotool', *map(str, args)], env=dict(os.environ, DISPLAY=session['display'],
+                    XAUTHORITY=session['xauthority']), check=True, capture_output=True, timeout=5)
         def record(name, **details):
             result['checks'].append(dict(name=name, passed=True, **details))
             print(name, flush=True)
-        with ControlClient(session['runtime']) as control:
+        with ControlClient(session['runtime']) as control, ExitStack() as input_stack:
+            if args.remote_input:
+                remote = RemoteInput(session, run, control)
+                input_stack.callback(remote.close, control)
+
             def windows():
                 return control.state()['state']['windows']
+
+            def configure_output(width, height, scale):
+                if remote:
+                    configuration = remote.configure_output(width, height, scale)
+                else:
+                    configuration = control.request('configure_output', width=width, height=height, scale=scale)
+                assert configuration['status'] == 'accepted', configuration
+                wait(lambda: control.state()['state']['outputs'][0]['configuration_id']
+                     == configuration['configuration_id'], 'committed output configuration')
+
+            def work_area():
+                area = control.state()['state']['outputs'][0]['work_area']
+                return [area[key] for key in ('x', 'y', 'width', 'height')]
+
             def window(title):
                 return next((w for w in windows() if w['title'] == title and w['buffer'] and w['buffer']['width']), None)
             def parent():
@@ -84,8 +113,10 @@ def main():
             def dialog():
                 return window('Luma GTK Modal Dialog')
             def activate(w, expected):
-                assert control.request('activate', window=w['id'])['status'] == 'accepted'
-                wait(lambda: (v := window(expected)) and v['active'], 'GTK keyboard focus')
+                target = wait(lambda: next((entry for entry in windows() if entry['title'] == expected), None),
+                              'expected GTK or Notes window identity')
+                result.setdefault('menu_actions', []).append(activate_window_menu(
+                    control, run, w['id'], ev, expected_window_id=target['id']))
             def widget(name, scale=1):
                 w = parent(); box = json.loads((run / 'gtk-geometry.json').read_text())[name]
                 offset = w['geometry_offset']
@@ -98,16 +129,30 @@ def main():
                 assert dialog()['modal_hint'] and parent()['blocked_by'] == dialog()['id']
 
             wait(lambda: client() and parent() and window('Luma Notes'), 'clients mapped')
+            def dock_ready():
+                path = run / 'shell-state.json'
+                if not path.is_file():
+                    return None
+                diagnostic = json.loads(path.read_text())
+                if not diagnostic.get('application_service_ready'):
+                    return None
+                presented = control.request('metrics')['presented_windows']
+                return any(w['shell_panel'] == 'dock' and w['id'] in presented for w in windows())
+
+            wait(dock_ready, 'the registered Dock has presented its first frame')
             if args.backend == 'x11':
                 wait(lambda: window('Luma X11 Probe'), 'launcher X11 client mapped')
             wait(lambda: (run / 'gtk-geometry.json').exists(), 'GTK controls laid out')
-            ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+            if not remote:
+                ev('windowfocus', '--sync', session['host_window'])
+                wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host keyboard focus')
             original = parent()
             activate(original, 'Luma GTK Modal')
             floating = [original[k] for k in ['x','y','width','height']]
+            work = work_area()
             command('layout', mode='maximize')
             wait(lambda: parent()['maximized'] and not parent()['layout_pending'] and
-                 [parent()[k] for k in ['x','y','width','height']] == [0,0,1280,680], 'GTK fills work area')
+                 [parent()[k] for k in ['x','y','width','height']] == work, 'GTK fills work area')
             command('layout', mode='fullscreen')
             wait(lambda: parent()['fullscreen'] and not parent()['layout_pending'] and
                  [parent()[k] for k in ['x','y','width','height']] == [0,0,1280,800], 'GTK fullscreen')
@@ -116,7 +161,8 @@ def main():
             wait(lambda:client()['text']=='layout','GTK fullscreen input')
             ev('key','ctrl+a','BackSpace');wait(lambda:client()['text']=='','clear layout text')
             command('layout',mode='unfullscreen')
-            wait(lambda:parent()['maximized'] and not parent()['fullscreen'] and parent()['height']==680,'GTK returns to fill')
+            wait(lambda: parent()['maximized'] and not parent()['fullscreen'] and not parent()['layout_pending']
+                 and [parent()[k] for k in ['x', 'y', 'width', 'height']] == work, 'GTK returns to fill')
             command('layout',mode='unmaximize')
             wait(lambda:not parent()['maximized'] and not parent()['layout_pending'] and
                  [parent()[k] for k in ['x','y','width','height']]==floating,'GTK floating rectangle restored')
@@ -124,7 +170,7 @@ def main():
             record('GTK CSD fill/fullscreen and nested state restoration preserve the exact rectangle and real input')
             if args.backend == 'x11':
                 from x11_layout_checks import check_layout
-                check_layout(control, session, run, fixture, command, client, ev, record)
+                check_layout(control, session, run, command, client, ev, record, configure_output, work_area)
             command('minimize')
             if args.backend == 'x11':
                 xenv = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
@@ -206,12 +252,42 @@ def main():
             record('live unset and set modal release and restore parent blocking')
 
             if args.check_gtk_parent_unset or args.backend == 'x11':
+                log = run / 'fixture.log'
+                offset = log.stat().st_size
+                assert client()['dialog_transient_parent']
                 command('parent', enabled=False)
-                wait(lambda: dialog()['parent'] is None, 'GTK parent unset')
-                activate(parent(), 'Luma GTK Modal')
-                assert parent()['blocked_by'] is None
+                assert not client()['dialog_transient_parent'], 'GTK cleared its application-level parent'
+                try:
+                    wait(lambda: dialog()['parent'] is None, 'GTK parent unset')
+                except AssertionError:
+                    if args.backend == 'wayland':
+                        with log.open('rb') as stream:
+                            stream.seek(offset)
+                            outbound = re.findall(rb'xdg_toplevel@\d+\.set_parent\([^\n]*\)', stream.read())
+                        result['parent_unset'] = dict(gtk_parent=client()['dialog_transient_parent'],
+                            compositor_parent=dialog()['parent'], parent_requests=[entry.decode() for entry in outbound])
+                    raise
+                if args.backend == 'x11':
+                    def group_leader(w):
+                        value = subprocess.check_output(['xprop', '-id', str(w['x11_id']), 'WM_HINTS'],
+                                                        env=xenv, text=True)
+                        match = re.search(r'group leader:\s*(0x[0-9a-fA-F]+)', value)
+                        return int(match[1], 16) if match else None
+
+                    group = group_leader(dialog())
+                    group_modal = bool(group and group == group_leader(parent()))
+                    expected = 'Luma GTK Modal Dialog' if group_modal else 'Luma GTK Modal'
+                    wait(lambda: parent()['blocked_by'] == (dialog()['id'] if group_modal else None),
+                         'X11 group scope after GTK clears the explicit parent')
+                    activate(parent(), expected)
+                    record('live GTK parent unset follows the verified X11 window group',
+                           group_modal=group_modal, group_leader=group)
+                else:
+                    activate(parent(), 'Luma GTK Modal')
+                    assert parent()['blocked_by'] is None
                 command('parent', enabled=True)
-                wait(lambda: dialog()['parent'] == parent()['id'] and dialog()['active'], 'GTK parent restored')
+                wait(lambda: dialog()['parent'] == parent()['id'], 'GTK parent restored')
+                activate(parent(), 'Luma GTK Modal Dialog')
                 record('live GtkWindow parent unset and restoration')
             if not args.check_gtk_parent_unset:
                 command('prepare_parent')
@@ -251,9 +327,8 @@ def main():
                    after=[parent()['width'], parent()['height']])
 
             if args.backend == 'wayland':
-                configuration = control.request('configure_output', width=1280, height=800, scale=2)
-                assert configuration['status'] == 'accepted'
-                wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], '2x output')
+                configure_output(1280, 800, 2)
+                wait(lambda: parent()['buffer']['scale'] == 2, 'GTK parent commits at the new scale')
                 command('geometry')
                 open_dialog(2)
                 wait(lambda: dialog()['buffer']['scale'] == 2, 'GTK native 2x buffer')
@@ -269,11 +344,11 @@ def main():
             if args.backend == 'x11':
                 capture(session['display'], session['xauthority'], run / 'x11-modal-restored.png', session['host_window'])
                 from x11_minimize_checks import check_minimize
-                check_minimize(control, session, run, fixture, command, client, ev, record)
+                check_minimize(control, session, run, command, client, ev, record)
                 result['windows'] = windows()
         result['passed'] = True
     except Exception as error:
-        result.update(passed=False, error=str(error), traceback=traceback.format_exc())
+        result.update(passed=False, error=str(error) or type(error).__name__, traceback=traceback.format_exc())
         if session:
             try:
                 with ControlClient(session['runtime']) as control:
@@ -289,7 +364,8 @@ def main():
                 os.kill(session['session_pid'] if session else process.pid, signal.SIGTERM)
             process.communicate(timeout=20)
         if session:
-            result['cleanup'] = not Path(session['runtime']).exists() and not (run / 'remote-url').exists() and all(
+            result['cleanup'] = process.returncode == 0 and [path_identity(path) for path in references] == identities and (
+                not Path(session['runtime']).exists() and not (run / 'remote-url').exists()) and all(
                 not Path(f'/proc/{pid}').exists() for pid in [session['session_pid'], session['compositor_pid'],
                 session['shell_pid'], session['demo_pid'], *session['remote_pids'], *([fixture.pid] if fixture else []),
                 *[session[key] for key in ('x11_pid', 'xwayland_pid') if session.get(key)]])
@@ -298,6 +374,7 @@ def main():
                  ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/gtk_modal_probe.py', ROOT / 'protocols/gtk-shell.xml',
                  ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',
                  ROOT / 'scripts/x11-modal-state.py', ROOT / 'scripts/x11_minimize_checks.py', ROOT / 'scripts/x11_layout_checks.py',
+                 ROOT / 'scripts/validation_dock.py', ROOT / 'scripts/validation_remote.py',
                  ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'shell/Probe.qml',
                  *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}

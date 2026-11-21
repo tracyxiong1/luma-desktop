@@ -159,11 +159,12 @@ def open_window_menu(control, run, window_id, send_input):
 
 
 def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
-                         operation='activate', pointer=False, inspect_action=None):
+                         operation='activate', pointer=False, inspect_action=None, wait_for_focus=True):
     """Select the exact live window in the actual keyboard-driven Dock menu.
 
     The selected root can legitimately resolve to its modal descendant; callers
     supply that expected focus identity rather than replacing the selected root.
+    A caller testing deferred activation can inspect the accepted action before it focuses.
     """
     assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
                          'tile_left', 'tile_right', 'tile_top_left', 'tile_top_right',
@@ -220,7 +221,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                     and last.get('operation','activate')==operation and last.get('popup')==parts[0]
                     and last.get('opening')==parts[-1] and last.get('status')=='accepted'
                     and last.get('consumed') is True and not last.get('replayed'))
-                focus = operation!='activate' or any(w['id']==expected and w['active']
+                focus = not wait_for_focus or operation!='activate' or any(w['id']==expected and w['active']
                             for w in control.state()['state']['windows'])
                 return diagnostic if menu() is None and accepted and focus else None
             diagnostic = wait(completed, 'original menu action accepted and popup closed')
