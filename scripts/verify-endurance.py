@@ -93,24 +93,29 @@ class Workload:
 
     def exercise(self, cycle, send, result):
         token = f'endurance-{cycle}'
-        result['step'] = 'XWayland keyboard'
+        result.update(step='XWayland keyboard', target='x11', action='focus_editor')
         self.input_editor('x11', send)
+        result['action'] = 'type_token'
         send('key', 'ctrl+a')
         send('type', '--clearmodifiers', '--', token)
         wait(lambda: self.text('x11') == token, 'XWayland receives the fresh token')
         previous = 'x11'
         completed = []
         for kind in ('gtk', 'chrome', 'qt', 'x11'):
-            result['step'] = f'{previous} clipboard to {kind}'
+            result.update(step=f'{previous} clipboard to {kind}', target=kind, action='copy')
             self.copy(send)
+            result['action'] = 'focus_editor'
             self.input_editor(kind, send)
             # Remove earlier text first. The round trip into X11 must be able
             # to fail even when that client's original token is still present.
+            result['action'] = 'type_replacement'
             send('key', 'ctrl+a')
             send('type', '--clearmodifiers', '--', 'clear-me')
             wait(lambda: self.text(kind) == 'clear-me', f'{kind} received the replacement text')
+            result['action'] = 'clear_editor'
             send('key', 'ctrl+a', 'BackSpace')
             wait(lambda: self.text(kind) == '', f'{kind} editor was cleared')
+            result['action'] = 'paste'
             send('key', 'ctrl+v')
             wait(lambda: self.text(kind) == token, f'{kind} received the exact clipboard text')
             completed.append(result['step'])
@@ -184,7 +189,20 @@ def exercise(args, run, home, result):
                         remote = RemoteInput(session, run, control)
                         inputs.callback(remote.close, control)
                         send = remote.input
-                    completed = workload.exercise(cycle, send, result['last_attempt'])
+                    try:
+                        completed = workload.exercise(cycle, send, result['last_attempt'])
+                    except Exception:
+                        # The RemoteInput context retires the lease and clears input focus.
+                        before_retirement = dict(monotonic_ns=time.monotonic_ns())
+                        result['failure_before_input_retirement'] = before_retirement
+                        try:
+                            target = result['last_attempt']['target']
+                            before_retirement['observed_editor_text'] = workload.text(target)
+                            before_retirement['state'] = desk.state()
+                            before_retirement['metrics'] = control.request('metrics')
+                        except Exception as error:
+                            before_retirement['capture_error'] = repr(error)
+                        raise
                 alive()
                 return dict(cycle=cycle, phase=phase, input=args.input, transfers=completed)
 
