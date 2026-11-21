@@ -14,7 +14,8 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
     def ready():
         state = control.state()['state']
         target = next((w for w in state['windows'] if w['id'] == window_id), None)
-        shell = next((w for w in state['windows'] if w['role'] == 'shell' and w['mapped']), None)
+        shell = next((w for w in state['windows'] if w.get('shell_panel') == 'dock'
+                      and w['mapped'] and w['visible'] and w['buffer']), None)
         path = run / 'shell-state.json'
         if not target or not shell or not path.exists():
             return None

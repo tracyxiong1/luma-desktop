@@ -1,0 +1,44 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -2363,25 +2363,34 @@
+                                     SelectionTarget::Primary => &mut xwm.primary,
+                                 };
+ 
+-                                if let Some(transfer) = selection
++                                if let Some(index) = selection
+                                     .outgoing
+-                                    .iter_mut()
+-                                    .find(|t| t.request.requestor == requestor)
++                                    .iter()
++                                    .position(|t| t.request.requestor == requestor)
+                                 {
+-                                    match read_selection_callback(&xwm.conn, &xwm.atoms, fd.as_fd(), transfer)
+-                                    {
++                                    let transfer = &mut selection.outgoing[index];
++                                    let await_property = match read_selection_callback(
++                                        &xwm.conn, &xwm.atoms, fd.as_fd(), transfer,
++                                    ) {
+                                         Ok(OutgoingAction::WaitForReadable) => {
+                                             return Ok(PostAction::Continue);
+                                         }
+                                         Ok(OutgoingAction::WaitForProperty) => {
+                                             return Ok(PostAction::Disable);
+-                                        } // transfer ongoing
+-                                        Ok(_) => {}
++                                        }
++                                        Ok(OutgoingAction::DoneReading) => !transfer.sent_finished,
++                                        Ok(OutgoingAction::Done) => false,
+                                         Err(err) => {
+                                             warn!(?err, "Transfer aborted");
++                                            false
+                                         }
+                                     };
+                                     let _ = transfer.token.take();
++                                    // Completed requests have already received SelectionNotify.
++                                    // Retaining one makes the next request emit a stale failure.
++                                    if !await_property {
++                                        selection.outgoing.remove(index);
++                                    }
+                                 }
+ 
+                                 Ok(PostAction::Remove)

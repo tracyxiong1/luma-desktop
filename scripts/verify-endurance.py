@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Run repeatable mixed desktop input while sampling the owned session's resources."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import select
+import signal
+import statistics
+import tempfile
+import time
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
+RESOURCE = runpy.run_path(str(ROOT / 'scripts/measure-idle-resources.py'))
+TITLES = {'gtk': 'Luma GTK Probe', 'qt': 'Luma Notes',
+          'chrome': 'Luma Chromium Probe', 'x11': 'Luma X11 Probe'}
+CLIENTS = {'gtk': 'gtk_pid', 'qt': 'demo_pid', 'chrome': 'chromium_pid', 'x11': 'x11_pid'}
+SERVICE_PIDS = ('session_pid', 'compositor_pid', 'shell_pid', 'dbus_pid', 'xwayland_pid')
+REFERENCE = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+
+
+def log_sample(path, value):
+    with path.open('a') as stream:
+        stream.write(json.dumps(value, separators=(',', ':')) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def write_result(path, value):
+    staging = path.with_suffix('.tmp')
+    staging.write_text(json.dumps(value, indent=2) + '\n')
+    staging.replace(path)
+
+
+class Workload:
+    def __init__(self, desktop):
+        self.desktop = desktop
+        self.run = desktop.run
+        self.control = desktop.control
+        windows = wait(self.find_clients, 'Qt, GTK3, Chromium and XWayland are mapped', 30)
+        self.originals = {key: (row['id'], row['pid'], row['window_generation'])
+                          for key, row in windows.items()}
+
+    def find_clients(self):
+        windows = self.desktop.state()['windows']
+        ready = {key: row for key, pid_key in CLIENTS.items() for row in windows
+                 if row['pid'] == self.desktop.session[pid_key] and row['mapped'] and row['visible']
+                 and row['buffer'] and row['title'] == TITLES[key]}
+        return ready if ready.keys() == TITLES.keys() else None
+
+    def window(self, kind):
+        identity, pid, generation = self.originals[kind]
+        row = next((w for w in self.desktop.state()['windows'] if w['id'] == identity), None)
+        assert row and (row['pid'], row['window_generation']) == (pid, generation), kind
+        return row
+
+    def input_editor(self, kind, send):
+        window = self.window(kind)
+        activate_window(self.control, self.run, window['id'], send)
+        window = self.window(kind)
+        dx, dy = {'qt': (100, 180), 'chrome': (120, 150)}.get(kind, (0, 0))
+        if kind in ('gtk', 'x11'):
+            left, top, width, height = SESSION['read'](self.run / f'{kind}-geometry.json')['entry']
+            dx = left + width // 2 - window['geometry_offset']['x']
+            dy = top + height // 2 - window['geometry_offset']['y']
+        send('mousemove', window['x'] + dx, window['y'] + dy, 'click', 1)
+
+    def text(self, kind):
+        if kind in ('gtk', 'x11'):
+            return SESSION['read'](self.run / f'{kind}-state.json').get('text')
+        if kind == 'chrome':
+            title = self.window(kind)['title']
+            return '' if title == 'Luma Chromium |' else title.removeprefix('Luma Chromium | ')
+        path = self.run / 'input.txt'
+        return path.read_text() if path.is_file() else None
+
+    def copy(self, send):
+        previous = self.control.request('metrics')['clipboard_generation']
+        send('key', 'ctrl+a', 'ctrl+c')
+        wait(lambda: self.control.request('metrics')['clipboard_generation'] > previous,
+             'the focused client published a new clipboard selection')
+
+    def exercise(self, cycle, send, result):
+        token = f'endurance-{cycle}'
+        result['step'] = 'XWayland keyboard'
+        self.input_editor('x11', send)
+        send('key', 'ctrl+a')
+        send('type', '--clearmodifiers', '--', token)
+        wait(lambda: self.text('x11') == token, 'XWayland receives the fresh token')
+        previous = 'x11'
+        completed = []
+        for kind in ('gtk', 'chrome', 'qt', 'x11'):
+            result['step'] = f'{previous} clipboard to {kind}'
+            self.copy(send)
+            self.input_editor(kind, send)
+            # Remove earlier text first. The round trip into X11 must be able
+            # to fail even when that client's original token is still present.
+            send('key', 'ctrl+a')
+            send('type', '--clearmodifiers', '--', 'clear-me')
+            wait(lambda: self.text(kind) == 'clear-me', f'{kind} received the replacement text')
+            send('key', 'ctrl+a', 'BackSpace')
+            wait(lambda: self.text(kind) == '', f'{kind} editor was cleared')
+            send('key', 'ctrl+v')
+            wait(lambda: self.text(kind) == token, f'{kind} received the exact clipboard text')
+            completed.append(result['step'])
+            previous = kind
+        return completed
+
+
+def sample_resources(start, session, roots):
+    tree = RESOURCE['measure_tree'](session['session_pid'], set())
+    assert set(roots.values()) <= tree.keys(), 'a session root disappeared or left its process tree'
+    values = [row['pss_kib'] for row in tree.values()]
+    return dict(elapsed_seconds=round(time.monotonic() - start, 3), process_count=len(tree),
+                pss_kib=sum(values) if all(value is not None for value in values) else None,
+                pss_unreadable_pids=[pid for pid, row in tree.items() if row['pss_kib'] is None],
+                roots={name: dict(tree[pid], fds=len(os.listdir(f'/proc/{pid}/fd')),
+                                  threads=len(os.listdir(f'/proc/{pid}/task'))) for name, pid in roots.items()})
+
+
+def memory_summary(samples):
+    comparable = [(r['elapsed_seconds'], r['pss_kib']) for r in samples if r['pss_kib'] is not None]
+    if len(comparable) != len(samples) or len(comparable) < 2:
+        return {'samples_with_total_pss': len(comparable), 'samples': len(samples)}
+    width = min(5, len(samples) // 2)
+    times, values = zip(*comparable)
+    initial = statistics.median(values[:width])
+    final = statistics.median(values[-width:])
+    budget = max(initial * .1, 128 * 1024)
+    slope = statistics.linear_regression(times, values).slope
+    return dict(samples=len(samples), median_window_samples=width, initial_kib=initial, final_kib=final,
+                growth_kib=final-initial, growth_budget_kib=budget, within_growth_budget=final-initial <= budget,
+                slope_kib_per_hour=round(slope*3600, 2))
+
+
+def exercise(args, run, home, result):
+    flags = ('--with-gtk', '--with-chromium', '--with-x11', '--profile', args.profile)
+    rfb = args.input == 'rfb'
+    with SESSION['launch'](run, home, None, remote=rfb, extra_args=flags) as (process, session):
+        ids = (*SERVICE_PIDS, *CLIENTS.values())
+        roots = {key.removesuffix('_pid'): session[key] for key in ids}
+        if rfb:
+            roots.update(zip(('exporter', 'gateway'), session['remote_pids'], strict=True))
+        roots['xvfb'] = SESSION['read'](run / 'backend-display.json')['server_pid']
+        assert len(set(roots.values())) == len(roots)
+        result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'], roots=roots)
+        binary = Path(f"/proc/{roots['compositor']}/exe")
+        assert RESOURCE['digest'](binary) == session['compositor_build']['sha256']
+        with ControlClient(session['runtime']) as control, ExitStack() as stack:
+            desk = SESSION['Desktop'](run, session, control)
+            workload = Workload(desk)
+            result['original_windows'] = workload.originals
+            poll = select.poll()
+            for pid in roots.values():
+                fd = os.pidfd_open(pid)
+                stack.callback(os.close, fd)
+                poll.register(fd, select.POLLIN)
+
+            def alive():
+                assert not poll.poll(0), 'an original session process exited'
+                live = SESSION['read'](run / 'session.json')
+                assert live['session_status'] == 'running'
+                assert live['shell_restarts'] == live['remote_restarts'] == 0, 'a supervised process restarted'
+                if rfb:
+                    assert live['remote_status'] == 'running', live['remote_status']
+
+            def one_cycle(cycle, phase):
+                alive()
+                result['last_attempt'] = dict(cycle=cycle, phase=phase, input=args.input)
+                with ExitStack() as inputs:
+                    send = desk.send
+                    if rfb:
+                        remote = RemoteInput(session, run, control)
+                        inputs.callback(remote.close, control)
+                        send = remote.input
+                    completed = workload.exercise(cycle, send, result['last_attempt'])
+                alive()
+                return dict(cycle=cycle, phase=phase, input=args.input, transfers=completed)
+
+            try:
+                for cycle in range(1, args.warmup + 1):
+                    log_sample(run.parent / 'samples.jsonl', one_cycle(cycle, 'warmup'))
+                start = time.monotonic()
+                deadline = start + args.seconds
+                samples = []
+                while True:
+                    cycle = args.warmup + len(samples) + 1
+                    event = one_cycle(cycle, 'steady')
+                    reading = sample_resources(start, session, roots)
+                    samples.append(reading)
+                    log_sample(run.parent / 'samples.jsonl', {**event, **reading})
+                    result['steady_cycles'] = len(samples)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if poll.poll(round(min(remaining, args.period) * 1000)):
+                        alive()
+                result.update(elapsed_seconds=round(time.monotonic() - start, 3),
+                              memory=memory_summary(samples))
+            except Exception:
+                try:
+                    result['failure_state'] = desk.state()
+                    capture(session['display'], session['xauthority'], run.parent / 'failure.png',
+                            session['host_window'])
+                except Exception as error:
+                    result['failure_capture_error'] = repr(error)
+                raise
+    assert process.returncode == 0, process.returncode
+
+
+def interrupt(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--seconds', type=int, default=72 * 3600)
+    parser.add_argument('--period', type=int, default=60, help='idle seconds between measured cycles')
+    parser.add_argument('--warmup', type=int, default=5, help='number of cycles before steady measurement')
+    parser.add_argument('--input', choices=('native', 'rfb'), default='native')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--report-dir', type=Path, help='new directory for the isolated run and measurements')
+    args = parser.parse_args()
+    if min(args.seconds, args.period, args.warmup) < 1:
+        parser.error('seconds, period and warmup must be positive')
+    signal.signal(signal.SIGTERM, interrupt)
+    if args.report_dir:
+        base = args.report_dir.resolve()
+        base.mkdir(mode=0o700, parents=True)
+    else:
+        parent = ROOT / '.local/verification'
+        parent.mkdir(exist_ok=True)
+        base = Path(tempfile.mkdtemp(prefix='endurance-', dir=parent))
+    home, run, report = base / 'home', base / 'live', base / 'result.json'
+    home.mkdir(mode=0o700)
+    identities = [path_identity(p) for p in REFERENCE]
+    result = dict(status='running', started_ns=time.time_ns(), requested_seconds=args.seconds, input=args.input,
+                  warmup_cycles=args.warmup, period_seconds=args.period, driver_pid=os.getpid(),
+                  driver_start_ticks=RESOURCE['process_stat'](os.getpid())[0],
+                  driver_sha256=RESOURCE['digest'](Path(__file__)))
+    write_result(report, result)
+    print(base, flush=True)
+    try:
+        exercise(args, run, home, result)
+        assert result['elapsed_seconds'] >= args.seconds
+        assert [path_identity(p) for p in REFERENCE] == identities, 'reference display changed'
+        result['status'] = 'finished'
+    except KeyboardInterrupt:
+        result['status'] = 'interrupted'
+    except Exception as error:
+        result.update(status='failed', error=str(error), traceback=traceback.format_exc())
+    finally:
+        result['completed_ns'] = time.time_ns()
+        write_result(report, result)
+    print(result['status'], result.get('error', ''), flush=True)
+    if result['status'] != 'finished':
+        raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    main()

@@ -123,6 +123,10 @@
     {
       "path": "dependencies/smithay/0030-x11-window-group-modality.patch",
       "sha256": "ff32130c1d0be89928e7f882a831e174ee8804986a1b9f6ebf066ac5757edc45"
+    },
+    {
+      "path": "dependencies/smithay/0031-x11-completed-selection-transfer.patch",
+      "sha256": "e646ff622d7e290f19379b9083268829f0456331322979feb65a18406ca30428"
     }
   ]
 }

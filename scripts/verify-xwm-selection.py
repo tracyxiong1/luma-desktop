@@ -215,6 +215,27 @@ def main():
             assert bytes(output)==source.read_bytes()
             record('native custom MIME TARGETS and large INCR transfer arrive byte-exact at X11', bytes=len(output), sha256=hashlib.sha256(output).hexdigest())
 
+            # Reuse the original requestor and its property. A completed
+            # transfer must not send another (failure) SelectionNotify.
+            short = run / 'short-source.bin'
+            for value in (b'first native selection', b'next native selection'):
+                short.write_bytes(value)
+                activate(native)
+                serial = fixture.state()['input_serial']
+                ev('key', 'a')
+                wait(lambda: fixture.state()['input_serial'] != serial, 'fresh native input serial')
+                generation = control.request('metrics')['clipboard_generation']
+                fixture.command('offer', mime, short)
+                wait(lambda: control.request('metrics')['clipboard_generation'] > generation, 'fresh native offer')
+                activate(x11)
+                raw.convert(requester, mime)
+                response = wait(lambda: raw.take(31, lambda e: e.requestor == requester
+                                    and e.target == raw.atom(mime)), 'notification for the current selection')
+                assert response.property == raw.atom('_LUMA_TEST_SELECTION'), 'stale selection failure'
+                assert raw.property_value(requester, response.property) == (raw.atom(mime), 8, value)
+                raw.delete(requester, response.property)
+            record('consecutive completed selections reuse the same X11 property without stale failures')
+
             announce('UTF8_STRING')
             fixture.command(f'receive text/plain;charset=utf-8 {run/"failed.bin"} 0')
             transfer = request('UTF8_STRING'); raw.notify(transfer, success=False)
