@@ -12,6 +12,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_wallpaper import ASSET, filled, near
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,7 +71,8 @@ def main():
             wait(lambda: note()['minimized'] and not note()['active'], 'real Notes titlebar minimize')
             wait(lambda: original['id'] not in control.request('metrics')['presented_windows'], 'Notes absent from rendered scene')
             image = capture(session['display'], session['xauthority'], run / 'minimized.png', session['host_window'])
-            assert image.getpixel((original['x'] + 100, original['y'] + 100)) == (26, 26, 26)
+            point = original['x'] + 100, original['y'] + 100
+            assert near(image.getpixel(point), filled(image.size).getpixel(point))
             assert note()['mapped'] and note()['buffer']['width'] == 600
             record('titlebar minimizes the real Notes surface; pixels clear while the buffer and ID remain')
 
@@ -137,6 +139,7 @@ def main():
                  *[value for key, value in current.items() if key.endswith('_pid') and isinstance(value, int)]])
             result['passed'] = result.get('passed', False) and result['cleanup']
         sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml',
+                   ROOT/'shell/WallpaperWindow.qml', ROOT/'ui/Luma/WallpaperImage.qml', ROOT/'scripts/validation_wallpaper.py', ASSET,
                    *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
         result['source_sha256'] = {str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
         run.mkdir(parents=True, exist_ok=True)

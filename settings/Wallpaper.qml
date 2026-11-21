@@ -19,6 +19,7 @@ ScrollView {
     function diagnostics() {
         return {choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
                 busy: !!wallpaper && wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
+                using_default: preview.usingDefault,
                 output_choice: settingsWindow.box(outputChoice), output_names: outputChoice.model.map(row => row.name),
                 selected_output: outputChoice.currentValue || "", output_popup: outputChoice.popup.visible,
                 fit_choice: settingsWindow.box(fitChoice), image_fit: wallpaper ? wallpaper.imageFit : "",
@@ -85,10 +86,10 @@ ScrollView {
                 Luma.WallpaperImage {
                     id: preview
                     anchors.fill: parent
-                    source: root.visible && root.wallpaper ? root.wallpaper.source : ""
+                    customSource: root.wallpaper ? root.wallpaper.source : ""
+                    loadImage: root.visible && !!root.wallpaper
                     placement: root.wallpaper ? root.wallpaper.imageFit : "fill"
                     asynchronous: true
-                    cache: false
                     sourceSize.width: 640
                     sourceSize.height: 480
                     Accessible.name: "Wallpaper preview"
@@ -120,7 +121,8 @@ ScrollView {
                 model: [{label: "Fill", value: "fill"}, {label: "Fit", value: "fit"},
                         {label: "Stretch", value: "stretch"}]
                 currentIndex: indexOfValue(root.wallpaper ? root.wallpaper.imageFit : "fill")
-                enabled: !!root.wallpaper && root.wallpaper.configured && !root.wallpaper.busy && !chooser.visible
+                enabled: !!root.wallpaper && root.wallpaper.configured && !preview.usingDefault
+                         && !root.wallpaper.busy && !chooser.visible
                 Accessible.name: "Wallpaper scaling"
                 onActivated: root.wallpaper.setImageFit(currentValue)
             }
@@ -131,7 +133,9 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: !root.wallpaper ? "" : root.wallpaper.busy ? "Importing image…" : root.wallpaper.message
+            text: !root.wallpaper ? "" : root.wallpaper.busy ? "Importing image…"
+                  : root.wallpaper.message || (root.wallpaper.configured && preview.usingDefault
+                      ? "The saved image could not be read." : "")
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: root.wallpaper && root.wallpaper.busy ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong

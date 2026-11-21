@@ -20,9 +20,9 @@ Window {
     Luma.WallpaperImage {
         id: image
         anchors.fill: parent
-        source: backgroundWindow.background ? backgroundWindow.background.source : ""
+        customSource: backgroundWindow.background ? backgroundWindow.background.source : ""
+        loadImage: !!backgroundWindow.background
         asynchronous: true
-        cache: false
         retainWhileLoading: true
         placement: backgroundWindow.background ? backgroundWindow.background.imageFit : "fill"
         onStatusChanged: {

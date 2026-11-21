@@ -7,6 +7,7 @@ from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_wallpaper import ASSET, PIXEL_TOLERANCE, crop_delta
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
 ROOT=Path(__file__).resolve().parents[1]
@@ -38,6 +39,7 @@ def main():
         *sorted((ROOT/'shell').glob('*.py')),*sorted((ROOT/'shell').glob('*.qml')),*sorted((ROOT/'settings').glob('*.*')),
         *[ROOT/'scripts'/name for name in ['run-session.sh','run-session.py','native_window_owners.py','application_service.py','application_process.py','application_journal.py','x11_client_identity.py','validation.py','validation_dock.py','validation_remote.py','verify-shell-accessibility.py','verify-remote-input-integration.py','control_client.py','qt_runtime.py','capture.py']],ROOT/'tests/clients/gtk_probe.py',ROOT/'tests/clients/chromium.html',ROOT/'tests/clients/atspi_probe.py',ROOT/'tests/clients/launcher_probe.py',ROOT/'tests/clients/modal_probe.py',ROOT/'tests/clients/qt_bootstrap.py',ROOT/'scripts/application_model.py',ROOT/'scripts/desktop_catalog.py']
     sources += [ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json']
+    sources += [ASSET, ROOT/'scripts/validation_wallpaper.py', ROOT/'ui/Luma/WallpaperImage.qml']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     result=dict(scope='single-output workspaces through actual Shell/shortcuts, no direct mutation RPC',input_mode='RFB'if args.remote_input else'Native XTEST',gpu_validation=False,top_panel=args.top_panel,top_menu=args.top_menu,menu_entry=args.menu_entry,bar_navigation=args.bar_navigation,bar_atspi=args.bar_atspi,bar_pointer=args.bar_pointer,bar_state=args.bar_state,wayland_child_admission=args.wayland_child_admission,native_owner_admission=args.native_owner_admission,retired_instance_bind=args.retired_instance_bind,retirement_backend=args.retirement_backend,capacity=args.capacity,pointer=args.pointer,hidden_output=args.hidden_output,atspi_actions=args.atspi_actions,toolkits=args.toolkits,shell_recovery=args.shell_recovery,x11_launch=args.x11_launch,owner_binding_race=args.owner_binding_race,owner_binding_transition=args.owner_binding_transition,first_map_admission=args.first_map_admission,owner_proof_admission=args.owner_proof_admission,checks=[],snapshots=[],source_sha256={str(p.relative_to(ROOT)):digest(p)for p in sources})
     process=session=remote=actor=unmanaged_process=None
@@ -857,11 +859,13 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 if args.retirement_backend=='x11':assert held['values']['owner_binding']==window(original['id'])['x11_owner']['binding']
                 else:assert held['values']['client_generation']==original['client_generation']
                 result['native_child_held']=held;result['native_child_before_binding']=window(original['id'])
-                snapshot('native-child-held');time.sleep(.15);capture(session['display'],session['xauthority'],run/'native-child-held.png',session['host_window'])
-                pixels=json.loads(subprocess.check_output(['/usr/bin/python3','-c','from PIL import Image;import json,sys;im=Image.open(sys.argv[1]);print(json.dumps(im.crop(tuple(map(int,sys.argv[2:]))).getcolors()))',str(run/'native-child-held.png'),str(original['x']+50),str(original['y']+90),str(original['x']+150),str(original['y']+150)],text=True))
+                snapshot('native-child-held');time.sleep(.15)
+                frame=capture(session['display'],session['xauthority'],run/'native-child-held.png',session['host_window'])
+                x,y=original['x'],original['y']
+                pixels=crop_delta(frame,(x+50,y+90,x+150,y+150))
                 ev('mousemove',original['x']+120,original['y']+80,'click',1);ev('type','--clearmodifiers','not-for-native-child');time.sleep(.1)
                 result['native_child_pixels']=pixels;result['native_child_client_before_binding']=child_state()
-                isolated=not window(original['id'])['visible']and pixels==[[6000,[26,26,26]]]and child_state()['windows'][0]['text']==''
+                isolated=not window(original['id'])['visible']and pixels<=PIXEL_TOLERANCE and child_state()['windows'][0]['text']==''
                 if args.retired_instance_bind:
                     activate_window_menu(control,run,original['id'],ev);ev('type','--clearmodifiers','before-retire')
                     wait(lambda:child_state()['windows'][0]['text']=='before-retire','live original child input before actual instance retirement')
@@ -1085,11 +1089,11 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     time.sleep(.15)
                     assert spaces()==before_space and read('shell-state.json')['workspace_actions']['last']==before_action
                     record('cached hidden desktop action is ignored without a new request or workspace mutation')
-                snapshot('empty-second');capture(session['display'],session['xauthority'],run/'empty-second.png',session['host_window'])
-                pixels=json.loads(subprocess.check_output(['/usr/bin/python3','-c',
-                    'from PIL import Image;import sys,json;im=Image.open(sys.argv[1]);print(json.dumps(im.crop(tuple(map(int,sys.argv[2:]))).getcolors()))',
-                    str(run/'empty-second.png'),str(note['x']+50),str(note['y']+90),str(note['x']+150),str(note['y']+150)],text=True))
-                assert pixels==[[6000,[26,26,26]]],pixels
+                snapshot('empty-second')
+                frame=capture(session['display'],session['xauthority'],run/'empty-second.png',session['host_window'])
+                x,y=note['x'],note['y']
+                pixels=crop_delta(frame,(x+50,y+90,x+150,y+150))
+                assert pixels<=PIXEL_TOLERANCE,pixels
                 result['empty_desktop_crop']=pixels
                 ev('mousemove',note['x']+100,note['y']+180,'click',1)
                 ev('type','--clearmodifiers','hidden-must-not-type');time.sleep(.15);assert(run/'input.txt').read_text()=='desktop-one'
@@ -1160,15 +1164,14 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     result['first_map_held']=held
                     snapshot('first-map-before-instance-bind')
                     time.sleep(.15)
-                    capture(session['display'],session['xauthority'],run/'first-map-held.png',session['host_window'])
-                    pixels=json.loads(subprocess.check_output(['/usr/bin/python3','-c',
-                        'from PIL import Image;import sys,json;im=Image.open(sys.argv[1]);print(json.dumps(im.crop(tuple(map(int,sys.argv[2:]))).getcolors()))',
-                        str(run/'first-map-held.png'),str(late['x']+50),str(late['y']+90),str(late['x']+150),str(late['y']+150)],text=True))
+                    frame=capture(session['display'],session['xauthority'],run/'first-map-held.png',session['host_window'])
+                    x,y=late['x'],late['y']
+                    pixels=crop_delta(frame,(x+50,y+90,x+150,y+150))
                     result['first_map_pixels']=pixels;result['first_map_window']=window(late['id'])
                     ev('mousemove',late['x']+120,late['y']+80,'click',1)
                     ev('type','--clearmodifiers','not-for-hidden-window');time.sleep(.1)
                     result['first_map_client']=delay_state()
-                    isolated=not window(late['id'])['visible']and pixels==[[6000,[26,26,26]]]and delay_state()['windows'][0]['text']==''
+                    isolated=not window(late['id'])['visible']and pixels<=PIXEL_TOLERANCE and delay_state()['windows'][0]['text']==''
                     (run/'owner-gate/release').touch()
                     result['first_map_release']=wait(lambda:read('owner-gate/released.json'),'original first-map instance bind explicitly released')
                     assert result['first_map_release']['explicit']

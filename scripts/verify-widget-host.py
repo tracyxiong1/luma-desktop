@@ -20,13 +20,13 @@ from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_wallpaper import ASSET, filled, near
 from widget_host import DEFAULT_WIDGETS, MAX_FRAME, MAX_MANIFEST, SNAPSHOT_NAME, WidgetProvider
 
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 PANEL = (244, 246, 250)
-BACKDROP = (26, 26, 26)
 SAMPLE_X = (130, 258)
 
 
@@ -118,7 +118,12 @@ def painted(desk, name, y=74, *, columns=SAMPLE_X, color=PANEL):
     def frame():
         session = desk.session
         image = capture(session['display'], session['xauthority'], desk.run/(name+'.png'), session['host_window'])
-        return image if all(image.getpixel((x, y)) == color for x in columns) else None
+        if color is None:
+            reference = filled(image.size)
+            matches = all(near(image.getpixel((x, y)), reference.getpixel((x, y))) for x in columns)
+        else:
+            matches = all(image.getpixel((x, y)) == color for x in columns)
+        return image if matches else None
     return wait(frame, 'rendered pixels of '+name)
 
 
@@ -204,7 +209,7 @@ def native(desk, record):
     wait(lambda: (w := widget_state(desk))['status'] == 'restart_limited' and w['pid'] is None,
          'provider restart budget is exhausted')
     assert not snapshot(desk)
-    painted(desk, 'after-restart-limit', color=BACKDROP)
+    painted(desk, 'after-restart-limit', color=None)
     desktop(desk, False)
     assert active_note(desk)['id'] == note['id']
     desk.send('key', 'End', 'y')
@@ -233,7 +238,8 @@ def remote(desk, client, expected, record):
     widget_y = round(calendar['y'] + calendar['height'] + 8 + 32)
     image = painted(desk, 'custom-calendar', widget_y)
     assert image.getpixel((130, 74)) == PANEL
-    assert image.getpixel((800+130, widget_y)) == BACKDROP
+    reference = filled((outputs[1]['physical_width'], outputs[1]['physical_height']))
+    assert near(image.getpixel((800+130, widget_y)), reference.getpixel((130, widget_y)))
     painted(desk, 'custom-second-row', widget_y+56)
     record('authenticated RFB exposes four custom cards below the calendar on only the primary output',
            secondary_scale=outputs[1]['scale'], widget_rows=len(rows))
@@ -252,7 +258,8 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='widget-host-', dir=directory))
     paths = [Path(__file__), ROOT/'scripts/run-session.py', ROOT/'scripts/widget_host.py',
              ROOT/'shell/main.py', ROOT/'shell/WallpaperWindow.qml', ROOT/'shell/DesktopWidgets.qml',
-             ROOT/'shell/desktop_widgets.py', ROOT/'ui/tokens.json']
+             ROOT/'shell/desktop_widgets.py', ROOT/'ui/tokens.json', ROOT/'scripts/validation_wallpaper.py',
+             ROOT/'ui/Luma/WallpaperImage.qml', ASSET]
     result = dict(passed=False, checks=[], source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
 

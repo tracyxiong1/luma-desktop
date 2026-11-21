@@ -16,6 +16,7 @@ from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_wallpaper import ASSET
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,7 +108,8 @@ def main():
              ROOT/'scripts/verify-wallpaper.py', ROOT/'scripts/desktop_preferences.py', ROOT/'scripts/wallpaper.py',
              ROOT/'shell/desktop_calendar.py', ROOT/'shell/desktop_items.py', ROOT/'shell/DesktopCalendar.qml',
              ROOT/'shell/WallpaperWindow.qml', ROOT/'shell/DesktopItemsWindow.qml',
-             ROOT/'settings/main.py', ROOT/'settings/Wallpaper.qml', ROOT/'settings/Displays.qml', ROOT/'ui/tokens.json']
+             ROOT/'settings/main.py', ROOT/'settings/Wallpaper.qml', ROOT/'settings/Displays.qml', ROOT/'ui/tokens.json',
+             ROOT/'ui/Luma/WallpaperImage.qml', ROOT/'scripts/validation_wallpaper.py', ASSET]
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, core_builds=[])
 
@@ -130,7 +132,8 @@ def main():
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)
-                assert not pref.exists() and not current(desk) and not wallpaper.background(desk)
+                assert not pref.exists() and not current(desk)
+                wait(lambda: wallpaper.background(desk), 'bundled background without the calendar')
                 set_calendar(desk, True)
                 wallpaper.key(desk, 'd')
                 wait(lambda: items.workspace.model(desk)['desktop_shown'], 'actual Show Desktop')
@@ -186,7 +189,7 @@ def main():
                 wait(lambda: not image_path.exists(), 'actual Use Default clears wallpaper')
                 wallpaper.key(desk, 'd')
                 wait(lambda: items.workspace.model(desk)['desktop_shown'], 'Show Desktop after clearing wallpaper')
-                wallpaper.pixels(desk, 'calendar-default-again', (26, 26, 26))
+                wallpaper.default_pixels(desk, 'calendar-default-again')
                 assert wallpaper.background(desk)['id'] == panel_id and current(desk)
                 record('clearing the wallpaper keeps the same calendar and its enabled preference')
 
@@ -211,11 +214,15 @@ def main():
                            panel=panel['id'], highlight=highlight(desk, 'scaled-calendar'))
 
                     set_calendar(desk, False, keyboard=True)
-                    wait(lambda: not wallpaper.background(desk) and not view(desk).get('shown'),
-                         'disabling the calendar removes its surface when no image is configured')
+                    wait(lambda: not view(desk).get('shown'), 'disabling the calendar hides its widget')
+                    assert wallpaper.background(desk)['id'] == panel['id']
                     assert pref.read_text() == '0\n'
                     assert items.row(desk, 'One folder') and items.panel(desk, 'desktop_items')
-                    record('the real narrow Settings keyboard control disables only the calendar')
+                    wallpaper.key(desk, 'd')
+                    wait(lambda: items.workspace.model(desk)['desktop_shown'], 'expose the remaining desktop')
+                    pixels = wallpaper.default_pixels(desk, 'scaled-default-without-calendar')
+                    record('the narrow Settings keyboard control removes the calendar while retaining the default wallpaper',
+                           pixels=pixels)
                 finally:
                     client.close(control)
         result['passed'] = True

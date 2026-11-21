@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import time
 
@@ -15,6 +16,7 @@ from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_wallpaper import ASSET, filled, near
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +74,42 @@ def pixels(desk, name, expected, tolerance=0):
     return wait(sample, 'isolated displayed pixels match '+name)
 
 
+def default_pixels(desk, name):
+    points = ((.36, .25), (.5, .5), (.83, .66), (.25, .76))
+
+    def sample():
+        session = desk.session
+        image = capture(session['display'], session['xauthority'], desk.run/(name+'.png'), session['host_window'])
+        reference = filled(image.size)
+        at = [(round(image.width*x), round(image.height*y)) for x, y in points]
+        actual = [image.getpixel(point) for point in at]
+        return actual if all(near(pixel, reference.getpixel(point)) for pixel, point in zip(actual, at)) else None
+
+    return wait(sample, 'actual desktop presents the bundled wallpaper')
+
+
+def default_preview(desk):
+    def sample():
+        view = ui(desk).get('wallpaper', {})
+        settings = desk.window(SETTINGS)
+        if not settings or not view.get('image_ready') or not view.get('using_default'):
+            return None
+        output_scale = desk.state()['outputs'][0]['scale']
+        box, offset = view['preview'], settings['geometry_offset']
+        session = desk.session
+        image = capture(session['display'], session['xauthority'], desk.run/'default-preview.png', session['host_window'])
+        left = round((settings['x'] - offset['x'] + box['x']) * output_scale)
+        top = round((settings['y'] - offset['y'] + box['y']) * output_scale)
+        width = round(box['width'] * output_scale)
+        height = round(box['height'] * output_scale)
+        reference = filled((width, height))
+        points = [(round(width*x), round(height*y)) for x, y in ((.22, .34), (.5, .5), (.72, .67))]
+        actual = [image.getpixel((left+x, top+y)) for x, y in points]
+        return actual if all(near(pixel, reference.getpixel(point)) for pixel, point in zip(actual, points)) else None
+
+    return wait(sample, 'actual Settings preview shows the bundled wallpaper')
+
+
 def settings_page(desk):
     settings = desk.window(SETTINGS)
     if settings is None:
@@ -91,7 +129,8 @@ def main():
     Image.new('RGB', (320, 180), FIRST).save(source)
     stored = profile/'config/wallpaper.png'
     sources = workspace.sources()
-    files = [Path(__file__).resolve(), ROOT/'scripts/capture.py', ROOT/'shell/WallpaperWindow.qml',
+    files = [Path(__file__).resolve(), ROOT/'scripts/capture.py', ROOT/'shell/WallpaperWindow.qml', ASSET,
+             ROOT/'scripts/validation_wallpaper.py', ROOT/'ui/Luma/WallpaperImage.qml',
              ROOT/'scripts/wallpaper.py', ROOT/'scripts/wallpaper_import.py', ROOT/'scripts/raster_image.py']
     files.extend(p for p in (ROOT/'settings').glob('*.*') if p.suffix in ('.py', '.qml'))
     for item in files:
@@ -108,11 +147,23 @@ def main():
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)
-                assert background(desk) is None
-                settings_page(desk)
-                choose_first_image(desk)
-                ready = wait(lambda: background(desk), 'actual wallpaper surface maps')
+                ready = wait(lambda: background(desk), 'bundled image has a background surface on a fresh profile')
                 assert ready['role'] == 'background' and not ready['active']
+                key(desk, 'd')
+                wait(lambda: workspace.model(desk)['desktop_shown'], 'expose the fresh wallpaper')
+                sample = default_pixels(desk, 'bundled-cold-start')
+                assert not stored.exists()
+                key(desk, 'd')
+                wait(lambda: not workspace.model(desk)['desktop_shown'], 'return from Show Desktop')
+                settings_page(desk)
+                preview = default_preview(desk)
+                assert not ui(desk)['wallpaper']['clear']['enabled'] and not ui(desk)['wallpaper']['fit_choice']['enabled']
+                record('a fresh profile presents the bundled wallpaper and previews the same image', pixels=sample, preview=preview)
+                choose_first_image(desk)
+                wait(stored.is_file, 'import publishes a normalized wallpaper copy')
+                background_id = ready['id']
+                ready = wait(lambda: background(desk), 'actual wallpaper surface maps')
+                assert ready['id'] == background_id and ready['role'] == 'background' and not ready['active']
                 assert stored.stat().st_mode & 0o777 == 0o600
                 key(desk, 'd')
                 wait(lambda: workspace.model(desk)['desktop_shown'], 'real Show Desktop')
@@ -195,12 +246,37 @@ def main():
                     record('the same wallpaper surface fills the resized remote output')
 
                     settings_page(desk)
+                    damaged = stored.with_name('damaged.png')
+                    damaged.write_bytes(b'not a normalized image')
+                    damaged.chmod(0o600)
+                    damaged.replace(stored)
+                    wait(lambda: 'saved image could not be read' in ui(desk)['wallpaper']['message'],
+                         'damaged saved image reports the fallback on the actual Wallpaper page')
+                    preview = default_preview(desk)
+                    assert ui(desk)['wallpaper']['clear']['enabled'] and not ui(desk)['wallpaper']['fit_choice']['enabled']
+                    key(desk, 'd')
+                    wait(lambda: workspace.model(desk)['desktop_shown'], 'expose the fallback after decode failure')
+                    fallback = default_pixels(desk, 'damaged-fallback')
+                    key(desk, 'd')
+                    wait(lambda: not workspace.model(desk)['desktop_shown'], 'restore Settings after fallback')
+                    record('an undecodable saved image falls back on the desktop and in the preview', pixels=fallback,
+                           preview=preview)
+
                     click(desk, 'clear')
-                    wait(lambda: not stored.exists() and background(desk) is None, 'real Use Default withdraws wallpaper')
+                    wait(lambda: not stored.exists() and ui(desk)['wallpaper']['using_default'], 'real Use Default restores the bundled image')
+                    preview = default_preview(desk)
                     key(desk, 'd')
                     wait(lambda: workspace.model(desk)['desktop_shown'], 'remote view of default background')
-                    cleared = pixels(desk, 'default', (26, 26, 26), tolerance=1)
-                    record('real Use Default removes the saved copy and brings back desktop background pixels', pixel=cleared)
+                    cleared = default_pixels(desk, 'default')
+                    output = desk.state()['outputs'][0]
+                    size = (output['physical_width'], output['physical_height'])
+                    point = (size[0]//2, size[1]//2)
+                    framebuffer = runpy.run_path(str(ROOT/'scripts/verify-output-churn.py'))['FramebufferSample'](client)
+                    expected = filled(size).getpixel(point)
+                    wire = wait(lambda: sample if near(sample := framebuffer.read(*point), expected) else None,
+                                'bundled wallpaper pixels arrive over authenticated RFB')
+                    record('real Use Default removes the saved copy and restores the image in Settings and over RFB',
+                           pixels=cleared, preview=preview, rfb_pixel=wire)
                 finally:
                     client.close(control)
         assert len(set(result['core_builds'])) == 1

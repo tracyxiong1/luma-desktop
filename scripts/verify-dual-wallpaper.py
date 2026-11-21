@@ -13,6 +13,7 @@ from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import wait
+from validation_wallpaper import ASSET, filled, near
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,6 @@ dual = load('dual-output')
 helpers = wallpaper.helpers
 PRIMARY, SECONDARY = 'winit', 'winit-right'
 LEFT_OLD, LEFT_NEW, RIGHT = (44, 80, 124), (43, 114, 83), (166, 72, 106)
-DEFAULT = (26, 26, 26)
 DUAL = ('--with-virtual-dual-output', '--max-output-size', '3200x2400')
 
 
@@ -66,9 +66,18 @@ def pixels(desk, filename, expected):
     def sample():
         session = desk.session
         image = capture(session['display'], session['xauthority'], desk.run/(filename+'.png'), session['host_window'])
-        values = [image.getpixel((o['x'] + o['width']//2, o['y'] + o['height']//2))
-                  for o in desk.state()['outputs']]
-        return values if values == list(expected) else None
+        values = []
+        for o, color in zip(desk.state()['outputs'], expected, strict=True):
+            point = o['width']//2, o['height']//2
+            actual = image.getpixel((o['x'] + point[0], o['y'] + point[1]))
+            if color is None:
+                reference = filled((o['width'], o['height']))
+                if not near(actual, reference.getpixel(point)):
+                    return None
+            elif actual != color:
+                return None
+            values.append(actual)
+        return values
     return wait(sample, 'actual per-output wallpaper pixels match '+filename)
 
 
@@ -93,7 +102,8 @@ def main():
     paths = ('scripts/verify-dual-wallpaper.py', 'scripts/verify-dual-output.py', 'scripts/verify-wallpaper.py',
              'scripts/wallpaper.py', 'scripts/wallpaper_import.py', 'scripts/raster_image.py',
              'scripts/capture.py', 'shell/WallpaperWindow.qml', 'settings/Wallpaper.qml', 'settings/main.py',
-             'settings/Displays.qml')
+             'settings/Displays.qml', 'scripts/validation_wallpaper.py', 'ui/Luma/WallpaperImage.qml',
+             str(ASSET.relative_to(ROOT)))
     sources.update({path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     result = dict(passed=False, checks=[], core_builds=[], source_sha256=sources)
 
@@ -108,8 +118,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)
                 expose(desk)
-                sample = pixels(desk, 'legacy-primary', (LEFT_OLD, DEFAULT))
-                assert set(backgrounds(desk)) == {PRIMARY}
+                sample = pixels(desk, 'legacy-primary', (LEFT_OLD, None))
+                assert set(backgrounds(desk)) == {PRIMARY, SECONDARY}
                 record('a saved single-display image remains the left primary wallpaper on dual startup', pixels=sample)
 
                 initial = left.read_bytes()
@@ -185,12 +195,14 @@ def main():
                 record('reopening the same profile restores both copies after the local source is gone', pixels=sample)
 
                 select(desk, SECONDARY)
+                original = {name: window['id'] for name, window in backgrounds(desk).items()}
                 wallpaper.click(desk, 'clear')
-                wait(lambda: not right.exists() and set(backgrounds(desk)) == {PRIMARY},
-                     'actual Use Default withdraws just the right wallpaper surface')
+                wait(lambda: not right.exists() and wallpaper.ui(desk)['wallpaper']['using_default'],
+                     'actual Use Default switches just the right wallpaper source')
                 assert left.read_bytes() == left_copy
                 expose(desk)
-                sample = pixels(desk, 'right-default', (LEFT_NEW, DEFAULT))
+                sample = pixels(desk, 'right-default', (LEFT_NEW, None))
+                assert {name: window['id'] for name, window in backgrounds(desk).items()} == original
                 record('Use Default resets only the selected right output', pixels=sample)
         result['passed'] = True
     finally:
