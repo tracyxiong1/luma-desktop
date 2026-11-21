@@ -1,8 +1,10 @@
 # 受控 exporter：固定构建与远程输入终止边界
 
-2026-11-16 当前产品要求四个锁定补丁，新增显式 Shift+Tab 保留；实际新 ELF 为 `8de5a42c957d3113b6472a2768232d9336e0ecfe89fa617336300a120c563718`。可在新目录构建后，使用 `python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v4` 选择；默认启动先解析 `.local/remote-exporter-current`，未设置选择时仍定位原目录并执行当前四补丁锁校验。旧构建保留原路径，不能通过旧 manifest 绕过新锁。选择仅影响未来会话；显式 --remote-exporter-build 保留。
+2026-11-22，第五个锁定补丁把滚轮转发扩展到 RFB 按钮 6 和 7。新构建的运行核验也包含控制按钮上限的 `params.h`。
 
-本轮独立 modifier 23 项、带 Core/网关的完整远程集成 13 项、真实左右/Control Shift+Tab 与持有断线测试已通过，范围见[窗口状态与逆向导航](../../docs/verification/2026-11-16-m1-window-menu-state.md)。独立检查新构建时传入 `--build-dir .local/remote-exporter-current`。source.json 的 status 为最初实验标签，当前产品启用状态以实际启动器、四补丁校验和运行 manifest 为准。
+在新目录构建后，用 `python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v5` 选择它。默认启动先解析 `.local/remote-exporter-current`，未选择时检查 `.local/remote-exporter`。选择影响后续会话。使用 `--remote-exporter-build` 可显式指定同样满足当前来源锁的构建。
+
+2026-11-16 的第四个补丁保留显式 Shift+Tab。该构建的独立 modifier 23 项、集成 13 项及真实 Shift+Tab 输入已验证。[窗口状态与逆向导航](../../docs/verification/2026-11-16-m1-window-menu-state.md)
 
 以下三补丁 ELF、默认原目录与原型结果是 2026-11-06 历史记录。
 
@@ -23,7 +25,7 @@ python3 -B dependencies/remote-exporter/verify_modifiers.py --build-dir .local/r
 
 ## 来源与构建边界
 
-`source.json` 锁定 Debian x11vnc `0.9.16-9` 与 LibVNCServer `0.9.14+dfsg-1+deb12u2` 的六个源码归档，以及十三个开发包的 HTTPS URL、字节数和 SHA256。每个归档先校验再解包；`dpkg-source` 应用发行包的补丁之后，才应用本目录三个已锁定补丁。
+`source.json` 锁定 Debian x11vnc `0.9.16-9` 与 LibVNCServer `0.9.14+dfsg-1+deb12u2` 的六个源码归档，以及十三个开发包的 HTTPS URL、字节数和 SHA256。每个归档先校验再解包。`dpkg-source` 应用发行包的补丁后，再按来源锁的顺序应用本目录的补丁。
 
 构建前同时验证 `.local/remote-debs/` 的三个现有运行包、包内 ELF 和 `.local/remote/` 实际 ELF。LibVNCServer/Client **使用锁定的 Debian 动态库，不在此重编译**；下载其源码仅用于核对实际版本和实现。最终 `ldd` 必须解析到输出目录内的两份锁定 VNC 库，真实验证再核对 `/proc/<pid>/exe` 与 `/proc/<pid>/maps`。原发行版 x11vnc ELF 只作来源对照，新 exporter 位于新输出目录的 `bin/x11vnc`。
 

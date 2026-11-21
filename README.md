@@ -307,8 +307,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 ```bash
 scripts/bootstrap-remote.sh
-scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter-v4
-python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v4
+scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter-v5
+python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v5
 scripts/run-session.sh --with-demo --with-ime --with-remote
 ```
 

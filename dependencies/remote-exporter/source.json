@@ -212,6 +212,11 @@
       "file": "patches/0004-preserve-explicit-shift-tab.patch",
       "sha256": "3d815056ff6a43ab1cafb5ffd5cd34741b2f6b482ce603f6573e7b3082d60169",
       "size": 1990
+    },
+    {
+      "file": "patches/0005-forward-horizontal-wheel-buttons.patch",
+      "sha256": "d26cabe3aaeabc4fe4fa944d35f73d126b2dc15bd044e8e259382643c92d427b",
+      "size": 273
     }
   ],
   "source_packages": [
