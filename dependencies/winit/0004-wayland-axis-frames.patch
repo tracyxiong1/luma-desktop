@@ -1,0 +1,148 @@
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -147,6 +147,45 @@
+     Init,
+ }
+ 
++/// A Wayland host's scroll source.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum WaylandScrollSource {
++    /// Rotating a physical wheel.
++    Wheel,
++    /// Sliding a finger on a touch surface.
++    Finger,
++    /// Continuous scrolling with another input mechanism.
++    Continuous,
++    /// Tilting a physical wheel.
++    WheelTilt,
++}
++
++/// A single axis in a host Wayland scroll frame.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct WaylandScrollAxis {
++    /// Signed surface-logical amount in Wayland coordinates.
++    pub amount: f64,
++    /// Signed wheel movement in 120ths of a detent, or zero when absent.
++    pub value120: i32,
++    /// Whether physical motion was opposite to the reported scroll amount.
++    pub inverted: bool,
++    /// Whether the host ended this axis.
++    pub stop: bool,
++}
++
++/// One host scroll frame in Wayland coordinates.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct WaylandScrollFrame {
++    /// Host timestamp in milliseconds.
++    pub time: u32,
++    /// Source reported by the host.
++    pub source: Option<WaylandScrollSource>,
++    /// Horizontal part of the scroll frame.
++    pub horizontal: WaylandScrollAxis,
++    /// Vertical part of the scroll frame.
++    pub vertical: WaylandScrollAxis,
++}
++
+ /// The kind of an indirect gesture reported by a Wayland host compositor.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum WaylandGestureKind {
+@@ -203,6 +242,10 @@
+ /// Describes an event from a [`Window`].
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum WindowEvent {
++    /// A host Wayland scroll frame with its original source and axis metadata.
++    ///
++    /// The conventional `MouseWheel` event is also delivered.
++    WaylandScroll(WaylandScrollFrame),
+     /// An indirect pointer gesture on a Wayland host.
+     WaylandPointerGesture(WaylandPointerGesture),
+ 
+--- a/src/platform_impl/linux/wayland/seat/pointer/mod.rs
++++ b/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+@@ -7,7 +7,7 @@
+ use tracing::warn;
+ 
+ use sctk::reexports::client::delegate_dispatch;
+-use sctk::reexports::client::protocol::wl_pointer::WlPointer;
++use sctk::reexports::client::protocol::wl_pointer::{self, WlPointer};
+ use sctk::reexports::client::protocol::wl_seat::WlSeat;
+ use sctk::reexports::client::protocol::wl_surface::WlSurface;
+ use sctk::reexports::client::{Connection, Proxy, QueueHandle, Dispatch};
+@@ -23,12 +23,15 @@
+ use sctk::compositor::SurfaceData;
+ use sctk::globals::GlobalData;
+ use sctk::seat::pointer::{
+-    PointerData, PointerDataExt, PointerEvent, PointerEventKind, PointerHandler,
++    AxisScroll, PointerData, PointerDataExt, PointerEvent, PointerEventKind, PointerHandler,
+ };
+ use sctk::seat::SeatState;
+ 
+ use crate::dpi::{LogicalPosition, PhysicalPosition};
+-use crate::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
++use crate::event::{
++    ElementState, MouseButton, MouseScrollDelta, TouchPhase, WaylandScrollAxis, WaylandScrollFrame,
++    WaylandScrollSource, WindowEvent,
++};
+ 
+ use crate::platform_impl::wayland::state::WinitState;
+ use crate::platform_impl::wayland::{self, DeviceId, WindowId};
+@@ -169,11 +172,24 @@
+                         window_id,
+                     );
+                 },
+-                PointerEventKind::Axis { horizontal, vertical, .. } => {
++                PointerEventKind::Axis { time, horizontal, vertical, source } => {
++                    let horizontal = scroll_axis(horizontal);
++                    let vertical = scroll_axis(vertical);
++                    let source = match source {
++                        Some(wl_pointer::AxisSource::Wheel) => Some(WaylandScrollSource::Wheel),
++                        Some(wl_pointer::AxisSource::Finger) => Some(WaylandScrollSource::Finger),
++                        Some(wl_pointer::AxisSource::Continuous) => Some(WaylandScrollSource::Continuous),
++                        Some(wl_pointer::AxisSource::WheelTilt) => Some(WaylandScrollSource::WheelTilt),
++                        _ => None,
++                    };
++                    self.events_sink.push_window_event(
++                        WindowEvent::WaylandScroll(WaylandScrollFrame { time, source, horizontal, vertical }),
++                        window_id,
++                    );
+                     // Get the current phase.
+                     let mut pointer_data = pointer.winit_data().inner.lock().unwrap();
+ 
+-                    let has_discrete_scroll = horizontal.discrete != 0 || vertical.discrete != 0;
++                    let has_discrete_scroll = horizontal.value120 != 0 || vertical.value120 != 0;
+ 
+                     // Figure out what to do about start/ended phases here.
+                     //
+@@ -198,13 +214,13 @@
+                     let delta = if has_discrete_scroll {
+                         // NOTE: Wayland sign convention is the inverse of winit.
+                         MouseScrollDelta::LineDelta(
+-                            (-horizontal.discrete) as f32,
+-                            (-vertical.discrete) as f32,
++                            -(horizontal.value120 as f32) / 120.0,
++                            -(vertical.value120 as f32) / 120.0,
+                         )
+                     } else {
+                         // NOTE: Wayland sign convention is the inverse of winit.
+                         MouseScrollDelta::PixelDelta(
+-                            LogicalPosition::new(-horizontal.absolute, -vertical.absolute)
++                            LogicalPosition::new(-horizontal.amount, -vertical.amount)
+                                 .to_physical(scale_factor),
+                         )
+                     };
+@@ -216,6 +232,15 @@
+                 },
+             }
+         }
++    }
++}
++
++fn scroll_axis(axis: AxisScroll) -> WaylandScrollAxis {
++    WaylandScrollAxis {
++        amount: axis.absolute,
++        value120: if axis.value120 == 0 { axis.discrete.saturating_mul(120) } else { axis.value120 },
++        inverted: axis.relative_direction == Some(wl_pointer::AxisRelativeDirection::Inverted),
++        stop: axis.stop,
+     }
+ }
+ 

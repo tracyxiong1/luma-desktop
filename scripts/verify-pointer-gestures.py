@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+from xml.etree import ElementTree
 
 from application_model import process_start
 from control_client import ControlClient
@@ -41,6 +42,17 @@ def build_probe(run):
             subprocess.run([SYSROOT/'bin/wayland-scanner', mode, specification, output], check=True)
             if ending == '.c':
                 sources.append(output)
+    protocol = next((ROOT/'.local/cargo/registry/src').glob('*/wayland-client-0.31.15/wayland.xml'))
+    core = run/'wayland.xml'
+    source = ElementTree.parse(protocol)
+    # The Debian scanner predates these documentation-only attributes.
+    for node in source.iter():
+        for attribute in ('frozen', 'deprecated-since'):
+            node.attrib.pop(attribute, None)
+    source.write(core, encoding='utf-8', xml_declaration=True)
+    for mode, output in (('client-header', run/'wayland-client-protocol.h'), ('private-code', run/'wayland.c')):
+        subprocess.run([SYSROOT/'bin/wayland-scanner', mode, core, output], check=True)
+    sources.append(run/'wayland.c')
     probe = run/'gesture-probe'
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(run),
                     '-I'+str(SYSROOT/'include'), ROOT/'tests/clients/pointer_gestures.c',
@@ -91,6 +103,46 @@ def ready(process, log):
         return next((line.split()[1] for line in log.read_text().splitlines()
                      if line.startswith('LUMA_READY ')), None)
     return wait(socket_name, 'LUMA_READY in '+log.name)
+
+
+def exercise_scroll(send, log, control, record):
+    def events():
+        return [row for row in log.read_text().splitlines() if row.startswith('axis ')]
+
+    def frame(source, horizontal, vertical, *expected):
+        prior = len(events())
+        send('scroll', source=source, horizontal=horizontal, vertical=vertical)
+        received = wait(lambda: rows if (rows := events()[prior:]) and rows[-1] == 'axis frame' else None,
+                        'the real Wayland probe receives a complete scroll frame')
+        assert sorted(received) == sorted((*expected, 'axis frame')), received
+
+    wheel_h = dict(value=3.75, ticks=30, inverted=True)
+    wheel_v = dict(value=-9.375, ticks=-75)
+    frame('wheel', wheel_h, wheel_v, 'axis source 0', 'axis ticks 1 30', 'axis ticks 0 -75',
+          'axis direction 1 1', 'axis direction 0 0', 'axis value 1 3.750', 'axis value 0 -9.375')
+    record('high-resolution wheel keeps both logical values, signed ticks and host directions')
+
+    horizontal = dict(value=4, inverted=True)
+    vertical = dict(value=-2.5)
+    frame('finger', horizontal, vertical, 'axis source 1',
+          'axis direction 1 1', 'axis direction 0 0', 'axis value 1 4.000', 'axis value 0 -2.500')
+    reply = control.request('set_reverse_scrolling', reversed=True)
+    assert reply['status'] == 'accepted'
+    frame('finger', horizontal, dict(stop=True), 'axis source 1', 'axis stop 0',
+          'axis direction 1 1', 'axis value 1 4.000')
+    frame('finger', horizontal, vertical, 'axis source 1',
+          'axis direction 1 1', 'axis direction 0 1', 'axis value 1 4.000', 'axis value 0 2.500')
+    frame('finger', dict(stop=True), dict(stop=True), 'axis source 1', 'axis stop 1', 'axis stop 0')
+    frame('finger', horizontal, vertical, 'axis source 1',
+          'axis direction 1 0', 'axis direction 0 1', 'axis value 1 -4.000', 'axis value 0 2.500')
+    frame('finger', dict(stop=True), dict(stop=True), 'axis source 1', 'axis stop 1', 'axis stop 0')
+    record('a running two-axis finger scroll changes preference only at each axis stop')
+
+    frame('wheel_tilt', wheel_h, wheel_v, 'axis source 3', 'axis ticks 1 -30', 'axis ticks 0 75',
+          'axis direction 1 0', 'axis direction 0 1', 'axis value 1 -3.750', 'axis value 0 9.375')
+    frame('continuous', horizontal, {}, 'axis source 2', 'axis direction 1 0', 'axis value 1 -4.000')
+    frame('continuous', dict(stop=True), {}, 'axis source 2', 'axis stop 1')
+    record('reverse scrolling composes with host inversion and keeps wheel tilt and continuous sources')
 
 
 def exercise_touch(send, clients, host_target, switch_desktop, record):
@@ -304,6 +356,7 @@ class WindowAdmission:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
+    parser.add_argument('--scroll', action='store_true', help='also observe the host Wayland scroll frames')
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
@@ -314,13 +367,16 @@ def main():
     args = parser.parse_args()
     args.workspace_touch |= args.workspace_touch_dual
     args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch
+    if args.scroll and args.touch:
+        parser.error('run scroll and direct touch probes separately')
     run = Path(tempfile.mkdtemp(prefix='pointer-gestures-', dir=ROOT/'.local/verification'))
     print(run, flush=True)
     probe = build_probe(run)
     sources = [Path(__file__).resolve(), ROOT/'tests/clients/pointer_gestures.c',
-               ROOT/'scripts/run-session.py', ROOT/'crates/luma-compositor/Cargo.toml']
+               ROOT/'scripts/run-session.py', ROOT/'scripts/bootstrap-smithay.py', ROOT/'Cargo.lock',
+               ROOT/'Cargo.toml', ROOT/'crates/luma-compositor/Cargo.toml']
     sources.extend(sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')))
-    for name in ('winit', 'smithay'):
+    for name in ('smithay-client-toolkit', 'winit', 'smithay'):
         directory = ROOT/'dependencies'/name
         sources.extend((directory/'source.json', *sorted(directory.glob('*.patch'))))
     if args.touch:
@@ -330,7 +386,7 @@ def main():
     if args.shell_touch:
         sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/TopPanel.qml', 'shell/main.py', 'shell/ControlCenter.qml')
                        if ROOT/path not in sources)
-    result = dict(passed=False, gpu_validation=False, direct_touch=args.touch, shell_touch=args.shell_touch,
+    result = dict(passed=False, gpu_validation=False, scroll=args.scroll, direct_touch=args.touch, shell_touch=args.shell_touch,
                   workspace_touch=args.workspace_touch, mixed_output=args.workspace_touch_dual, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in sources},
                   binaries={name: digest(path) for name, path in
@@ -384,9 +440,10 @@ def main():
             inner_windows = WindowAdmission(guest_control, env)
             host_target = outer_windows.window(inner.pid, 'Luma Desktop')
             clients = []
-            for _ in range(2):
-                app_log = run/f'probe-{len(clients)}.log'
-                child = launch(stack, app_log, [probe, '--touch'] if args.touch else [probe],
+            for index in range(2):
+                app_log = run/f'probe-{index}.log'
+                flags = ['--touch'] if args.touch else ['--scroll'] if args.scroll and index == 1 else []
+                child = launch(stack, app_log, [probe, *flags],
                                dict(env, WAYLAND_DISPLAY=guest_socket, WAYLAND_DEBUG='0'))
                 clients.append((inner_windows.window(child.pid, 'Gesture Probe'), app_log))
 
@@ -424,6 +481,8 @@ def main():
             _, first_log = clients[0]
             second, second_log = clients[1]
             destination(second)
+            if args.scroll:
+                exercise_scroll(send, second_log, guest_control, record)
             begin('swipe', 3)
             send('swipe', x=-95.5, y=8.25)
             send('swipe', x=50.0, y=-1.25)

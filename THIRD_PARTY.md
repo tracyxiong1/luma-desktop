@@ -86,6 +86,13 @@ or host installation is edited. Preparation verifies the complete file tree and
 refuses to overwrite local changes. Build and bootstrap scripts prepare it
 before Cargo; standalone Cargo commands require this preparation first.
 
+Nested Wayland scrolling uses the pinned Smithay Client Toolkit 0.19.2,
+Winit 0.30.13, and Smithay 0.7.0. Their locked patches carry per-axis scroll
+metadata from the host pointer to the Luma input backend. The toolkit source
+is prepared under `.local/smithay-client-toolkit-patched` with its upstream
+MIT notice in `LICENSE.txt`. The original archive and patch hashes are in
+`dependencies/smithay-client-toolkit/source.json`.
+
 `0009-forwarded-key-state.patch` adds read-only accessors for keys already
 forwarded to a keyboard target/grab and the pointer's held buttons. Luma uses
 them to drain both seat bookkeeping sets after withdrawing remote input focus;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare checksum-pinned Smithay/Winit without touching Cargo's cache."""
+"""Prepare the checksum-pinned Wayland input dependencies."""
 import argparse
 import fcntl
 import hashlib
@@ -94,9 +94,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--check', action='store_true', help='verify prepared source without modifying it')
     args = parser.parse_args()
-    # Winit is a patched dependency of Smithay; both prepared trees must match
-    # their full locked input hashes before Cargo uses either path override.
-    for name in ('winit', 'smithay'):
+    for name in ('smithay-client-toolkit', 'winit', 'smithay'):
         prepare(name, args.check)
 
 

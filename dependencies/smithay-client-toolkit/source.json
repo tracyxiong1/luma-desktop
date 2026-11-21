@@ -1,0 +1,12 @@
+{
+  "version": "0.19.2",
+  "archive": "smithay-client-toolkit-0.19.2.crate",
+  "url": "https://static.crates.io/crates/smithay-client-toolkit/smithay-client-toolkit-0.19.2.crate",
+  "sha256": "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016",
+  "patches": [
+    {
+      "path": "dependencies/smithay-client-toolkit/0001-wayland-scroll-metadata.patch",
+      "sha256": "5ea9ad2f6e99f3c2dc1062ae04ee890e3fd67534f95e3b8c317ea829b3ae88b3"
+    }
+  ]
+}

@@ -32,9 +32,12 @@ def main():
             raise RuntimeError('expected one private-only dependency removal: ' + name)
     manifest.write_text(text)
     winit = str(ROOT / '.local/winit-patched')
+    client_toolkit = str(ROOT / '.local/smithay-client-toolkit-patched')
     (destination / 'Cargo.toml').write_text(
         '[workspace]\nmembers = ["smithay"]\nresolver = "2"\n\n'
-        '[patch.crates-io]\nwinit = { path = ' + json.dumps(winit) + ' }\n')
+        '[patch.crates-io]\n'
+        'winit = { path = ' + json.dumps(winit) + ' }\n'
+        'smithay-client-toolkit = { path = ' + json.dumps(client_toolkit) + ' }\n')
     shutil.copyfile(test_data / 'Cargo.lock', destination / 'Cargo.lock')
     for name in ['initial-create-map.patch', 'late-serial.patch']:
         with (test_data / name).open('rb') as patch:

@@ -3,5 +3,6 @@
 /dependencies/qt-wayland/*.patch -whitespace
 /dependencies/remote-exporter/patches/*.patch -whitespace
 /dependencies/smithay/*.patch -whitespace
+/dependencies/smithay-client-toolkit/*.patch -whitespace
 /dependencies/terminal/*.patch -whitespace
 /dependencies/winit/*.patch -whitespace

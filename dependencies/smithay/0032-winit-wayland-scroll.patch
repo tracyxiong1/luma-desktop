@@ -1,0 +1,160 @@
+--- a/src/backend/input/mod.rs
++++ b/src/backend/input/mod.rs
+@@ -381,13 +381,18 @@
+ pub trait PointerAxisEvent<B: InputBackend>: Event<B> {
+     /// Amount of scrolling in pixels on the given [`Axis`].
+     ///
+-    /// Guaranteed to be `Some` when source returns either [`AxisSource::Finger`] or [`AxisSource::Continuous`].
++    /// An axis without a logical amount in this event may be absent.
+     fn amount(&self, axis: Axis) -> Option<f64>;
+ 
+     /// Amount of scrolling in discrete steps on the given [`Axis`].
+     ///
+-    /// Guaranteed to be `Some` when source returns either [`AxisSource::Wheel`] or [`AxisSource::WheelTilt`].
++    /// A device or axis without discrete motion in this event may be absent.
+     fn amount_v120(&self, axis: Axis) -> Option<f64>;
++
++    /// Whether the input device ended this axis in the current frame.
++    fn axis_stopped(&self, axis: Axis) -> bool {
++        self.source() == AxisSource::Finger && self.amount(axis) == Some(0.0)
++    }
+ 
+     /// Source of the scroll event.
+     fn source(&self) -> AxisSource;
+--- a/src/backend/winit/input.rs
++++ b/src/backend/winit/input.rs
+@@ -2,7 +2,10 @@
+ 
+ use winit::{
+     dpi::PhysicalPosition,
+-    event::{ElementState, MouseButton as WinitMouseButton, MouseScrollDelta},
++    event::{
++        ElementState, MouseButton as WinitMouseButton, MouseScrollDelta, WaylandScrollAxis,
++        WaylandScrollFrame, WaylandScrollSource,
++    },
+ };
+ 
+ use crate::backend::input::{
+@@ -119,7 +122,20 @@
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct WinitMouseWheelEvent {
+     pub(crate) time: u64,
+-    pub(crate) delta: MouseScrollDelta,
++    pub(crate) delta: WinitScrollDelta,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub(crate) enum WinitScrollDelta {
++    X11(MouseScrollDelta),
++    Wayland(WaylandScrollFrame),
++}
++
++fn host_axis(frame: WaylandScrollFrame, axis: Axis) -> WaylandScrollAxis {
++    match axis {
++        Axis::Horizontal => frame.horizontal,
++        Axis::Vertical => frame.vertical,
++    }
+ }
+ 
+ impl Event<WinitInput> for WinitMouseWheelEvent {
+@@ -135,31 +151,53 @@
+ impl PointerAxisEvent<WinitInput> for WinitMouseWheelEvent {
+     fn source(&self) -> AxisSource {
+         match self.delta {
+-            MouseScrollDelta::LineDelta(_, _) => AxisSource::Wheel,
+-            MouseScrollDelta::PixelDelta(_) => AxisSource::Continuous,
++            WinitScrollDelta::X11(MouseScrollDelta::LineDelta(_, _)) => AxisSource::Wheel,
++            WinitScrollDelta::X11(MouseScrollDelta::PixelDelta(_)) => AxisSource::Continuous,
++            WinitScrollDelta::Wayland(frame) => match frame.source {
++                Some(WaylandScrollSource::Finger) => AxisSource::Finger,
++                Some(WaylandScrollSource::Wheel) => AxisSource::Wheel,
++                Some(WaylandScrollSource::WheelTilt) => AxisSource::WheelTilt,
++                Some(WaylandScrollSource::Continuous) => AxisSource::Continuous,
++                None if frame.horizontal.value120 != 0 || frame.vertical.value120 != 0 => AxisSource::Wheel,
++                None => AxisSource::Continuous,
++            },
+         }
+     }
+ 
+     fn amount(&self, axis: Axis) -> Option<f64> {
+         match (axis, self.delta) {
+-            (Axis::Horizontal, MouseScrollDelta::PixelDelta(delta)) => Some(-delta.x),
+-            (Axis::Vertical, MouseScrollDelta::PixelDelta(delta)) => Some(-delta.y),
+-            (_, MouseScrollDelta::LineDelta(_, _)) => None,
+-        }
+-    }
+-
+-    // TODO: Use high-res scroll where backend supports it
++            (Axis::Horizontal, WinitScrollDelta::X11(MouseScrollDelta::PixelDelta(delta))) => Some(-delta.x),
++            (Axis::Vertical, WinitScrollDelta::X11(MouseScrollDelta::PixelDelta(delta))) => Some(-delta.y),
++            (_, WinitScrollDelta::X11(MouseScrollDelta::LineDelta(_, _))) => None,
++            (axis, WinitScrollDelta::Wayland(frame)) => {
++                let axis = host_axis(frame, axis);
++                (axis.amount != 0.0 || axis.stop).then_some(axis.amount)
++            }
++        }
++    }
++
+     fn amount_v120(&self, axis: Axis) -> Option<f64> {
+         match (axis, self.delta) {
+-            (Axis::Horizontal, MouseScrollDelta::LineDelta(x, _)) => Some(-x as f64 * 120.),
+-            (Axis::Vertical, MouseScrollDelta::LineDelta(_, y)) => Some(-y as f64 * 120.),
+-            (_, MouseScrollDelta::PixelDelta(_)) => None,
+-        }
+-    }
+-
+-    // TODO: Implement with Wayland if `wl_pointer` version >= 9
+-    fn relative_direction(&self, _axis: Axis) -> AxisRelativeDirection {
+-        AxisRelativeDirection::Identical
++            (Axis::Horizontal, WinitScrollDelta::X11(MouseScrollDelta::LineDelta(x, _))) => Some(-x as f64 * 120.),
++            (Axis::Vertical, WinitScrollDelta::X11(MouseScrollDelta::LineDelta(_, y))) => Some(-y as f64 * 120.),
++            (_, WinitScrollDelta::X11(MouseScrollDelta::PixelDelta(_))) => None,
++            (axis, WinitScrollDelta::Wayland(frame)) => {
++                let ticks = host_axis(frame, axis).value120;
++                (ticks != 0).then_some(f64::from(ticks))
++            }
++        }
++    }
++
++    fn axis_stopped(&self, axis: Axis) -> bool {
++        matches!(self.delta, WinitScrollDelta::Wayland(frame) if host_axis(frame, axis).stop)
++    }
++
++    fn relative_direction(&self, axis: Axis) -> AxisRelativeDirection {
++        if matches!(self.delta, WinitScrollDelta::Wayland(frame) if host_axis(frame, axis).inverted) {
++            AxisRelativeDirection::Inverted
++        } else {
++            AxisRelativeDirection::Identical
++        }
+     }
+ }
+ 
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -609,11 +609,24 @@
+                 };
+                 (self.callback)(WinitEvent::Input(event));
+             }
+-            WindowEvent::MouseWheel { delta, .. } => {
++            WindowEvent::WaylandScroll(frame) => {
++                let event = InputEvent::PointerAxis {
++                    event: WinitMouseWheelEvent {
++                        time: u64::from(frame.time) * 1000,
++                        delta: WinitScrollDelta::Wayland(frame),
++                    },
++                };
++                (self.callback)(WinitEvent::Input(event));
++            }
++            // The Wayland event above retains the original axis metadata.
++            WindowEvent::MouseWheel { delta, .. } => {
++                if !self.inner.is_x11 {
++                    return;
++                }
+                 let event = InputEvent::PointerAxis {
+                     event: WinitMouseWheelEvent {
+                         time: self.timestamp(),
+-                        delta,
++                        delta: WinitScrollDelta::X11(delta),
+                     },
+                 };
+                 (self.callback)(WinitEvent::Input(event));

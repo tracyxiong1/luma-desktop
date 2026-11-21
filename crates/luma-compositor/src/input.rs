@@ -1,8 +1,8 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
+        AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::pointer::{AxisFrame, ButtonEvent, MotionEvent},
     utils::SERIAL_COUNTER,
@@ -177,16 +177,23 @@ impl Luma {
                     .unwrap_or_else(|| horizontal_amount_discrete.unwrap_or(0.0) * 15.0 / 120.);
                 let vertical_amount = vertical_axis
                     .unwrap_or_else(|| vertical_amount_discrete.unwrap_or(0.0) * 15.0 / 120.);
-                let horizontal_reversed =
-                    self.scrolling
-                        .reverse_axis(Axis::Horizontal, source, horizontal_axis);
-                let vertical_reversed =
-                    self.scrolling
-                        .reverse_axis(Axis::Vertical, source, vertical_axis);
+                let horizontal_stop = event.axis_stopped(Axis::Horizontal);
+                let vertical_stop = event.axis_stopped(Axis::Vertical);
+                let horizontal_reversed = self.scrolling.reverse_axis(
+                    Axis::Horizontal,
+                    source,
+                    horizontal_axis,
+                    horizontal_stop,
+                );
+                let vertical_reversed = self.scrolling.reverse_axis(
+                    Axis::Vertical,
+                    source,
+                    vertical_axis,
+                    vertical_stop,
+                );
                 let horizontal_sign = if horizontal_reversed { -1.0 } else { 1.0 };
                 let vertical_sign = if vertical_reversed { -1.0 } else { 1.0 };
                 let pointer = self.seat.get_pointer().unwrap();
-                let vertical_stop = source == AxisSource::Finger && vertical_axis == Some(0.0);
                 let scroll_rows = vertical_sign
                     * vertical_amount_discrete
                         .map_or(vertical_amount / 40.0, |ticks| ticks / 120.0);
@@ -230,13 +237,11 @@ impl Luma {
                     }
                 }
 
-                if source == AxisSource::Finger {
-                    if horizontal_axis == Some(0.0) {
-                        frame = frame.stop(Axis::Horizontal);
-                    }
-                    if vertical_stop {
-                        frame = frame.stop(Axis::Vertical);
-                    }
+                if horizontal_stop {
+                    frame = frame.stop(Axis::Horizontal);
+                }
+                if vertical_stop {
+                    frame = frame.stop(Axis::Vertical);
                 }
 
                 pointer.axis(self, frame);

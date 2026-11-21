@@ -1,0 +1,138 @@
+--- a/src/seat/mod.rs
++++ b/src/seat/mod.rs
+@@ -91,7 +91,7 @@
+                 .unwrap_or(CursorShapeManagerState::NotPresent);
+ 
+             (
+-                crate::registry::bind_all(global_list.registry(), globals, qh, 1..=7, |id| {
++                crate::registry::bind_all(global_list.registry(), globals, qh, 1..=9, |id| {
+                     SeatData {
+                         has_keyboard: Arc::new(AtomicBool::new(false)),
+                         has_pointer: Arc::new(AtomicBool::new(false)),
+@@ -517,7 +517,7 @@
+                 .bind_specific(
+                     qh,
+                     name,
+-                    1..=7,
++                    1..=9,
+                     SeatData {
+                         has_keyboard: Arc::new(AtomicBool::new(false)),
+                         has_pointer: Arc::new(AtomicBool::new(false)),
+--- a/src/seat/pointer/mod.rs
++++ b/src/seat/pointer/mod.rs
+@@ -58,6 +58,12 @@
+     /// source.
+     pub discrete: i32,
+ 
++    /// High-resolution wheel motion, in 120ths of a detent.
++    pub value120: i32,
++
++    /// Physical direction associated with the scroll value, if reported.
++    pub relative_direction: Option<wl_pointer::AxisRelativeDirection>,
++
+     /// The scroll was stopped.
+     ///
+     /// Generally this is encountered when hardware indicates the end of some continuous scrolling.
+@@ -72,7 +78,9 @@
+ 
+     fn merge(&mut self, other: &Self) {
+         self.absolute += other.absolute;
+-        self.discrete += other.discrete;
++        self.discrete = self.discrete.saturating_add(other.discrete);
++        self.value120 = self.value120.saturating_add(other.value120);
++        self.relative_direction = other.relative_direction.or(self.relative_direction);
+         self.stop |= other.stop;
+     }
+ }
+@@ -353,6 +361,27 @@
+                 }
+             },
+ 
++            wl_pointer::Event::AxisValue120 { axis, value120 } => {
++                let (mut horizontal, mut vertical) = <(AxisScroll, AxisScroll)>::default();
++                match axis {
++                    WEnum::Value(wl_pointer::Axis::HorizontalScroll) => horizontal.value120 = value120,
++                    WEnum::Value(wl_pointer::Axis::VerticalScroll) => vertical.value120 = value120,
++                    _ => return,
++                }
++                PointerEventKind::Axis { time: 0, horizontal, vertical, source: None }
++            }
++
++            wl_pointer::Event::AxisRelativeDirection { axis, direction } => {
++                let (mut horizontal, mut vertical) = <(AxisScroll, AxisScroll)>::default();
++                let WEnum::Value(direction) = direction else { return };
++                match axis {
++                    WEnum::Value(wl_pointer::Axis::HorizontalScroll) => horizontal.relative_direction = Some(direction),
++                    WEnum::Value(wl_pointer::Axis::VerticalScroll) => vertical.relative_direction = Some(direction),
++                    _ => return,
++                }
++                PointerEventKind::Axis { time: 0, horizontal, vertical, source: None }
++            }
++
+             wl_pointer::Event::Frame => {
+                 let pending = mem::take(&mut guard.pending);
+                 drop(guard);
+@@ -374,38 +403,37 @@
+             }
+         };
+ 
+-        let event = PointerEvent { surface, position: guard.position, kind };
++        let mut event = PointerEvent { surface, position: guard.position, kind };
+ 
+         if pointer.version() < 5 {
+             drop(guard);
+             // No Frame events, send right away
+             data.pointer_frame(conn, qh, pointer, &[event]);
+         } else {
+-            // Merge a new Axis event with the previous event to create an event with more
+-            // information and potentially diagonal scrolling.
+-            if let (
+-                Some(PointerEvent {
+-                    kind:
+-                        PointerEventKind::Axis { time: ot, horizontal: oh, vertical: ov, source: os },
+-                    ..
+-                }),
+-                PointerEvent {
+-                    kind:
+-                        PointerEventKind::Axis { time: nt, horizontal: nh, vertical: nv, source: ns },
+-                    ..
+-                },
+-            ) = (guard.pending.last_mut(), &event)
+-            {
+-                // A time of 0 is "don't know", so avoid using it if possible.
+-                if *ot == 0 {
+-                    *ot = *nt;
+-                }
+-                oh.merge(nh);
+-                ov.merge(nv);
+-                *os = os.or(*ns);
+-                return;
+-            }
+-
++            // Axis metadata and values can be interleaved with other events. Assemble
++            // one scroll vector at its last axis event, within the same focus segment.
++            if let PointerEventKind::Axis { time, horizontal, vertical, source } = &mut event.kind {
++                let preceding = guard.pending.iter().enumerate().rev()
++                    .take_while(|(_, previous)| !matches!(previous.kind,
++                        PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. }))
++                    .find(|(_, previous)| matches!(previous.kind, PointerEventKind::Axis { .. }))
++                    .map(|(index, _)| index);
++                if let Some(index) = preceding {
++                    let previous = guard.pending.remove(index);
++                    let PointerEventKind::Axis {
++                        time: previous_time, horizontal: mut previous_horizontal,
++                        vertical: mut previous_vertical, source: previous_source,
++                    } = previous.kind else { unreachable!() };
++                    if previous_time != 0 {
++                        *time = previous_time;
++                    }
++                    previous_horizontal.merge(horizontal);
++                    previous_vertical.merge(vertical);
++                    *horizontal = previous_horizontal;
++                    *vertical = previous_vertical;
++                    *source = previous_source.or(*source);
++                }
++            }
+             guard.pending.push(event);
+         }
+     }

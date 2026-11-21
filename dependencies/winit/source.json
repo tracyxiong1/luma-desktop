@@ -15,6 +15,10 @@
     {
       "path": "dependencies/winit/0003-x11-wheel-button-release.patch",
       "sha256": "1e3e6ba9b361ec152379d83de79456bc96334377da3f5339aad07137e6152348"
+    },
+    {
+      "path": "dependencies/winit/0004-wayland-axis-frames.patch",
+      "sha256": "0e6b0c7077b0df4f5be8ca5d5c326d876e2d671ed6edb65a94413f53f45c59cf"
     }
   ]
 }

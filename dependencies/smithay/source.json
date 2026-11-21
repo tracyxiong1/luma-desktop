@@ -127,6 +127,10 @@
     {
       "path": "dependencies/smithay/0031-x11-completed-selection-transfer.patch",
       "sha256": "e646ff622d7e290f19379b9083268829f0456331322979feb65a18406ca30428"
+    },
+    {
+      "path": "dependencies/smithay/0032-winit-wayland-scroll.patch",
+      "sha256": "71b0d990a1bd5e40bc76de73b241cc7100dabc9215d678728a970f85cb09d4a6"
     }
   ]
 }

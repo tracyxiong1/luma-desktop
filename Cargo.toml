@@ -1,8 +1,9 @@
 [workspace]
 members = ["crates/luma-compositor"]
-exclude = [".local/smithay-patched", ".local/winit-patched"]
+exclude = [".local/smithay-patched", ".local/smithay-client-toolkit-patched", ".local/winit-patched"]
 resolver = "2"
 
 [patch.crates-io]
 smithay = { path = ".local/smithay-patched" }
+smithay-client-toolkit = { path = ".local/smithay-client-toolkit-patched" }
 winit = { path = ".local/winit-patched" }

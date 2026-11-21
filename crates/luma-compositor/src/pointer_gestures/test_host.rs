@@ -3,11 +3,11 @@ use std::io::{self, BufRead};
 
 use serde::Deserialize;
 use smithay::{
-    backend::input::TouchSlot,
+    backend::input::{Axis, AxisRelativeDirection, AxisSource, TouchSlot},
     backend::winit::{
         WaylandGestureKind as Kind, WaylandGesturePhase as Phase, WaylandPointerGesture,
     },
-    input::pointer::MotionEvent,
+    input::pointer::{AxisFrame, MotionEvent},
     reexports::calloop::{channel, LoopHandle},
     utils::SERIAL_COUNTER,
 };
@@ -20,6 +20,11 @@ enum Command {
     Move {
         x: f64,
         y: f64,
+    },
+    Scroll {
+        source: String,
+        horizontal: ScrollAxis,
+        vertical: ScrollAxis,
     },
     TouchDown {
         id: u32,
@@ -54,6 +59,38 @@ enum Command {
         kind: String,
         cancelled: bool,
     },
+}
+
+#[derive(Deserialize)]
+struct ScrollAxis {
+    #[serde(default)]
+    value: f64,
+    #[serde(default)]
+    ticks: i32,
+    #[serde(default)]
+    inverted: bool,
+    #[serde(default)]
+    stop: bool,
+}
+
+impl ScrollAxis {
+    fn apply(self, axis: Axis, mut frame: AxisFrame) -> AxisFrame {
+        frame = frame.value(axis, self.value).relative_direction(
+            axis,
+            if self.inverted {
+                AxisRelativeDirection::Inverted
+            } else {
+                AxisRelativeDirection::Identical
+            },
+        );
+        if self.ticks != 0 {
+            frame = frame.v120(axis, self.ticks);
+        }
+        if self.stop {
+            frame = frame.stop(axis);
+        }
+        frame
+    }
 }
 
 fn kind(name: &str) -> Kind {
@@ -92,6 +129,25 @@ pub(crate) fn install(handle: &LoopHandle<Luma>) -> Result<(), Box<dyn std::erro
 fn run(command: Command, state: &mut Luma) {
     let time = state.start_time.elapsed().as_millis() as u32;
     let (kind, phase) = match command {
+        Command::Scroll {
+            source,
+            horizontal,
+            vertical,
+        } => {
+            let frame = AxisFrame::new(time).source(match source.as_str() {
+                "wheel" => AxisSource::Wheel,
+                "finger" => AxisSource::Finger,
+                "continuous" => AxisSource::Continuous,
+                "wheel_tilt" => AxisSource::WheelTilt,
+                _ => panic!("unknown fixture scroll source {source}"),
+            });
+            let frame = horizontal.apply(Axis::Horizontal, frame);
+            let frame = vertical.apply(Axis::Vertical, frame);
+            let pointer = state.seat.get_pointer().unwrap();
+            pointer.axis(state, frame);
+            pointer.frame(state);
+            return;
+        }
         Command::TouchDown { id, x, y } => {
             state.touch_down(TouchSlot::from(Some(id)), Some((x, y).into()), time);
             return;

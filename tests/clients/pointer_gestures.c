@@ -5,7 +5,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#include <wayland-client.h>
+#include "wayland-client-protocol.h"
 #include "pointer-gestures-client.h"
 #include "xdg-shell-client.h"
 
@@ -15,6 +15,78 @@ static struct wl_seat *seat;
 static struct xdg_wm_base *shell;
 static struct zwp_pointer_gestures_v1 *manager;
 static struct wl_surface *surface;
+static int record_scroll;
+static int scroll_frame;
+
+static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
+                          struct wl_surface *target, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)pointer; (void)serial; (void)target; (void)x; (void)y;
+}
+
+static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
+                          struct wl_surface *target)
+{
+    (void)data; (void)pointer; (void)serial; (void)target;
+}
+
+static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)pointer; (void)time; (void)x; (void)y;
+}
+
+static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial, uint32_t time,
+                           uint32_t button, uint32_t state)
+{
+    (void)data; (void)pointer; (void)serial; (void)time; (void)button; (void)state;
+}
+
+static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time,
+                         uint32_t axis, wl_fixed_t value)
+{
+    (void)data; (void)pointer; (void)time;
+    scroll_frame = 1;
+    printf("axis value %u %.3f\n", axis, wl_fixed_to_double(value));
+}
+
+static void pointer_frame(void *data, struct wl_pointer *pointer)
+{
+    (void)data; (void)pointer;
+    if (scroll_frame)
+        puts("axis frame");
+    scroll_frame = 0;
+}
+
+static void pointer_source(void *data, struct wl_pointer *pointer, uint32_t source)
+{
+    (void)data; (void)pointer;
+    printf("axis source %u\n", source);
+}
+
+static void pointer_stop(void *data, struct wl_pointer *pointer, uint32_t time, uint32_t axis)
+{
+    (void)data; (void)pointer; (void)time;
+    scroll_frame = 1;
+    printf("axis stop %u\n", axis);
+}
+
+static void pointer_value120(void *data, struct wl_pointer *pointer, uint32_t axis, int32_t value)
+{
+    (void)data; (void)pointer;
+    printf("axis ticks %u %d\n", axis, value);
+}
+
+static void pointer_direction(void *data, struct wl_pointer *pointer, uint32_t axis, uint32_t direction)
+{
+    (void)data; (void)pointer;
+    printf("axis direction %u %u\n", axis, direction);
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter, .leave = pointer_leave, .motion = pointer_motion, .button = pointer_button,
+    .axis = pointer_axis, .frame = pointer_frame, .axis_source = pointer_source,
+    .axis_stop = pointer_stop, .axis_value120 = pointer_value120, .axis_relative_direction = pointer_direction,
+};
 
 static void begin(const char *kind, struct wl_surface *target, uint32_t fingers)
 {
@@ -115,7 +187,14 @@ static void seat_capabilities(void *data, struct wl_seat *proxy, uint32_t value)
     capabilities = value;
 }
 
-static const struct wl_seat_listener seat_listener = { .capabilities = seat_capabilities };
+static void seat_name(void *data, struct wl_seat *proxy, const char *name)
+{
+    (void)data; (void)proxy; (void)name;
+}
+
+static const struct wl_seat_listener seat_listener = {
+    .capabilities = seat_capabilities, .name = seat_name,
+};
 
 static void ping(void *data, struct xdg_wm_base *base, uint32_t serial)
 {
@@ -163,7 +242,7 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
     else if (!strcmp(interface, wl_shm_interface.name))
         shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
     else if (!strcmp(interface, wl_seat_interface.name)) {
-        seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
+        seat = wl_registry_bind(registry, name, &wl_seat_interface, record_scroll && version >= 9 ? 9 : 1);
         wl_seat_add_listener(seat, &seat_listener, NULL);
     }
     else if (!strcmp(interface, xdg_wm_base_interface.name))
@@ -182,6 +261,7 @@ static const struct wl_registry_listener registry_listener = { global, global_re
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    record_scroll = argc == 2 && !strcmp(argv[1], "--scroll");
     struct wl_display *display = wl_display_connect(NULL);
     if (!display)
         return 1;
@@ -199,6 +279,11 @@ int main(int argc, char **argv)
     }
     xdg_wm_base_add_listener(shell, &shell_listener, NULL);
     struct wl_pointer *pointer = wl_seat_get_pointer(seat);
+    if (record_scroll) {
+        if (wl_pointer_get_version(pointer) < 9)
+            return 4;
+        wl_pointer_add_listener(pointer, &pointer_listener, NULL);
+    }
     struct zwp_pointer_gesture_swipe_v1 *swipe = zwp_pointer_gestures_v1_get_swipe_gesture(manager, pointer);
     struct zwp_pointer_gesture_pinch_v1 *pinch = zwp_pointer_gestures_v1_get_pinch_gesture(manager, pointer);
     struct zwp_pointer_gesture_hold_v1 *hold = zwp_pointer_gestures_v1_get_hold_gesture(manager, pointer);

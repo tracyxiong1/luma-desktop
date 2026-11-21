@@ -58,23 +58,30 @@ impl Scrolling {
         axis: Axis,
         source: AxisSource,
         amount: Option<f64>,
+        stopped: bool,
     ) -> bool {
         let index = match axis {
             Axis::Horizontal => 0,
             Axis::Vertical => 1,
         };
         let sequence = &mut self.finger_direction[index];
-        match (source, amount) {
-            (AxisSource::Finger, None) => sequence.unwrap_or(self.reversed),
-            (AxisSource::Finger, Some(amount)) if amount != 0.0 => {
-                // Keep each finger axis consistent until its stop event.
-                *sequence.get_or_insert(self.reversed)
-            }
-            _ => {
-                *sequence = None;
-                self.reversed
-            }
+        if source != AxisSource::Finger {
+            *sequence = None;
+            return self.reversed;
         }
+        // An absent axis leaves the gesture on that axis alone.
+        let direction = match amount {
+            Some(amount) if amount != 0.0 => *sequence.get_or_insert(self.reversed),
+            _ => sequence.unwrap_or(self.reversed),
+        };
+        if stopped {
+            *sequence = None;
+        }
+        direction
+    }
+
+    pub(crate) fn cancel_sequence(&mut self) {
+        self.finger_direction = [None; 2];
     }
 
     pub(crate) fn relative_direction(
@@ -96,15 +103,17 @@ mod tests {
     #[test]
     fn finger_axes_latch_independently_until_their_stop() {
         let mut scrolling = Scrolling::default();
-        assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0)));
+        assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0), false));
         scrolling.set(true);
-        assert!(scrolling.reverse_axis(Axis::Horizontal, AxisSource::Finger, Some(-5.0)));
-        assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, None));
-        assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0)));
-        scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(0.0));
-        assert!(scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0)));
-        assert!(scrolling.reverse_axis(Axis::Horizontal, AxisSource::Wheel, Some(1.0)));
+        assert!(scrolling.reverse_axis(Axis::Horizontal, AxisSource::Finger, Some(-5.0), false));
+        assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, None, false));
+        assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0), false));
+        scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(0.0), true);
+        assert!(scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0), false));
+        assert!(scrolling.reverse_axis(Axis::Horizontal, AxisSource::Wheel, Some(1.0), false));
         scrolling.set(false);
-        assert!(!scrolling.reverse_axis(Axis::Horizontal, AxisSource::Finger, Some(-5.0)));
+        assert!(!scrolling.reverse_axis(Axis::Horizontal, AxisSource::Finger, Some(-5.0), false));
+        scrolling.cancel_sequence();
+        assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0), false));
     }
 }
