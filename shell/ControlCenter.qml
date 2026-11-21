@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import "../ui/Luma" as Luma
 
 Popup {
     id: controls
@@ -437,28 +438,10 @@ Popup {
                 font.bold: true
                 Accessible.role: Accessible.Heading
             }
-            Label {
+            Luma.PowerStatusLabel {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignRight
-                wrapMode: Text.WordWrap
-                text: {
-                    const supply = controls.supply
-                    if (supply.status === "loading") return qsTr("Checking power status…")
-                    if (supply.status === "unavailable") return qsTr("Battery status unavailable")
-                    if (supply.status === "absent") return qsTr("No battery or UPS detected")
-                    const device = supply.ups ? qsTr("UPS") : qsTr("Battery")
-                    const states = [qsTr("Status unknown"), qsTr("Charging"), qsTr("Discharging"),
-                        qsTr("Empty"), qsTr("Fully charged"), qsTr("Waiting to charge"), qsTr("Waiting to discharge")]
-                    const state = states[supply.state]
-                    if (supply.warning === 3)
-                        return supply.percentage < 0 ? qsTr("%1 low · %2").arg(device).arg(state)
-                            : qsTr("%1 %2% · Low · %3").arg(device).arg(supply.percentage).arg(state)
-                    if (supply.warning >= 4)
-                        return supply.percentage < 0 ? qsTr("%1 critical · %2").arg(device).arg(state)
-                            : qsTr("%1 %2% · Critical · %3").arg(device).arg(supply.percentage).arg(state)
-                    return supply.percentage < 0 ? qsTr("%1 · %2").arg(device).arg(state)
-                        : qsTr("%1 %2% · %3").arg(device).arg(supply.percentage).arg(state)
-                }
+                supply: controls.supply
                 color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             }
         }

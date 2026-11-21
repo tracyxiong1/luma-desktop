@@ -42,6 +42,7 @@ ApplicationWindow {
         case "recovery": return recoveryPage
         case "wallpaper": return wallpaperPage
         case "search": return searchPage
+        case "battery": return batteryPage
         case "widgets": return widgetsPage
         case "usage": return usagePage
         default: return page
@@ -94,7 +95,7 @@ ApplicationWindow {
         }
     }
     function revealFocusedControl() {
-        if (section === "recovery") return
+        if (section === "recovery" || section === "battery") return
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
@@ -142,6 +143,7 @@ ApplicationWindow {
             recovery_navigation: box(recoveryNavigation), recovery: recoveryPage.diagnostics(),
             wallpaper_navigation: box(wallpaperNavigation), wallpaper: wallpaperPage.diagnostics(),
             search_navigation: box(searchNavigation), search: searchPage.diagnostics(),
+            battery_navigation: box(batteryNavigation), battery: batteryPage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
             finder: finder.diagnostics(),
@@ -164,7 +166,7 @@ ApplicationWindow {
             color: theme.tokens.colors.sidebar
             ColumnLayout {
                 anchors { fill: parent; margins: theme.tokens.space.section }
-                spacing: height < (300 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
+                spacing: height < (345 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
                     ? theme.tokens.space.xs : theme.tokens.space.xl
                 Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
                 ToolButton {
@@ -214,6 +216,19 @@ ApplicationWindow {
                     Accessible.name: "Search"
                     onClicked: window.openSection("search")
                     background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "search" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: searchNavigation.visualFocus ? 2 : 0 }
+                }
+                ToolButton {
+                    id: batteryNavigation
+                    Layout.fillWidth: true
+                    text: qsTr("Battery")
+                    Accessible.name: text
+                    onClicked: window.openSection("battery")
+                    background: Rectangle {
+                        radius: theme.tokens.radius.medium
+                        color: window.sidebarSection === "battery" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        border.color: theme.tokens.colors.focus
+                        border.width: batteryNavigation.visualFocus ? 2 : 0
+                    }
                 }
                 ToolButton {
                     id: widgetsNavigation
@@ -291,6 +306,8 @@ ApplicationWindow {
                     keywords: "desktop date month 日历 月历"},
                 {title: "Launcher Search", section: "search", navigation: searchNavigation,
                     keywords: "index documents files folders location indexing 搜索 索引 文件"},
+                {title: "Battery", section: "battery", navigation: batteryNavigation,
+                    keywords: "power electricity charge charging charger ac ups time remaining 电池 电源 电量 充电 续航"},
                 {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
                     keywords: "extension import permissions cards 扩展 小组件"},
                 {title: "Usage Time", section: "usage", navigation: usageNavigation,
@@ -324,6 +341,15 @@ ApplicationWindow {
             id: searchPage
             settingsWindow: window
             visible: !finder.searching && window.section === "search"
+            Layout.row: 1; Layout.column: 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        Battery {
+            id: batteryPage
+            settingsWindow: window
+            monitor: batteryStatus
+            visible: !finder.searching && window.section === "battery"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true

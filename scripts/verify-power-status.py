@@ -91,9 +91,9 @@ class PowerFixture:
                                     stdout=subprocess.DEVNULL)
         wait(lambda: self.socket.exists() and self.bus.poll() is None, 'private power test bus')
 
-    def property(self, name):
+    def property(self, name, *, path=DISPLAY, interface=f'{SERVICE}.Device'):
         proc = subprocess.run(['busctl', f'--address={self.address}', '--timeout=1', '--json=short',
-                               'get-property', SERVICE, DISPLAY, f'{SERVICE}.Device', name],
+                               'get-property', SERVICE, path, interface, name],
                               text=True, capture_output=True, timeout=2)
         return None if proc.returncode else json.loads(proc.stdout)['data']
 
@@ -206,10 +206,111 @@ def exercise(desk, a11y, power, record):
     record('unplugging the battery removes its reading and reopening preserves application input')
 
 
+def exercise_settings(desk, a11y, power, record):
+    app = 'org.luma.Settings'
+    if desk.remote is not None:
+        reply = desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: desk.state()['outputs'][0]['configuration_id'] == reply['configuration_id'],
+             'narrow fractional output for System Settings')
+    window = desk.open_app('System Settings', app)
+    wait(lambda: a11y.request('retarget', pid=window['pid']), 'Settings AT-SPI registration')
+
+    def ui():
+        return helpers.read(desk.run/'display-settings.json').get('ui', {})
+
+    def open_battery():
+        desk.send('key', 'ctrl+f')
+        wait(lambda: ui().get('finder', {}).get('field', {}).get('focused'), 'Settings Finder focus')
+        desk.send('type', '--clearmodifiers', '--', 'charging')
+        wait(lambda: ui()['finder']['names'] == ['Battery'], 'the Battery category is searchable')
+        desk.send('key', 'Return')
+        wait(lambda: ui().get('section') == 'battery' and ui()['battery']['watching'], 'visible Battery page')
+        a11y.node('Battery', 'heading')
+
+    def status(summary, *, source='', estimate=''):
+        def match():
+            current = ui().get('battery', {})
+            if (current.get('summary'), current.get('source'), current.get('estimate')) == (summary, source, estimate):
+                return current
+            return None
+        view = wait(match, 'rendered Battery summary ' + summary)
+        for label in (summary, source, estimate):
+            if label:
+                a11y.node(label, 'label')
+        return view
+
+    def supply_is_on_battery():
+        return power.property('OnBattery', path='/org/freedesktop/UPower', interface=SERVICE)
+
+    def estimate_text(seconds):
+        assert type(seconds) is int and seconds > 0
+        if seconds < 60:
+            return 'less than 1 min'
+        hours, minutes = divmod(seconds // 60, 60)
+        return f'{hours} h {minutes} min' if hours else f'{minutes} min'
+
+    open_battery()
+    status('Battery status unavailable')
+    record('Settings Finder opens an accessible Battery page even when UPower is unavailable')
+
+    ac = power.add('AC', type='Mains', online=0)
+    power.start_daemon()
+    status('No battery or UPS detected')
+    record('a running UPower without a display device reports no battery and no estimate')
+
+    battery = power.add('BAT0', type='Battery', scope='System', present=1, status='Discharging',
+                        energy_now=21000000, energy_full=42000000, energy_full_design=44000000,
+                        power_now=9000000, voltage_now=12000000, capacity=50)
+    remaining = wait(lambda: seconds if (seconds := power.property('TimeToEmpty')) and seconds > 0 else None,
+                     'UPower discharge estimate for the private battery')
+    assert supply_is_on_battery() is True
+    view = status('Battery 50% · Discharging', source='Running on battery power',
+                  estimate='Estimated time remaining · ' + estimate_text(remaining))
+    assert view['supply']['estimate_seconds'] == remaining
+    record('the new device reports battery power, exact percentage and a daemon-provided runtime estimate')
+
+    power.change(ac, online=1)
+    power.change(battery, status='Charging', energy_now=26880000, capacity=64)
+    required = wait(lambda: seconds if (seconds := power.property('TimeToFull')) and seconds > 0 else None,
+                    'UPower charge estimate for the private battery')
+    assert supply_is_on_battery() is False
+    view = status('Battery 64% · Charging', source='Connected to external power',
+                  estimate='Estimated time to full charge · ' + estimate_text(required))
+    assert view['supply']['estimate_seconds'] == required
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'settings-battery.png',
+            desk.session['host_window'])
+    record('charging swaps the AC status and time-to-full estimate in the original Settings window')
+
+    power.change(battery, status='Full', energy_now=42000000, capacity=100)
+    status('Battery 100% · Fully charged', source='Connected to external power')
+    record('a full battery omits obsolete charging and discharging estimates')
+
+    power.daemon.send_signal(signal.SIGSTOP)
+    try:
+        status('Battery status unavailable')
+        desk.control_click('display-settings.json', app, 'appearance')
+        wait(lambda: ui().get('section') == 'appearance' and not ui()['battery']['watching']
+             and ui()['battery']['supply']['status'] == 'loading', 'leaving the page stops its subscription')
+        open_battery()
+    finally:
+        power.daemon.send_signal(signal.SIGCONT)
+    status('Battery 100% · Fully charged', source='Connected to external power')
+    record('timeouts clear stale values and the page can be left and reopened while the service is paused')
+
+    stop(power.daemon)
+    status('Battery status unavailable')
+    power.remove(battery)
+    power.start_daemon()
+    status('No battery or UPS detected')
+    assert desk.window(app)['id'] == window['id']
+    record('service replacement and device removal refresh the original Settings page')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--upower-root', type=Path, required=True)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--settings', action='store_true', help='exercise System Settings Battery instead of Controls')
     args = parser.parse_args()
     preload = str(args.upower_root.resolve()/'usr/lib/x86_64-linux-gnu/libumockdev-preload.so.0')
     if os.environ.get('LUMA_POWER_TEST_PRELOAD') != preload:
@@ -219,7 +320,8 @@ def main():
         os.execve(sys.executable, [sys.executable, __file__, *sys.argv[1:]], environment)
     os.environ.pop('LD_PRELOAD', None)
     os.environ.pop('LUMA_POWER_TEST_PRELOAD')
-    base = ROOT/'.local/verification'/f'power-status-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    feature = 'settings-battery' if args.settings else 'power-status'
+    base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('power_status.py', 'audio_output.py', 'ControlCenter.qml',
@@ -227,8 +329,11 @@ def main():
              'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
-             ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+             ROOT/'tests/clients/atspi_probe.py', ROOT/'ui/Luma/PowerStatusLabel.qml', ROOT/'ui/Luma/qmldir',
+             *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    if args.settings:
+        paths.extend(ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'SettingsFinder.qml', 'Battery.qml'))
+    result = dict(passed=False, remote=args.remote_input, settings=args.settings, checks=[], source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
 
     def record(name):
@@ -252,7 +357,9 @@ def main():
                         a11y = Accessibility(session, run)
                         try:
                             wait(lambda: a11y.request('locate'), 'shell AT-SPI registration')
-                            exercise(helpers.Desktop(run, session, control, remote), a11y, power, record)
+                            desktop = helpers.Desktop(run, session, control, remote)
+                            test = exercise_settings if args.settings else exercise
+                            test(desktop, a11y, power, record)
                         finally:
                             a11y.close()
                             if remote:

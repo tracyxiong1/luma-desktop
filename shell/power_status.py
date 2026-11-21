@@ -1,20 +1,35 @@
-"""Read the system's UPower display device while Control Center is open."""
+"""Read the UPower display device for the desktop's power status views."""
 import math
 
 from system_service_status import SystemServiceStatus
 
 SERVICE = 'org.freedesktop.UPower'
 DEVICE = f'{SERVICE}.Device'
+ROOT = '/org/freedesktop/UPower'
 DISPLAY = '/org/freedesktop/UPower/devices/DisplayDevice'
 PROPERTIES = ('IsPresent', 'Type', 'State', 'Percentage', 'WarningLevel')
 
 
 class PowerStatus(SystemServiceStatus):
-    def __init__(self, parent):
+    def __init__(self, parent, *, details=False):
         super().__init__(SERVICE, parent)
+        self._details = details
 
     def refresh_service(self):
-        self.read_properties(DISPLAY, DEVICE, PROPERTIES, self._publish_device)
+        if not self._details:
+            self.read_properties(DISPLAY, DEVICE, PROPERTIES, self._publish_device)
+            return
+
+        # Both replies belong to the unique owner resolved by this refresh.
+        values = {}
+
+        def receive(part):
+            values.update(part)
+            if 'OnBattery' in values and 'IsPresent' in values:
+                self._publish_device(values)
+
+        self.read_properties(ROOT, SERVICE, ('OnBattery',), receive)
+        self.read_properties(DISPLAY, DEVICE, (*PROPERTIES, 'TimeToEmpty', 'TimeToFull'), receive)
 
     def _publish_device(self, values):
         present, kind = values['IsPresent'], values['Type']
@@ -26,6 +41,13 @@ class PowerStatus(SystemServiceStatus):
             level = values['Percentage']
             percentage = math.floor(level + .5) if type(level) is float and 0 <= level <= 100 else -1
             state, warning = values['State'], values['WarningLevel']
-            self._publish(status='ready', ups=kind == 3, percentage=percentage,
-                          state=state if type(state) is int and 1 <= state <= 6 else 0,
-                          warning=warning if type(warning) is int and 3 <= warning <= 5 else 0)
+            state = state if type(state) is int and 1 <= state <= 6 else 0
+            view = dict(status='ready', ups=kind == 3, percentage=percentage, state=state,
+                        warning=warning if type(warning) is int and 3 <= warning <= 5 else 0)
+            if self._details:
+                on_battery = values['OnBattery']
+                estimate_property = {1: 'TimeToFull', 2: 'TimeToEmpty'}.get(state)
+                estimate = values.get(estimate_property) if kind == 2 else None
+                view['on_battery'] = on_battery if type(on_battery) is bool else None
+                view['estimate_seconds'] = estimate if type(estimate) is int and 0 < estimate < 2**53 else 0
+            self._publish(**view)

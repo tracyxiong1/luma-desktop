@@ -1,4 +1,4 @@
-"""Native display settings for the current Luma session."""
+"""Native settings for the current Luma session."""
 import json
 import os
 from pathlib import Path
@@ -7,6 +7,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.append(str(ROOT / 'shell'))
 from qt_runtime import preload_python_gui
 
 preload_python_gui()
@@ -15,6 +16,7 @@ from appearance import Appearance
 from default_applications import DefaultApplications
 from session_recovery import SessionRecovery
 from wallpaper import Wallpapers
+from power_status import PowerStatus
 from desktop_preferences import DesktopVisibilityPreference
 from search_locations import SearchLocations
 from usage_settings import UsageTime
@@ -401,6 +403,7 @@ def main():
     engine.rootContext().setContextProperty('preferences', preferences)
     engine.rootContext().setContextProperty('sessionRecovery', recovery)
     engine.rootContext().setContextProperty('wallpapers', displays.wallpapers)
+    engine.rootContext().setContextProperty('batteryStatus', PowerStatus(displays, details=True))
     engine.rootContext().setContextProperty('desktopItemsPreference', desktop_items)
     engine.rootContext().setContextProperty('desktopCalendarPreference', desktop_calendar)
     engine.rootContext().setContextProperty('searchLocations', search_locations)
