@@ -8,6 +8,9 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice, showItems, showCalendar]
+    property alias chooseImage: chooseButton
+    property alias desktopItems: showItems
+    property alias calendar: showCalendar
     readonly property var wallpaper: {
         const displays = wallpapers.displays
         return displays.length > 0 && outputChoice.currentIndex >= 0

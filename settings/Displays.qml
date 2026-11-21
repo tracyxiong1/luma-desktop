@@ -15,9 +15,26 @@ ApplicationWindow {
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: window; appearance: theme }
     property string section: "displays"
+    readonly property string sidebarSection: finder.searching ? "" : section
     property bool allowClose: false
     onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
+    Shortcut { sequence: "Ctrl+F"; onActivated: finder.focusSearch() }
+    function openSection(name) {
+        finder.clearSearch()
+        section = name
+        if (name === "applications") preferences.activate()
+    }
+    function openSearchResult(name, destination, navigation) {
+        openSection(name)
+        Qt.callLater(function() {
+            if (section !== name || finder.searching) return
+            const control = destination && destination.visible && destination.enabled ? destination : navigation
+            control.forceActiveFocus(Qt.TabFocusReason)
+            if (control === destination) revealControl(control)
+            record()
+        })
+    }
     function activePage() {
         switch (section) {
         case "appearance": return appearancePage
@@ -127,15 +144,21 @@ ApplicationWindow {
             search_navigation: box(searchNavigation), search: searchPage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
+            finder: finder.diagnostics(),
             display_output_lines: outputLines,
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
     header: Luma.WindowTitleBar { id: chrome; targetWindow: window; appearance: theme }
-    RowLayout {
+    GridLayout {
         anchors.fill: parent
-        spacing: theme.tokens.space.none
+        columns: 2
+        columnSpacing: theme.tokens.space.none
+        rowSpacing: theme.tokens.space.none
         Rectangle {
+            Layout.row: 0
+            Layout.column: 0
+            Layout.rowSpan: 2
             Layout.fillHeight: true
             Layout.preferredWidth: 160
             color: theme.tokens.colors.sidebar
@@ -149,48 +172,48 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: "Displays"
                     Accessible.name: "Displays"
-                    onClicked: window.section = "displays"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "displays" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: displayNavigation.visualFocus ? 2 : 0 }
+                    onClicked: window.openSection("displays")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "displays" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: displayNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: appearanceNavigation
                     Layout.fillWidth: true
                     text: "Appearance"
                     Accessible.name: "Appearance"
-                    onClicked: window.section = "appearance"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "appearance" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: appearanceNavigation.visualFocus ? 2 : 0 }
+                    onClicked: window.openSection("appearance")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "appearance" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: appearanceNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: applicationsNavigation
                     Layout.fillWidth: true
                     text: "Default Apps"
                     Accessible.name: "Default Applications"
-                    onClicked: { window.section = "applications"; preferences.activate() }
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "applications" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: applicationsNavigation.visualFocus ? 2 : 0 }
+                    onClicked: window.openSection("applications")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "applications" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: applicationsNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: recoveryNavigation
                     Layout.fillWidth: true
                     text: "Recovery"
                     Accessible.name: "Session Recovery"
-                    onClicked: window.section = "recovery"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "recovery" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: recoveryNavigation.visualFocus ? 2 : 0 }
+                    onClicked: window.openSection("recovery")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "recovery" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: recoveryNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: wallpaperNavigation
                     Layout.fillWidth: true
                     text: "Wallpaper"
                     Accessible.name: "Wallpaper"
-                    onClicked: window.section = "wallpaper"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "wallpaper" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: wallpaperNavigation.visualFocus ? 2 : 0 }
+                    onClicked: window.openSection("wallpaper")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "wallpaper" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: wallpaperNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: searchNavigation
                     Layout.fillWidth: true
                     text: "Search"
                     Accessible.name: "Search"
-                    onClicked: window.section = "search"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "search" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: searchNavigation.visualFocus ? 2 : 0 }
+                    onClicked: window.openSection("search")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "search" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: searchNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: widgetsNavigation
@@ -198,64 +221,133 @@ ApplicationWindow {
                     visible: widgetSettings.available
                     text: "Widgets"
                     Accessible.name: "Desktop Widgets"
-                    onClicked: window.section = "widgets"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "widgets" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: widgetsNavigation.visualFocus ? 2 : 0 }
+                    onClicked: window.openSection("widgets")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "widgets" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: widgetsNavigation.visualFocus ? 2 : 0 }
                 }
                 ToolButton {
                     id: usageNavigation
                     Layout.fillWidth: true
                     visible: usageTime.available
                     text: "Usage Time"
-                    onClicked: window.section = "usage"
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.section === "usage" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: usageNavigation.visualFocus ? 2 : 0 }
+                    Accessible.name: "Usage Time"
+                    onClicked: window.openSection("usage")
+                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "usage" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: usageNavigation.visualFocus ? 2 : 0 }
                 }
                 Item { Layout.fillHeight: true }
             }
         }
+        SettingsFinder {
+            id: finder
+            settingsWindow: window
+            Layout.row: 0
+            Layout.column: 1
+            Layout.rowSpan: searching ? 2 : 1
+            Layout.fillWidth: true
+            Layout.fillHeight: searching
+            onOpenResult: (name, destination, navigation) => window.openSearchResult(name, destination, navigation)
+            entries: [
+                {title: "Displays", section: "displays", navigation: displayNavigation,
+                    keywords: "monitor output screen resolution sdr srgb 显示器 显示 分辨率"},
+                {title: "Display scale", section: "displays", navigation: displayNavigation, destination: scaleChoice,
+                    keywords: "dpi hidpi pixels magnification 缩放 比例"},
+                {title: "Secondary display", section: "displays", navigation: displayNavigation, destination: secondaryToggle,
+                    available: window.displayState.virtual_secondary_available,
+                    keywords: "monitor output connect disconnect 副屏 双屏"},
+                {title: "Secondary display rotation", section: "displays", navigation: displayNavigation, destination: rotationChoice,
+                    available: window.displayState.virtual_scale_supported,
+                    keywords: "monitor output rotate orientation 副屏 旋转"},
+                {title: "Appearance", section: "appearance", navigation: appearanceNavigation,
+                    keywords: "theme scheme colors 主题 外观"},
+                {title: "Light appearance", section: "appearance", navigation: appearanceNavigation, destination: lightAppearance,
+                    keywords: "theme scheme mode bright 亮色 浅色"},
+                {title: "Dark appearance", section: "appearance", navigation: appearanceNavigation, destination: darkAppearance,
+                    keywords: "theme scheme mode night 暗色 深色 夜间"},
+                {title: "Auto appearance", section: "appearance", navigation: appearanceNavigation, destination: autoAppearance,
+                    keywords: "theme schedule sunrise sunset automatic 定时 自动"},
+                {title: "Accent color", section: "appearance", navigation: appearanceNavigation, destination: accentChoice,
+                    keywords: "theme highlight 强调色 颜色"},
+                {title: "Increase contrast", section: "appearance", navigation: appearanceNavigation, destination: contrastCheck,
+                    keywords: "accessibility high contrast 对比度 无障碍"},
+                {title: "Reduce motion", section: "appearance", navigation: appearanceNavigation, destination: reduceMotionCheck,
+                    keywords: "accessibility animation effects 动画 减少动态效果"},
+                {title: "Translucent menu bar", section: "appearance", navigation: appearanceNavigation, destination: translucentMenuBarCheck,
+                    keywords: "transparency blur material 菜单栏 透明"},
+                {title: "Translucent Dock", section: "appearance", navigation: appearanceNavigation, destination: translucentDockCheck,
+                    keywords: "transparency blur material 程序坞 透明"},
+                {title: "Translucent popups", section: "appearance", navigation: appearanceNavigation, destination: translucentPopupsCheck,
+                    keywords: "transparency blur material 弹窗 透明"},
+                {title: "Application background blur", section: "appearance", navigation: appearanceNavigation, destination: applicationBlurCheck,
+                    keywords: "transparency material 应用 背景模糊"},
+                {title: "Default Applications", section: "applications", navigation: applicationsNavigation,
+                    destination: defaultApplicationsPage.typeSearch,
+                    keywords: "handler mime file type association open with 默认应用 文件关联 打开方式"},
+                {title: "Session Recovery", section: "recovery", navigation: recoveryNavigation,
+                    keywords: "restore startup reopen applications documents 恢复 会话"},
+                {title: "Wallpaper", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.chooseImage,
+                    keywords: "desktop background picture image 壁纸 桌面背景"},
+                {title: "Desktop items", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.desktopItems,
+                    keywords: "icons folders files 桌面图标"},
+                {title: "Calendar widget", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.calendar,
+                    keywords: "desktop date month 日历 月历"},
+                {title: "Launcher Search", section: "search", navigation: searchNavigation,
+                    keywords: "index documents files folders location indexing 搜索 索引 文件"},
+                {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
+                    keywords: "extension import permissions cards 扩展 小组件"},
+                {title: "Usage Time", section: "usage", navigation: usageNavigation,
+                    keywords: "screen time foreground app history statistics 使用时间 屏幕时间"}
+            ]
+        }
         DefaultApplications {
             id: defaultApplicationsPage
             settingsWindow: window
-            visible: window.section === "applications"
+            visible: !finder.searching && window.section === "applications"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
         SessionRecovery {
             id: recoveryPage
-            visible: window.section === "recovery"
+            visible: !finder.searching && window.section === "recovery"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
         Wallpaper {
             id: wallpaperPage
             settingsWindow: window
-            visible: window.section === "wallpaper"
+            visible: !finder.searching && window.section === "wallpaper"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
         Search {
             id: searchPage
             settingsWindow: window
-            visible: window.section === "search"
+            visible: !finder.searching && window.section === "search"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
         Widgets {
             id: widgetsPage
             settingsWindow: window
-            visible: window.section === "widgets"
+            visible: !finder.searching && window.section === "widgets"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
         UsageTime {
             id: usagePage
             settingsWindow: window
-            visible: window.section === "usage"
+            visible: !finder.searching && window.section === "usage"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
         ScrollView {
             id: appearancePage
-            visible: window.section === "appearance"
+            visible: !finder.searching && window.section === "appearance"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
@@ -502,7 +594,8 @@ ApplicationWindow {
         }
         ScrollView {
             id: page
-            visible: window.section === "displays"
+            visible: !finder.searching && window.section === "displays"
+            Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth

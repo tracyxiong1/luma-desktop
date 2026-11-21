@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Find Settings pages and controls through real input or native accessibility."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
+APP_ID = 'org.luma.Settings'
+
+
+def exercise(desk, args, record):
+    run, session = desk.run, desk.session
+    if desk.remote:
+        resize = desk.remote.configure_output(640, 480, 1.25)
+    else:
+        resize = desk.control.request('configure_output', width=640, height=480, scale=1.25)
+    assert resize['status'] == 'accepted'
+    wait(lambda: desk.state()['outputs'][0]['configuration_id'] == resize['configuration_id'], 'narrow fractional output')
+    window = desk.open_app('System Settings', APP_ID)
+
+    def view():
+        return SESSION['read'](run / 'display-settings.json').get('ui', {})
+
+    def finder():
+        return view().get('finder', {})
+
+    def query(text, expected):
+        desk.send('key', 'ctrl+f')
+        wait(lambda: finder().get('field', {}).get('focused'), 'Ctrl+F focuses Find a setting')
+        desk.send('type', '--clearmodifiers', '--', text)
+        return wait(lambda: find if (find := finder()).get('query') == text and find['names'] == expected else None,
+                    'visible settings results match ' + text)
+
+    def page(section, control=None):
+        def current():
+            ui = view()
+            if ui.get('section') != section or ui.get('finder', {}).get('visible'):
+                return None
+            if control is not None:
+                box, viewport = ui[control], ui['viewport']
+                if not box['focused'] or not viewport['y'] <= box['y'] <= box['y'] + box['height'] <= viewport['y'] + viewport['height']:
+                    return None
+            return ui
+        return wait(current, 'the result opens the real ' + section + ' page')
+
+    initial = page('displays')
+    query('  DaRK MoDe  ', ['Dark appearance'])
+    desk.send('key', 'Return')
+    applied = page('appearance', 'dark')
+    assert applied['mode'] == initial['mode']
+    record('Ctrl+F and Return focus the actual Dark control without changing appearance')
+
+    ui = query('translucent', ['Translucent menu bar', 'Translucent Dock', 'Translucent popups'])
+    assert ui['current'] == 0
+    desk.send('key', 'Tab')
+    wait(lambda: finder()['list_focused'], 'Tab reaches the actual result list')
+    desk.send('key', 'Down')
+    wait(lambda: finder()['current'] == 1, 'Down highlights next matching control')
+    desk.send('key', 'Return')
+    focused = page('appearance', 'dock_material_control')
+    assert focused['translucent_dock'] == initial['translucent_dock']
+    record('Tab, Down and Return reveal the offscreen Dock material option without toggling it')
+
+    result = query('desktop background', ['Wallpaper'])
+    row = wait(lambda: next((r['box'] for r in finder()['rows'] if r['title'] == 'Wallpaper'), None),
+               'the Wallpaper result has a rendered row')
+    assert result['current'] == 0
+    desk.click(desk.window(APP_ID), row)
+    page('wallpaper')
+    wait(lambda: view()['wallpaper']['choose']['focused'], 'pointer result focuses Choose Image')
+    assert not view()['wallpaper']['chooser_visible']
+    record('mouse selection for a keyword opens Wallpaper and focuses the original button')
+
+    empty = query('zzzz-no-setting', [])
+    assert empty['empty']
+    desk.send('key', 'Return')
+    assert view()['section'] == 'wallpaper' and finder()['visible']
+    desk.send('key', 'Escape')
+    page('wallpaper')
+    assert finder()['field']['focused'] and finder()['query'] == ''
+    record('an empty result cannot navigate and Escape returns to the original page')
+
+    expected = ['Desktop Widgets'] if args.optionals else []
+    query('extension', expected)
+    if args.optionals:
+        desk.send('key', 'Return')
+        page('widgets')
+    expected = ['Usage Time'] if args.optionals else []
+    query('foreground app', expected)
+    if args.optionals:
+        desk.send('key', 'Return')
+        page('usage')
+    else:
+        desk.send('key', 'Escape')
+        page('wallpaper')
+    record('optional pages are searchable only when their original navigation is available', enabled=args.optionals)
+    query('rotation', [])
+    desk.send('key', 'Escape')
+    query('mime handler', ['Default Applications'])
+    desk.send('key', 'Return')
+    page('applications')
+    wait(lambda: (defaults := view()['defaults'])['search']['focused'] and defaults['type_count'] > 0,
+         'the existing Default Apps entry loads file types and focuses its search')
+    record('a MIME keyword opens the original Default Apps route and loads file types')
+
+    if not desk.remote:
+        accessible = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+        actor = accessible(session, run)
+        try:
+            wait(lambda: actor.request('retarget', pid=window['pid']), 'accessible Settings process')
+            desk.send('key', 'ctrl+f')
+            field = actor.node('Find a setting', 'text', focused=True)
+            assert actor.request('set_text', path=field['path'], text='深色') is True
+            wait(lambda: finder()['names'] == ['Dark appearance'], 'Chinese keyword resolves to Dark')
+            actor.press('Dark appearance, Appearance', 'list item')
+            assert page('appearance', 'dark')['mode'] == initial['mode']
+            record('native AT-SPI enters a Chinese keyword and activates the named result without toggling it')
+        finally:
+            actor.close()
+
+    query('search', ['Launcher Search'])
+    desk.send('key', 'Return')
+    page('search')
+    record('settings search also reaches the independent Launcher Search page')
+    query('theme', ['Appearance', 'Light appearance', 'Dark appearance', 'Auto appearance', 'Accent color'])
+    capture(session['display'], session['xauthority'], run / 'settings-finder.png', session['host_window'])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--optionals', action='store_true', help='enable Widgets and Usage Time')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='settings-finder-', dir=ROOT / '.local/verification'))
+    print(base, flush=True)
+    home, run = base / 'home', base / 'live'
+    home.mkdir(mode=0o700)
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    identities = [path_identity(path) for path in refs]
+    sources = [Path(__file__), *sorted((ROOT/'settings').glob('*.qml')),
+               ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py']
+    result = dict(passed=False, remote_input=args.remote_input, optionals=args.optionals, checks=[],
+                  source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
+
+    def record(name, **detail):
+        result['checks'].append(dict(name=name, **detail))
+        print(name, flush=True)
+
+    flags = [] if args.remote_input else ['--max-output-size', '3200x2400']
+    if args.optionals:
+        flags += ['--with-widget-manager', '--with-usage-time']
+    try:
+        with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input, extra_args=flags,
+                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+            result['compositor_build'] = session['compositor_build']
+            with ControlClient(session['runtime']) as control, ExitStack() as stack:
+                remote = None
+                if args.remote_input:
+                    remote = RemoteInput(session, run, control)
+                    stack.callback(remote.close, control)
+                exercise(SESSION['Desktop'](run, session, control, remote), args, record)
+        assert process.returncode == 0 and [path_identity(path) for path in refs] == identities
+        record('private session cleans up and preserves the reference display')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error) or repr(error)
+        raise
+    finally:
+        (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()

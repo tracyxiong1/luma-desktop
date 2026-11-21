@@ -6,6 +6,7 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property var focusControls: [search, typeList, applicationChoice, saveButton, reloadButton]
+    property alias typeSearch: search
     property int lastResultGeneration: -1
     property int resultReadyGeneration: -1
     property bool resultRevealPending: false
