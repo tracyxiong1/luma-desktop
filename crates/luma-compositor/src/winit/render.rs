@@ -23,7 +23,10 @@ use smithay::{
     wayland::{compositor::with_states, seat::WaylandFocus},
 };
 
-use crate::{frame_trace::RotatedDamage, Luma};
+use crate::{
+    frame_trace::{FrameRender, RotatedDamage},
+    Luma,
+};
 use std::{ops::Range, sync::LazyLock};
 
 use super::RetainedDockThumbnail;
@@ -84,7 +87,7 @@ impl Canvas {
         framebuffer: &mut GlesTarget<'_>,
         size: Size<i32, Physical>,
         trace: bool,
-    ) -> Option<RotatedDamage> {
+    ) -> FrameRender {
         let mut elements = Vec::new();
         let host_region = Rectangle::from_size(size);
         let locked = state.session_locked();
@@ -142,7 +145,7 @@ impl Canvas {
                     renderer,
                     (&mut elements, start),
                     materials,
-                    region,
+                    (output, region),
                     scale,
                     &mut used_materials,
                 );
@@ -183,7 +186,7 @@ impl Canvas {
                 renderer,
                 (&mut layer, 0),
                 materials,
-                offscreen,
+                (output, offscreen),
                 scale,
                 &mut used_materials,
             );
@@ -234,7 +237,7 @@ impl Canvas {
         if !used_rotated_target {
             self.rotated = None;
         }
-        self.backdrop.retain(used_materials);
+        let backdrop_filters = self.backdrop.finish_frame();
         if self
             .host
             .as_ref()
@@ -251,7 +254,10 @@ impl Canvas {
             .1
             .render_output(renderer, framebuffer, 0, &elements, clear)
             .unwrap();
-        rotated_damage
+        FrameRender {
+            rotated_damage,
+            backdrop_filters,
+        }
     }
 
     fn compose_backdrops(
@@ -259,7 +265,7 @@ impl Canvas {
         renderer: &mut GlesRenderer,
         scene: (&mut Vec<CropRenderElement<DesktopElement>>, usize),
         materials: Vec<(Range<usize>, BackdropShape)>,
-        output: Rectangle<i32, Physical>,
+        output: (&Output, Rectangle<i32, Physical>),
         scale: f64,
         used: &mut [bool; BackdropKind::COUNT],
     ) {

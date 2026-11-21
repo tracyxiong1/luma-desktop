@@ -34,6 +34,7 @@ def main():
     inputs = ['crates/luma-compositor/src/winit/render.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs',
               'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
+              'crates/luma-compositor/src/frame_trace.rs', 'crates/luma-compositor/src/winit.rs',
               'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/control.rs',
               'scripts/appearance.py', 'scripts/appearance_preferences.py',
               'shell/main.py', 'shell/TopPanel.qml', 'shell/Shell.qml', 'settings/Displays.qml',
@@ -96,6 +97,14 @@ def main():
             return next((w for w in desk.state()['windows'] if w['pid'] == session['demo_pid']
                          and w['mapped'] and w['buffer']), None)
 
+        def reset_trace():
+            assert desk.control.request('trace_frames', enabled=True)['status'] == 'accepted'
+
+        def filter_samples():
+            return [frame['backdrop_filters']
+                    for frame in desk.control.request('metrics')['frame_trace']['samples']
+                    if 'backdrop_filters' in frame]
+
         menu['wallpaper'](target, LEFT, RIGHT)
         wait(dock, 'actual Dock surface')
         points('solid-default', lambda p: p[:4] == [normal['dock']]*4 and p[4:] == [LEFT, RIGHT])
@@ -126,6 +135,21 @@ def main():
         activate_window_menu(desk.control, run, window['id'], desk.send)
         frame = wait(lambda: helpers.read(run/'qt-ime.json').get('chrome', {}).get('chrome', {}).get('drag'),
                      'native Notes titlebar')
+        reset_trace()
+        expected = {'refreshed': 0, 'reused': 2, 'direct_layers': 0}
+        desk.send('key', 'Right', 'sleep', .12, 'key', 'Right')
+        wait(lambda: expected in filter_samples(), 'both shell filters finish warming')
+        before_reuse = points('cache-before', gradient)
+        reset_trace()
+        for key in ('a', 'b', 'c'):
+            desk.send('key', key, 'sleep', .10)
+        wait(lambda: (run/'input.txt').read_text() == 'abc', 'real Notes repaints its text')
+        reused = wait(lambda: count if (count := filter_samples().count(expected)) >= 3 else None,
+                      'three Notes redraws reuse both static shell filters')
+        points('cache-after', lambda p: p == before_reuse)
+        record('unrelated Notes repaint repeatedly reuses the same two filtered layers',
+               matching_frames=reused, counts=expected)
+
         window = note()
         y = dock()['y']
         dy = y-window['height']-window['y']
@@ -142,9 +166,17 @@ def main():
         record('moving Notes into and away from the Dock edge updates the surrounding sample',
                previous=background, adjacent=changed)
 
+        reset_trace()
         menu['wallpaper'](target, RIGHT, LEFT)
         points('wallpaper-dock', lambda p: gradient(p, True) and p[4:] == [RIGHT, LEFT])
         points('wallpaper-bar', lambda p: gradient(p, True), panel=True)
+        direct = wait(lambda: next((row for row in filter_samples() if row['direct_layers'] == 2), None),
+                      'the changed wallpaper goes through both current filters directly')
+        desk.send('key', 'Right', 'sleep', .12, 'key', 'Right')
+        restored = wait(lambda: next((row for row in filter_samples() if row['refreshed'] == 2), None),
+                        'both sampled layers rebuilt after the wallpaper changed')
+        record('changed wallpaper bypasses the old filtered pixels and subsequent redraw rebuilds the cache',
+               changed=direct, settled=restored)
         record('both sampling buffers retire their pixels when the wallpaper changes')
 
         settings = desk.window(SETTINGS)

@@ -18,8 +18,23 @@ pub struct FrameSample {
     post_submit_us: u64,
     total_us: u64,
     physical_size: [i32; 2],
+    #[serde(flatten)]
+    render: FrameRender,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FrameRender {
     #[serde(skip_serializing_if = "Option::is_none")]
-    rotated_damage: Option<RotatedDamage>,
+    pub rotated_damage: Option<RotatedDamage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backdrop_filters: Option<BackdropFilters>,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct BackdropFilters {
+    pub refreshed: usize,
+    pub reused: usize,
+    pub direct_layers: usize,
 }
 
 #[derive(Serialize)]
@@ -101,7 +116,7 @@ impl FrameTrace {
         render_done: Instant,
         submit_done: Instant,
         physical_size: [i32; 2],
-        rotated_damage: Option<RotatedDamage>,
+        render: FrameRender,
     ) {
         let done = Instant::now();
         self.total += 1;
@@ -120,7 +135,7 @@ impl FrameTrace {
             post_submit_us: micros(done - submit_done),
             total_us: micros(done - frame.instant),
             physical_size,
-            rotated_damage,
+            render,
         });
     }
 
