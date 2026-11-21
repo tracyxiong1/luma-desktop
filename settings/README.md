@@ -6,6 +6,8 @@
 
 点击 **Find a setting** 或按 **Ctrl+F**。可输入 `dark mode`、`深色`、`desktop background` 或 `mime handler`。按方向键选择，按 Enter 打开，或直接点击结果。Esc 清除搜索并返回原页面。搜索结果只打开对应页面或聚焦控件，设置仍由原控件应用。
 
+使用 Orca 时，短暂停止输入后会听到匹配数量和当前结果，或听到无匹配提示。按上下键时会听到当前结果的名称、所属页面和位置。[读屏验证](../docs/verification/2026-11-21-m2-settings-finder-orca.md)
+
 ## Battery
 
 查看当前电量、供电状态和 UPower 提供的充电或剩余时间估算。估时可用时才显示，服务中断时页面会提示状态不可用。电源模式继续在控制中心管理。
