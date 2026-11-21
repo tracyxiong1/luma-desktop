@@ -427,7 +427,7 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 按 **Super+D** 或从 **Desktops → Show Desktop** 暂时隐藏当前工作区的应用窗口。再次按 **Super+D** 或选择 **Restore Windows** 返回。通过 Dock、切换器或 Launcher 激活应用也会退出显示桌面。[显示桌面验证](docs/verification/2026-11-19-m2-show-desktop.md)
 
-在 **System Settings → Wallpaper** 选择本地 PNG、JPEG 或 WebP，可在当前会话即时更换桌面背景。设置会保存独立的图片副本，使用同一会话配置重启后仍可显示。选 **Use Default** 恢复默认背景。[壁纸验证](docs/verification/2026-11-19-m2-wallpaper.md)
+新会话默认显示内置的 Blue Hour 壁纸。在 **System Settings → Wallpaper** 选择本地 PNG、JPEG 或 WebP，可即时更换桌面背景。设置会保存独立的图片副本，使用同一会话配置重启后仍可显示。选 **Use Default** 恢复内置壁纸。无法解码已保存的图片时，桌面和设置预览也会使用内置壁纸。[默认壁纸验证](docs/verification/2026-11-21-m2-bundled-wallpaper.md)
 
 虚拟双屏会话可先在 **Wallpaper display** 选择主显示器或副显示器，再选图或恢复默认。两张壁纸独立保存，切回单屏期间仍保留副屏壁纸。[逐屏壁纸验证](docs/verification/2026-11-19-m2-dual-wallpaper.md)
 
