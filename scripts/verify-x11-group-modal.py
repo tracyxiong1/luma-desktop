@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Verify group modality through actual XWayland window properties and input."""
+import argparse
+import ctypes as C
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+from x11_test_client import Event
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+STARTUP = runpy.run_path(str(ROOT/'tests/clients/x11_startup_probe.py'))
+
+
+class ModalWindows(STARTUP['StartupWindows']):
+    def __init__(self, display, authority):
+        super().__init__(display, authority)
+        self.x.XResizeWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_uint, C.c_uint]
+        self.x.XUnmapWindow.argtypes = [C.c_void_p, C.c_ulong]
+        self.x.XSetTransientForHint.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong]
+        self.x.XDeleteProperty.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong]
+        self.state = self.x.XInternAtom(self.display, b'_NET_WM_STATE', 0)
+        self.modal = self.x.XInternAtom(self.display, b'_NET_WM_STATE_MODAL', 0)
+        self.atom = self.x.XInternAtom(self.display, b'ATOM', 0)
+        self.transient = self.x.XInternAtom(self.display, b'WM_TRANSIENT_FOR', 0)
+
+    def set_transient(self, window, parent):
+        if parent is None:
+            self.x.XDeleteProperty(self.display, window, self.transient)
+        else:
+            self.x.XSetTransientForHint(self.display, window, parent)
+        self.x.XSync(self.display, 0)
+
+    def set_modal(self, window, enabled):
+        message = STARTUP['ClientMessage'](
+            type=33, display=self.display, window=window, message_type=self.state,
+            format=32, data=(C.c_long * 5)(int(enabled), self.modal, 0, 1, 0),
+        )
+        assert self.x.XSendEvent(self.display, self.root, 0, (1 << 19) | (1 << 20),
+                                 C.cast(C.byref(message), C.POINTER(Event)))
+        self.x.XSync(self.display, 0)
+
+    def set_initial_modal(self, window):
+        values = (C.c_ulong * 1)(self.modal)
+        self.x.XChangeProperty(self.display, window, self.state, self.atom, 32, 0,
+                               C.cast(values, C.c_char_p), len(values))
+        self.x.XSync(self.display, 0)
+
+    def unmap(self, window):
+        self.x.XUnmapWindow(self.display, window)
+        self.x.XSync(self.display, 0)
+
+    def resize(self, window, width, height):
+        self.x.XResizeWindow(self.display, window, width, height)
+        self.x.XSync(self.display, 0)
+
+
+def exercise(desk, client, record):
+    leader = client.input_only()
+    other_leader = client.input_only()
+
+    def window(xid):
+        return next((w for w in desk.state()['windows']
+                     if w.get('x11_id') == xid and w['mapped'] and w['visible']
+                     and w['buffer'] and w['x11_owner']), None)
+
+    def mapped(title, group, *, connection=client, parent=None):
+        xid = connection.create(title)
+        connection.set_class(xid, 'modal-group-test', 'LumaModalGroupTest')
+        connection.set_group(xid, group)
+        if parent is not None:
+            connection.set_transient(xid, parent)
+        connection.map(xid)
+        wait(lambda: window(xid), title+' mapped with its XRes owner')
+        connection.resize(xid, 46, 38)
+        wait(lambda: (w := window(xid)) and (w['width'], w['height']) == (46, 38), title+' resized')
+        return xid
+
+    first = mapped('First group member', leader)
+    second = mapped('Second group member', leader)
+    unrelated = mapped('Second window group', other_leader)
+    dialog = mapped('Group modal dialog', leader)
+
+    def blocked(xid, by):
+        entry = window(xid)
+        return bool(entry and entry['blocked_by'] == (window(by)['id'] if by else None))
+
+    def blocked_as(*pairs):
+        wait(lambda: all(blocked(xid, by) for xid, by in pairs), 'expected group modal route')
+
+    def activate(xid, target):
+        activate_window_menu(desk.control, desk.run, window(xid)['id'], desk.send,
+                             expected_window_id=window(target)['id'])
+        wait(lambda: window(target)['active'], 'activated actual target')
+
+    def key_arrives(xid, character, *, connection=client):
+        connection.keys(xid, character)
+        desk.send('key', character)
+        wait(lambda: connection.keys(xid, character), 'real X11 key reaches intended window')
+
+    client.set_modal(dialog, True)
+    wait(lambda: window(dialog)['modal_hint'], 'live group dialog modal state')
+    blocked_as((first, dialog), (second, dialog), (unrelated, None))
+    record('a parentless dialog blocks both members of its own window group')
+
+    activate(first, dialog)
+    point = window(second)
+    desk.send('mousemove', point['x']+point['width']//2, point['y']+point['height']//2, 'click', 1)
+    key_arrives(dialog, 'a')
+    assert window(dialog)['active']
+    activate(unrelated, unrelated)
+    key_arrives(unrelated, 'b')
+    record('blocked members cannot take keyboard focus and another group receives real input')
+
+    other = ModalWindows(desk.session['xwayland_display'], desk.session['xwayland_authority'])
+    try:
+        separate = mapped('Separate X11 connection', other.input_only(), connection=other)
+        owner, sibling = window(separate)['x11_owner'], window(first)['x11_owner']
+        assert owner['pid'] == sibling['pid'] and owner['client_resource_base'] != sibling['client_resource_base']
+        blocked_as((first, dialog), (separate, None))
+        activate(separate, separate)
+        key_arrives(separate, 'i', connection=other)
+        record('an independent connection with the same PID and class keeps its input')
+    finally:
+        other.close()
+
+    client.set_transient(dialog, first)
+    blocked_as((first, dialog), (second, None), (unrelated, None))
+    activate(second, second)
+    key_arrives(second, 'd')
+    record('an explicit transient parent limits modality to that parent')
+
+    client.set_transient(dialog, client.root)
+    blocked_as((first, dialog), (second, dialog), (unrelated, None))
+    activate(first, dialog)
+    key_arrives(dialog, 'c')
+    record('the root-window transient form blocks the same verified group')
+
+    nested = mapped('Explicit nested modal', leader, parent=dialog)
+    client.set_modal(nested, True)
+    blocked_as((first, nested), (second, nested), (dialog, nested), (nested, None))
+    activate(first, nested)
+    key_arrives(nested, 'j')
+    client.destroy(nested)
+    blocked_as((first, dialog), (second, dialog))
+    record('an explicit modal child of the group dialog receives focus without a cycle')
+
+    client.set_transient(dialog, None)
+    blocked_as((first, dialog), (second, dialog))
+    client.set_group(second, other_leader)
+    blocked_as((first, dialog), (second, None))
+    activate(second, second)
+    key_arrives(second, 'e')
+    client.set_group(second, leader)
+    blocked_as((first, dialog), (second, dialog))
+    wait(lambda: window(dialog)['active'], 'joining the blocked group retargets current focus')
+    record('live WM_HINTS changes remove and restore blocking and retarget active members')
+
+    client.set_modal(dialog, False)
+    blocked_as((first, None), (second, None))
+    activate(first, first)
+    key_arrives(first, 'f')
+    client.set_modal(dialog, True)
+    blocked_as((first, dialog), (second, dialog))
+    wait(lambda: window(dialog)['active'], 're-enabled modal acquires the already active group')
+    record('removing the modal state releases all members and re-adding it restores blocking')
+
+    client.unmap(dialog)
+    wait(lambda: not any(w.get('x11_id') == dialog for w in desk.state()['windows']),
+         'the original dialog withdraws')
+    blocked_as((first, None), (second, None))
+    activate(first, first)
+    key_arrives(first, 'k')
+    client.set_initial_modal(dialog)
+    client.map(dialog)
+    wait(lambda: (w := window(dialog)) and w['modal_hint'], 'the remapped dialog starts modal')
+    blocked_as((first, dialog), (second, dialog))
+    wait(lambda: window(dialog)['active'], 'modal reacquires the active group on remap')
+    record('a withdrawn dialog releases input and a remapped dialog reads its initial modal property')
+
+    client.destroy(leader)
+    blocked_as((first, None), (second, None))
+    activate(second, second)
+    key_arrives(second, 'g')
+    record('destroying the unmapped InputOnly leader retires its group membership')
+
+    client.set_group(first, other_leader)
+    client.set_group(dialog, other_leader)
+    blocked_as((first, dialog), (second, None), (unrelated, dialog))
+    client.destroy(dialog)
+    blocked_as((first, None), (unrelated, None))
+    activate(unrelated, unrelated)
+    key_arrives(unrelated, 'h')
+    record('a new group is active only until its modal dialog is destroyed')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='x11-group-modal-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'live'
+    home.mkdir(mode=0o700)
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
+    sources = ['scripts/verify-x11-group-modal.py', 'scripts/x11_test_client.py',
+               'tests/clients/x11_startup_probe.py', 'dependencies/smithay/source.json',
+               'dependencies/smithay/0030-x11-window-group-modality.patch',
+               'crates/luma-compositor/src/modal.rs', 'crates/luma-compositor/src/xwayland.rs',
+               'crates/luma-compositor/src/window_owners.rs']
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+        path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with SESSION['launch'](run, home, base/'profile', remote=args.remote_input,
+                               extra_args=('--with-x11',)) as (process, session):
+            result['compositor_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                client = ModalWindows(session['xwayland_display'], session['xwayland_authority'])
+                try:
+                    exercise(SESSION['Desktop'](run, session, control, remote), client, record)
+                finally:
+                    client.close()
+                    if remote:
+                        remote.close(control)
+        assert process.returncode == 0 and [path_identity(path) for path in refs] == before
+        record('isolated desktop exits with the reference display intact')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

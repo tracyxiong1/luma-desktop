@@ -1,0 +1,130 @@
+--- a/src/xwayland/xwm/startup_group.rs
++++ b/src/xwayland/xwm/startup_group.rs
+@@ -14,20 +14,22 @@
+ }
+ 
+ impl X11Wm {
+-    pub(super) fn update_startup_groups(&mut self, event: &Event, properties: &Properties) {
++    pub(super) fn update_startup_groups(&mut self, event: &Event, properties: &Properties) -> bool {
+         let (window, update_id, update_group) = match event {
+             Event::CreateNotify(event) => (event.window, true, true),
+             Event::DestroyNotify(event) => {
+                 self.startup_groups.ids.remove(&event.window);
+                 self.startup_groups.leaders.remove(&event.window);
+-                return;
++                let remaining = self.startup_groups.leaders.len();
++                self.startup_groups.leaders.retain(|_, (leader, _)| *leader != event.window);
++                return remaining != self.startup_groups.leaders.len();
+             }
+             Event::PropertyNotify(event) if event.response_type & 0x80 == 0 => (
+                 event.window,
+                 event.atom == self.atoms._NET_STARTUP_ID,
+                 event.atom == self.atoms.WM_HINTS,
+             ),
+-            _ => return,
++            _ => return false,
+         };
+         if update_id {
+             let id = properties.get(self.atoms._NET_STARTUP_ID).and_then(|reply| {
+@@ -57,6 +59,44 @@
+                 self.startup_groups.leaders.insert(window, (group, birth.clone()));
+             }
+         }
++        false
++    }
++
++    /// Whether a modal window is scoped to its window group by EWMH.
++    pub fn is_group_modal(&self, surface: &X11Surface) -> bool {
++        surface.xwm_id() == Some(self.id)
++            && !surface.is_override_redirect()
++            && surface.is_popup()
++            && surface.is_transient_for().is_none_or(|parent| parent == self.screen.root)
++    }
++
++    /// Resolve a verified window's own group or the observed birth of its group leader.
++    /// The caller supplies the original window's XRes resource base.
++    pub fn verified_window_group(&self, surface: &X11Surface, resource_base: u32) -> Option<X11Window> {
++        let xid = surface.window_id();
++        if !self.lifecycle_tracking_trusted()
++            || surface.xwm_id() != Some(self.id)
++            || xid & !self.conn.setup().resource_id_mask != resource_base
++            || !self.window_births.get(&xid).is_some_and(Birth::live)
++        {
++            return None;
++        }
++        match surface.hints().and_then(|hints| hints.window_group) {
++            None => Some(xid),
++            Some(leader) if leader == xid => Some(xid),
++            Some(leader) => self.live_group_leader(xid, resource_base).filter(|live| *live == leader),
++        }
++    }
++
++    fn live_group_leader(&self, xid: X11Window, resource_base: u32) -> Option<X11Window> {
++        let (group, birth) = self.startup_groups.leaders.get(&xid)?;
++        let client_bits = !self.conn.setup().resource_id_mask;
++        if *group & client_bits != resource_base || !birth.live()
++            || !self.window_births.get(group).is_some_and(|current| current.same(birth))
++        {
++            return None;
++        }
++        Some(*group)
+     }
+ 
+     /// Return a window's startup ID, with fallback to a live group leader
+@@ -73,12 +113,7 @@
+         if let Some(id) = surface.startup_id() {
+             return Some(id);
+         }
+-        let (group, birth) = self.startup_groups.leaders.get(&xid)?;
+-        if *group & client_bits != resource_base || !birth.live()
+-            || !self.window_births.get(group).is_some_and(|current| current.same(birth))
+-        {
+-            return None;
+-        }
+-        self.startup_groups.ids.get(group).cloned()
++        let group = self.live_group_leader(xid, resource_base)?;
++        self.startup_groups.ids.get(&group).cloned()
+     }
+ }
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -370,6 +370,9 @@
+     ) {
+     }
+ 
++    /// An observed window group leader was destroyed, including unmapped leaders.
++    fn window_group_retired(&mut self, _xwm: XwmId) {}
++
+     /// A window property has changed.
+     fn property_notify(&mut self, xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+         let _ = (xwm, window, property);
+@@ -1697,7 +1700,7 @@
+         );
+         return Ok(());
+     }
+-    xwm.update_startup_groups(&event, &properties);
++    let group_retired = xwm.update_startup_groups(&event, &properties);
+     if let Some(event) = xwm.xdnd_import_event(&event, selection_property.as_ref(), xdnd_uri_list, loop_handle)? {
+         state.xdnd_import(xwm_id, event);
+         return Ok(());
+@@ -2081,12 +2084,18 @@
+                 }
+             }
+ 
+-            if let Some(pos) = xwm.windows.iter().position(|x| x.window_id() == n.window) {
++            let destroyed = xwm.windows.iter().position(|x| x.window_id() == n.window).map(|pos| {
+                 let surface = xwm.windows.remove(pos);
+                 pending::retire_for(&mut xwm.unpaired_surfaces, &surface);
+                 surface.state.lock().unwrap().alive = false;
+-                drop(_guard);
++                surface
++            });
++            drop(_guard);
++            if let Some(surface) = destroyed {
+                 state.destroyed_window(xwm_id, surface);
++            }
++            if group_retired {
++                state.window_group_retired(xwm_id);
+             }
+         }
+         Event::XfixesSelectionNotify(n) => {

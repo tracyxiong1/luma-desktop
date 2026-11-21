@@ -119,6 +119,10 @@
     {
       "path": "dependencies/smithay/0029-winit-touch-coordinates-and-cancel.patch",
       "sha256": "0245cd31b45ee01f32d556a569cbd9e951f1d4eacdac1578d44523a46d736d83"
+    },
+    {
+      "path": "dependencies/smithay/0030-x11-window-group-modality.patch",
+      "sha256": "ff32130c1d0be89928e7f882a831e174ee8804986a1b9f6ebf066ac5757edc45"
     }
   ]
 }

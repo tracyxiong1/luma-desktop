@@ -1,4 +1,4 @@
-//! Parent-scoped modality. App IDs and PIDs never imply a blocking relation.
+//! Transient and verified X11 window-group modality.
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     delegate_xdg_dialog,
@@ -50,10 +50,13 @@ impl Luma {
         })
     }
 
-    /// Follow the topmost mapped modal child, then its own modal child.
-    /// A missing parent, hidden buffer or non-modal transient cannot block.
+    /// Select the topmost group modal, then follow explicit modal children.
     pub fn modal_target(&self, window: &Window) -> Window {
-        let mut target = window.clone();
+        let mut target = self
+            .x11_group_modal(window)
+            .filter(|dialog| !self.is_window_descendant(window, dialog))
+            .unwrap_or(window)
+            .clone();
         let mut visited = vec![target.clone()];
         loop {
             let child = self.space.elements().rfind(|child| {
@@ -70,6 +73,25 @@ impl Luma {
             visited.push(target.clone());
         }
         target
+    }
+
+    fn x11_group_modal(&self, window: &Window) -> Option<&Window> {
+        let group = self.verified_x11_window_group(window)?;
+        if !self.window_on_desktop_scene(window) {
+            return None;
+        }
+        let xwm = self.xwm.as_ref()?;
+        self.space.elements().rfind(|dialog| {
+            dialog
+                .x11_surface()
+                .is_some_and(|surface| xwm.is_group_modal(surface))
+                && self.verified_x11_window_group(dialog) == Some(group)
+                && self.trusted_transient_relation(dialog, window)
+                && self.mapped_windows.contains(*dialog)
+                && self.window_workspace_admitted(dialog)
+                && self.window_on_desktop_scene(dialog)
+                && self.window_has_buffer(dialog)
+        })
     }
 
     pub fn refresh_window_parent(&mut self, window: &Window) -> Option<Window> {

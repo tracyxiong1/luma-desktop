@@ -406,6 +406,16 @@ impl Luma {
             .effective_startup_id(window.x11_surface()?, binding.owner.resource_base)
     }
 
+    pub(crate) fn verified_x11_window_group(&self, window: &Window) -> Option<u32> {
+        let binding = self.window_owners.bindings.get(window)?;
+        if binding.owner.xwayland != self.xwayland_generation {
+            return None;
+        }
+        self.xwm
+            .as_ref()?
+            .verified_window_group(window.x11_surface()?, binding.owner.resource_base)
+    }
+
     pub(crate) fn window_owner_command(
         &mut self,
         peer: u64,

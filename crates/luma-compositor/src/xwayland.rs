@@ -555,6 +555,10 @@ impl XwmHandler for Luma {
         self.enforce_modal_focus();
     }
 
+    fn window_group_retired(&mut self, _: XwmId) {
+        self.enforce_modal_focus();
+    }
+
     fn property_notify(
         &mut self,
         _: XwmId,
@@ -566,6 +570,8 @@ impl XwmHandler for Luma {
             if property == WmWindowProperty::TransientFor {
                 self.refresh_window_parent(&window);
                 self.sync_minimized_parent(&window);
+                self.enforce_modal_focus();
+            } else if property == WmWindowProperty::Hints {
                 self.enforce_modal_focus();
             } else if property == WmWindowProperty::NormalHints {
                 self.refresh_x11_tile_hints(&window);
