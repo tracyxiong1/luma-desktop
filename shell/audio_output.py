@@ -123,18 +123,21 @@ class PulseOutput:
 
 class AudioOutput(QObject):
     changed = Signal()
+    devicesChanged = Signal()
     completed = Signal(object, str, bool)
 
-    def __init__(self, desktop, device_model):
+    def __init__(self, desktop, device_model=None, *, authorize=None):
         super().__init__(desktop)
         self.desktop = desktop
         self.device_model = device_model
+        self.authorize = authorize or self.authorize_shell
         pactl = shutil.which('pactl')
         server = os.getenv('LUMA_AUDIO_SERVER')
         self.backend = PulseOutput(server, pactl) if server and pactl else None
         self.configured = bool(server)
         self.state = None
         self.devices = ()
+        self.device_rows = []
         self.error = 'unavailable' if server and not pactl else ''
         self.visible = self.running = self.changing = False
         self.pending = None
@@ -149,6 +152,7 @@ class AudioOutput(QObject):
     def view(self):
         output = self.state.current if self.state else None
         return dict(configured=self.configured, available=output is not None, changing=self.changing,
+                    loading=self.configured and self.state is None and not self.error,
                     revision=str(self.revision), selectionRevision=str(self.selection_revision),
                     count=len(self.devices), error=self.error,
                     selected=str(output.device.index) if output else '',
@@ -158,6 +162,10 @@ class AudioOutput(QObject):
     @Property(QObject, constant=True)
     def outputs(self):
         return self.device_model
+
+    @Property('QVariantList', notify=devicesChanged)
+    def deviceList(self):
+        return self.device_rows
 
     @staticmethod
     def device_label(device, counts):
@@ -197,17 +205,17 @@ class AudioOutput(QObject):
             self.submit(popup, 'select', device.identity, accessible)
 
     def submit(self, popup, operation, value, accessible):
-        if self.changing or not self.desktop.windowMenuFocused(popup):
-            return
-        if accessible:
-            if not self.desktop._dock_actions.native_accessibility:
-                return
-        elif not self.desktop.captureInput():
+        if self.changing or not self.visible or not self.authorize(popup, accessible):
             return
         self.pending = (self.state, operation, value)
         self.changing = True
         self.changed.emit()
         self.drive()
+
+    def authorize_shell(self, popup, accessible):
+        if not self.desktop.windowMenuFocused(popup):
+            return False
+        return self.desktop._dock_actions.native_accessibility if accessible else bool(self.desktop.captureInput())
 
     @Slot()
     def drive(self):
@@ -257,8 +265,11 @@ class AudioOutput(QObject):
         if devices != self.devices:
             self.devices = devices
             counts = Counter(device.description for device in devices)
-            self.device_model.update([
+            self.device_rows = [
                 dict(id=device.index, target=str(device.index), name=self.device_label(device, counts))
                 for device in devices
-            ])
+            ]
+            if self.device_model is not None:
+                self.device_model.update(self.device_rows)
+            self.devicesChanged.emit()
         self.changed.emit()

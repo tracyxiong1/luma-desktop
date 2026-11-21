@@ -809,6 +809,8 @@ def main():
             'LUMA_WIDGET_MANAGER=' + ('1' if args.with_widget_manager else '0'),
             'LUMA_USAGE_TIME=' + ('1' if args.with_usage_time else '0'),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
+        if audio_server:
+            settings_command.insert(1, 'LUMA_AUDIO_SERVER=' + audio_server)
         install_fixture_entry(env["XDG_DATA_HOME"], "org.luma.Settings.desktop", "System Settings",
             settings_command, visible=True, app_ids=["org.luma.Settings"], keywords=['preferences', '设置', 'shezhi'],
             icon=ROOT/'ui/icons/settings.png')

@@ -42,6 +42,7 @@ ApplicationWindow {
         case "recovery": return recoveryPage
         case "wallpaper": return wallpaperPage
         case "search": return searchPage
+        case "sound": return soundPage
         case "battery": return batteryPage
         case "widgets": return widgetsPage
         case "usage": return usagePage
@@ -113,7 +114,16 @@ ApplicationWindow {
         })
         revealControl(control)
     }
-    onActiveFocusItemChanged: { record(); Qt.callLater(revealFocusedControl) }
+    function revealSidebarFocus() {
+        let item = activeFocusItem
+        while (item && item.parent !== sidebarNavigation) item = item.parent
+        if (!item) return
+        const top = sidebarNavigation.y + item.y
+        if (top < sidebar.contentY) sidebar.contentY = top
+        else if (top + item.height > sidebar.contentY + sidebar.height)
+            sidebar.contentY = top + item.height - sidebar.height
+    }
+    onActiveFocusItemChanged: { record(); Qt.callLater(revealFocusedControl); Qt.callLater(revealSidebarFocus) }
     onHeightChanged: Qt.callLater(revealFocusedControl)
     function record() {
         const outputLines = []
@@ -144,6 +154,7 @@ ApplicationWindow {
             wallpaper_navigation: box(wallpaperNavigation), wallpaper: wallpaperPage.diagnostics(),
             search_navigation: box(searchNavigation), search: searchPage.diagnostics(),
             battery_navigation: box(batteryNavigation), battery: batteryPage.diagnostics(),
+            sound_navigation: box(soundNavigation), sound: soundPage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
             finder: finder.diagnostics(),
@@ -164,9 +175,20 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.preferredWidth: 160
             color: theme.tokens.colors.sidebar
+            Flickable {
+                id: sidebar
+                anchors.fill: parent
+                clip: true
+                contentWidth: width
+                contentHeight: Math.max(height, sidebarNavigation.implicitHeight + 2 * theme.tokens.space.section)
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+            }
             ColumnLayout {
+                id: sidebarNavigation
+                parent: sidebar.contentItem
                 anchors { fill: parent; margins: theme.tokens.space.section }
-                spacing: height < (345 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
+                spacing: sidebar.height < (382 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
                     ? theme.tokens.space.xs : theme.tokens.space.xl
                 Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
                 ToolButton {
@@ -216,6 +238,18 @@ ApplicationWindow {
                     Accessible.name: "Search"
                     onClicked: window.openSection("search")
                     background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "search" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: searchNavigation.visualFocus ? 2 : 0 }
+                }
+                ToolButton {
+                    id: soundNavigation
+                    Layout.fillWidth: true
+                    text: qsTr("Sound")
+                    onClicked: window.openSection("sound")
+                    background: Rectangle {
+                        radius: theme.tokens.radius.medium
+                        color: window.sidebarSection === "sound" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        border.color: theme.tokens.colors.focus
+                        border.width: soundNavigation.visualFocus ? 2 : 0
+                    }
                 }
                 ToolButton {
                     id: batteryNavigation
@@ -306,6 +340,8 @@ ApplicationWindow {
                     keywords: "desktop date month 日历 月历"},
                 {title: "Launcher Search", section: "search", navigation: searchNavigation,
                     keywords: "index documents files folders location indexing 搜索 索引 文件"},
+                {title: qsTr("Sound"), section: "sound", navigation: soundNavigation,
+                    keywords: "audio playback device speaker headphone volume mute 声音 音频 耳机 扬声器 音量 静音"},
                 {title: "Battery", section: "battery", navigation: batteryNavigation,
                     keywords: "power electricity charge charging charger ac ups time remaining 电池 电源 电量 充电 续航"},
                 {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
@@ -350,6 +386,14 @@ ApplicationWindow {
             settingsWindow: window
             monitor: batteryStatus
             visible: !finder.searching && window.section === "battery"
+            Layout.row: 1; Layout.column: 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        Sound {
+            id: soundPage
+            settingsWindow: window
+            visible: !finder.searching && window.section === "sound"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true

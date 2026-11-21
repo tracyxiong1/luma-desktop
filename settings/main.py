@@ -17,21 +17,44 @@ from default_applications import DefaultApplications
 from session_recovery import SessionRecovery
 from wallpaper import Wallpapers
 from power_status import PowerStatus
+from audio_output import AudioOutput
 from desktop_preferences import DesktopVisibilityPreference
 from search_locations import SearchLocations
 from usage_settings import UsageTime
 from widget_extensions import WidgetExtensions
 
-from PySide6.QtCore import QObject, Property, QEvent, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QEvent, QThread, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtQuick import QQuickItem
+from PySide6.QtQuick import QQuickItem, QQuickWindow
 
 SCALES = (1.0, 1.25, 1.5, 2.0)
 ROTATIONS = (0, 90, 180, 270)
 DISPLAY_CHANGES = ('configure_output', 'configure_virtual_output_scale', 'configure_virtual_output',
                    'set_virtual_secondary_connected')
+AUDIO_INPUT_EVENTS = (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.KeyPress, QEvent.KeyRelease)
+
+
+class SettingsApplication(QGuiApplication):
+    def __init__(self, arguments):
+        self.audio_input_window = None
+        super().__init__(arguments)
+
+    def notify(self, receiver, event):
+        if (not isinstance(receiver, QQuickWindow) or event.type() not in AUDIO_INPUT_EVENTS
+                or QThread.currentThread() != self.thread()):
+            return super().notify(receiver, event)
+        # Qt Quick can forward keys with a native scan code in a new event.
+        hardware_key = event.type() in (QEvent.KeyPress, QEvent.KeyRelease) and event.nativeScanCode() != 0
+        if not (event.spontaneous() or hardware_key):
+            return super().notify(receiver, event)
+        previous = self.audio_input_window
+        self.audio_input_window = receiver
+        try:
+            return super().notify(receiver, event)
+        finally:
+            self.audio_input_window = previous
 
 
 class Displays(QObject):
@@ -364,6 +387,16 @@ class Displays(QObject):
     def windowFocused(self, window):
         return window is not None and QGuiApplication.focusWindow() == window
 
+    @Slot(result=bool)
+    def audioInput(self):
+        app = QGuiApplication.instance()
+        return (self.ready and isinstance(app, SettingsApplication) and app.audio_input_window is not None
+                and app.focusWindow() == app.audio_input_window)
+
+    def authorize_audio(self, window, accessible):
+        return self.ready and self.windowFocused(window) and (
+            self.remote is False if accessible else self.audioInput())
+
     def audit(self, value):
         self.events.append(value)
         self.events = self.events[-64:]
@@ -384,7 +417,7 @@ class Displays(QObject):
 
 
 def main():
-    app = QGuiApplication(sys.argv)
+    app = SettingsApplication(sys.argv) if os.environ.get('LUMA_AUDIO_SERVER') else QGuiApplication(sys.argv)
     app.setApplicationName('Luma Settings')
     app.setDesktopFileName('org.luma.Settings')
     app.setApplicationDisplayName('System Settings')
@@ -404,6 +437,7 @@ def main():
     engine.rootContext().setContextProperty('sessionRecovery', recovery)
     engine.rootContext().setContextProperty('wallpapers', displays.wallpapers)
     engine.rootContext().setContextProperty('batteryStatus', PowerStatus(displays, details=True))
+    engine.rootContext().setContextProperty('soundOutput', AudioOutput(displays, authorize=displays.authorize_audio))
     engine.rootContext().setContextProperty('desktopItemsPreference', desktop_items)
     engine.rootContext().setContextProperty('desktopCalendarPreference', desktop_calendar)
     engine.rootContext().setContextProperty('searchLocations', search_locations)

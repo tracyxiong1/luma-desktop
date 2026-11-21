@@ -315,12 +315,140 @@ def exercise(desk, a11y, audio, record, configured):
     record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
 
 
+def exercise_settings(desk, a11y, audio, record, configured):
+    app_id = 'org.luma.Settings'
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5 and desk.state()['outputs'][0]['width'] == 640,
+             'the browser selected a small scaled output')
+    settings = desk.open_app('System Settings', app_id)
+    wait(lambda: a11y.request('retarget', pid=settings['pid']), 'Settings AT-SPI process')
+
+    def ui():
+        return helpers.read(desk.run/'display-settings.json').get('ui', {})
+
+    def page():
+        return ui().get('sound', {})
+
+    def point(name, role, fraction=.5):
+        a11y.node(name, role)
+        view = page()
+        if role == 'radio button':
+            box = next(item['box'] for item in view['devices'] if item['name'] == name)
+        else:
+            box = view['slider' if role == 'slider' else 'mute']
+        window = desk.window(app_id)
+        offset = window['geometry_offset']
+        scale = desk.state()['outputs'][0]['scale']
+        x = window['x'] - offset['x'] + box['x'] + box['width']*fraction
+        y = window['y'] - offset['y'] + box['y'] + box['height']/2
+        return round(x*scale), round(y*scale)
+
+    def click(name, role='push button'):
+        desk.send('mousemove', *point(name, role), 'click', 1)
+
+    def volume(sink, volumes):
+        wait(lambda: page().get('state', {}).get('volume') == round(volumes[0]), 'the daemon volume is shown')
+        assert audio.volumes(sink) == volumes
+
+    desk.send('key', 'ctrl+f')
+    a11y.node('Find a setting', 'text', focused=True)
+    desk.send('type', '--clearmodifiers', '--', 'volume')
+    wait(lambda: ui()['finder']['names'] == ['Sound'], 'setting search matches Sound')
+    desk.send('key', 'Return')
+    a11y.node('Sound', 'heading')
+    if not configured:
+        a11y.node('Audio service is not configured for this session', 'label')
+        assert not a11y.find('Mute', 'push button')
+        assert not page()['state']['configured'] and audio.volumes('luma_a') == (40, 20)
+        record('Sound ignores an ambient Pulse server without an explicit session audio device')
+        return
+
+    for label in ('Luma_Speakers', 'Luma_Headphones'):
+        a11y.node(label, 'radio button')
+    volume('luma_a', (40, 20))
+    record('search opens the live Sound page and reads the two real outputs and the default volume')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'sound-settings.png',
+            desk.session['host_window'])
+
+    click('Mute')
+    a11y.node('Unmute', 'push button')
+    assert audio.sink('luma_a')['mute']
+    if desk.remote:
+        a11y.press('Unmute', 'push button')
+        time.sleep(.2)
+        assert audio.sink('luma_a')['mute']
+        click('Unmute')
+    else:
+        a11y.press('Unmute', 'push button')
+    a11y.node('Mute', 'push button')
+    assert not audio.sink('luma_a')['mute']
+    record('real input changes mute and only native AT-SPI can invoke the same change')
+
+    desk.send('mousemove', *point('Output volume', 'slider', .65), 'mousedown', 1)
+    wait(lambda: page()['dragging'], 'the configured slider holds the original output revision')
+    assert audio.volumes('luma_a') == (40, 20)
+    desk.send('mouseup', 1)
+    changed = wait(lambda: (v if 60 <= (v := page()['state']['volume']) <= 70 else None),
+                   'drag release applies one absolute volume')
+    assert audio.volumes('luma_a') == (changed, changed/2)
+    a11y.node('Output volume', 'slider', focused=True)
+    desk.send('key', 'End')
+    volume('luma_a', (100, 50))
+    desk.send('key', 'Home')
+    volume('luma_a', (0, 0))
+    desk.send('key', 'Right')
+    volume('luma_a', (5, 5))
+    record('pointer release and keyboard endpoints write actual channel values')
+    slider = a11y.node('Output volume', 'slider', focused=True)
+    assert a11y.request('action', name='increase', path=slider['path'])
+    if desk.remote:
+        time.sleep(.2)
+    start = (5, 5) if desk.remote else (10, 10)
+    volume('luma_a', start)
+    record('accessible volume adjustment honors native and remote input boundaries')
+
+    desk.send('mousemove', *point('Output volume', 'slider', .70), 'mousedown', 1)
+    wait(lambda: page()['dragging'], 'the second slider gesture begins')
+    audio.call('set-default-sink', 'luma_b')
+    volume('luma_b', (30, 30))
+    wait(lambda: not page()['dragging'], 'a replaced output cancels the old gesture')
+    desk.send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'the actual release reaches the core')
+    assert audio.volumes('luma_a') == start and audio.volumes('luma_b') == (30, 30)
+    click('Luma_Speakers', 'radio button')
+    wait(lambda: audio.default() == 'luma_a', 'a new pointer selection reaches the daemon')
+    volume('luma_a', start)
+    record('changing the default cancels the old drag and a new device selection reads back actual state')
+
+    temporary = json.loads(audio.call('load-module', 'module-null-sink', 'sink_name=luma_temporary',
+                                      'sink_properties=device.description=Luma_Temporary'))['index']
+    desk.send('mousemove', *point('Luma_Temporary', 'radio button'), 'mousedown', 1)
+    wait(lambda: 'pressed' in a11y.node('Luma_Temporary', 'radio button')['states'], 'temporary selection is held')
+    audio.call('unload-module', str(temporary))
+    wait(lambda: not a11y.find('Luma_Temporary', 'radio button'), 'the unplugged device is gone')
+    desk.send('mouseup', 1)
+    assert audio.default() == 'luma_a'
+    record('a removed output does not change the chosen device when the old click is released')
+
+    audio.stop()
+    a11y.node('Audio service unavailable', 'label')
+    assert not a11y.find('Mute', 'push button')
+    audio.start()
+    a11y.node('Luma_Speakers', 'radio button')
+    volume('luma_a', (40, 20))
+    assert settings['id'] == desk.window(app_id)['id']
+    record('the service recovers inside the original Settings window after the stale controls disappear')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pulse-root', type=Path, required=True)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--settings', action='store_true', help='exercise System Settings Sound')
     args = parser.parse_args()
-    base = ROOT/'.local/verification'/f'control-center-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    feature = 'settings-sound' if args.settings else 'control-center'
+    base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
@@ -329,6 +457,8 @@ def main():
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    if args.settings:
+        paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
 
@@ -355,7 +485,8 @@ def main():
                             a11y = Accessibility(session, run)
                             try:
                                 wait(lambda: a11y.request('locate'), 'real AT-SPI registration')
-                                exercise(helpers.Desktop(run, session, control, remote), a11y, audio, record, configured)
+                                scenario = exercise_settings if args.settings else exercise
+                                scenario(helpers.Desktop(run, session, control, remote), a11y, audio, record, configured)
                             finally:
                                 a11y.close()
                                 if remote:
