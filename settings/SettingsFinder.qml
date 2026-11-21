@@ -10,6 +10,8 @@ ColumnLayout {
 
     readonly property string query: field.text.trim().toLowerCase()
     readonly property bool searching: query.length > 0
+    readonly property bool feedbackActive: searching && settingsWindow.active && !field.inputMethodComposing
+                                          && (field.activeFocus || list.activeFocus)
     readonly property var matches: {
         if (!searching) return []
         const terms = query.split(/\s+/)
@@ -26,6 +28,14 @@ ColumnLayout {
         ranked.sort((a, b) => a.rank - b.rank || a.index - b.index)
         return ranked.map(row => row.entry)
     }
+    onQueryChanged: {
+        speechStatus.reset()
+        if (searching)
+            searchFeedback.restart()
+        else
+            searchFeedback.stop()
+    }
+    onFeedbackActiveChanged: if (!feedbackActive) speechStatus.reset()
 
     function clearSearch() { field.clear() }
     function focusSearch() {
@@ -40,11 +50,17 @@ ColumnLayout {
         if (entry && matches.some(current => current.title === entry.title && current.section === entry.section))
             openResult(entry.section, entry.destination || null, entry.navigation)
     }
+    function resultName(entry) {
+        const category = entry.navigation.Accessible.name
+        return category === entry.title ? entry.title : qsTr("%1, %2").arg(entry.title).arg(category)
+    }
     function navigate(delta) {
-        if (list.count > 0) {
-            list.currentIndex = (list.currentIndex + delta + list.count) % list.count
-            list.positionViewAtIndex(list.currentIndex, ListView.Contain)
-        }
+        if (list.count < 2) return
+        searchFeedback.stop()
+        list.currentIndex = (list.currentIndex + delta + list.count) % list.count
+        list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+        speechStatus.announce(qsTr("%1. %2 of %3")
+            .arg(resultName(matches[list.currentIndex])).arg(list.currentIndex + 1).arg(list.count))
     }
     function diagnostics() {
         const rows = []
@@ -58,6 +74,21 @@ ColumnLayout {
     }
 
     spacing: theme.tokens.space.sm
+    Timer {
+        id: searchFeedback
+        interval: 350
+        onTriggered: {
+            if (!root.feedbackActive) return
+            const count = root.matches.length
+            const selection = root.matches[list.currentIndex]
+            let message = empty.text
+            if (selection) {
+                message = count === 1 ? qsTr("1 matching setting.") : qsTr("%1 matching settings.").arg(count)
+                message += " " + root.resultName(selection)
+            }
+            speechStatus.announce(message)
+        }
+    }
     TextField {
         id: field
         Layout.fillWidth: true
@@ -81,6 +112,26 @@ ColumnLayout {
             event.accepted = root.searching && !inputMethodComposing
             if (event.accepted) root.cancelSearch()
         }
+        Item {
+            id: speechStatus
+            anchors.fill: parent
+            visible: false
+            property string message: ""
+            Accessible.role: Accessible.Notification
+            Accessible.focusable: false
+            Accessible.name: message
+            function reset() {
+                visible = false
+                message = ""
+            }
+            function announce(text) {
+                visible = false
+                message = text
+                // Publish the final name before the AT-SPI showing event.
+                Qt.callLater(show)
+            }
+            function show() { visible = root.feedbackActive && message.length > 0 }
+        }
     }
     Label {
         id: empty
@@ -92,7 +143,7 @@ ColumnLayout {
         topPadding: theme.tokens.space.control
         verticalAlignment: Text.AlignTop
         wrapMode: Text.WordWrap
-        text: "No matching settings."
+        text: qsTr("No matching settings.")
         color: theme.tokens.colors.muted
     }
     ListView {
@@ -114,6 +165,8 @@ ColumnLayout {
         keyNavigationWraps: true
         Accessible.role: Accessible.List
         Accessible.name: "Matching settings"
+        Keys.onDownPressed: root.navigate(1)
+        Keys.onUpPressed: root.navigate(-1)
         Keys.onReturnPressed: root.choose(root.matches[currentIndex])
         Keys.onEnterPressed: root.choose(root.matches[currentIndex])
         Keys.onEscapePressed: root.cancelSearch()
@@ -127,7 +180,7 @@ ColumnLayout {
             highlighted: ListView.isCurrentItem
             text: modelData.title
             Accessible.role: Accessible.ListItem
-            Accessible.name: category === modelData.title ? modelData.title : modelData.title + ", " + category
+            Accessible.name: root.resultName(modelData)
             Accessible.selected: highlighted
             Accessible.onPressAction: root.choose(modelData)
             onClicked: root.choose(modelData)

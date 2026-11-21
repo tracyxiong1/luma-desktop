@@ -11,6 +11,7 @@ import tempfile
 from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +19,7 @@ SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 APP_ID = 'org.luma.Settings'
 
 
-def exercise(desk, args, record):
+def exercise(desk, args, record, orca):
     run, session = desk.run, desk.session
     if desk.remote:
         resize = desk.remote.configure_output(640, 480, 1.25)
@@ -54,6 +55,58 @@ def exercise(desk, args, record):
         return wait(current, 'the result opens the real ' + section + ' page')
 
     initial = page('displays')
+    if orca:
+        record('Orca starts private speech synthesis', speech=orca.start())
+        checkpoint = orca.checkpoint()
+        desk.send('key', 'ctrl+f')
+        orca.hear(checkpoint, 'Find a setting')
+        checkpoint = orca.checkpoint()
+        desk.send('type', '--clearmodifiers', '--', 'translucent')
+        wait(lambda: len(finder().get('names', [])) == 3, 'three settings results')
+        record('Orca speaks the result count and the first selected control',
+               speech=orca.hear(checkpoint, '3 matching settings. Translucent menu bar'))
+
+        checkpoint = orca.checkpoint()
+        desk.send('key', 'Down')
+        wait(lambda: finder()['current'] == 1 and finder()['field']['focused'], 'next result with editable focus')
+        record('the search field keeps focus while Orca reads the next control',
+               speech=orca.hear(checkpoint, 'Translucent Dock, Appearance. 2 of 3'))
+        desk.send('key', 'Tab')
+        wait(lambda: finder()['list_focused'], 'Tab reaches the result list')
+        checkpoint = orca.checkpoint()
+        desk.send('key', 'Down')
+        wait(lambda: finder()['current'] == 2, 'third result in the focused list')
+        record('Orca reads the next item from the focused result list',
+               speech=orca.hear(checkpoint, 'Translucent popups, Appearance. 3 of 3'))
+        desk.send('key', 'Return')
+        assert page('appearance', 'popup_material_control')['translucent_popups'] == initial['translucent_popups']
+
+        desk.send('key', 'ctrl+f')
+        wait(lambda: finder()['field']['focused'], 'search focus before cancellation')
+        checkpoint = orca.checkpoint()
+        desk.send('key', 'z', 'Escape')
+        page('appearance')
+        assert finder()['query'] == ''
+        query('charging', ['Battery'])
+        orca.hear(checkpoint, '1 matching setting. Battery')
+        assert not any('No matching settings.' in text for text, _ in orca.utterances_since(checkpoint))
+        record('a cleared query leaves no stale empty announcement')
+
+        checkpoint = orca.checkpoint()
+        query('zzzz-no-setting', [])
+        record('Orca speaks the empty result',
+               speech=orca.hear(checkpoint, 'No matching settings.'))
+        desk.send('key', 'Escape')
+        page('appearance')
+        assert finder()['field']['focused']
+        checkpoint = orca.checkpoint()
+        query('charging', ['Battery'])
+        speech = orca.hear(checkpoint, '1 matching setting. Battery')
+        desk.send('key', 'Return')
+        wait(lambda: page('battery')['battery_navigation']['focused'], 'Battery navigation receives focus')
+        record('Escape restores search and a battery keyword opens the Battery page', speech=speech)
+        return
+
     query('  DaRK MoDe  ', ['Dark appearance'])
     desk.send('key', 'Return')
     applied = page('appearance', 'dark')
@@ -140,6 +193,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--optionals', action='store_true', help='enable Widgets and Usage Time')
+    parser.add_argument('--orca-runtime', type=Path, help='verify actual Orca speech in the isolated session')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='settings-finder-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -148,8 +202,10 @@ def main():
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in refs]
     sources = [Path(__file__), *sorted((ROOT/'settings').glob('*.qml')),
-               ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py']
+               ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py',
+               ROOT/'scripts/validation_orca.py']
     result = dict(passed=False, remote_input=args.remote_input, optionals=args.optionals, checks=[],
+                  orca=bool(args.orca_runtime),
                   source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
 
     def record(name, **detail):
@@ -168,7 +224,13 @@ def main():
                 if args.remote_input:
                     remote = RemoteInput(session, run, control)
                     stack.callback(remote.close, control)
-                exercise(SESSION['Desktop'](run, session, control, remote), args, record)
+                orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
+                try:
+                    exercise(SESSION['Desktop'](run, session, control, remote), args, record, orca)
+                finally:
+                    if orca:
+                        result['orca_cleanup'] = orca.close()
+                assert not orca or result['orca_cleanup']
         assert process.returncode == 0 and [path_identity(path) for path in refs] == identities
         record('private session cleans up and preserves the reference display')
         result['passed'] = True
