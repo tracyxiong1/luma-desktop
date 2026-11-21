@@ -35,6 +35,7 @@ mod remote_input;
 mod remote_seat;
 mod screen_keyboard;
 mod screenshot;
+mod scrolling;
 mod session_lock;
 mod session_watchdog;
 mod shell_actions;
@@ -89,6 +90,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);
     data.remote_input = remote_input;
+    if let Some(path) = std::env::var_os("LUMA_SCROLL_PREFERENCE_PATH") {
+        data.scrolling.restore(path.into());
+    }
     if let Some(path) = std::env::var_os("LUMA_WORKSPACE_LAYOUT_PATH") {
         data.workspaces.restore(path.into());
     }

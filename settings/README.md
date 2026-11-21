@@ -16,6 +16,10 @@
 
 选择默认输出设备，拖动滑块调整音量，或使用方向键按 5% 调整。Home 和 End 将音量设为 0% 和 100%。静音可单独开启，解除静音后保留原音量。页面使用会话设置的 PulseAudio 服务，`--audio-socket` 和远程音频模式都能提供该服务。[Sound 验证](../docs/verification/2026-11-22-m2-settings-sound.md)
 
+## Mouse and Trackpad
+
+在侧栏打开页面，或搜索 `reverse scrolling`、「滚动」。勾选 **Reverse scrolling** 即可反转当前桌面收到的横向和纵向滚动。使用同一个 `--session-profile` 重开会话时会恢复已保存的选择。临时会话结束后会清理临时配置。
+
 ## Recovery
 
 查看当前会话尝试重开的应用和文档。页面在打开时持续更新，显示恢复中、已恢复、已关闭或跳过，并区分文件缺失、文件已修改和应用命令变化。没有启用自动恢复或读不到保存记录时，页面也会说明状态。[恢复结果页面](../docs/verification/2026-11-19-m3-recovery-results.md)

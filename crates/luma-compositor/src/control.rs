@@ -347,6 +347,14 @@ impl Control {
                                 reply["reason"] = json!("invalid_application_material");
                             }
                         }
+                        "set_reverse_scrolling" => {
+                            if let Some(reversed) = request["reversed"].as_bool() {
+                                state.scrolling.set(reversed);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_scrolling_preference");
+                            }
+                        }
                         "remote_clipboard" => match state.remote_clipboard_command(&request) {
                             Ok(value) => {
                                 reply["status"] = json!("accepted");
@@ -1262,7 +1270,7 @@ impl Luma {
         {
             workspace_model["last_window"] = Value::Null;
         }
-        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "window_placement_storage":self.window_placements.model(), "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "window_placement_storage":self.window_placements.model(), "scrolling":self.scrolling.model(), "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "session_lock_available":self.session_lock_available(),
             "output_canvas":output_canvas,
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),

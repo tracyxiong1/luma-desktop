@@ -38,10 +38,14 @@ class Observer(QObject):
         kind = event.type()
         native_types = (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.MouseMove,
                         QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
-                        QEvent.Type.MouseButtonDblClick)
+                        QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel)
         if kind in native_types and event.spontaneous():
             point = event.position() if hasattr(event, 'position') else None
-            self.events.append(dict(kind=kind.name, point=[point.x(), point.y()] if point is not None else None))
+            value = dict(kind=kind.name, point=[point.x(), point.y()] if point is not None else None)
+            if kind == QEvent.Type.Wheel:
+                angle, pixel = event.angleDelta(), event.pixelDelta()
+                value.update(angle=[angle.x(), angle.y()], pixel=[pixel.x(), pixel.y()], inverted=event.inverted())
+            self.events.append(value)
             self.record()
         return False
 

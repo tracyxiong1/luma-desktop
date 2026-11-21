@@ -43,6 +43,7 @@ ApplicationWindow {
         case "wallpaper": return wallpaperPage
         case "search": return searchPage
         case "sound": return soundPage
+        case "mouse": return mousePage
         case "battery": return batteryPage
         case "widgets": return widgetsPage
         case "usage": return usagePage
@@ -104,6 +105,7 @@ ApplicationWindow {
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
+                : section === "mouse" ? [mousePage.reverseControl]
                 : section === "widgets" ? widgetsPage.focusControls()
                 : section === "usage" ? usagePage.focusControls
                 : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
@@ -155,6 +157,7 @@ ApplicationWindow {
             search_navigation: box(searchNavigation), search: searchPage.diagnostics(),
             battery_navigation: box(batteryNavigation), battery: batteryPage.diagnostics(),
             sound_navigation: box(soundNavigation), sound: soundPage.diagnostics(),
+            mouse_navigation: box(mouseNavigation), mouse: mousePage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
             finder: finder.diagnostics(),
@@ -188,7 +191,7 @@ ApplicationWindow {
                 id: sidebarNavigation
                 parent: sidebar.contentItem
                 anchors { fill: parent; margins: theme.tokens.space.section }
-                spacing: sidebar.height < (382 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
+                spacing: sidebar.height < (420 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
                     ? theme.tokens.space.xs : theme.tokens.space.xl
                 Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
                 ToolButton {
@@ -249,6 +252,18 @@ ApplicationWindow {
                         color: window.sidebarSection === "sound" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
                         border.color: theme.tokens.colors.focus
                         border.width: soundNavigation.visualFocus ? 2 : 0
+                    }
+                }
+                ToolButton {
+                    id: mouseNavigation
+                    Layout.fillWidth: true
+                    text: qsTr("Mouse and Trackpad")
+                    onClicked: window.openSection("mouse")
+                    background: Rectangle {
+                        radius: theme.tokens.radius.medium
+                        color: window.sidebarSection === "mouse" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        border.color: theme.tokens.colors.focus
+                        border.width: mouseNavigation.visualFocus ? 2 : 0
                     }
                 }
                 ToolButton {
@@ -342,6 +357,8 @@ ApplicationWindow {
                     keywords: "index documents files folders location indexing 搜索 索引 文件"},
                 {title: qsTr("Sound"), section: "sound", navigation: soundNavigation,
                     keywords: "audio playback device speaker headphone volume mute 声音 音频 耳机 扬声器 音量 静音"},
+                {title: qsTr("Reverse scrolling"), section: "mouse", navigation: mouseNavigation, destination: mousePage.reverseControl,
+                    keywords: "mouse trackpad touchpad pointer scrolling direction natural wheel 鼠标 触控板 滚动 方向 自然滚动"},
                 {title: "Battery", section: "battery", navigation: batteryNavigation,
                     keywords: "power electricity charge charging charger ac ups time remaining 电池 电源 电量 充电 续航"},
                 {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
@@ -394,6 +411,14 @@ ApplicationWindow {
             id: soundPage
             settingsWindow: window
             visible: !finder.searching && window.section === "sound"
+            Layout.row: 1; Layout.column: 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        Mouse {
+            id: mousePage
+            settingsWindow: window
+            visible: !finder.searching && window.section === "mouse"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true

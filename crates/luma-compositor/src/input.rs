@@ -8,6 +8,7 @@ use smithay::{
     utils::SERIAL_COUNTER,
 };
 
+use crate::scrolling::Scrolling;
 use crate::state::Luma;
 
 impl Luma {
@@ -168,19 +169,27 @@ impl Luma {
                 self.cancel_switcher_input();
                 let source = event.source();
 
-                let horizontal_amount = event.amount(Axis::Horizontal).unwrap_or_else(|| {
-                    event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.
-                });
-                let vertical_amount = event.amount(Axis::Vertical).unwrap_or_else(|| {
-                    event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.
-                });
+                let horizontal_axis = event.amount(Axis::Horizontal);
+                let vertical_axis = event.amount(Axis::Vertical);
                 let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal);
                 let vertical_amount_discrete = event.amount_v120(Axis::Vertical);
+                let horizontal_amount = horizontal_axis
+                    .unwrap_or_else(|| horizontal_amount_discrete.unwrap_or(0.0) * 15.0 / 120.);
+                let vertical_amount = vertical_axis
+                    .unwrap_or_else(|| vertical_amount_discrete.unwrap_or(0.0) * 15.0 / 120.);
+                let horizontal_reversed =
+                    self.scrolling
+                        .reverse_axis(Axis::Horizontal, source, horizontal_axis);
+                let vertical_reversed =
+                    self.scrolling
+                        .reverse_axis(Axis::Vertical, source, vertical_axis);
+                let horizontal_sign = if horizontal_reversed { -1.0 } else { 1.0 };
+                let vertical_sign = if vertical_reversed { -1.0 } else { 1.0 };
                 let pointer = self.seat.get_pointer().unwrap();
-                let vertical_stop =
-                    source == AxisSource::Finger && event.amount(Axis::Vertical) == Some(0.0);
-                let scroll_rows =
-                    vertical_amount_discrete.map_or(vertical_amount / 40.0, |ticks| ticks / 120.0);
+                let vertical_stop = source == AxisSource::Finger && vertical_axis == Some(0.0);
+                let scroll_rows = vertical_sign
+                    * vertical_amount_discrete
+                        .map_or(vertical_amount / 40.0, |ticks| ticks / 120.0);
                 if !pointer.is_grabbed()
                     && self.scroll_grouped_work(
                         pointer.current_location(),
@@ -193,20 +202,36 @@ impl Luma {
 
                 let mut frame = AxisFrame::new(event.time_msec()).source(source);
                 if horizontal_amount != 0.0 {
-                    frame = frame.value(Axis::Horizontal, horizontal_amount);
+                    frame = frame
+                        .value(Axis::Horizontal, horizontal_amount * horizontal_sign)
+                        .relative_direction(
+                            Axis::Horizontal,
+                            Scrolling::relative_direction(
+                                event.relative_direction(Axis::Horizontal),
+                                horizontal_reversed,
+                            ),
+                        );
                     if let Some(discrete) = horizontal_amount_discrete {
-                        frame = frame.v120(Axis::Horizontal, discrete as i32);
+                        frame = frame.v120(Axis::Horizontal, (discrete * horizontal_sign) as i32);
                     }
                 }
                 if vertical_amount != 0.0 {
-                    frame = frame.value(Axis::Vertical, vertical_amount);
+                    frame = frame
+                        .value(Axis::Vertical, vertical_amount * vertical_sign)
+                        .relative_direction(
+                            Axis::Vertical,
+                            Scrolling::relative_direction(
+                                event.relative_direction(Axis::Vertical),
+                                vertical_reversed,
+                            ),
+                        );
                     if let Some(discrete) = vertical_amount_discrete {
-                        frame = frame.v120(Axis::Vertical, discrete as i32);
+                        frame = frame.v120(Axis::Vertical, (discrete * vertical_sign) as i32);
                     }
                 }
 
                 if source == AxisSource::Finger {
-                    if event.amount(Axis::Horizontal) == Some(0.0) {
+                    if horizontal_axis == Some(0.0) {
                         frame = frame.stop(Axis::Horizontal);
                     }
                     if vertical_stop {

@@ -16,6 +16,8 @@ System Settings 的 **Battery** 页面显示 UPower 提供的电量、供电状�
 
 System Settings 的 **Sound** 页面可选择会话的默认音频输出、调整音量和静音。也可搜索「音量」或 `volume` 进入。[Sound 验证](docs/verification/2026-11-22-m2-settings-sound.md)
 
+在 **Mouse and Trackpad** 勾选 **Reverse scrolling**，可立即反转当前会话收到的横向和纵向滚动。使用同一个 `--session-profile` 重开会话时会恢复已保存的选择。
+
 Notes、Files、System Settings 和文件选择器使用共享标题栏。拖动标题可移动窗口，拖动四边或角落可调整尺寸。支持全屏的应用可用 F11 切换，双击标题在工作区填满与原尺寸之间切换。文件选择器标题栏提供关闭，审阅期间暂停标题栏动作。组件接入方式与验证见[共享窗口装饰](docs/verification/2026-11-19-m1-window-chrome.md)。
 
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)

@@ -75,6 +75,9 @@ class Displays(QObject):
         self.remote = None
         self.output = {}
         self.outputs = []
+        self.scrolling = {}
+        self.scroll_request = None
+        self.scroll_error = ''
         self.virtual_scale_output = {}
         self.virtual_secondary_connected = None
         self.wallpapers = Wallpapers(self, editable=True)
@@ -122,6 +125,7 @@ class Displays(QObject):
             self.fail_change('Connection was lost during the change. Check the current display before applying again.')
         self.ready = False
         self.remote = None
+        self.scroll_request = None
         self.requests.clear()
         self.pending = self.deadline = None
         self.message = self.change_error or 'Reconnecting to your desktop…'
@@ -157,6 +161,7 @@ class Displays(QObject):
             state = value['state']
             self.windows = state['windows']
             self.outputs = state['outputs']
+            self.scrolling = state.get('scrolling', {})
             self.output = self.outputs[0] if self.outputs else {}
             previous_scale_target = self.virtual_scale_output.get('name')
             self.virtual_scale_output = next((o for o in self.outputs if o.get('virtual_scale_editable')), {})
@@ -186,6 +191,11 @@ class Displays(QObject):
                 self.error = bool(self.change_error)
                 self.message = self.change_error or (
                     'Use the display options in your browser to resize this remote desktop.' if self.remote else '')
+                self.publish()
+        elif command == 'set_reverse_scrolling':
+            if value['id'] == self.scroll_request:
+                self.scroll_request = None
+                self.scroll_error = '' if value.get('status') == 'accepted' else 'Could not apply scrolling preference.'
                 self.publish()
         elif command in DISPLAY_CHANGES:
             self.audit(dict(event='reply', reply={key: value.get(key) for key in
@@ -262,6 +272,8 @@ class Displays(QObject):
         message = self.message or ('Resize the host window to change the virtual displays’ pixel dimensions.'
                                    if self.ready and (multiple or virtual_secondary_available) else '')
         return dict(ready=self.ready, remote=self.remote is True, output=self.output,
+                    scrolling=self.scrolling, scroll_pending=self.scroll_request is not None,
+                    scroll_error=self.scroll_error,
                     outputs=self.outputs, multiple_outputs=multiple,
                     draft=self.draft, dirty=self.dirty, busy=self.pending is not None,
                     can_edit=can_edit,
@@ -386,6 +398,15 @@ class Displays(QObject):
     @Slot(QObject, result=bool)
     def windowFocused(self, window):
         return window is not None and QGuiApplication.focusWindow() == window
+
+    @Slot(QObject, bool)
+    def setReverseScrolling(self, window, reversed):
+        if not self.ready or not self.scrolling or self.scroll_request is not None or not self.windowFocused(window):
+            return
+        self.scroll_error = ''
+        self.scroll_request = self.sequence + 1
+        self.send('set_reverse_scrolling', reversed=reversed)
+        self.publish()
 
     @Slot(result=bool)
     def audioInput(self):

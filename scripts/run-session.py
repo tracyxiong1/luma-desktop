@@ -604,6 +604,7 @@ def main():
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        compositor_env['LUMA_SCROLL_PREFERENCE_PATH'] = str(Path(env['XDG_CONFIG_HOME']) / 'reverse-scrolling.json')
         if args.with_screen_keyboard:
             compositor_env['LUMA_SCREEN_KEYBOARD'] = '1'
         if args.with_remote_clipboard:
