@@ -10,6 +10,8 @@ Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code �
 
 System Settings、Notes、文件选择器和链接选择器从已保存的深色配置启动时，输入框和导航控件直接使用对应配色。选中处理器的文字色与高亮背景成对取自调色板。[深色窗口验证](docs/verification/2026-11-20-m1-window-control-palette.md)
 
+在 System Settings 中按 **Ctrl+F**，可在 **Find a setting** 按页面名、控件名或常用中英文关键词查找设置。打开结果会定位到原页面或控件，修改仍通过原控件完成。[设置搜索验证](docs/verification/2026-11-21-m2-settings-finder.md)
+
 Notes、Files、System Settings 和文件选择器使用共享标题栏。拖动标题可移动窗口，拖动四边或角落可调整尺寸。支持全屏的应用可用 F11 切换，双击标题在工作区填满与原尺寸之间切换。文件选择器标题栏提供关闭，审阅期间暂停标题栏动作。组件接入方式与验证见[共享窗口装饰](docs/verification/2026-11-19-m1-window-chrome.md)。
 
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)

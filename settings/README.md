@@ -2,6 +2,10 @@
 
 从 Launcher 搜索 **System Settings**。Displays 调整当前独立会话的输出，Appearance 选择 Luma 的明暗外观，Default Apps 管理文件类型的默认应用。
 
+## 查找设置
+
+点击 **Find a setting** 或按 **Ctrl+F**。可输入 `dark mode`、`深色`、`desktop background` 或 `mime handler`。按方向键选择，按 Enter 打开，或直接点击结果。Esc 清除搜索并返回原页面。搜索结果只打开对应页面或聚焦控件，设置仍由原控件应用。
+
 ## Recovery
 
 查看当前会话尝试重开的应用和文档。页面在打开时持续更新，显示恢复中、已恢复、已关闭或跳过，并区分文件缺失、文件已修改和应用命令变化。没有启用自动恢复或读不到保存记录时，页面也会说明状态。[恢复结果页面](../docs/verification/2026-11-19-m3-recovery-results.md)
