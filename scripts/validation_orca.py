@@ -13,7 +13,7 @@ from validation import wait
 
 
 class OrcaSpeech:
-    def __init__(self, bundle, session, run):
+    def __init__(self, bundle, session, run, *, pulse=None):
         self.bundle = bundle.resolve()
         self.session = session
         self.directory = run / 'orca'
@@ -21,6 +21,7 @@ class OrcaSpeech:
         self.pcm = self.directory / 'speech.pcm'
         self.socket = Path(session['runtime']) / 'speech.sock'
         self.children = []
+        self.pulse = pulse
 
     def launch(self, name, arguments, env):
         executable = self.bundle / 'usr/bin' / name
@@ -38,15 +39,16 @@ class OrcaSpeech:
         lib = self.bundle / 'usr/lib/x86_64-linux-gnu'
         shutil.copyfile(self.bundle / 'etc/speech-dispatcher/modules/espeak-ng.conf',
                         config / 'modules/espeak-ng.conf')
+        audio = 'AudioOutputMethod "pulse"' if self.pulse else 'AudioOutputMethod "alsa"\nAudioALSADevice "default"'
         (config / 'speechd.conf').write_text(f'''LogLevel 5
 LogDir {json.dumps(str(directory))}
-AudioOutputMethod "alsa"
-AudioALSADevice "default"
+{audio}
 AddModule "espeak-ng" "sd_espeak-ng" "espeak-ng.conf"
 DefaultModule espeak-ng
 ''')
-        sink = json.dumps('|/bin/cat >> ' + shlex.quote(str(self.pcm)))
-        (directory / 'alsa.conf').write_text(f'''pcm.sink {{ type null }}
+        if not self.pulse:
+            sink = json.dumps('|/bin/cat >> ' + shlex.quote(str(self.pcm)))
+            (directory / 'alsa.conf').write_text(f'''pcm.sink {{ type null }}
 pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
 ''')
         environment = os.environ.copy()
@@ -55,11 +57,15 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             environment.pop(name, None)
         environment.update(
             LD_LIBRARY_PATH=str(lib), ESPEAK_DATA_PATH=str(lib),
-            ALSA_CONFIG_PATH=str(directory / 'alsa.conf'), SPEECHD_PLUGIN_DIR=str(lib / 'speech-dispatcher'),
+            SPEECHD_PLUGIN_DIR=str(lib / 'speech-dispatcher'),
             SPEECHD_ADDRESS=f'unix_socket:{self.socket}', XDG_RUNTIME_DIR=self.session['runtime'],
             XDG_CONFIG_HOME=str(directory / 'xdg-config'), XDG_DATA_HOME=str(directory / 'xdg-data'),
             XDG_CACHE_HOME=str(directory / 'xdg-cache'), GSETTINGS_BACKEND='memory', LC_ALL='C.UTF-8',
             PATH=f'{self.bundle / "usr/bin"}:/usr/bin:/bin')
+        if self.pulse:
+            environment.update(self.pulse)
+        else:
+            environment['ALSA_CONFIG_PATH'] = str(directory / 'alsa.conf')
         speech = self.launch('speech-dispatcher', ['-s', '-t', '0', '-P', str(directory / 'speech.pid'),
                             '-C', str(config), '-m', str(self.bundle / 'usr/lib/speech-dispatcher-modules'),
                             '-S', str(self.socket)], environment)

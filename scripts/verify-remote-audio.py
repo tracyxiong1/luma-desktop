@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise remote audio through actual PulseAudio capture and Chromium playback."""
+"""Exercise remote audio through actual PulseAudio capture and browser playback."""
+import argparse
 from array import array
 from contextlib import contextmanager
 import hashlib
@@ -20,7 +21,8 @@ from playwright.sync_api import expect, sync_playwright
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from remote_audio import AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
-from validation import wait
+from validation import path_identity, wait
+from validation_orca import OrcaSpeech
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
@@ -288,6 +290,27 @@ def exercise(desk, source, browser_audio, commands, daemon, playwright, record):
     record('gateway death reaps capture and the same private audio server works through a new authenticated link')
 
 
+@contextmanager
+def audio_browser(root, run, playwright, firefox=None):
+    home = root/'browser-home'
+    home.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix='luma-browser-audio-') as runtime:
+        output = AudioRuntime(runtime)
+        with (root/'browser-audio.log').open('wb') as log:
+            server = output.start(lambda args, name, env: subprocess.Popen(args, env=env, stdout=log, stderr=log))
+            try:
+                wait(output.socket.is_socket, 'browser private PulseAudio server')
+                browser = BrowserFixture(run, playwright, environment=dict(output.client_environment(), HOME=str(home)),
+                                         firefox=firefox is not None, firefox_executable=firefox)
+                try:
+                    yield browser, output, log
+                finally:
+                    browser.close()
+            finally:
+                server.terminate()
+                server.wait(timeout=5)
+
+
 def enabled_session(root, playwright, record):
     home, run, commands = root/'home', root/'session', root/'commands'
     home.mkdir(parents=True)
@@ -310,51 +333,227 @@ def enabled_session(root, playwright, record):
         daemon = int(subprocess.check_output(['/usr/bin/fuser',str(source.socket)],
                                            stderr=subprocess.DEVNULL, timeout=3).split()[0])
         assert Path('/proc',str(daemon),'exe').resolve() == source.daemon.resolve()
-        with tempfile.TemporaryDirectory(prefix='luma-browser-audio-') as runtime:
-            browser_audio = AudioRuntime(runtime)
+        with ControlClient(session['runtime']) as control, audio_browser(root, run, playwright) as (
+            browser, browser_audio, log
+        ):
             assert source.socket != browser_audio.socket
-            with (root/'browser-audio.log').open('wb') as log, \
-                    ControlClient(session['runtime']) as control:
-                sink_daemon = browser_audio.start(lambda args, name, env:
-                    subprocess.Popen(args, env=env, stdout=log, stderr=log))
-                try:
-                    wait(browser_audio.socket.is_socket, 'Chromium private PulseAudio server')
-                    browser = BrowserFixture(run, playwright, environment=browser_audio.client_environment())
-                    try:
-                        desk = Viewer(browser.page, run, session, control)
-                        browser.focus()
-                        with tone.open('rb') as signal_source, owned_process(
-                            [str(source.recorder.with_name('pacat')), '--playback', '--raw',
-                             '--channels=2', '--format=s16le', '--rate=48000'],
-                            env=source.child_environment(**source.client_environment()),
-                            stdin=signal_source, stdout=subprocess.DEVNULL, stderr=log,
-                        ):
-                            exercise(desk, source, browser_audio, commands, daemon, playwright, record)
-                    finally:
-                        browser.close()
-                finally:
-                    sink_daemon.terminate()
-                    sink_daemon.wait(timeout=5)
+            desk = Viewer(browser.page, run, session, control)
+            browser.focus()
+            with tone.open('rb') as signal_source, owned_process(
+                [str(source.recorder.with_name('pacat')), '--playback', '--raw',
+                 '--channels=2', '--format=s16le', '--rate=48000'],
+                env=source.child_environment(**source.client_environment()),
+                stdin=signal_source, stdout=subprocess.DEVNULL, stderr=log,
+            ):
+                exercise(desk, source, browser_audio, commands, daemon, playwright, record)
         digest = hashlib.sha256(Path('/proc',str(session['compositor_pid']),'exe').read_bytes()).hexdigest()
         assert digest == session['compositor_build']['sha256']
         return digest
 
 
+@contextmanager
+def capture_speech(audio, path):
+    with path.open('wb') as output, owned_process(
+        [str(audio.recorder), '--raw', '--channels=2', '--format=s16le', '--rate=48000',
+         '--latency-msec=40', '--process-time-msec=20', '--client-name=Speech Verification',
+         f'--device={SINK}.monitor'],
+        env=audio.child_environment(**audio.client_environment()),
+        stdout=output, stderr=subprocess.DEVNULL,
+    ) as capture:
+        wait(lambda: path.stat().st_size >= FRAME_BYTES and capture.poll() is None, 'speech monitor capturing PCM')
+        yield
+
+
+def pcm_since(path, offset):
+    with path.open('rb') as stream:
+        stream.seek(offset - offset % 4)
+        raw = stream.read()
+    samples = array('h')
+    samples.frombytes(raw[:len(raw) - len(raw) % 4])
+    return samples[::2]
+
+
+def speech_correlation(reference, browser):
+    # Average eight consecutive 48 kHz samples to compare at 6 kHz.
+    def downsample(samples):
+        return [sum(samples[i:i + 8]) / 8 for i in range(0, len(samples) - 7, 8)]
+
+    spoken, played = downsample(reference), downsample(browser)
+    active = [i for i, value in enumerate(spoken) if abs(value) > 120]
+    assert active, 'session output contains speech'
+    spoken = spoken[active[0]:active[-1] + 1]
+    assert len(spoken) >= 1800, 'reference phrase is at least 300 ms'
+    width = 144
+    length = len(spoken) // 3
+    powers = [0]
+    for sample in played:
+        powers.append(powers[-1] + sample * sample)
+
+    matches = []
+    earliest = 0
+    for part in range(3):
+        starts = range(part * length, (part + 1) * length - width, width)
+        reference_start = max(starts, key=lambda i: sum(v * v for v in spoken[i:i + width]))
+        segment = spoken[reference_start:reference_start + width]
+        power = sum(v * v for v in segment)
+        best, position = 0, earliest
+        for i in range(earliest, len(played) - width + 1):
+            received = powers[i + width] - powers[i]
+            if received < power / 64:
+                continue
+            cross = sum(a * b for a, b in zip(segment, played[i:i + width]))
+            score = cross / math.sqrt(power * received)
+            if score > best:
+                best, position = score, i
+        matches.append(round(best, 3))
+        earliest = position + width
+    return matches
+
+
+def exercise_orca(desk, app, source, orca, browser_pcm, record):
+    page = desk.page
+    canvas = page.locator('canvas')
+    settings = app.open_app('System Settings', 'org.luma.Settings')
+    canvas.focus()
+    checkpoint = orca.checkpoint()
+    page.keyboard.press('Control+f')
+    orca.hear(checkpoint, 'Find a setting')
+    checkpoint = orca.checkpoint()
+    page.keyboard.type('translucent')
+    orca.hear(checkpoint, '3 matching settings. Translucent menu bar')
+
+    def input_speech(key, phrase, *, audible):
+        canvas.focus()
+        speech_start = orca.checkpoint()
+        browser_start = browser_pcm.stat().st_size
+        page.keyboard.press(key)
+        speech = orca.hear(speech_start, phrase)
+        reference = pcm_since(orca.pcm, speech_start[1])
+        # Allow the final output samples to drain through the playback queue.
+        end = browser_pcm.stat().st_size + 15 * FRAME_BYTES
+        wait(lambda: browser_pcm.stat().st_size >= end, 'browser monitor drains the utterance')
+        samples = pcm_since(browser_pcm, browser_start)
+        if audible:
+            correlations = []
+
+            def matching_waveform():
+                correlations[:] = speech_correlation(reference, pcm_since(browser_pcm, browser_start))
+                return min(correlations) >= .8
+
+            try:
+                wait(matching_waveform, 'browser waveform matches all three speech segments', 2)
+            except AssertionError as error:
+                raise AssertionError(f'{error}: {correlations}') from error
+            return dict(speech=speech, browser_waveform_correlations=correlations)
+        desk.stopped()
+        assert not remote_capture(source)
+        assert max(map(abs, samples)) <= 4, 'browser stayed silent'
+        return dict(speech=speech, browser_peak_pcm=max(map(abs, samples)))
+
+    before = input_speech('ArrowDown', 'Translucent Dock, Appearance. 2 of 3', audible=False)
+    record('Orca speaks in the session, and the browser remains silent before the playback gesture', **before)
+
+    desk.start()
+    wait(lambda: remote_capture(source), 'browser starts its authenticated capture')
+    played = input_speech('ArrowDown', 'Translucent popups, Appearance. 3 of 3', audible=True)
+    record('the browser plays the actual Orca waveform from a browser keypress', **played)
+
+    assert desk.button.get_attribute('aria-pressed') == 'true', page.locator('body').evaluate('body => body.dataset')
+    desk.button.click(timeout=3000)
+    wait(lambda: not remote_capture(source), 'the stop gesture retires the capture')
+    stopped = input_speech('ArrowUp', 'Translucent Dock, Appearance. 2 of 3', audible=False)
+    record('stopping browser playback keeps Orca speaking on the session side', **stopped)
+
+    desk.start()
+    wait(lambda: remote_capture(source), 'the browser can restart playback')
+    lease = desk.leases[-1]
+    desk.reconnect()
+    assert desk.leases[-1] != lease
+    wait(lambda: not remote_capture(source), 'reconnect retires the old capture')
+    assert desk.post(lease=lease) == (409, {'error':'stale_connection'})
+    reconnected = input_speech('ArrowDown', 'Translucent popups, Appearance. 3 of 3', audible=False)
+    assert app.window('org.luma.Settings')['id'] == settings['id']
+    record('a fresh browser lease keeps the existing settings window and stays silent until another gesture',
+           **reconnected)
+
+    desk.start()
+    wait(lambda: remote_capture(source), 'the new lease starts capture after the gesture')
+    resumed = input_speech('ArrowUp', 'Translucent Dock, Appearance. 2 of 3', audible=True)
+    record('the new browser lease plays a new Orca utterance', **resumed)
+
+
+def orca_session(root, playwright, bundle, record, firefox):
+    home, run = root/'home', root/'session'
+    home.mkdir()
+    BrowserDesktop = runpy.run_path(str(ROOT/'scripts/verify-remote-dual-output.py'))['Viewer']
+    settings = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+    with settings['launch'](run, home, None, demo=False, remote=True, extra_args=['--with-remote-audio'],
+                            extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
+        source = AudioRuntime(session['runtime'])
+        with ControlClient(session['runtime']) as control, audio_browser(root, run, playwright, firefox) as (
+            browser, speaker, _
+        ):
+            assert source.socket != speaker.socket
+            desk = Viewer(browser.page, run, session, control)
+            browser.focus()
+            app = BrowserDesktop(run, session, control, browser.page)
+            orca = OrcaSpeech(bundle, session, run, pulse=source.client_environment())
+            orca.directory.mkdir()
+            browser_pcm = root/'browser.pcm'
+            with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
+                try:
+                    record('Orca starts with the private PulseAudio output', speech=orca.start())
+                    exercise_orca(desk, app, source, orca, browser_pcm, record)
+                finally:
+                    clean = orca.close()
+            assert clean
+            browser_version = browser.browser.version
+        digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
+        assert digest == session['compositor_build']['sha256']
+    assert proc.returncode == 0
+    record('the isolated desktop, browser and speech processes clean up')
+    return dict(running_core_sha256=digest, browser='Firefox' if firefox else 'Chromium', browser_version=browser_version)
+
+
 def main():
-    base = Path(tempfile.mkdtemp(prefix='remote-audio-', dir=ROOT/'.local'))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
+    parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
+    args = parser.parse_args()
+    if args.firefox_executable and not args.orca_runtime:
+        parser.error('--firefox-executable requires --orca-runtime')
+    prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'
+    base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local'))
     print(base, flush=True)
-    result = {'checks':[], 'passed':False}
+    sources = (Path(__file__).resolve(), *(ROOT/path for path in (
+        'scripts/validation_orca.py', 'scripts/browser_fixture.py', 'scripts/verify-session-profile.py',
+        'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
+        'scripts/remote_audio.py', 'remote/gateway.py', 'remote/audio.js', 'remote/viewer.js',
+        'settings/SettingsFinder.qml',
+    )))
+    result = dict(checks=[], passed=False, source_sha256={
+        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **values):
         result['checks'].append(dict(name=name, **values))
         print(name, flush=True)
 
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
     try:
         with sync_playwright() as playwright:
-            default_session(base/'default', playwright, record)
-            result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record)
+            if args.orca_runtime:
+                firefox = args.firefox_executable.resolve() if args.firefox_executable else None
+                result.update(orca_session(base, playwright, args.orca_runtime, record, firefox))
+            else:
+                default_session(base/'default', playwright, record)
+                result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record)
+        assert [path_identity(path) for path in refs] == before
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error) or repr(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
 
