@@ -250,6 +250,7 @@ async function connect(token = null) {
   state('connecting', '正在连接…');
   const previous = rfb;
   const previousLease = lease;
+  rfb = null;
   lease = null;
   previous?.releaseInput();
   stopClient(previous);

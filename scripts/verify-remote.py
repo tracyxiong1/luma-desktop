@@ -742,17 +742,17 @@ try:
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
             record('output negotiation failure retires the browser lease and reconnects to the original window')
 
-            for action, selector, caller in (('resize', '#resize', 'updateOutput'),
-                                             ('clipboard', '#clipboard-open', 'release ('),
-                                             ('local text input', '#local-text-open', 'release (')):
+            def interrupt_input_release(caller, *, expire_write=False):
                 # Report loss inside the synchronous release, before the initiating handler resumes.
                 page.evaluate('''async ({caller, expireWrite}) => {
                   const { ConnectionHealth } = await import('/connection-health.js');
                   const check = ConnectionHealth.prototype.check;
+                  window.releaseLossTriggered = false;
                   ConnectionHealth.prototype.check = function () {
                     const stack = new Error().stack;
                     if (stack.includes('releaseInput') && stack.includes(caller)) {
                       ConnectionHealth.prototype.check = check;
+                      window.releaseLossTriggered = true;
                       if (expireWrite) {
                         this.sentBytes = 8;
                         this.sendQueue = [{end: 8, size: 8, kind: 'rfb', started: performance.now() - 1200}];
@@ -763,7 +763,12 @@ try:
                     }
                     return check.call(this);
                   };
-                }''', {'caller': caller, 'expireWrite': selector == '#resize'})
+                }''', {'caller': caller, 'expireWrite': expire_write})
+
+            for action, selector, caller in (('resize', '#resize', 'updateOutput'),
+                                             ('clipboard', '#clipboard-open', 'release ('),
+                                             ('local text input', '#local-text-open', 'release (')):
+                interrupt_input_release(caller, expire_write=selector == '#resize')
                 failed_lease = leases[-1]
                 button = page.locator(selector)
                 assert button.is_enabled()
@@ -795,6 +800,26 @@ try:
                 assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
                 record(f'synchronous loss during {action} leaves reconnect available and preserves the original window',
                        after_loss=after_loss, health_details=health_details)
+
+            page.evaluate('''() => {
+              window.reconnectStates = [];
+              new MutationObserver(() => window.reconnectStates.push(document.body.dataset.state))
+                .observe(document.body, {attributeFilter: ['data-state']});
+            }''')
+            failed_lease = leases[-1]
+            interrupt_input_release('connect (', expire_write=True)
+            page.locator('#reconnect').evaluate('button => button.click()')
+            page.locator('body[data-state="connected"]').wait_for()
+            assert page.evaluate('window.releaseLossTriggered'), 'old client expired during release'
+            assert leases[-1] != failed_lease
+            transitions = page.evaluate('window.reconnectStates')
+            diagnostics = page.evaluate('''() => ({reason: document.body.dataset.healthReason ?? null,
+                details: document.body.dataset.healthDetails ?? null})''')
+            assert 'lost' not in transitions and diagnostics == {'reason':None,'details':None}, (transitions, diagnostics)
+            assert http('/output?lease=' + failed_lease, cookie=cookie)[0] == 409
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            record('replacement connection ignores synchronous loss from the old client',
+                   states=transitions, diagnostics=diagnostics)
 
         if fault_proxy:
             before = dict(health_frames)
