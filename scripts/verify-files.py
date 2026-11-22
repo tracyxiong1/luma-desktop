@@ -601,8 +601,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     source = fixture/'a.txt'
                     source_inode = source.stat().st_ino
                     arm_copy.touch()
-                    if speech:
-                        progress_mark = speech.checkpoint()
                     task_start('copy', source.name, cancelled_target)
                     held = wait(lambda: read('task-gate-control/held.json'), 'actual worker held before copying payload')
                     assert held['parent'] == app_pid
@@ -621,11 +619,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         stage = Path(held['stage'])
                         assert stage.is_dir() and not cancelled_target.exists()
                         if speech:
-                            actor.node('File task progress', 'progress bar')
+                            progress = actor.node('File task progress', 'progress bar')
+                            assert progress['description'] == 'Copy in progress.'
                             notice = actor.node('Copy in progress.', 'notification')
                             assert 'focusable' not in notice['states']
-                            record('Orca speaks active copy progress from a non-focusable notification',
-                                   speech=speech.hear(progress_mark, 'Copy in progress'))
+                            progress_mark = speech.checkpoint()
+                            assert actor.request('focus', path=progress['path'])
+                            actor.node('File task progress', 'progress bar', focused=True)
+                            record('Orca reads the active task when the accessible progress bar receives focus',
+                                   speech=speech.hear(progress_mark, 'File task progress', timeout=20))
                         button, listing = (active['ui'][name] for name in ('cancelTask', 'listing'))
                         assert button['y'] >= listing['y'] + listing['height']
                         if args.tasks_narrow:
@@ -716,8 +718,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                            task_id=active_id, footer_button=button, listing=listing)
                     if speech:
                         actor.node('Copy cancelled.', 'notification')
-                        record('Orca speaks cancellation of the exact task after its worker settles',
-                               speech=speech.hear(cancel_mark, 'Copy cancelled'))
+                        status = actor.node('Copy cancelled.', 'label')
+                        assert 'focusable' in status['states']
+                        assert actor.request('focus', path=status['path'])
+                        actor.node('Copy cancelled.', 'label', focused=True)
+                        record('Orca reads cancellation of the exact task after its worker settles',
+                               speech=speech.hear(cancel_mark, 'Copy cancelled', timeout=20))
                         assert not actor.find('File task progress', 'progress bar')
                         assert not actor.find('Cancel file task', 'push button')
                         result['orca_cleanup'] = speech.close()

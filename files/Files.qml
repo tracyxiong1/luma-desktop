@@ -874,7 +874,7 @@ ApplicationWindow {
         }
         GridLayout {
             id: statusFooter
-            readonly property bool hasTaskFeedback: fileTasks.busy || !!fileTasks.message
+            readonly property bool hasTaskFeedback: fileTasks.busy || !!fileTasks.taskAnnouncement
             Layout.fillWidth: true
             Layout.leftMargin: root.compactHeight ? 8 : 0
             Layout.rightMargin: Layout.leftMargin
@@ -889,7 +889,10 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
-                text: statusFooter.hasTaskFeedback ? (fileTasks.message || fileTasks.progress) : root.browsingStatus
+                text: fileTasks.busy ? (fileTasks.message || fileTasks.progress) : (fileTasks.taskAnnouncement || root.browsingStatus)
+                activeFocusOnTab: statusFooter.hasTaskFeedback && !fileTasks.busy
+                Accessible.name: text
+                Accessible.focusable: activeFocusOnTab
                 textFormat: Text.PlainText
                 wrapMode: root.compactHeight ? Text.NoWrap : Text.WordWrap
                 maximumLineCount: root.compactHeight ? 1 : 2147483647
@@ -916,7 +919,9 @@ ApplicationWindow {
                 visible: fileTasks.busy
                 indeterminate: fileTasks.indeterminate
                 value: fileTasks.fraction
+                focusPolicy: Qt.TabFocus
                 Accessible.name: "File task progress"
+                Accessible.description: fileTasks.taskAnnouncement
             }
             Button {
                 id: cancelTask
@@ -946,7 +951,7 @@ ApplicationWindow {
         Timer {
             id: taskNoticeDelay
             interval: 350
-            // Let the dialog close and the refreshed list publish its accessibility events first.
+            // Orca may drop showing events while it processes older focus and list events.
             onTriggered: taskNotice.visible = root.active && taskNotice.status.length > 0
         }
         Connections {
