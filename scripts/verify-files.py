@@ -593,9 +593,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             scale = state()['outputs'][0]['scale']
                             ev('mousemove', x, y, 'mousedown', 1)
                             try:
-                                wait(lambda: control.request('metrics')['pointer_grabbed'], 'actual Files resize grabs the pointer')
+                                request = {'edges': corner['edges'], 'sent': True}
+                                wait(lambda: files()['ui']['resizeFrame']['lastRequest'] == request,
+                                     'actual Files client sends the bottom-right Wayland resize request')
                                 ev('mousemove', x - round((frame['width'] - 540 + 16) * scale),
                                    y - round((frame['height'] - 300 + 16) * scale))
+                                wait(lambda: (files()['ui']['resizeFrame']['width'],
+                                              files()['ui']['resizeFrame']['height']) == (540, 300),
+                                     'actual Files client follows the resize to its minimum')
                             finally:
                                 ev('mouseup', 1)
 
