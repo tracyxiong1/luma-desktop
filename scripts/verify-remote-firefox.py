@@ -3,14 +3,18 @@
 import argparse
 import base64
 from contextlib import contextmanager
+from functools import partial
+from html import unescape
 from io import BytesIO
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import signal
 import subprocess
+import sys
 import tempfile
 from urllib.parse import urlsplit
 
@@ -20,6 +24,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_fixture import BrowserFixture
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_remote import verify_frame_encoding
 
@@ -304,13 +309,18 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     wait(lambda:desk.generation()>generation,'Qt owns a fresh native text clipboard')
     assert desk.receive_text()==transferred
     desk.panel.locator('#clipboard-copy').click()
-    # Use Firefox's separately owned X11 clipboard as the downstream observer.
-    expect(desk.status).to_have_text('已复制到本机。')
-    received = subprocess.check_output(['xclip','-selection','clipboard','-o'],env=browser.env,timeout=3)
-    assert received.decode()==transferred
+    expect(desk.status).to_have_text(re.compile(r'^已复制到本机(?:，保留格式)?。$'))
+    clipboard = ['xclip', '-selection', 'clipboard', '-o', '-t']
+    received = subprocess.check_output([*clipboard, 'UTF8_STRING'], env=browser.env, timeout=3)
+    assert received.decode() == transferred
+    rich = '保留格式' in desk.status.inner_text()
+    if rich:
+        markup = subprocess.check_output([*clipboard, 'text/html'], env=browser.env, timeout=3)
+        decoded_markup = unescape(markup.decode())
+        assert all(line in decoded_markup for line in transferred.splitlines())
     desk.close_panel()
     record('Firefox keeps its clipboard draft across resize and transfers text through Qt and X11',
-           physical_widths=[before_width,after_width])
+           physical_widths=[before_width,after_width], copied_html=rich)
 
     binary = bytes(range(256))*64
     root = run/'remote-files'
@@ -488,6 +498,7 @@ def main():
     parser.add_argument('--native-firefox',type=Path,help='also test physical X11 focus in this standalone Firefox')
     parser.add_argument('--recover-missed-focus',action='store_true',
                         help='validate return input after a standalone browser misses native blur')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
     if args.recover_missed_focus and not args.native_firefox:
         parser.error('--recover-missed-focus requires --native-firefox')
@@ -498,12 +509,22 @@ def main():
     for directory in (home,browser_home,chrome_home):
         directory.mkdir(mode=0o700)
     result={'passed':False,'checks':[]}
+    launch = LAUNCH
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        product_root, bundle = releases.validate(bundle_name)
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', bundle_name, '--']
+        launch = partial(launch, session_root=product_root, launcher=launcher)
+        result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
+
     def record(name,**values):
         result['checks'].append(dict(name=name,**values))
         print(name,flush=True)
     try:
         flags=['--with-ime','--with-remote-clipboard','--with-remote-files']
-        with LAUNCH(run,home,None,remote=True,extra_args=flags) as (_,session), sync_playwright() as p, \
+        with launch(run,home,None,remote=True,extra_args=flags) as (_,session), sync_playwright() as p, \
                 ControlClient(session['runtime']) as control:
             executable = args.firefox_executable or Path(p.firefox.executable_path)
             result['firefox_executable_sha256']=hashlib.sha256(executable.read_bytes()).hexdigest()
@@ -525,16 +546,21 @@ def main():
                     directory=base/'native-firefox'
                     native_home=directory/'home'
                     native_home.mkdir(parents=True,mode=0o700)
-                    with LAUNCH(directory/'session',native_home,None,remote=True) as (_,native), \
+                    with launch(directory/'session',native_home,None,remote=True) as (_,native), \
                             ControlClient(native['runtime']) as native_control:
                         standalone_focus(directory/'session',native_control,browser,directory,
                                          args.native_firefox.resolve(),record,args.recover_missed_focus)
                         assert native['compositor_build']==session['compositor_build']
             finally:
                 browser.close()
-            result['running_core_sha256']=hashlib.sha256(
-                Path('/proc',str(session['compositor_pid']),'exe').read_bytes()).hexdigest()
+            running_core = Path('/proc', str(session['compositor_pid']), 'exe')
+            if args.installed_bundle:
+                assert running_core.resolve().is_relative_to(product_root)
+            result['running_core_sha256'] = hashlib.sha256(running_core.read_bytes()).hexdigest()
             assert result['running_core_sha256']==session['compositor_build']['sha256']
+        if args.installed_bundle:
+            assert releases.validate(bundle_name) == (product_root, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed']=True
     finally:
         (base/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
