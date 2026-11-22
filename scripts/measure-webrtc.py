@@ -369,8 +369,8 @@ def main():
         parser.error('--control-blackhole requires --gateway-signaling')
     if args.presentation_stall and not args.gateway_signaling:
         parser.error('--presentation-stall requires --gateway-signaling')
-    if args.owner_timeout and (not args.gateway_signaling or args.split_network or args.control_blackhole):
-        parser.error('--owner-timeout requires --gateway-signaling on the same-host path without --control-blackhole')
+    if args.owner_timeout and (not args.gateway_signaling or args.control_blackhole):
+        parser.error('--owner-timeout requires --gateway-signaling without --control-blackhole')
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:

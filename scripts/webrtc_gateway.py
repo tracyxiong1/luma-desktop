@@ -165,7 +165,7 @@ def stop_control_traffic(page, proxy, request, worker, events, old_lease, freeze
                     connection['blocked'].clear()
 
 
-def expire_gateway_control(page, run, request, events, worker, link):
+def expire_gateway_control(page, run, request, events, worker, link, proxy):
     before = json.loads((run / 'session.json').read_text())
     old_gateway = json.loads((run / 'remote.json').read_text())
     old = request('remote_input_status')['remote_input']
@@ -205,12 +205,23 @@ def expire_gateway_control(page, run, request, events, worker, link):
         assert after[key] == before[key], key
     assert after['remote_status'] == 'running' and after['remote_restarts'] == before['remote_restarts'] + 1
     new_link = (run / 'remote-url').read_text().strip()
+    assert urlsplit(new_link).port == after['remote']['port']
+    previous_document = page.evaluate('performance.timeOrigin')
+    if proxy:
+        proxy.target_port = after['remote']['port']
+        new_link = proxy.url(new_link)
     assert new_link != link
     base = new_link.split('/#', 1)[0]
+    if proxy:
+        assert base == link.split('/#', 1)[0]
     old_token = parse_qs(urlsplit(link).fragment)['token'][0]
+    assert page.request.get(base + '/session').json()['authenticated'] is False
     stale = page.request.post(base + '/session', headers={'Origin': base}, data={'token': old_token})
     assert stale.status == 403
     page.goto(new_link)
+    same_document = page.evaluate('performance.timeOrigin') == previous_document
+    if proxy:
+        assert same_document
 
     def registered():
         return next((entry for entry in events('owner_registered')
@@ -223,6 +234,7 @@ def expire_gateway_control(page, run, request, events, worker, link):
             'control_timeout_ms': round((loss['monotonic_ns']/1e9 - started) * 1000, 1),
             'failed_operation': failure['operation'], 'control_error': failure['error'],
             'original_exporter_and_core': True, 'old_credentials_rejected': True,
+            'same_browser_document': same_document,
             'terminal_count_before': old['terminal_count'], 'terminal_count_at_replacement': ready['terminal_count'],
             'owner_generation_advanced': True}
 
@@ -233,7 +245,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
     with ExitStack() as stack:
         link = (run / 'remote-url').read_text().strip()
         fault_proxy = None
-        if control_request:
+        if control_request or (owner_timeout_request and split_network):
             fault_proxy = FaultProxy(urlsplit(link).port)
             stack.callback(fault_proxy.close)
             link = fault_proxy.url(link)
@@ -521,7 +533,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         sustained = sustained_video(page, button, get_geometry, workers[-1], output, hold_seconds) if hold_seconds else None
         last_marker = 9 if split_network else 7
         control_faults = []
-        if fault_proxy:
+        if control_request:
             for freeze in (False, True):
                 old_lease = leases[-1]
                 wait(lambda: button.get_attribute('aria-pressed') == 'true'
@@ -630,7 +642,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         if owner_timeout_request:
             prior_lease = leases[-1]
             owner_recovery = expire_gateway_control(page, run, owner_timeout_request,
-                                                     events, workers[-1], link)
+                                                     events, workers[-1], link, fault_proxy)
             canvas.wait_for()
             assert leases[-1] != prior_lease
             last_marker += 1
