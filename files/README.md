@@ -71,7 +71,7 @@ Files 复制或剪切时记录选中项身份，粘贴时核对目标目录身�
 
 拖动已选中的一行会一起提供当前选区。Files 可与支持 `text/uri-list` 的应用互相拖放文件，已验证原生 Wayland GTK 和 XWayland GTK。拖到高亮的可写子文件夹行或指向可写目录的链接行，会复制到对应目录。拖到列表空白或普通文件行，会复制到当前目录。只读目录、指向只读目录的链接和断开的链接拒绝投递。按 Escape 可取消拖动。[子文件夹及目录链接验证](../docs/verification/2026-11-23-m1-file-folder-row-drop.md)
 
-先按住 Shift，再按下鼠标起拖，可移动选区。拖动开始后可以松开 Shift。Files 内可移动的目标显示 **Move**，松手后使用文件任务队列。遇到同名文件可取消，完成后可逐项撤销。投递到外部应用时仍提供标准文件 URI 复制，源文件保留。[Shift 拖动验证](../docs/verification/2026-11-23-m1-file-folder-row-drop.md#shift-拖动移动)
+按住 Shift 起拖可移动选区。也可以先按下鼠标，在指针达到起拖距离前按 Shift。拖动开始后可以松开 Shift。Files 内可移动的目标显示 **Move**，松手后使用文件任务队列。遇到同名文件可取消，完成后可逐项撤销。投递到外部应用时仍提供标准文件 URI 复制，源文件保留。[Shift 拖动验证](../docs/verification/2026-11-23-m1-file-folder-row-drop.md#shift-拖动移动)
 
 把一个文件夹拖到运行中的 Files 的 Dock 按钮并松手，会在对应窗口新建标签页。有多个 Files 窗口时沿用该 Dock 按钮的窗口选择顺序。拖到其他应用的 Dock 按钮后，在确认窗口检查文件和目标，再点 **Open**。目标需要声明支持选中文件的类型。
 

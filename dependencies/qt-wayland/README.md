@@ -71,3 +71,7 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 ## 首次通过辅助技术打开弹窗
 
 补丁 0015 让 xdg-shell 插件在 Shell 尚未收到键盘或鼠标输入时，识别当前 QWindow 上待消费的显式辅助技术 opening。Qt 仍要求有效的 transient parent。私有桥随后消费准确 opening 并发送 `bind_accessible_popup` 和零序号 `xdg_popup.grab`，由合成器校验注册代次、调用编号、seat 和原角色。普通 Qt 客户端沿用上游的输入设备要求。
+
+## 指针拖动起点
+
+补丁 0016 记录当前指针抓取的首次按下序列号。指针仍在起始窗口、按钮仍按住且没有活动触摸焦点时，拖放请求使用该序列号。其他输入沿用 Qt 的现有路径。焦点失效或拖动结束时清除记录。[真实 Wayland 对照](../../docs/verification/2026-11-23-m1-file-folder-row-drop.md#指针按下后再按-shift)
