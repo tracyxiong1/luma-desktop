@@ -313,10 +313,12 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 ```bash
 scripts/bootstrap-remote.sh
-scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter-v5
-python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v5
+scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter-optimized
+python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-optimized
 scripts/run-session.sh --with-demo --with-ime --with-remote
 ```
+
+更新到 `-O2` 来源锁后，已有 `-O0` 产物的环境也要按以上步骤在新目录构建并选择导出器。
 
 会话目录中的 `remote.json` 记录本次 loopback 端口，`remote-url` 保存权限为 0600 的
 带认证链接。网关仅监听 `127.0.0.1`，一次允许一个控制浏览器；原有 noVNC 服务保持不变。

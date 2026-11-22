@@ -1,8 +1,8 @@
 # 受控 exporter：固定构建与远程输入终止边界
 
-2026-11-22，第五个锁定补丁把滚轮转发扩展到 RFB 按钮 6 和 7。新构建的运行核验也包含控制按钮上限的 `params.h`。
+2026-11-22，第五个锁定补丁把滚轮转发扩展到 RFB 按钮 6 和 7。新构建的运行核验也包含控制按钮上限的 `params.h`。同日将导出器编译级别从 `-O0` 调整为 `-O2`，保留调试信息和帧指针。[性能对照](../../docs/verification/2026-11-22-m0-rfb-delivery-timing.md)
 
-在新目录构建后，用 `python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-v5` 选择它。默认启动先解析 `.local/remote-exporter-current`，未选择时检查 `.local/remote-exporter`。选择影响后续会话。使用 `--remote-exporter-build` 可显式指定同样满足当前来源锁的构建。
+在新目录构建后，用 `python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-optimized` 选择它。默认启动先解析 `.local/remote-exporter-current`，未选择时检查 `.local/remote-exporter`。选择影响后续会话。使用 `--remote-exporter-build` 可显式指定同样满足当前来源锁的构建。旧 `-O0` 构建对应此前的来源锁，更新检出后需重新构建。
 
 2026-11-16 的第四个补丁保留显式 Shift+Tab。该构建的独立 modifier 23 项、集成 13 项及真实 Shift+Tab 输入已验证。[窗口状态与逆向导航](../../docs/verification/2026-11-16-m1-window-menu-state.md)
 
@@ -29,7 +29,7 @@ python3 -B dependencies/remote-exporter/verify_modifiers.py --build-dir .local/r
 
 构建前同时验证 `.local/remote-debs/` 的三个现有运行包、包内 ELF 和 `.local/remote/` 实际 ELF。LibVNCServer/Client **使用锁定的 Debian 动态库，不在此重编译**；下载其源码仅用于核对实际版本和实现。最终 `ldd` 必须解析到输出目录内的两份锁定 VNC 库，真实验证再核对 `/proc/<pid>/exe` 与 `/proc/<pid>/maps`。原发行版 x11vnc ELF 只作来源对照，新 exporter 位于新输出目录的 `bin/x11vnc`。
 
-编译使用 `-O0 -g -fno-omit-frame-pointer`、`--without-avahi`。输出包含 configure 日志、`config.h` 摘要、工具版本及摘要、主机链接库与 pkg-config 文件摘要。开发包不安装到系统，也不借用旧原型或 Qt 构建的头文件。GCC、libc/OpenSSL 等开发环境及非 VNC 的运行库仍由主机提供；可选库缺失会记录，由 configure 选择功能，最终未解析的 ELF 依赖会使构建失败。独立头文件目录中的 `usr/share/pkgconfig` 不加入搜索路径，与原型保持相同的 XI2 探测范围；实际配置仍以该次 `config.h` 为准。
+编译使用 `-O2 -g -fno-omit-frame-pointer`、`--without-avahi`。输出包含 configure 日志、`config.h` 摘要、工具版本及摘要、主机链接库与 pkg-config 文件摘要。开发包不安装到系统，也不借用旧原型或 Qt 构建的头文件。GCC、libc/OpenSSL 等开发环境及非 VNC 的运行库仍由主机提供；可选库缺失会记录，由 configure 选择功能，最终未解析的 ELF 依赖会使构建失败。独立头文件目录中的 `usr/share/pkgconfig` 不加入搜索路径，与原型保持相同的 XI2 探测范围；实际配置仍以该次 `config.h` 为准。
 
 本入口是固定来源、保留构建证据的复现工具，**不是完整 hermetic 构建，不宣称 Debian 位复现，也未验证 `.dsc` 的 OpenPGP 签名**。当前 SHA256 锁不能替代签名验证。
 

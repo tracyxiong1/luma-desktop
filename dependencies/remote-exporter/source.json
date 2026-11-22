@@ -237,7 +237,7 @@
   "configure": [
     "--without-avahi"
   ],
-  "cflags": "-O0 -g -fno-omit-frame-pointer",
+  "cflags": "-O2 -g -fno-omit-frame-pointer",
   "dsc_signature_verified": false,
   "debian_bit_reproducible": false
 }
