@@ -83,16 +83,17 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """({x, y, scale, sequence}) => {
+OBSERVER = """async ({x, y, scale, sequence}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
   const ctx = canvas.getContext('2d');
   let active = true, raf, pending = null;
-  const left = Math.round((x + 24) * scale);
+  const left = Math.round((x + 18) * scale);
   const top = Math.round((y + 28) * scale);
-  const width = Math.ceil(192 * scale);
+  const width = Math.ceil(198 * scale);
   function barcode() {
     const rgb = ctx.getImageData(left, top, width, 1).data;
+    if (rgb[0] !== 128 || rgb[1] !== 128 || rgb[2] !== 128) return null;
     let value = 0;
     for (let bit = 0; bit < 16; bit++) {
       const offset = (Math.round((x + 30 + bit * 12) * scale) - left) * 4;
@@ -100,7 +101,13 @@ OBSERVER = """({x, y, scale, sequence}) => {
     }
     return value;
   }
-  const initial = barcode();
+  let initial = barcode();
+  const readyUntil = performance.now() + 6000;
+  while (initial !== sequence && performance.now() < readyUntil) {
+    await new Promise(requestAnimationFrame);
+    initial = barcode();
+  }
+  if (initial !== sequence) return initial;
   const state = {samples: [], error: null, sequence, initial};
   function key(event) {
     if (event.code !== 'Space' || event.repeat) return;
