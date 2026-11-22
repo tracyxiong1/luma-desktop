@@ -100,6 +100,8 @@ def exercise(desk, report, fixed_scale, record):
     page.mouse.move(*desk.point(1050, 315), steps=12)
     page.mouse.up()
     wait(lambda: (w := desk.window(dual.APP))['x'] >= right['x'], 'original window crosses the physical seam')
+    shifted = desk.window_after_drag(dual.APP)
+    assert shifted['id'] == original['id'] and shifted['x'] >= right['x']
     page.keyboard.press('F11')
     fullscreen(right)
     assert desk.control.request('set_virtual_secondary_rotation', rotation=90)['status'] == 'rejected'

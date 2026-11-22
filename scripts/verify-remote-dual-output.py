@@ -48,6 +48,17 @@ class Viewer(helpers.Desktop):
                   180: (width - dx, height - dy), 270: (dy, height - dx)}[output['rotation']]
         return self.point(origin + px, py)
 
+    def window_after_drag(self, desktop_id):
+        def released():
+            pointer = self.control.request('metrics')
+            if (not pointer['pointer_grabbed'] and pointer['pointer_buttons_pressed'] == 0
+                    and pointer['pointer_internal_pressed_count'] == 0):
+                return self.window(desktop_id)
+
+        # The browser mouseup and Qt output notification can precede the
+        # final motion and release reaching the compositor.
+        return wait(released, 'compositor consumes the drag release and commits the window position')
+
     def click(self, window, box):
         primary = self.state()['outputs'][0]
         self.page.mouse.click(*self.window_point(window, primary, box['x'] + box['width'] / 2,
@@ -306,7 +317,7 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
     page.mouse.up()
     wait(lambda: (value := helpers.read(report)).get('window', {}).get('name') == right['name']
          and value.get('dpr') == right['scale'], 'browser drag crosses the physical seam and updates Qt DPR')
-    shifted = desk.window(dual.APP)
+    shifted = desk.window_after_drag(dual.APP)
     assert shifted['id'] == original['id'] and shifted['x'] >= right['x']
     record('browser drag moves the original window across the seam and updates Qt DPR',
            dpr=right['scale'], rect=dual.rect(shifted), initial_qt_screens=initial_qt['screens'])
