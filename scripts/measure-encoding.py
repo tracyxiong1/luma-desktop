@@ -7,7 +7,6 @@ import base64
 import hashlib
 import io
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -17,7 +16,7 @@ import socket
 import subprocess
 import time
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from browser_fixture import BrowserFixture
@@ -25,6 +24,7 @@ from capture import capture
 from control_client import ControlClient
 from qt_runtime import prepare
 from validation import wait
+from video_metrics import barcode, compare
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO = ROOT / '.local/video/usr/bin'
@@ -37,29 +37,6 @@ PROFILES = {
     'vp9-444': ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '4',
                 '-lag-in-frames', '0', '-row-mt', '1', '-crf', '18', '-b:v', '0', '-pix_fmt', 'yuv444p'],
 }
-
-
-def compare(source, decoded, box=None):
-    assert source.size == decoded.size
-    if box:
-        source, decoded = source.crop(box), decoded.crop(box)
-    difference = ImageChops.difference(source.convert('RGB'), decoded.convert('RGB'))
-    stats = ImageStat.Stat(difference)
-    mse = sum(value * value for value in stats.rms) / 3
-    red, green, blue = difference.split()
-    maximum = ImageChops.lighter(red, ImageChops.lighter(green, blue))
-    differing = source.width * source.height - maximum.histogram()[0]
-    return {'pixels': source.width * source.height, 'differing_pixels': differing,
-            'mean_absolute_rgb_error': sum(stats.mean) / 3,
-            'max_channel_error': max(high for low, high in difference.getextrema()),
-            'psnr_db': 10 * math.log10(255 ** 2 / mse) if mse else None,
-            'exact': differing == 0}
-
-
-def barcode(image, geometry, scale):
-    return sum((1 << bit) if sum(image.getpixel((round((geometry['x'] + 30 + bit * 12) * scale),
-                                                round((geometry['y'] + 28) * scale)))[:3]) > 384 else 0
-               for bit in range(16))
 
 
 def unhex_dump(value):
@@ -155,7 +132,7 @@ def main():
                                                   text=True).splitlines()[0]
         assert result['ffmpeg'].startswith('ffmpeg version 5.1.9-0+deb12u1 ')
         result['source_sha256'] = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (
-            'scripts/measure-encoding.py', 'scripts/browser_fixture.py', 'tests/clients/render_probe.py',
+            'scripts/measure-encoding.py', 'scripts/video_metrics.py', 'scripts/browser_fixture.py', 'tests/clients/render_probe.py',
             'tests/clients/RenderProbe.qml', 'dependencies/video-packages.txt', 'dependencies/video-packages.sha256')}
         result['media_binary_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in [VIDEO / 'ffmpeg', VIDEO / 'ffprobe', *sorted((VIDEO.parent / 'lib/x86_64-linux-gnu').glob('libvpx.so.*')),

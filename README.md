@@ -419,7 +419,8 @@ python3 scripts/verify-remote-owner.py
 双向和单向网络黑洞及 80 ms 注入往返延迟已有功能证据。完整网络故障矩阵、端到端延迟和 GPU 仍待验收。
 
 实时视频原型在私有网络命名空间中捕获独立 Luma 会话的合成器输出。Chromium 已通过 WebRTC 解码
-1280×800 VP8 画面。生产会话接入、丢包与带宽对照、视频和无损模式切换仍待验证。[实时视频原型](docs/verification/2026-11-22-m0-webrtc-live.md)
+1280×800 VP8 画面。同源对照中，Hextile 保留了细文字和红蓝单像素条纹，VP8 采到更多运动更新。
+生产会话接入、丢包与带宽对照、视频和无损模式切换仍待验证。[实时视频与无损 RFB 对照](docs/verification/2026-11-22-m0-webrtc-live.md#与无损-rfb-的同源对照)
 
 离线编码实验使用同一原生 Qt 场景比较 H.264 4:2:0、VP9 4:2:0 与 VP9 4:4:4，
 通过 Chromium WebCodecs 解码并检查帧序和像素。它不改变上述远程入口，也不提供实时视频连接。

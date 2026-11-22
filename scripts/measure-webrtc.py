@@ -21,6 +21,7 @@ from capture import capture
 from control_client import ControlClient
 from qt_runtime import prepare
 from validation import wait
+from webrtc_compare import compare_live
 
 gi.require_version('Gst', '1.0')
 gi.require_version('GstSdp', '1.0')
@@ -148,7 +149,8 @@ def launch(command, env, logfile):
                     child.wait(5)
 
 
-def receive_video(session, size, browser_env):
+@contextmanager
+def video_receiver(session, size, browser_env):
     display, window = session['display'], session['host_window']
     width, height = size
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page) as server, sync_playwright() as playwright:
@@ -177,11 +179,7 @@ def receive_video(session, size, browser_env):
                     page.evaluate("(sdp) => peer.setRemoteDescription({type:'answer', sdp})", answer)
                     page.wait_for_function(
                         "width => document.querySelector('video').videoWidth === width", arg=width, timeout=12000)
-                    media = page.evaluate(RECEIVE)
-                    assert media['size'] == list(size) and media['connection'] == 'connected', media
-                    assert media['codec'] == 'video/VP8' and media['decoded'] >= 24, media
-                    assert len({frame['checksum'] for frame in media['frames']}) >= 12, media
-                    return {'browser': browser.version, 'gstreamer': Gst.version_string(), 'media': media}
+                    yield page, playwright
                 finally:
                     pipeline.set_state(Gst.State.NULL)
             finally:
@@ -191,14 +189,14 @@ def receive_video(session, size, browser_env):
             web.join()
 
 
-def measure(output):
+def measure(output, compare_rfb):
     run = output / 'session'
     session_env = dict(os.environ)
     for name in ('LD_LIBRARY_PATH', 'GI_TYPELIB_PATH', 'PYTHONPATH', 'GST_PLUGIN_PATH',
                  'GST_PLUGIN_SYSTEM_PATH', 'GST_REGISTRY'):
         session_env.pop(name, None)
     session_command = [ROOT / 'scripts/run-session.sh', '--profile', 'release',
-                       '--output-dir', run, '--with-demo']
+                       '--output-dir', run, '--with-remote' if compare_rfb else '--with-demo']
 
     with launch(session_command, session_env, output / 'session.log') as supervisor:
         def started():
@@ -217,19 +215,37 @@ def measure(output):
             QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
             QT_IM_MODULE='none', XDG_CONFIG_HOME=str(output / 'qt-config'), XDG_CACHE_HOME=str(output / 'qt-cache')),
             'luma')
-        load_command = [ROOT / '.local/venv/bin/python', ROOT / 'tests/clients/render_probe.py', '--background-load']
+        load_command = [ROOT / '.local/venv/bin/python', ROOT / 'tests/clients/render_probe.py']
+        if not compare_rfb:
+            load_command.append('--background-load')
         with launch(load_command, qt_env, output / 'motion.log') as workload, ControlClient(session['runtime']) as control:
             def motion_windows():
                 assert workload.poll() is None, 'native motion workload exited'
                 state = control.state()['state']
                 windows = [w for w in state['windows'] if w['pid'] == workload.pid and w['buffer']]
-                return windows if len(windows) == 3 else None
+                return windows if len(windows) == (1 if compare_rfb else 3) else None
 
             windows = wait(motion_windows, 'native Qt motion windows', 12)
             source_path = output / 'source.png'
             source = capture(session['display'], session['xauthority'], source_path, session['host_window'])
             os.environ['XAUTHORITY'] = session['xauthority']
-            outcome = receive_video(session, source.size, session_env)
+            with video_receiver(session, source.size, session_env) as (page, playwright):
+                outcome = {'browser': page.context.browser.version, 'gstreamer': Gst.version_string()}
+                if compare_rfb:
+                    def geometry():
+                        window = next((w for w in control.state()['state']['windows']
+                                       if w['id'] == windows[0]['id'] and w['visible'] and w['buffer']), None)
+                        assert window is not None, 'original render fixture is no longer mapped'
+                        return window
+
+                    outcome['comparison'] = compare_live(
+                        playwright, page, session_env, session, run, output, geometry, source.size)
+                else:
+                    media = page.evaluate(RECEIVE)
+                    assert media['size'] == list(source.size) and media['connection'] == 'connected', media
+                    assert media['codec'] == 'video/VP8' and media['decoded'] >= 24, media
+                    assert len({frame['checksum'] for frame in media['frames']}) >= 12, media
+                    outcome['media'] = media
             outcome.update(compositor_sha256=binary, native_windows=len(windows),
                            source_png_sha256=hashlib.sha256(source_path.read_bytes()).hexdigest())
 
@@ -243,6 +259,8 @@ def measure(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--report-dir', type=Path, required=True)
+    parser.add_argument('--compare-rfb', action='store_true',
+                        help='compare VP8 with the real authenticated lossless RFB viewer on the same desktop')
     args = parser.parse_args()
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
@@ -252,10 +270,11 @@ def main():
     Gst.init(None)
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True)
-    result = {'passed': False, 'source': 'owned Luma host window with native Qt motion',
+    result = {'passed': False, 'source': 'numbered Qt render fixture on the owned Luma output'
+              if args.compare_rfb else 'owned Luma host window with native Qt motion',
               'private_network_namespace': True}
     try:
-        result.update(measure(output), passed=True)
+        result.update(measure(output, args.compare_rfb), passed=True)
     except Exception as error:
         result['error'] = repr(error)
         raise
