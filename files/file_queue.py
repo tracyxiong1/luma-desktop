@@ -260,22 +260,16 @@ def run(request,channel,directory):
                     if row is None:break
                     db.execute('UPDATE items SET state="running" WHERE id=?',(row['id'],))
                 channel.emit(event='batch',batch=summary(db,batch_id))
-                child=json.loads(row['request']);task=None
+                child=json.loads(row['request'])
                 try:
-                    task=w.Task(child,channel,directory);task.run(child)
+                    task=w.Task(child,channel,directory)
+                    task.execute(child)
+                    state=task.value['state']
                 except BaseException as error:
-                    if isinstance(error,w.Cancelled):channel.cancelled=True
-                    if task:
-                        state='needs_attention' if task.value.get('mutations') else ('cancelled' if isinstance(error,w.Cancelled) else 'failed')
-                        task.update(state,message='Cancelled' if isinstance(error,w.Cancelled) else str(error),undo_available=False)
-                    else:
-                        # An existing child receipt must never be executed again.
-                        channel.emit(event='error',message=str(error))
-                finally:
-                    if task:
-                        try:task.cleanup()
-                        except BaseException as error:task.update('needs_attention',message='Staging cleanup: '+str(error),undo_available=False)
-                state=task.value['state'] if task else 'needs_attention'
+                    # The receipt could not be created or finalized. Stop this batch
+                    # so the filesystem and stored locations can be reviewed first.
+                    state='needs_attention'
+                    channel.emit(event='error',message=w.task_error_message(error))
                 with transaction(db):db.execute('UPDATE items SET state=? WHERE id=?',(state,row['id']))
                 channel.emit(event='batch',batch=summary(db,batch_id))
                 if state=='needs_attention':

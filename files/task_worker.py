@@ -20,6 +20,15 @@ import uuid
 class Cancelled(Exception): pass
 
 
+def task_error_message(error):
+    if isinstance(error, Cancelled):
+        return 'Cancelled'
+    for cause in (error, error.__cause__):
+        if isinstance(cause, OSError) and cause.errno in (errno.ENOSPC, errno.EDQUOT):
+            return 'The file operation ran out of space. Free some space before trying again.'
+    return str(error)
+
+
 def stat_identity(s):
     return dict(dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,size=s.st_size,
                 mtime=s.st_mtime_ns,ctime=s.st_ctime_ns)
@@ -350,6 +359,31 @@ class Task:
         self.value.update(values)
         save(self.path,self.value)
         self.channel.emit(event='task',task=self.value)
+
+    def execute(self, request):
+        state = None
+        final = {}
+        try:
+            self.run(request)
+        except BaseException as error:
+            cancelled = isinstance(error, Cancelled)
+            if cancelled:
+                self.channel.cancelled = True
+            state = 'cancelled' if cancelled else 'failed'
+            if self.value['mutations']:
+                state = 'needs_attention'
+            final.update(message=task_error_message(error), undo_available=False)
+
+        # Release unpublished staging space before saving the terminal receipt.
+        try:
+            if self.remove_stage():
+                final['stage_removed'] = True
+        except BaseException as error:
+            state = 'needs_attention'
+            final.update(message='Staging cleanup: '+task_error_message(error), undo_available=False)
+        if state is not None or final:
+            self.update(state, **final)
+
     def mutate(self, source, target, trash_info=None, copy_snapshot=None):
         # Persist intent before the syscall, including both recoverable locations.
         step=dict(source=str(source),destination=str(target),identity=identity(source),
@@ -527,7 +561,7 @@ class Task:
             # Keep both locations and the journal for explicit recovery after partial commit.
             raise
         self.update('completed',undo_available=True)
-    def cleanup(self):
+    def remove_stage(self):
         if self.stage and exists(self.stage):
             current=identity(self.stage)
             if (current['dev'],current['ino'])!=(self.stage_identity['dev'],self.stage_identity['ino']):
@@ -540,7 +574,8 @@ class Task:
             for root,dirs,_ in os.walk(self.stage,followlinks=False):
                 os.chmod(root,0o700)
             shutil.rmtree(self.stage,onerror=writable)
-            self.update(stage_removed=True)
+            return True
+        return False
 
 
 def history(directory):
@@ -596,7 +631,7 @@ def undo(request, channel, directory):
 
 
 def main():
-    channel=Channel();request=None;task=None
+    channel=Channel();request=None
     while request is None:
         messages=channel.read(block=True)
         if messages:request=messages[0];channel.pending=messages[1:]
@@ -642,17 +677,10 @@ def main():
         else:
             if request['operation']not in('copy','move','rename','trash'):raise ValueError('Unknown file operation')
             if str(uuid.UUID(request['id']))!=request['id']:raise ValueError('Invalid task ID')
-            task=Task(request,channel,directory);task.run(request)
+            Task(request,channel,directory).execute(request)
     except BaseException as error:
-        state='cancelled'if isinstance(error,Cancelled)else'failed'
-        if task:
-            if task.value.get('mutations'):state='needs_attention'
-            task.update(state,message='Cancelled'if isinstance(error,Cancelled)else str(error),undo_available=False)
-        else:channel.emit(event='error',message='Cancelled'if isinstance(error,Cancelled)else str(error))
+        channel.emit(event='error',message=task_error_message(error))
     finally:
-        if task:
-            try:task.cleanup()
-            except BaseException as error:task.update('needs_attention',message='Staging cleanup: '+str(error),undo_available=False)
         if locked:
             channel.emit(event='history',tasks=history(directory))
             import file_queue

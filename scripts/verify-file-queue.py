@@ -23,6 +23,7 @@ from task_worker import identity
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prior-worker', type=Path, help='prepare the initial failure using an earlier installed worker')
+    parser.add_argument('--space-volume', type=Path, help='test ENOSPC on a private 12 MiB tmpfs mount')
     args = parser.parse_args()
     worker = args.prior_worker.resolve(strict=True) if args.prior_worker else WORKER
     run=ROOT/'.local/verification'/f'file-queue-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
@@ -75,7 +76,109 @@ def main():
                 return db.execute('SELECT id,position,request,state FROM items WHERE batch=? ORDER BY position',(batch,)).fetchall()
         def batch(events,batch_id):return next(b for e in reversed(events)if e.get('event')=='batches'for b in e['batches']if b['id']==batch_id)
         def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
+        def check_full_volume(volume, share_state):
+            block=1024*1024
+            with tempfile.TemporaryDirectory(dir=volume,prefix='file-space-') as mounted:
+                root=Path(mounted);target=root/'replacement';target.write_bytes(b'original destination')
+                source=base/'space-source.bin';source.write_bytes(b'x'*(6*block))
+                ballast=root/'occupied-space'
+                with ballast.open('wb') as stream:
+                    os.posix_fallocate(stream.fileno(),0,8*block)
+                original_env=env.copy()
+                env['XDG_DATA_HOME']=str(root/'data')
+                if share_state:
+                    env['XDG_STATE_HOME']=str(root/'state')
+                try:
+                    batch_id=enqueue([item(source,target)])
+                    events=finish(start(dict(operation='run_batch',target_id=batch_id)),choice='replace')
+                    failure=batch(events,batch_id)
+                    assert failure['counts']=={'failed':1},failure
+                    assert failure['state']=='failed' and all(e.get('event')!='error' for e in events)
+                    detail=next(e['batch'] for e in command('batch_details',target_id=batch_id) if e.get('event')=='batch_details')
+                    child=detail['items'][0]
+                    receipt_dir=Path(env['XDG_STATE_HOME'])/'luma/file-tasks'
+                    receipt_path=receipt_dir/(child['id']+'.json')
+                    before=receipt_path.read_bytes()
+                    receipt=json.loads(before)
+                    assert child['state']=='failed' and child['can_retry'] and receipt['stage_removed']
+                    assert 'ran out of space' in child['message']
+                    assert 0<receipt['bytes_done']<receipt['bytes_total']==6*block
+                    assert receipt['mutations']==[] and not list(root.glob('.luma-task-*'))
+                    assert source.read_bytes()==b'x'*(6*block) and target.read_bytes()==b'original destination'
+                    assert not (root/'data/Trash').exists()
+                    if share_state:
+                        events=finish(start(dict(operation='move',source=str(source),destination=str(target))),choice='replace')
+                        move=next(e['task'] for e in reversed(events) if e.get('event')=='task')
+                        assert move['state']=='failed' and move['stage_removed'] and not move['mutations']
+                        assert 'ran out of space' in move['message'] and not move.get('source_trash')
+                        assert source.read_bytes()==b'x'*(6*block) and target.read_bytes()==b'original destination'
+                        assert not list(root.glob('.luma-task-*')) and all(e.get('event')!='error' for e in events)
+                    ballast.unlink()
+                    admission=command('retry_batch_item',target_id=child['id'])
+                    retry_id=next(e['batch']['id'] for e in admission if e.get('event')=='batch_accepted')
+                    events=finish(start(dict(operation='run_batch',target_id=retry_id)),choice='replace')
+                    assert batch(events,retry_id)['counts']=={'completed':1} and target.read_bytes()==source.read_bytes()
+                    detail=next(e['batch'] for e in command('batch_details',target_id=retry_id) if e.get('event')=='batch_details')
+                    command('undo',target_id=detail['items'][0]['id'])
+                    assert target.read_bytes()==b'original destination' and receipt_path.read_bytes()==before
+                finally:
+                    env.update(original_env)
+            label='destination and task state' if share_state else 'destination only'
+            check('real ENOSPC on '+label+' preserves files and permits Retry and Undo after space is freed')
+
+        def check_full_receipt_after_rename(volume):
+            with tempfile.TemporaryDirectory(dir=volume,prefix='receipt-space-') as mounted:
+                full=Path(mounted)
+                source=base/'state-full-source';source.write_bytes(b'published contents')
+                target=base/'state-full-target'
+                ballast=full/'after-rename'
+                original_state=env['XDG_STATE_HOME']
+                env['XDG_STATE_HOME']=str(full/'state')
+                try:
+                    command('queue_history')
+                    code=f'''import os, sys
+sys.path.insert(0,{str(WORKER.parent)!r})
+import task_worker as w
+real_rename=w.rename_new
+def rename(source,target):
+    real_rename(source,target)
+    if os.fspath(target)=={str(target)!r}:
+        with open({str(ballast)!r},'xb') as output:
+            free=os.fstatvfs(output.fileno())
+            os.posix_fallocate(output.fileno(),0,free.f_bavail*free.f_frsize)
+w.rename_new=rename
+raise SystemExit(w.main())
+'''
+                    job=start(dict(operation='copy',source=str(source),destination=str(target)),code)
+                    events=finish(job)
+                    assert os.statvfs(full).f_bavail==0
+                    assert any(e.get('event')=='error' and 'ran out of space' in e['message'] for e in events)
+                    receipt=full/'state/luma/file-tasks'/(job[1]['id']+'.json')
+                    saved=json.loads(receipt.read_text())
+                    assert saved['state']=='committing' and saved['mutations'][-1]['state']=='prepared'
+                    assert target.read_bytes()==source.read_bytes() and not Path(saved['stage']).exists()
+                    ballast.unlink()
+                    events=command('inspect_recovery',target_id=job[1]['id'])
+                    plan=next(e['plan'] for e in events if e.get('event')=='recovery_plan')
+                    assert plan['can_apply'],plan
+                    command('recover',target_id=job[1]['id'],receipt=plan['receipt'])
+                    recovered=json.loads(receipt.read_text())
+                    assert recovered['state']=='recovered' and not target.exists()
+                    assert source.read_bytes()==Path(recovered['recovery_saved_0']['path']).read_bytes()==b'published contents'
+                finally:
+                    env['XDG_STATE_HOME']=original_state
+            check('real ENOSPC after publication retains its prepared receipt and allows explicit recovery after freeing space')
+
         try:
+            if args.space_volume:
+                volume=args.space_volume.resolve(strict=True)
+                statfs=os.statvfs(volume)
+                assert volume.is_mount() and statfs.f_blocks*statfs.f_frsize==12*1024*1024
+                assert volume.stat().st_dev!=base.stat().st_dev
+                result['bounded_volume_bytes']=statfs.f_blocks*statfs.f_frsize
+                check_full_volume(volume,share_state=False)
+                check_full_volume(volume,share_state=True)
+                check_full_receipt_after_rename(volume)
             originals=[]
             for i in range(3):
                 p=base/f'source-{i}.txt';p.write_text('original '+str(i));originals.append(p)
