@@ -1,6 +1,7 @@
 """Read-only session appearance source for the XDG Settings portal."""
 import asyncio
 import ctypes
+import errno
 import json
 import os
 import time
@@ -51,17 +52,23 @@ class PortalSettings:
         self.libc.inotify_init1.argtypes = (ctypes.c_int,)
         self.libc.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
         self.libc.inotify_rm_watch.argtypes = (ctypes.c_int, ctypes.c_int)
-        self.fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
-        if self.fd < 0:
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error))
-        self.loop.add_reader(self.fd, self.read_events)
+        self.fd = None
         self.reload()
 
     def bind(self):
         if self.retry is not None:
             self.retry.cancel()
             self.retry = None
+        if self.fd is None:
+            fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+            if fd < 0:
+                error = ctypes.get_errno()
+                if error not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+                    raise OSError(error, os.strerror(error))
+                self.retry = self.loop.call_later(1, self.reload)
+                return
+            self.fd = fd
+            self.loop.add_reader(fd, self.read_events)
         for directory in (self.path.parent.parent, self.path.parent):
             active = self.libc.inotify_add_watch(self.fd, os.fsencode(directory), WATCH_MASK)
             previous = self.watches.pop(directory, None)
@@ -126,5 +133,7 @@ class PortalSettings:
         for timer in (self.clock, self.retry):
             if timer is not None:
                 timer.cancel()
-        self.loop.remove_reader(self.fd)
-        os.close(self.fd)
+        if self.fd is not None:
+            self.loop.remove_reader(self.fd)
+            os.close(self.fd)
+            self.fd = None
