@@ -204,7 +204,7 @@ def upgrade(page, lease):
     })''', lease)
 
 
-def check_desktop_input(desk, record):
+def check_desktop_input(desk, value):
     page, control = desk.page, desk.control
     canvas = page.locator('canvas')
     state = control.state()['state']
@@ -213,6 +213,10 @@ def check_desktop_input(desk, record):
     x, y = round((window['x']+20)*scale), round((window['y']+120)*scale)
     box = canvas.bounding_box()
     dimensions = canvas.evaluate('canvas => [canvas.width, canvas.height]')
+    wait(lambda: canvas.evaluate('''(canvas, [x, y]) => {
+        const pixel = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
+        return pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180 && pixel[3] === 255;
+    }''', [x,y]), 'the Notes client area is visible in the decoded framebuffer')
     # Compare the text area only. The desktop clock and the caret can change
     # independently of this input.
     canvas.evaluate('''(canvas, [x, y]) => {
@@ -220,7 +224,6 @@ def check_desktop_input(desk, record):
     }''', [x,y])
     page.mouse.click(box['x']+box['width']/dimensions[0]*(window['x']+100)*scale,
                      box['y']+box['height']/dimensions[1]*(window['y']+180)*scale)
-    value = 'Luma shaped link'
     page.keyboard.type(value, delay=40)
     notes = desk.run/'input.txt'
     wait(lambda: notes.exists() and value in notes.read_text(), 'isolated Notes receives shaped-link input')
@@ -228,7 +231,6 @@ def check_desktop_input(desk, record):
         const later = canvas.getContext('2d').getImageData(x, y, 360, 72).data;
         return later.reduce((count, byte, index) => count + Number(byte !== window.notesBefore[index]), 0) > 120;
     }''', [x,y]), 'Notes text changes decoded framebuffer pixels')
-    record('keyboard input reaches Notes and the shaped desktop displays the updated pixels')
 
 
 def degraded_desktop(desk, proxy, record):
@@ -261,21 +263,29 @@ def degraded_desktop(desk, proxy, record):
 
 
 def impaired_link(desk, destination, proxy, log, firefox, result, record, *, expect_automatic=False,
-                  interact=False):
+                  expect_bandwidth=False, interact=False):
     page = desk.page
     if not firefox:
         page.context.grant_permissions(['microphone'], origin=desk.base)
     button = page.locator('#microphone')
     button.click()
     expect(button).to_have_attribute('aria-pressed', 'true')
-    if expect_automatic:
+    if expect_automatic or expect_bandwidth:
         bandwidth = page.locator('#bandwidth-saving')
         expect(bandwidth).to_be_checked()
         expect(bandwidth).to_have_attribute('data-mode', 'automatic')
-        assert int(bandwidth.get_attribute('data-handshake-ms')) >= 120
+        handshake = int(bandwidth.get_attribute('data-handshake-ms'))
+        if expect_bandwidth:
+            assert handshake < 120
+            assert 0 < int(bandwidth.get_attribute('data-startup-bits-per-second')) < 3_000_000
+        else:
+            assert handshake >= 120
         assert 7 in page.evaluate('desktopWire.encodings[0]')
         wait_for_frame_encoding(desk.run/'remote-exporter-1.log', 'tight')
-        record('the delayed RFB handshake selects lossless Tight before the first framebuffer request')
+        if expect_bandwidth:
+            record('the slow startup downloads select lossless Tight despite a fast RFB handshake')
+        else:
+            record('the delayed RFB handshake selects lossless Tight before the first framebuffer request')
     pcm_peak = record_level(destination, log, True)
     channel = proxy.latest()
     before = channel['sent_up']
@@ -311,7 +321,8 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     expect(button).to_have_attribute('aria-pressed', 'true')
     record('remote PulseAudio receives the known tone and the shaped link delivers at least 90% of captured frames')
     if interact:
-        check_desktop_input(desk, record)
+        check_desktop_input(desk, 'Luma shaped link')
+        record('keyboard input reaches Notes and the shaped desktop displays the updated pixels')
 
     channel['blocked'] = {'up'}
     page.wait_for_timeout(270)
@@ -329,6 +340,17 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     expect(page.locator('body')).to_have_attribute('data-state', 'connected')
     assert record_level(destination, log, False) == 0
     record('a microphone-only upstream stall releases the real capture while the desktop remains connected')
+    if expect_bandwidth:
+        wait(lambda: page.evaluate('performance.now()') >= 18000, 'startup assets are older than the original connection')
+        old = desk.leases[-1]
+        desk.reconnect()
+        assert desk.leases[-1] != old
+        expect(page.locator('#bandwidth-saving')).to_be_checked()
+        assert 7 in page.evaluate('desktopWire.encodings.at(-1)')
+        expect(button).to_have_attribute('aria-pressed', 'false')
+        assert 'Luma shaped link' in (desk.run/'input.txt').read_text()
+        check_desktop_input(desk, 'Reconnected input')
+        record('a later reconnect selects Tight again and displays new input in the original Notes window')
 
 
 def main():
@@ -340,7 +362,9 @@ def main():
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
     parser.add_argument('--bandwidth-saving', action='store_true', help='select lossless compression before connecting')
-    parser.add_argument('--expect-automatic', action='store_true', help='require automatic Tight negotiation')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--expect-automatic', action='store_true', help='require Tight on a delayed RFB handshake')
+    mode.add_argument('--expect-bandwidth', action='store_true', help='require Tight on slow startup downloads')
     parser.add_argument('--degrade-desktop', action='store_true', help='apply the profile after the direct desktop connects')
     args = parser.parse_args()
     if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
@@ -495,6 +519,7 @@ def main():
                             else:
                                 impaired_link(desk, destination, proxy, log, firefox, result, record,
                                               expect_automatic=args.expect_automatic,
+                                              expect_bandwidth=args.expect_bandwidth,
                                               interact=args.shape_desktop)
                         finally:
                             result['desktop'] = desk.status_snapshot()
@@ -505,6 +530,7 @@ def main():
                                 bandwidthSaving: document.querySelector('#bandwidth-saving').checked,
                                 encodingMode: document.querySelector('#bandwidth-saving').dataset.mode,
                                 handshakeMs: document.querySelector('#bandwidth-saving').dataset.handshakeMs,
+                                startupBitsPerSecond: document.querySelector('#bandwidth-saving').dataset.startupBitsPerSecond,
                             })'''))
                             result['desktop']['relay'] = [
                                 {key: state[key] for key in ('sent_down','queued_down','peak_queued_down')}

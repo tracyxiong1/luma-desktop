@@ -413,7 +413,7 @@ python3 scripts/verify-remote-owner.py
 
 该入口使用 noVNC 无损 RFB 导出独立 Xvfb 上的 Luma Wayland 输出，作为 M0 静态清晰度参考。
 
-浏览器在快链路上使用 Hextile，检测到 RFB 往返耗时较高时自动启用无损 Tight。工具栏的 **无损省流量** 显示当前模式，也可手动勾选用 Tight、取消用 Hextile。同一页面重连会继续使用手动选择。[编码与流量验证](docs/verification/2026-11-06-m1-remote-health.md#慢链路自动使用无损-tight)
+浏览器根据页面资源下载速度和 RFB 往返耗时选择 Hextile 或无损 Tight。工具栏的 **无损省流量** 显示当前模式，也可手动勾选用 Tight、取消用 Hextile。同一页面重连会继续使用手动选择。[编码与流量验证](docs/verification/2026-11-06-m1-remote-health.md#慢链路自动使用无损-tight)
 双向/单向网络黑洞及 80 ms 注入往返延迟已有功能证据；WebRTC、实时视频链路、完整网络故障矩阵、
 端到端延迟和 GPU 验收仍未完成。
 

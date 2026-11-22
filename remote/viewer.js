@@ -16,6 +16,20 @@ const modifierFlags = new Map([
 // DOM orders right before middle in buttons. RFB orders them by button number.
 const mouseButtonBits = [1, 4, 2];
 const SLOW_RFB_ROUND_TRIP_MS = 120;
+const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
+
+function startupDownloadRate() {
+  const rates = [];
+  for (const resource of performance.getEntriesByType('resource')) {
+    const {encodedBodySize, transferSize, responseStart, responseEnd} = resource;
+    if (!transferSize || encodedBodySize < 32 * 1024 || responseEnd <= responseStart) continue;
+    const url = new URL(resource.name);
+    if (url.origin !== location.origin || (url.pathname !== '/viewer.js' && !url.pathname.startsWith('/novnc/'))) continue;
+    rates.push(encodedBodySize * 8000 / (responseEnd - responseStart));
+  }
+  // Use the fastest reading to discount a slow individual browser request.
+  return rates.length >= 2 ? Math.round(Math.max(...rates)) : null;
+}
 
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
 // Tight lossless when the client omits JPEG quality settings.
@@ -163,6 +177,7 @@ const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
+const startupBitsPerSecond = startupDownloadRate();
 let bandwidthPreference = bandwidthSaving.checked ? true : null;
 const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
@@ -238,8 +253,9 @@ function showBandwidthSelection(client) {
   bandwidthSaving.checked = client.bandwidthSaving;
   bandwidthSaving.dataset.mode = client.bandwidthPreference === null ? 'automatic' : 'manual';
   bandwidthSaving.dataset.handshakeMs = String(client.initRoundTripMs ?? '');
+  bandwidthSaving.dataset.startupBitsPerSecond = String(client.startupBitsPerSecond ?? '');
   bandwidthSaving.title = client.bandwidthPreference === null && client.bandwidthSaving
-    ? '已根据连接延迟启用无损省流量' : '';
+    ? '已根据连接状况启用无损省流量' : '';
 }
 
 async function retireLease(connectionLease) {
@@ -365,7 +381,9 @@ async function connect(token = null) {
       });
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
-    client.bandwidthSaving = bandwidthPreference === true;
+    client.startupBitsPerSecond = bandwidthPreference === null ? startupBitsPerSecond : null;
+    client.bandwidthSaving = bandwidthPreference ??
+      (client.startupBitsPerSecond !== null && client.startupBitsPerSecond < NARROW_DOWNLOAD_BITS_PER_SECOND);
     client.health = health;
     rfb = client;
     client.viewOnly = true;
