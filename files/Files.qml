@@ -655,6 +655,26 @@ ApplicationWindow {
                     currentIndex: browser.selectedRow
                     Accessible.role: Accessible.List
                     Accessible.name: "Files in this folder"
+                    property var pendingSelectionEvents: []
+                    function queueSelectionEvent(item, selected) {
+                        const events = pendingSelectionEvents
+                        const existing = events.findIndex(event => event.item === item)
+                        if (existing === -1) events.push({item, selected})
+                        else if (events[existing].selected !== selected) events.splice(existing, 1)
+                        selectionEventsTimer.restart()
+                    }
+                    Timer {
+                        id: selectionEventsTimer
+                        interval: 125
+                        onTriggered: {
+                            const events = listing.pendingSelectionEvents
+                            listing.pendingSelectionEvents = []
+                            if (!root.active) return
+                            for (const event of events)
+                                if (event.item && event.item.visible)
+                                    browser.notify_accessible_selection(event.item, event.selected)
+                        }
+                    }
                     // Qt rejects a DropArea below the drag source in the item tree.
                     Drag.source: fileDragSource
                     Drag.dragType: Drag.Automatic
@@ -771,7 +791,7 @@ ApplicationWindow {
                         Accessible.selectable: true
                         Accessible.selected: highlighted
                         Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
-                            browser.notify_accessible_selection(row, highlighted)
+                            listing.queueSelectionEvent(row, highlighted)
                         Accessible.name: entryInfo.name + ", " + entryInfo.kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
                         Accessible.onPressAction: if (root.active && !root.chromeBlocked && !previewDialog.visible) selectRow()
                         Component.onCompleted: selectionEventsReady = true
