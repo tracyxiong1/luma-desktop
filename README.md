@@ -159,9 +159,7 @@ scripts/run-session.sh --with-demo
 
 每个 Luma 会话在自己的运行目录启动 D-Bus。服务发现使用会话的 XDG 数据目录，激活进程继承会话的 Wayland 显示。启用 XWayland 时，激活进程也可以连接本会话的 XWayland。[会话总线验证](docs/verification/2026-11-19-m0-session-dbus.md)
 
-会话默认使用系统 GTK3。在 Debian 12 x86_64 环境运行 `scripts/bootstrap-gtk3.sh` 后，可用
-`scripts/run-session.sh --gtk3 luma --with-demo` 为该会话通过启动器和私有 D-Bus 启动的应用
-选择 Luma 构建的 GTK3。它修复了原生 Wayland 对话框无法主动撤销父窗的问题。
+在 Debian 12 x86_64 上，运行 `scripts/bootstrap-gtk3.sh` 后，新的工作区会话默认使用 Luma 构建的 GTK3。它修复了原生 Wayland 对话框无法主动撤销父窗的问题，适用于会话内样例、Launcher 和私有 D-Bus 激活的应用。尚未准备运行时的工作区会话，以及显式使用 `--gtk3 system` 的会话，使用系统 GTK3。
 [运行时验证](docs/verification/2026-11-21-m0-gtk3-transient-runtime.md)
 
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
@@ -606,6 +604,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 ```
 
 打包时可用 `LUMA_QT_RUNTIME_PREFIX` 选择一份已构建的 Qt 前缀。打包工具用目标提交的源码锁校验包内副本。激活、预览和回退后的会话均加载所选版本包里的 Qt。
+
+在 Debian 12 x86_64 上，新版本包默认包含锁定的 GTK3 和 GDK 两份库。制作归档时会核对已有构建，缺少构建时按目标提交的依赖锁复建。安装后的会话会使用所选版本包内的库。需要系统 GTK3 的对照会话可传 `--gtk3 system`，也可用 `stage --without-gtk3` 构建使用系统 GTK3 的版本包。[GTK3 安装版验证](docs/verification/2026-11-21-m0-gtk3-transient-runtime.md#默认会话与独立安装版)
 
 完成远程依赖准备后，可用 `stage <名称> --with-remote` 把 exporter、LibVNC、网关与 noVNC 一起封存，再通过 `launch -- --with-remote` 启动浏览器会话。已建立的连接和后续网关重启继续使用原会话选定的版本。[远程版本包验证](docs/verification/2026-11-20-m3-remote-release-bundles.md)
 
