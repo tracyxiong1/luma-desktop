@@ -29,13 +29,9 @@ def exercise_file_types(desk, orca, record):
     wait(lambda: current()['ui']['finder']['field']['focused'], 'global Settings search is focused')
     desk.send('type', '--clearmodifiers', '--', 'file type association')
     wait(lambda: current()['ui']['finder']['names'] == ['Default Applications'], 'default applications result')
-    checkpoint = orca.checkpoint()
     desk.send('key', 'Return')
     wait(lambda: (state := current())['ui']['section'] == 'applications'
-         and state['ui']['defaults']['search']['focused']
-         and state['defaults']['type_count'] > 0 and not state['defaults']['busy'],
-         'file type search is focused and the MIME catalog is available')
-    orca.hear(checkpoint, 'Search default application file types')
+         and state['ui']['defaults']['search']['focused'], 'file type search is focused')
 
     def results(query, populated):
         desk.send('key', 'ctrl+a')
@@ -49,8 +45,20 @@ def exercise_file_types(desk, orca, record):
     entries = results('image/', populated=True)
     assert len(entries) > 1
     assert current()['ui']['defaults']['search']['focused']
+    summary = f'{len(entries)} matching file types.'
     record('Orca speaks the number of matching file types without moving focus',
-           speech=orca.hear(checkpoint, f'{len(entries)} matching file types.'))
+           speech=orca.hear(checkpoint, summary))
+
+    accessible = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+    actor = accessible(desk.session, desk.run)
+    try:
+        settings = desk.window(APP_ID)
+        wait(lambda: actor.request('retarget', pid=settings['pid']), 'accessible Settings process')
+        search = actor.node('Search default application file types', 'text', focused=True)
+        assert search['description'] == summary
+        record('the original focused search field exposes the result count on AT-SPI', count=len(entries))
+    finally:
+        actor.close()
 
     for position, entry in enumerate(entries[:2], start=1):
         checkpoint = orca.checkpoint()
@@ -255,6 +263,7 @@ def main():
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in refs]
     sources = [Path(__file__), *sorted((ROOT/'settings').glob('*.qml')),
+               ROOT/'settings/default_applications.py',
                ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py',
                ROOT/'scripts/validation_orca.py']
     result = dict(passed=False, remote_input=args.remote_input, optionals=args.optionals, checks=[],

@@ -27,6 +27,8 @@ class DefaultApplications(QObject):
     def closing(self):return self._closing
     @Property(str,notify=changed)
     def query(self):return self._query
+    @Property(bool,notify=typesChanged)
+    def catalogReady(self):return self._loaded
     @Property('QVariantList',notify=typesChanged)
     def types(self):
         query=self._query.casefold()

@@ -9,6 +9,7 @@ ScrollView {
     property alias typeSearch: search
     readonly property bool feedbackActive: visible && settingsWindow.active && !search.inputMethodComposing
                                           && (search.activeFocus || typeList.activeFocus)
+    property string searchSummary: ""
     property int lastResultGeneration: -1
     property int resultReadyGeneration: -1
     property bool resultRevealPending: false
@@ -34,23 +35,29 @@ ScrollView {
         }
     }
     onVisibleChanged: revealResult()
-    onFeedbackActiveChanged: if (!feedbackActive) searchFeedback.stop()
+    onFeedbackActiveChanged: if (feedbackActive && search.activeFocus) scheduleSearchSummary()
     Connections { target: preferences; function onChanged() { root.revealResult() } }
     function typeName(entry) {
         return qsTr("%1, %2").arg(entry.label).arg(entry.mime_type)
     }
+    function scheduleSearchSummary() {
+        searchFeedback.stop()
+        if (preferences.query.length > 0 && !search.inputMethodComposing)
+            searchFeedback.start()
+    }
 
     Timer {
         id: searchFeedback
-        interval: 350
+        // Let the screen reader finish the key echoes queued during a page switch.
+        interval: 1200
         onTriggered: {
-            if (!root.feedbackActive) return
+            if (search.inputMethodComposing) return
             const count = typeList.count
             if (count > 0) {
-                speechStatus.announce(count === 1 ? qsTr("1 matching file type.")
-                                                  : qsTr("%1 matching file types.").arg(count))
-            } else if (noMatches.visible) {
-                speechStatus.announce(noMatches.text)
+                root.searchSummary = count === 1 ? qsTr("1 matching file type.")
+                                                 : qsTr("%1 matching file types.").arg(count)
+            } else if (preferences.catalogReady) {
+                root.searchSummary = noMatches.text
             }
         }
     }
@@ -89,6 +96,7 @@ ScrollView {
             enabled: !preferences.closing
             placeholderText: "Search file types, such as PDF or plain text"
             Accessible.name: "Search default application file types"
+            Accessible.description: root.searchSummary
             text: preferences.query
             onTextEdited: preferences.setQuery(text)
             Keys.onDownPressed: event => {
@@ -119,9 +127,8 @@ ScrollView {
                 model: preferences.types
                 onModelChanged: {
                     speechStatus.reset()
-                    searchFeedback.stop()
-                    if (root.feedbackActive && preferences.query.length > 0)
-                        searchFeedback.start()
+                    root.searchSummary = ""
+                    root.scheduleSearchSummary()
                 }
                 activeFocusOnTab: true
                 enabled: !preferences.saving && !preferences.closing
@@ -133,7 +140,6 @@ ScrollView {
                     currentIndex = index
                     positionViewAtIndex(index, ListView.Contain)
                     const entry = model[index]
-                    searchFeedback.stop()
                     preferences.selectMime(entry.mime_type)
                     speechStatus.announce(qsTr("%1. %2 of %3")
                         .arg(root.typeName(entry)).arg(index + 1).arg(count))
