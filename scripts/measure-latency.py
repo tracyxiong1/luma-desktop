@@ -87,7 +87,7 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """async ({x, y, scale, sequence}) => {
+OBSERVER = """async ({x, y, scale, sequence, rfbTiming}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
   const ctx = canvas.getContext('2d');
@@ -113,6 +113,44 @@ OBSERVER = """async ({x, y, scale, sequence}) => {
   }
   if (initial !== sequence) return initial;
   const state = {samples: [], error: null, sequence, initial};
+
+  // Hook the pinned noVNC parser only inside this benchmark. An update must
+  // touch the marker, finish decoding, and show the exact numbered pixels.
+  let restoreRfb = () => {};
+  if (rfbTiming) {
+    const {default: RFB} = await import('/novnc/core/rfb.js');
+    const update = RFB.prototype._framebufferUpdate;
+    const rectangle = RFB.prototype._handleRect;
+    let incoming = null;
+    RFB.prototype._framebufferUpdate = function () {
+      if (this._canvas !== canvas) return update.call(this);
+      incoming ??= {start_ms: performance.now(), touches_marker: false};
+      const complete = update.call(this);
+      if (complete) {
+        const done = performance.now();
+        if (pending && !pending.rfb && incoming.touches_marker &&
+            !this._display.pending() && barcode() === pending.sequence) {
+          pending.rfb = {start_ms: incoming.start_ms, complete_ms: done};
+        }
+        incoming = null;
+      }
+      return complete;
+    };
+    RFB.prototype._handleRect = function () {
+      const {encoding, x: rx, y: ry, width: rw, height: rh} = this._FBU;
+      const decoded = rectangle.call(this);
+      if (this._canvas === canvas && incoming && decoded && encoding >= 0 &&
+          ry <= top && top < ry + rh && rx < left + width && left < rx + rw) {
+        incoming.touches_marker = true;
+      }
+      return decoded;
+    };
+    restoreRfb = () => {
+      RFB.prototype._framebufferUpdate = update;
+      RFB.prototype._handleRect = rectangle;
+    };
+  }
+
   function key(event) {
     if (event.code !== 'Space' || event.repeat) return;
     if (pending) { state.error = 'Overlapping measurement inputs'; return; }
@@ -125,6 +163,10 @@ OBSERVER = """async ({x, y, scale, sequence}) => {
       const value = barcode();
       const now = performance.now();
       if (value === pending.sequence) {
+        if (rfbTiming && !pending.rfb) {
+          state.error = `No matching RFB update for frame ${value}`;
+          return;
+        }
         state.samples.push({...pending, observed_ms: now, latency_ms: now - pending.start_ms,
           observation_window_ms: now - pending.last_missing_ms});
         pending = null;
@@ -137,7 +179,12 @@ OBSERVER = """async ({x, y, scale, sequence}) => {
     raf = requestAnimationFrame(frame);
   }
   window.addEventListener('keydown', key, true);
-  state.stop = () => { active = false; cancelAnimationFrame(raf); window.removeEventListener('keydown', key, true); };
+  state.stop = () => {
+    active = false;
+    cancelAnimationFrame(raf);
+    window.removeEventListener('keydown', key, true);
+    restoreRfb();
+  };
   window.latency = state;
   raf = requestAnimationFrame(frame);
   return initial;
@@ -257,6 +304,57 @@ def attach_segments(samples, qt_marks, bounds):
                       dom_to_qt_key_ms=[(key_ns - start_ns - offset) / 1_000_000 for offset in (upper, lower)],
                       qt_swap_to_canvas_ms=[(observed_ns + offset - swap_ns) / 1_000_000 for offset in (lower, upper)])
         assert sample['dom_to_qt_key_ms'][1] >= 0 and observed_ns + upper >= key_ns, sample
+        if rfb := sample.get('rfb'):
+            rfb_begin_ns = round(rfb['start_ms'] * 1_000_000)
+            assert rfb['start_ms'] <= rfb['complete_ms'] <= sample['observed_ms']
+            sample.update(qt_swap_to_rfb_start_ms=[
+                (rfb_begin_ns + offset - swap_ns) / 1_000_000 for offset in (lower, upper)],
+                rfb_update_ms=rfb['complete_ms'] - rfb['start_ms'],
+                rfb_complete_to_sample_ms=sample['observed_ms'] - rfb['complete_ms'])
+            if host_ns := sample.get('x11_observed_ns'):
+                sample.update(qt_swap_to_host_ms=(host_ns - swap_ns) / 1_000_000,
+                              host_to_rfb_start_ms=[(rfb_begin_ns + offset - host_ns) / 1_000_000
+                                                    for offset in (lower, upper)])
+
+
+HOST_MARKER_SOURCE = ROOT / 'tests/clients/x11_frame_marker.c'
+
+
+def build_host_marker(run):
+    sysroot = ROOT / '.local/remote-exporter/sysroot/usr'
+    executable = run / 'x11-frame-marker'
+    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(sysroot / 'include'),
+                    str(HOST_MARKER_SOURCE), '-L' + str(sysroot / 'lib/x86_64-linux-gnu'),
+                    '-lXdamage', '-lX11', '-o', str(executable)], check=True)
+    return executable
+
+
+def start_host_marker(executable, session, geometry, scale, path):
+    def physical(pos):
+        return math.floor(pos * scale + .5)
+
+    x, y = geometry['x'], geometry['y']
+    left = physical(x + 18)
+    columns = [physical(x + 30 + bit * 12) - left for bit in range(16)]
+    args = [session['host_window'], left, physical(y + 28), math.ceil(198 * scale), *columns]
+    env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+    with path.open('wb') as samples, path.with_suffix('.stderr').open('wb') as errors:
+        return subprocess.Popen([str(executable), *map(str, args)], stdout=samples, stderr=errors, env=env)
+
+
+def host_markers(path):
+    rows = path.read_bytes().splitlines(keepends=True)
+    return [json.loads(line) for line in rows if line.endswith(b'\n')]
+
+
+def wait_for_host_marker(probe, path, sequence):
+    def observed():
+        if probe.poll() is not None:
+            raise RuntimeError(path.with_suffix('.stderr').read_text().strip()
+                               or f'Host marker probe exited with status {probe.returncode}')
+        return any(row['sequence'] == sequence for row in host_markers(path))
+
+    wait(observed, f'frame {sequence} observed on the private Xvfb window')
 
 
 def main():
@@ -268,7 +366,12 @@ def main():
                         help='include eight mapped windows, two with visible continuous updates')
     parser.add_argument('--bandwidth-saving', action='store_true',
                         help='enable the viewer’s lossless bandwidth-saving option')
+    parser.add_argument('--rfb-timing', action='store_true',
+                        help='measure the browser parser’s matching RFB update as well as canvas sampling')
+    parser.add_argument('--host-timing', action='store_true',
+                        help='also observe numbered pixels on the private Xvfb window after XDamage')
     args = parser.parse_args()
+    args.rfb_timing = args.rfb_timing or args.host_timing
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
     run = ROOT / '.local/verification' / f"latency-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -278,6 +381,7 @@ def main():
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
               'background_load': args.background_load,
               'bandwidth_saving': args.bandwidth_saving,
+              'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
               'requested_profile': args.profile,
               'spacing_seed': 20261106, 'spacing_range_ms': [5, 45],
               'samples_per_case': args.samples, 'scales': args.scales,
@@ -292,8 +396,9 @@ def main():
                   'remote/gateway.py', 'remote/transport.py',
                   'tests/clients/render_probe.py', 'tests/clients/qt_bootstrap.py', 'tests/clients/RenderProbe.qml',
                   'tests/clients/LatencyLoad.qml', 'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
-                  'scripts/capture.py')}}
-    process = fixture = load = browser = proxy = session = None
+                  'scripts/capture.py', 'tests/clients/x11_frame_marker.c')}}
+    process = fixture = load = browser = proxy = session = host_probe = None
+    host_probe_pids = []
     browser_pids, browser_display, browser_profile_port = [], None, None
     link = ''
     try:
@@ -309,6 +414,9 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'latency session', 40)
         session = json.loads((run / 'session.json').read_text())
+        if args.host_timing:
+            host_marker = build_host_marker(run)
+            result['host_probe_sha256'] = hashlib.sha256(host_marker.read_bytes()).hexdigest()
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       remote_exporter=session['remote_exporter'], load_average_before=list(os.getloadavg()))
         assert hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest() == result['compositor_build']['sha256']
@@ -402,8 +510,14 @@ def main():
                 if args.background_load:
                     workload_identity, load_before = observe_workload(page, control, scale, workload_identity, run, session)
                     result['workload_windows'] = workload_identity
+                if args.host_timing:
+                    host_path = run / f'host-{scale:g}-{name}.jsonl'
+                    host_probe = start_host_marker(host_marker, session, geom, scale, host_path)
+                    host_probe_pids.append(host_probe.pid)
+                    wait_for_host_marker(host_probe, host_path, sequence)
                 stage = clock_anchors(page)
-                initial = page.evaluate(OBSERVER, dict(x=geom['x'], y=geom['y'], scale=scale, sequence=sequence))
+                initial = page.evaluate(OBSERVER, dict(x=geom['x'], y=geom['y'], scale=scale,
+                                                       sequence=sequence, rfbTiming=args.rfb_timing))
                 assert initial == sequence, (initial, sequence)
                 relay_before = proxy.latest().copy() if proxy else None
                 spacing = []
@@ -428,6 +542,15 @@ def main():
 
                 marks = wait(snapshot, 'native Qt observed every numbered frame')
                 assert list(map(int, marks)) == list(range(1, state['sequence'] + 1))
+                if args.host_timing:
+                    wait_for_host_marker(host_probe, host_path, state['sequence'])
+                    host_probe.terminate()
+                    host_probe.wait(timeout=5)
+                    host_probe = None
+                    host_rows = [row for row in host_markers(host_path) if row['sequence'] > sequence]
+                    assert [row['sequence'] for row in host_rows] == [s['sequence'] for s in state['samples']]
+                    for sample, row in zip(state['samples'], host_rows):
+                        sample['x11_observed_ns'] = row['observed_ns']
                 attach_segments(state['samples'], marks, bounds)
                 for sample, idle in zip(state['samples'], spacing):
                     sample['requested_idle_before_key_ms'] = idle
@@ -439,11 +562,20 @@ def main():
                 measured = state['samples'][10:]
                 relay = proxy.latest() if proxy else None
                 segments = {}
-                for field in ('dom_to_qt_key_ms', 'qt_swap_to_canvas_ms'):
+                bounded = ['dom_to_qt_key_ms', 'qt_swap_to_canvas_ms']
+                local = ['qt_key_to_swap_ms', 'observation_window_ms']
+                if args.rfb_timing:
+                    bounded.append('qt_swap_to_rfb_start_ms')
+                    local.extend(('rfb_update_ms', 'rfb_complete_to_sample_ms'))
+                if args.host_timing:
+                    bounded.append('host_to_rfb_start_ms')
+                    local.append('qt_swap_to_host_ms')
+                for field in bounded:
                     segments[field] = {'lower': summarize(s[field][0] for s in measured),
                                        'upper': summarize(s[field][1] for s in measured)}
-                segments['qt_key_to_swap_ms'] = summarize(s['qt_key_to_swap_ms'] for s in measured)
-                segments['canvas_observation_window_ms'] = summarize(s['observation_window_ms'] for s in measured)
+                for field in local:
+                    label = 'canvas_observation_window_ms' if field == 'observation_window_ms' else field
+                    segments[label] = summarize(s[field] for s in measured)
                 case = {'name': name, 'scale': scale, 'encoding': encoding,
                         'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
                         'summary': summarize(s['latency_ms'] for s in measured),
@@ -480,7 +612,7 @@ def main():
             proxy.close()
         if browser:
             browser.close()
-        for child in (fixture, load):
+        for child in (host_probe, fixture, load):
             if child and child.poll() is None:
                 child.terminate()
                 child.wait(timeout=5)
@@ -490,7 +622,8 @@ def main():
             process.communicate(timeout=20)
         if session:
             owned = [session['session_pid'], session['compositor_pid'], session['shell_pid'],
-                     *session['remote_pids'], *browser_pids, *[child.pid for child in (fixture, load) if child],
+                     *session['remote_pids'], *browser_pids, *host_probe_pids,
+                     *[child.pid for child in (fixture, load) if child],
                      *[session[k] for k in ('demo_pid', 'gtk_pid', 'chromium_pid', 'x11_pid') if session.get(k)]]
             with socket.socket() as probe:
                 port_closed = probe.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
