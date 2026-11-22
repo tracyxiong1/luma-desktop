@@ -5,9 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import subprocess
+import sys
 import time
 import traceback
 
@@ -39,8 +41,22 @@ def main():
     parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--preview', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='verify the installed product and its sealed runtime')
     args = parser.parse_args()
     args.recovery = args.recovery or args.contrast or args.accent
+    product_root = ROOT
+    bundle = None
+    launch = [str(ROOT/'scripts/run-session.sh')]
+    if args.installed_bundle:
+        from releasectl import Releases
+
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        product_root, bundle = releases.validate(bundle_name)
+        release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        launch = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                  'launch', '--bundle', bundle_name, '--']
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
@@ -53,11 +69,15 @@ def main():
     sources.append(ROOT/'dependencies/preview/source.json')
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
+    sources = [product_root/p.relative_to(ROOT) for p in sources]
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
-        remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(ROOT)):digest(p)for p in sources},
+        remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
         references=_transport.reference_processes())
+    if bundle:
+        result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
+        result['verifier_sha256'] = digest(Path(__file__))
     process = session = remote = fixture = app_pid = None
     readers = {};preview_workers = {}
     def read(name):
@@ -68,13 +88,15 @@ def main():
         print(name, flush=True)
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
-        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+        process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)],
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return read('session.json')
         session=wait(ready,'owned private session',40)
         result['core'],result['qt']=session['compositor_build'],session['qt_build']
+        if bundle:
+            release_checks['verify_compositor'](session, product_root, bundle)
         fixture=run/'fixture';fixture.mkdir()
         for name in ('Alpha','Empty','Locked','Readonly','Line\nbreak'): (fixture/name).mkdir()
         (fixture/'Alpha/note.txt').write_text('inside\n')
@@ -226,6 +248,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             def window():return next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['mapped']and w['buffer']),None)
             original=wait(window,'real Files window')
             app_pid=original['pid'];result['original_window']=original
+            if bundle:
+                release_checks['verify_qt'](app_pid, product_root, 'files/main.py')
+                record('the live Files process and compositor come from the installed archive')
             wait(lambda:any(a['id']==window()['application']and a['desktop_id']=='org.luma.Files.desktop'and a['identity_source']=='session_launch'for a in state()['applications']),'original worker claim')
             def files():
                 value=read('files-state.json');pid=value.get('worker_pid')
@@ -553,7 +578,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     held=wait(lambda:read('task-gate-control/held.json'),'original task worker held after actual native rename')
                     assert held['parent']==app_pid and files()['task_busy'] and held['pid']==files()['task_worker_pid']
                     info=_transport.identity(held['pid']);assert info['start_ticks']==held['start_ticks']
-                    assert str(ROOT/'files/task_worker.py').encode()in Path('/proc',str(held['pid']),'cmdline').read_bytes()
+                    assert str(product_root/'files/task_worker.py').encode()in Path('/proc',str(held['pid']),'cmdline').read_bytes()
                     wait(lambda:files().get('task',{}).get('id') and files().get('task_worker_pid')==held['pid'],'actual child receipt from held batch runner')
                     interrupted_id=files()['task']['id'];(task_gate/'arm').unlink()
                     fd=os.pidfd_open(held['pid'])
@@ -827,7 +852,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 held=wait(lambda:read('reader-gate/held.json'),'actual read paused before original os.scandir')
                 assert files()['busy']and files()['path']==str(fixture/'Held')
                 assert _transport.identity(held['pid'])['start_ticks']==held['start_ticks']
-                assert str(ROOT/'files/scan.py').encode()in Path('/proc',str(held['pid']),'cmdline').read_bytes()
+                assert str(product_root/'files/scan.py').encode()in Path('/proc',str(held['pid']),'cmdline').read_bytes()
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Alpha'))
                 wait(lambda:files()['ui']['addressText']==str(fixture/'Alpha'),'real path draft accepts input while reader remains held')
                 assert _transport.identity(held['pid'])['start_ticks']==held['start_ticks'] and not(gate/'release').exists()
@@ -839,7 +864,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             victim=wait(lambda:files().get('worker_pid'),'original live directory watcher')
             identity=_transport.identity(victim)
             fields=Path('/proc',str(victim),'stat').read_text().rsplit(') ',1)[1].split()
-            assert int(fields[1])==app_pid and str(ROOT/'files/scan.py').encode()in Path('/proc',str(victim),'cmdline').read_bytes()
+            assert int(fields[1])==app_pid and str(product_root/'files/scan.py').encode()in Path('/proc',str(victim),'cmdline').read_bytes()
             fd=os.pidfd_open(victim)
             try:signal.pidfd_send_signal(fd,signal.SIGKILL)
             finally:os.close(fd)
@@ -902,12 +927,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 w=window();scale=state()['outputs'][0]['scale']
                 actual=shot.getpixel((round((w['x']-w['geometry_offset']['x']+4)*scale),round((w['y']-w['geometry_offset']['y']+34)*scale)))[:3]
                 palette_key='highContrastColors' if args.contrast else 'colors'
-                expected=tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())[palette_key]['dark']['header'][1:]))
+                expected=tuple(bytes.fromhex(json.loads((product_root/'ui/tokens.json').read_text())[palette_key]['dark']['header'][1:]))
                 assert actual==expected,(actual,expected)
                 result['dark_header_pixel']=dict(actual=actual,expected=expected)
                 if args.accent:
                     choose(files()['rows'][0]['name'], False)
-                    expected = tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())
+                    expected = tuple(bytes.fromhex(json.loads((product_root/'ui/tokens.json').read_text())
                                                     ['accents']['rose'][palette_key]['dark']['selection'][1:]))
                     def selected_pixel():
                         view = files()
@@ -1001,8 +1026,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
         result['readers']=readers
         result['readers_retired']=all(not(info:=_transport.identity(pid))or info['start_ticks']!=before['start_ticks']for pid,before in readers.items())
         result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==before['start_ticks']for pid,before in result['references'].items())
-        result['sources_unchanged']=all(digest(p)==result['sources'][str(p.relative_to(ROOT))]for p in sources)
+        result['sources_unchanged']=all(digest(p)==result['sources'][str(p.relative_to(product_root))]for p in sources)
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['readers_retired']and result['references_unchanged']and result['sources_unchanged']and result['preview_workers_retired']
+        if bundle:
+            try:
+                sealed = releases.validate(bundle_name) == (product_root, bundle)
+            except (OSError, ValueError):
+                sealed = False
+            result['installed_bundle']['sealed_after_run'] = sealed
+            result['passed'] = result['passed'] and sealed
         run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
 
