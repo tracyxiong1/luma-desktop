@@ -29,6 +29,8 @@ pub(crate) struct FrameRender {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_host_damage: Option<DamagePixels>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_shm_pixels: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub backdrop_filters: Option<BackdropFilters>,
 }
 

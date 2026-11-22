@@ -674,6 +674,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-backend",
  "wayland-scanner",
+ "x11rb",
 ]
 
 [[package]]

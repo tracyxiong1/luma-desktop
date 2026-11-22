@@ -29,7 +29,7 @@ use crate::{
 };
 use std::{ops::Range, sync::LazyLock};
 
-use super::RetainedDockThumbnail;
+use super::{shm_present::Presenter, RetainedDockThumbnail};
 
 mod backdrop;
 use backdrop::{Backdrop, BackdropKind, BackdropShape};
@@ -68,19 +68,27 @@ struct RotatedScene {
     locked: bool,
 }
 
+pub(super) struct HostFrame {
+    pub trace: bool,
+    pub copy_to_egl: bool,
+    pub force_upload: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Canvas {
     host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
     retain_host: bool,
     retained_host: Option<OffscreenTarget>,
+    presenter: Option<Presenter>,
     rotated: Option<(RotatedScene, OffscreenTarget)>,
     backdrop: Backdrop,
 }
 
 impl Canvas {
-    pub(super) fn new(retain_host: bool) -> Self {
+    pub(super) fn new(retain_host: bool, presenter: Option<Presenter>) -> Self {
         Self {
             retain_host,
+            presenter,
             ..Self::default()
         }
     }
@@ -96,7 +104,7 @@ impl Canvas {
         renderer: &mut GlesRenderer,
         framebuffer: &mut GlesTarget<'_>,
         size: Size<i32, Physical>,
-        trace: bool,
+        host: HostFrame,
     ) -> FrameRender {
         let mut elements = Vec::new();
         let host_region = Rectangle::from_size(size);
@@ -209,7 +217,7 @@ impl Canvas {
                     .render_output(renderer, &mut framebuffer, 1, &layer, clear)
                     .unwrap()
                     .damage;
-                if trace {
+                if host.trace {
                     let area = |size: Size<i32, Physical>| size.w as u64 * size.h as u64;
                     let pixels = rotated_damage.get_or_insert(DamagePixels {
                         target_pixels: 0,
@@ -261,11 +269,12 @@ impl Canvas {
             && state.tile_preview.is_none()
             && state.dock_thumbnail.is_none();
         if retain {
-            match self.render_retained_host(renderer, framebuffer, &elements, size, trace) {
-                Ok(retained_host_damage) => {
+            match self.render_retained_host(renderer, framebuffer, &elements, size, host) {
+                Ok((retained_host_damage, host_shm_pixels)) => {
                     return FrameRender {
                         rotated_damage,
                         retained_host_damage,
+                        host_shm_pixels,
                         backdrop_filters,
                     };
                 }
@@ -295,6 +304,7 @@ impl Canvas {
         FrameRender {
             rotated_damage,
             retained_host_damage: None,
+            host_shm_pixels: None,
             backdrop_filters,
         }
     }
@@ -305,8 +315,8 @@ impl Canvas {
         framebuffer: &mut GlesTarget<'_>,
         elements: &[CropRenderElement<DesktopElement>],
         size: Size<i32, Physical>,
-        trace: bool,
-    ) -> Result<Option<DamagePixels>, DamageError<GlesError>> {
+        host: HostFrame,
+    ) -> Result<(Option<DamagePixels>, Option<u64>), DamageError<GlesError>> {
         if self
             .retained_host
             .as_ref()
@@ -327,7 +337,7 @@ impl Canvas {
         let result = scene
             .tracker
             .render_output(renderer, &mut target, 1, elements, CLEAR)?;
-        let traced = trace.then(|| DamagePixels {
+        let traced = host.trace.then(|| DamagePixels {
             target_pixels: size.w as u64 * size.h as u64,
             damaged_pixels: result
                 .damage
@@ -336,6 +346,31 @@ impl Canvas {
                 .map(|rect| rect.size.w as u64 * rect.size.h as u64)
                 .sum(),
         });
+        if let Some(shm) = self.presenter.as_mut().filter(|_| !host.copy_to_egl) {
+            let region = if host.force_upload {
+                Some(Rectangle::from_size(size))
+            } else {
+                result
+                    .damage
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .reduce(Rectangle::merge)
+            };
+            if let Some(region) = region {
+                match shm.present(renderer, &target, region, size) {
+                    Ok(()) => {
+                        return Ok((traced, Some(region.size.w as u64 * region.size.h as u64)))
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Xvfb SHM presentation failed, using EGL");
+                        self.presenter = None;
+                    }
+                }
+            } else {
+                return Ok((traced, Some(0)));
+            }
+        }
         // The host swapchain has unknown buffer age. Install a fresh full
         // copy, including when the retained scene had no new damage.
         let _ = renderer
@@ -346,7 +381,7 @@ impl Canvas {
         renderer
             .blit(&target, framebuffer, region, region, TextureFilter::Nearest)
             .map_err(DamageError::Rendering)?;
-        Ok(traced)
+        Ok((traced, None))
     }
 
     fn compose_backdrops(

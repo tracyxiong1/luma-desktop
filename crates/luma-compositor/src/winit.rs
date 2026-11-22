@@ -30,6 +30,7 @@ use smithay::{
 use crate::{window_state::fit_window_origin, Luma};
 
 mod render;
+mod shm_present;
 mod virtual_secondary;
 pub(crate) use virtual_secondary::VirtualSecondary;
 
@@ -648,7 +649,18 @@ pub fn init_winit(
             state.virtual_secondary = Some(VirtualSecondary::new(global, scale));
         }
     }
-    let mut canvas = render::Canvas::new(retain_host);
+    let presenter = (retain_host
+        && std::env::var_os("LUMA_PRIVATE_SHM_PRESENT").as_deref()
+            == Some(std::ffi::OsStr::new("1")))
+    .then(|| shm_present::Presenter::new(backend.window()))
+    .and_then(|presenter| {
+        presenter
+            .map_err(
+                |error| tracing::warn!(%error, "Cannot initialize private Xvfb SHM presentation"),
+            )
+            .ok()
+    });
+    let mut canvas = render::Canvas::new(retain_host, presenter);
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -741,6 +753,7 @@ pub fn init_winit(
                     if schedule_after_dispatch {
                         redraw_event.begin(state);
                     }
+                    let force_upload = !state.needs_redraw;
                     let trace = state.frame_trace.begin();
                     state.needs_redraw = false;
                     let was_overview = state.overview.scene.is_some();
@@ -797,7 +810,11 @@ pub fn init_winit(
                             renderer,
                             &mut framebuffer,
                             size,
-                            trace.is_some(),
+                            render::HostFrame {
+                                trace: trace.is_some(),
+                                copy_to_egl: screenshot.is_some(),
+                                force_upload,
+                            },
                         );
                         (
                             screenshot.map(|request| request.read(renderer, &framebuffer, size)),
@@ -808,7 +825,9 @@ pub fn init_winit(
                         state.needs_redraw |= state.background_effects.renderer_failed();
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
-                    backend.submit(Some(&[damage])).unwrap();
+                    if frame_render.host_shm_pixels.is_none() {
+                        backend.submit(Some(&[damage])).unwrap();
+                    }
                     if let Some(screenshot) = screenshot {
                         screenshot.deliver(backend.renderer());
                     }

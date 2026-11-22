@@ -609,6 +609,7 @@ def main():
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        compositor_env.pop('LUMA_PRIVATE_SHM_PRESENT', None)
         compositor_env['LUMA_SCROLL_PREFERENCE_PATH'] = str(Path(env['XDG_CONFIG_HOME']) / 'reverse-scrolling.json')
         if args.with_x11_ime:
             compositor_env['LUMA_XWAYLAND_XIM'] = '1'
@@ -634,8 +635,10 @@ def main():
             compositor_env['LUMA_WINDOW_PLACEMENT_PATH'] = str(Path(env['XDG_STATE_HOME']) / 'window-placements.json')
         if args.host_wayland is not None:
             compositor_env.update(WAYLAND_DISPLAY=str(args.host_wayland), WINIT_UNIX_BACKEND='wayland')
-        elif source_epoch is None:
-            compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
+        else:
+            compositor_env['LUMA_PRIVATE_SHM_PRESENT'] = '1'
+            if source_epoch is None:
+                compositor_env[HOST_KEYBOARD_SOURCE] = str(host_keyboard['expected_source'])
         core_health, watchdog_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
         with ExitStack() as peers:
             watchdog_fd = peers.enter_context(watchdog_peer).fileno()
