@@ -97,6 +97,7 @@ def bundle_deb(directory, manifest, output, version):
     locker = ('libcairo2', 'libpam0g', 'libwayland-client0') if (
         directory/'.local/session-lock/luma-lock').is_file() else ()
     video = VIDEO_HOST_RUNTIME if 'video' in manifest.get('remote', {}) else ()
+    gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest else ()
 
     def populate(stage):
         payload = stage/SYSTEM_ROOT.relative_to('/')/'versions'/slot
@@ -110,6 +111,6 @@ def bundle_deb(directory, manifest, output, version):
 
     package = f'luma-desktop-release-{slot}'
     result = build_deb(output, package, version, 'Luma Desktop sealed release bundle',
-                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python, *locker, *video),
+                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python, *locker, *video, *gtk3),
                        populate)
     return dict(result, bundle=f'system:{slot}')

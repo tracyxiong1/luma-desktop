@@ -15,6 +15,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from gtk3_runtime import apply as apply_gtk3
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -25,7 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--backend', choices=['wayland', 'x11'], default='wayland')
-    parser.add_argument('--gtk3', choices=['system', 'luma'], default='system')
+    parser.add_argument('--gtk3', choices=['system', 'luma'])
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--check-gtk-parent-unset', action='store_true',
                         help='check explicit parent removal, including the native Wayland protocol request')
@@ -36,10 +38,21 @@ def main():
     identities = [path_identity(path) for path in references]
     result = {'scope': f'GTK 3.24.38 {args.backend} modal hints, software backend',
               'remote_input': args.remote_input, 'checks': []}
+    product_root, bundle = ROOT, None
+    launch = [str(ROOT/'scripts/run-session.sh')]
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product_root, bundle = releases.validate(name)
+        launch = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                  'launch', '--bundle', name, '--']
+        result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'])
     try:
         flags = ['--with-x11'] if args.backend == 'x11' else []
         flags += ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--gtk3', args.gtk3, *flags,
+        if args.gtk3:
+            flags += ['--gtk3', args.gtk3]
+        process = subprocess.Popen([*launch, '--with-demo', *flags,
             '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -49,7 +62,14 @@ def main():
         session = json.loads((run / 'session.json').read_text())
         result['compositor_build'] = session['compositor_build']
         result['gtk3_runtime'] = session.get('gtk3_runtime')
-        compat = ROOT / '.local/compat/usr'
+        if bundle:
+            binary = Path(f'/proc/{session["compositor_pid"]}/exe').resolve(strict=True)
+            assert binary == product_root/'target'/bundle['profile']/'luma-compositor'
+            if 'gtk3' in bundle and args.gtk3 != 'system':
+                runtime = result['gtk3_runtime']
+                assert Path(runtime['libdir']).is_relative_to(product_root)
+                assert runtime['libraries']==bundle['gtk3']['libraries']
+        compat = product_root / '.local/compat/usr'
         environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
             DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], GDK_BACKEND='wayland', GTK_CSD='1', GTK_IM_MODULE='simple',
             WAYLAND_DEBUG='client' if args.check_gtk_parent_unset else os.environ.get('LUMA_GTK_MODAL_DEBUG', '0'),
@@ -66,7 +86,7 @@ def main():
             environment.pop('WAYLAND_DISPLAY', None)
         apply_gtk3(environment, result['gtk3_runtime'])
         with (run / 'fixture.log').open('wb') as log:
-            fixture = subprocess.Popen(['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_modal_probe.py')],
+            fixture = subprocess.Popen(['/usr/bin/python3', str(product_root / 'tests/clients/gtk_modal_probe.py')],
                 env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
         def client():
             if fixture.poll() is not None:
@@ -133,7 +153,7 @@ def main():
                 assert dialog()['modal_hint'] and parent()['blocked_by'] == dialog()['id']
 
             wait(lambda: client() and parent() and window('Luma Notes'), 'clients mapped')
-            if args.gtk3 == 'luma':
+            if result['gtk3_runtime']:
                 runtime = result['gtk3_runtime']
                 maps = Path(f'/proc/{fixture.pid}/maps').read_text().splitlines()
                 loaded = {}
@@ -404,6 +424,9 @@ def main():
                 session['shell_pid'], session['demo_pid'], *session['remote_pids'], *([fixture.pid] if fixture else []),
                 *[session[key] for key in ('x11_pid', 'xwayland_pid') if session.get(key)]])
             result['passed'] = result.get('passed', False) and result['cleanup']
+        if bundle and result.get('passed'):
+            assert releases.validate(name)[1] == bundle
+            result['installed_bundle']['sealed_after_run'] = True
         files = [*sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
                  ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/gtk_modal_probe.py', ROOT / 'protocols/gtk-shell.xml',
                  ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',

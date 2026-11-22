@@ -26,7 +26,8 @@ from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILIT
 from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
 from fcitx_gtk4_runtime import load as load_fcitx_gtk_modules, use_gtk3_module
-from gtk3_runtime import apply as apply_gtk3, load as load_gtk3
+from gtk3_runtime import (apply as apply_gtk3, destination as gtk3_destination,
+                          input_hashes as gtk3_inputs, load as load_gtk3)
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
@@ -244,8 +245,8 @@ def main():
     parser.add_argument("--allow-widget-extensions", action="store_true",
                         help="allow explicitly declared programs in the isolated widget sandbox")
     parser.add_argument("--with-gtk", action="store_true")
-    parser.add_argument("--gtk3", choices=("system", "luma"), default="system",
-                        help="select the GTK3 runtime for applications in the private session")
+    parser.add_argument("--gtk3", choices=("system", "luma"),
+                        help="select the GTK3 runtime (defaults to the prepared Luma build when present)")
     gtk4_backend = parser.add_mutually_exclusive_group()
     gtk4_backend.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
     gtk4_backend.add_argument("--with-gtk4-x11", action="store_true", help="start the GTK 4 menu sample on private XWayland")
@@ -389,7 +390,9 @@ def main():
         parser.error('Build the selected compositor first with scripts/build.sh'
                      + (' --release' if args.profile == 'release' else ''))
     try:
-        gtk3_runtime = load_gtk3() if args.gtk3 == 'luma' else None
+        use_luma_gtk3 = args.gtk3 == 'luma' or (
+            args.gtk3 is None and os.path.lexists(gtk3_destination(gtk3_inputs())))
+        gtk3_runtime = load_gtk3() if use_luma_gtk3 else None
     except (OSError, ValueError) as error:
         parser.error(f'Prepare the GTK3 runtime with scripts/bootstrap-gtk3.sh ({error})')
     try:

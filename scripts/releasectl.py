@@ -96,6 +96,36 @@ def prepare_fcitx_gtk4(candidate, runtime):
     subprocess.run([*command, '--check'], cwd=candidate, env=env, check=True, stdout=subprocess.DEVNULL)
 
 
+def prepare_gtk3(candidate):
+    checker = candidate/'scripts/gtk3_runtime.py'
+    if not checker.is_file():
+        return None
+    command = ['/usr/bin/python3', '-EBs', str(checker)]
+    env = bundle_environment()
+    output = subprocess.check_output(command, cwd=candidate, env=env, text=True)
+    directory = Path(output.strip())
+    if directory.parent != candidate/'.local/gtk3-builds' or not re.fullmatch(r'[0-9a-f]{64}', directory.name):
+        raise ValueError('Invalid GTK3 build directory in the selected revision')
+    source = ROOT/'.local/gtk3-builds'/directory.name
+    if os.path.lexists(source):
+        shutil.copytree(source, directory, symlinks=True)
+    else:
+        # Build the archived revision using the producer's checksum-pinned downloads.
+        cache = ROOT/'.local/gtk3-downloads'
+        cache.mkdir(parents=True, exist_ok=True)
+        downloads = candidate/'.local/gtk3-downloads'
+        downloads.symlink_to(cache, target_is_directory=True)
+        try:
+            subprocess.run(['bash', 'scripts/bootstrap-gtk3.sh'], cwd=candidate,
+                           env=env, check=True, stdout=sys.stderr)
+        finally:
+            downloads.unlink()
+    if not (directory/'COPYING').is_file():
+        raise ValueError('The GTK3 runtime is missing its license')
+    checked = json.loads(subprocess.check_output([*command, '--check'], cwd=candidate, env=env, text=True))
+    return dict(build=directory.name, libraries=checked['libraries'])
+
+
 def prepare_runtime(candidate):
     local = candidate/'.local'
     local.mkdir()
@@ -283,7 +313,7 @@ class Releases:
                 release_reference(value[name])
         return value
 
-    def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False):
+    def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False, without_gtk3=False):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         target = self.versions/name
@@ -293,12 +323,15 @@ class Releases:
             candidate = Path(temporary)
             commit = archive_revision(revision, candidate)
             prepare_runtime(candidate)
+            gtk3 = None if without_gtk3 else prepare_gtk3(candidate)
             remote = prepare_remote(candidate) if with_remote else None
             if with_remote_video:
                 remote['video'] = prepare_video(candidate)
             build(candidate, profile)
             payload = fingerprint(candidate, seal=True)
             manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
+            if gtk3 is not None:
+                manifest['gtk3'] = gtk3
             if remote is not None:
                 manifest['remote'] = remote
             with (candidate/MANIFEST).open('x') as file:
@@ -413,6 +446,8 @@ class Releases:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
             arguments = [*arguments, '--remote-exporter-build', str(directory/'.local/remote-exporter')]
+        if 'gtk3' in manifest and not any(option.split('=', 1)[0]=='--gtk3' for option in arguments):
+            arguments = [*arguments, '--gtk3', 'luma']
         run = self.store/'runs'/f'{name}-{os.getpid()}-{os.urandom(4).hex()}'
         launch = directory/'scripts/run-session.sh'
         # Resolve the selected release once. All children and restarts use
@@ -432,6 +467,7 @@ def main():
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
+    stage.add_argument('--without-gtk3', action='store_true', help='keep the system GTK3 runtime in this release')
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
     export.add_argument('name', type=release_reference)
     export.add_argument('archive', type=Path)
@@ -457,7 +493,7 @@ def main():
         releases = Releases(args.store, args.system_root)
         if args.command == 'stage':
             result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
-                                    with_remote_video=args.with_remote_video)
+                                    with_remote_video=args.with_remote_video, without_gtk3=args.without_gtk3)
         elif args.command == 'export':
             result = releases.export(args.name, args.archive)
         elif args.command == 'install':

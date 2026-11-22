@@ -13,6 +13,7 @@ from application_dbus import DAEMON, bus_call
 from application_model import install_fixture_entry
 from control_client import ControlClient
 from gtk3_runtime import LIBRARIES
+from releasectl import Releases
 from validation import path_identity, wait
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,11 +53,11 @@ raise SystemExit(app.run([sys.argv[0]]))
 """
 
 
-def verify(desk, runtime, record):
+def verify(desk, runtime, record, product_root=ROOT):
     run, session = desk.run, desk.session
     probe = run / 'gtk3-runtime-probe.py'
     probe.write_text(PROBE)
-    compat = ROOT / '.local/compat/usr'
+    compat = product_root / '.local/compat/usr'
     def observe(pid):
         paths = set()
         for line in Path(f'/proc/{pid}/maps').read_text().splitlines():
@@ -105,7 +106,8 @@ def verify(desk, runtime, record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--gtk3', choices=['system', 'luma'], default='luma')
+    parser.add_argument('--gtk3', choices=['system', 'luma'])
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk3-runtime-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -113,27 +115,42 @@ def main():
     home.mkdir(mode=0o700)
     refs = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')))
     identities = [path_identity(path) for path in refs]
-    result = dict(passed=False, gtk3=args.gtk3, checks=[])
-    sources = [Path(__file__), ROOT / 'scripts/run-session.py', ROOT / 'scripts/gtk3_runtime.py',
-               ROOT / 'scripts/bootstrap-gtk3.sh', *sorted((ROOT / 'dependencies/gtk3').iterdir())]
-    result['source_sha256'] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                              for path in sources}
+    result = dict(passed=False, gtk3=args.gtk3 or 'default', checks=[])
+    product_root, launcher, bundle = ROOT, None, None
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product_root, bundle = releases.validate(name)
+        launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+        result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'])
+    sources = ['scripts/run-session.py', 'scripts/gtk3_runtime.py', 'scripts/bootstrap-gtk3.sh']
+    sources += [str(path.relative_to(product_root)) for path in sorted((product_root/'dependencies/gtk3').iterdir())]
+    result['source_sha256'] = {name: hashlib.sha256((product_root/name).read_bytes()).hexdigest() for name in sources}
+    result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
     def record(name, **fields):
         result['checks'].append(dict(name=name, **fields))
         print(name, flush=True)
 
     try:
-        flags = ('--with-gtk', '--gtk3', args.gtk3)
-        with SESSION['launch'](run, home, None, demo=False, extra_args=flags) as (process, session):
+        flags = ['--with-gtk'] + (['--gtk3', args.gtk3] if args.gtk3 else [])
+        with SESSION['launch'](run, home, None, demo=False, extra_args=flags,
+                               session_root=product_root, launcher=launcher) as (process, session):
             runtime = session['gtk3_runtime']
-            assert (runtime is not None) == (args.gtk3 == 'luma')
+            assert (runtime is not None) == (args.gtk3 != 'system')
+            if bundle and runtime:
+                assert Path(runtime['libdir']).is_relative_to(product_root)
+                assert runtime['libraries']==bundle['gtk3']['libraries']
             result['compositor_sha256'] = session['compositor_build']['sha256']
             result['gtk3_runtime'] = runtime
             with ControlClient(session['runtime']) as control:
-                verify(SESSION['Desktop'](run, session, control), runtime, record)
+                verify(SESSION['Desktop'](run, session, control), runtime, record, product_root)
         assert process.returncode == 0 and [path_identity(path) for path in refs] == identities
         record('the private session exits with the reference display intact')
+        if bundle:
+            assert releases.validate(name)[1] == bundle
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
