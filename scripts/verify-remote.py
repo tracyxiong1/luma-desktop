@@ -1066,6 +1066,93 @@ try:
             record('static desktop stays connected with actual WebSocket echo and forced framebuffer requests',
                    probes=static_probes)
 
+            result['stage'] = 'browser-renderer-frozen'
+            page.evaluate('''() => {
+              window.rendererLifecycle = [];
+              for (const event of ['freeze', 'resume']) document.addEventListener(event,
+                () => rendererLifecycle.push({event, at:performance.now()}), true);
+            }''')
+            editor()
+            page.keyboard.down('Control')
+            page.mouse.down()
+            pressed = wait(lambda: (held if (held := held_input())['keys'] and held['buttons'] else None),
+                           'old lease holds a real key and button before freeze')
+            old_lease = leases[-1]
+            connection = fault_proxy.latest()
+            connection['delay'] = .20
+            tab = context.new_cdp_session(page)
+            started = time.monotonic()
+            observation = result['renderer_freeze'] = {'held': pressed}
+            try:
+                # A delayed full update reaches the renderer after it freezes.
+                page.evaluate('''() => {
+                  const socket = window.__lumaTestSockets.at(-1);
+                  socket.send(Uint8Array.of(3, 0, 0, 0, 0, 0, 5, 0, 3, 32));
+                }''')
+                tab.send('Page.setWebLifecycleState', {'state': 'frozen'})
+
+                def frozen_lease_retired():
+                    info = json.loads(http('/session', cookie=cookie)[2])
+                    if not info['busy'] and info['transport']['last']:
+                        return info['transport']['last']
+
+                terminal = wait(frozen_lease_retired, 'frozen renderer retires its gateway lease', 5)
+                observation.update(retired_s=round(time.monotonic() - started, 4), reason=terminal['reason'],
+                                   receipts=terminal['browser_receipt_count'], pongs=terminal['pong_count'],
+                                   unconfirmed=terminal['peak_unconfirmed_bytes'],
+                                   retire_acknowledged=terminal['retire_acknowledged'], released=held_input())
+                assert terminal['reason'] == 'output_timeout' and terminal['retire_acknowledged'], observation
+                assert observation['retired_s'] < 4.5 and 0 < observation['unconfirmed'] <= 256 * 1024, observation
+                assert observation['released'] == {'keys': [], 'buttons': 0}, observation
+                assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            finally:
+                tab.send('Page.setWebLifecycleState', {'state': 'active'})
+                tab.detach()
+            page.locator('body[data-state="disconnected"],body[data-state="lost"]').wait_for(timeout=5000)
+            lifecycle = page.evaluate('rendererLifecycle')
+            observation['events'] = lifecycle
+            assert [event['event'] for event in lifecycle] == ['freeze', 'resume'], lifecycle
+
+            def browser_visibility():
+                return page.evaluate('''() => ({
+                  visibility: document.visibilityState, focused: document.hasFocus(),
+                  state: document.body.dataset.state, reconnect: !document.querySelector('#reconnect').disabled
+                })''')
+
+            # CDP can resume the renderer while the browser still considers
+            # the page hidden. Select a real tab to restore foreground input.
+            observation['after_lifecycle_resume'] = browser_visibility()
+            sibling = context.new_page()
+            try:
+                page.bring_to_front()
+                focus_browser('Luma Desktop')
+                page.wait_for_function("document.visibilityState === 'visible'", timeout=4000)
+                observation['after_foreground'] = browser_visibility()
+            finally:
+                sibling.close()
+            assert page.locator('#desktop').evaluate('(node) => node.inert') and page.locator('#reconnect').is_enabled()
+            input_diagnostics['frames'].clear()
+            input_diagnostics['active'] = True
+            try:
+                page.keyboard.up('Control')
+                page.mouse.up()
+                page.keyboard.type('RETIRED', delay=15)
+            finally:
+                input_diagnostics['active'] = False
+            assert not input_diagnostics['frames'] and client_state()['text'] == expected
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            assert leases[-1] != old_lease
+            assert http('/disconnect', origin=True, cookie=cookie, data={'lease': old_lease})[0] == 409
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-resumed', delay=25)
+            expected += '-resumed'
+            wait(lambda: client_state()['text'] == expected, 'same Notes accepts input after renderer resume')
+            assert (window()['id'], window()['pid']) == identity and held_input() == {'keys': [], 'buttons': 0}
+            record('Chromium renderer freeze releases held input and resumes the original app on a new lease',
+                   **observation)
+
             # A second tab does not own the lease and must not disconnect it
             # on navigation/close. Its reconnect button cannot steal control.
             busy_page = context.new_page()
