@@ -11,6 +11,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = '6.11.3'
 PREFIX = ROOT / '.local/qt-wayland'
+PREFIX_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 PATCH = 'dependencies/qt-wayland/0001-order-native-keys-before-ime.patch'
 FOCUS_PATCH = 'dependencies/qt-wayland/0002-order-text-input-focus-activation.patch'
 POINTER_FOCUS_PATCH = 'dependencies/qt-wayland/0003-order-pointer-after-focus-activation.patch'
@@ -343,7 +344,8 @@ def prepare(environment, mode):
         try:
             # Keep this launch (and its restarts) on the exact build validated
             # here, even if bootstrap later switches the active symlink.
-            prefix = PREFIX.resolve(strict=True)
+            requested = environment.get(PREFIX_ENV)
+            prefix = (Path(requested).expanduser() if requested else PREFIX).resolve(strict=True)
             manifest = validate_build(prefix, libraries)
             library = prefix / 'lib/libQt6WaylandClient.so.6'
         except (OSError, ValueError, KeyError) as error:
@@ -390,6 +392,8 @@ def prepare(environment, mode):
         else:
             selected.pop('QT_PLUGIN_PATH', None)
     if mode == 'luma':
+        if requested:
+            selected[PREFIX_ENV] = str(prefix)
         selected[GUI_LIBRARY_ENV] = metadata['gui_library']
         selected[GUI_SHA256_ENV] = metadata['gui_library_sha256']
         selected[PLUGIN_ENV] = metadata['xdg_shell_plugin']

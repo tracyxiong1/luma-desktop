@@ -182,6 +182,13 @@ Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用�
 输入法提交越过已排队删除、重新聚焦时重复启用输入法，以及关闭后快速重开的菜单被迟到激活通知关闭的问题。
 `bootstrap.sh` 会从固定官方源码构建该组件，
 只供本项目的 Shell/Notes 使用。已有环境升级时先运行 `scripts/bootstrap-qt-wayland.sh`。
+已有会话仍在使用旧版 Qt 时，可以运行 `scripts/bootstrap-qt-wayland.sh --no-activate`，再将构建输出的绝对前缀传给新会话。
+
+```bash
+LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-demo
+```
+
+启动器会校验所选前缀的源码锁和运行库摘要。
 [Shell popup授权](docs/verification/2026-11-14-m1-popup-authority.md)同时锁定Gui、WaylandClient和xdg-shell插件，核对实际加载三产物。窗口菜单与Launcher打开使用原始输入，远程旧副本拒绝已有实测；长会话AT查询超时仍开放。
 
 启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
