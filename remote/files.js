@@ -5,6 +5,8 @@ const messages = {
   inbox_full: '远端收件箱已满，请移出文件后重试。',
   file_changed: '远端文件已变化，请刷新列表后重试。',
   file_offset: '无法从上次的位置继续，请重新下载。',
+  file_upload_offset: '上传位置已变化，请重试。',
+  file_upload_identity: '上传记录已变化，请重试。',
   file_timeout: '文件传输超时，可以重试。',
   files_locked: '桌面已锁定，解锁后再传输。',
   files_busy: '上一项传输正在结束，请稍后重试。',
@@ -30,6 +32,7 @@ export class RemoteFiles {
     this.capability = null;
     this.source = null;
     this.partial = null;
+    this.uploadAttempt = null;
     this.request = null;
     this.queue = [];
     this.selected = new Map();
@@ -47,6 +50,7 @@ export class RemoteFiles {
       if (!this.panel.open) this.clear();
     });
     this.input.addEventListener('change', () => {
+      this.uploadAttempt = null;
       this.queue = Array.from(this.input.files);
       this.retry = false;
       this.results.replaceChildren();
@@ -61,7 +65,10 @@ export class RemoteFiles {
   }
 
   update(lease, capability, source) {
-    if (!capability || this.source !== source || (!source && this.lease !== lease)) this.partial = null;
+    if (!capability || this.source !== source || (!source && this.lease !== lease)) {
+      this.partial = null;
+      this.uploadAttempt = null;
+    }
     if (this.lease !== lease || !capability) {
       if (this.panel.open) this.panel.close();
       this.clear();
@@ -81,9 +88,13 @@ export class RemoteFiles {
     this.list.replaceChildren();
     this.results.replaceChildren();
     this.resultRows.clear();
-    this.queue = [];
     this.selected.clear();
-    this.retry = false;
+    this.retry = this.uploadAttempt !== null;
+    if (this.retry) {
+      for (const file of this.queue) this.uploadResult(file, '等待继续上传。');
+    } else {
+      this.queue = [];
+    }
     this.render();
   }
 
@@ -159,7 +170,7 @@ export class RemoteFiles {
 
   async send() {
     if (!this.queue.length || !this.capability || this.limitError(this.queue, 'size')) return;
-    await this.perform('正在上传…', async ({post, lease, current}) => {
+    await this.perform('正在上传…', async ({post, json, lease, current}) => {
       const files = this.queue.slice();
       let completed = 0;
       let latest = '';
@@ -167,12 +178,30 @@ export class RemoteFiles {
         const file = files[i];
         this.status.textContent = `正在上传 ${i + 1} / ${files.length}…`;
         try {
-          const response = await post('/files/upload', {
-            headers: {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
-              'X-Luma-Name': encodeURIComponent(file.name)}, body: file,
-          });
-          await response.json();
+          const resuming = this.uploadAttempt?.file === file;
+          if (!resuming) this.uploadAttempt = {file, ticket: crypto.randomUUID().replaceAll('-', '')};
+          const ticket = this.uploadAttempt.ticket;
+          const progress = resuming ? await (await json('/files/upload/progress', {
+            ticket, name: file.name, size: file.size,
+          })).json() : {offset: 0, complete: false};
           if (!current()) return;
+          const {offset, complete} = progress;
+          if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size ||
+              typeof complete !== 'boolean' || (complete && offset !== file.size)) {
+            throw new Error('无法确认上传进度，请重试。');
+          }
+          if (!complete) {
+            const response = await post('/files/upload/resume', {
+              headers: {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
+                'X-Luma-Name': encodeURIComponent(file.name), 'X-Luma-Upload': ticket,
+                'X-Luma-Upload-Size': String(file.size), 'X-Luma-Upload-Offset': String(offset)},
+              body: file.slice(offset),
+            });
+            const saved = await response.json();
+            if (saved.complete !== true || saved.offset !== file.size) throw new Error('上传未完成，可以继续。');
+          }
+          if (!current()) return;
+          this.uploadAttempt = null;
           this.queue = this.queue.filter(item => item !== file);
           latest = '已存入远端 Remote Inbox。';
           this.uploadResult(file, latest);
@@ -181,6 +210,7 @@ export class RemoteFiles {
           if (!current()) return;
           latest = this.errorText(error);
           this.uploadResult(file, latest);
+          if (error.code === 'file_upload_identity' || CONTINUE_UPLOAD.has(error.code)) this.uploadAttempt = null;
           if (!CONTINUE_UPLOAD.has(error.code)) break;
         }
       }

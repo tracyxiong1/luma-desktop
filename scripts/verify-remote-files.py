@@ -13,6 +13,7 @@ import signal
 import socket
 import tempfile
 from urllib.parse import parse_qs, quote, urlsplit
+import uuid
 from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
@@ -429,6 +430,95 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
         path.unlink(missing_ok=True)
 
 
+def exercise_resumable_upload(desk, inbox, staging, record):
+    page = desk.page
+    target = inbox/'续传 数据.bin'
+    payload = hashlib.shake_256(b'resumable browser upload').digest(256 * 1024)
+    prefix = 0x10003
+    page.evaluate("""prefix => {
+        const send = window.fetch;
+        const probe = {requests: [], responses: [], restore: () => { window.fetch = send; }};
+        window.uploadProbe = probe;
+        window.fetch = async (path, options) => {
+            if (path !== '/files/upload/resume') return send(path, options);
+            const index = probe.requests.length;
+            const body = index === 0 ? options.body.slice(0, prefix) : options.body;
+            probe.requests.push({ticket: options.headers['X-Luma-Upload'],
+                lease: options.headers['X-Luma-Lease'], offset: Number(options.headers['X-Luma-Upload-Offset']),
+                length: body.size});
+            const response = await send(path, {...options, body});
+            probe.responses.push({status: response.status, progress: await response.clone().json()});
+            if (index > 1) return response;
+            // The request is real. Drop its reply when the viewer retires the lease.
+            return new Promise((resolve, reject) => {
+                const abort = () => reject(options.signal.reason);
+                if (options.signal.aborted) abort();
+                else options.signal.addEventListener('abort', abort, {once: true});
+            });
+        };
+    }""", prefix)
+
+    def observation():
+        return page.evaluate('() => ({requests: window.uploadProbe.requests, responses: window.uploadProbe.responses})')
+
+    def reconnect():
+        old = desk.leases[-1]
+        status = page.evaluate("""async lease => (await fetch('/disconnect', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease})
+        })).status""", old)
+        assert status == 202
+        page.locator('body[data-state="disconnected"], body[data-state="lost"]').wait_for()
+        expect(desk.panel).to_be_hidden()
+        wait(lambda: desk.owner()['phase']=='fenced', 'original upload lease retires')
+        page.locator('#reconnect').click()
+        desk.ready()
+        assert desk.leases[-1] != old
+        desk.button.click()
+        expect(page.locator('#files-upload')).to_be_enabled()
+        expect(page.locator('#files-results')).to_contain_text(target.name)
+        return old
+
+    try:
+        desk.button.click()
+        page.locator('#files-input').set_input_files({
+            'name':target.name,'mimeType':'application/octet-stream','buffer':payload})
+        page.locator('#files-upload').click()
+        first = wait(lambda: value if len((value := observation())['responses'])==1 else None,
+                     'gateway stages the first real browser upload bytes')
+        assert first['responses'] == [dict(status=202, progress=dict(offset=prefix, complete=False))]
+        assert not target.exists()
+        partial, = staging.glob('upload-*')
+        assert partial.read_bytes() == payload[:prefix]
+        ticket = first['requests'][0]['ticket']
+        offer = dict(ticket=ticket, name=target.name, size=len(payload))
+        assert desk.post('/files/upload/progress',dict(offer, size=len(payload)-1)) == (409, {'error':'file_upload_identity'})
+
+        old = reconnect()
+        assert desk.post('/files/upload/progress',offer,lease=old) == (409, {'error':'stale_connection'})
+        page.locator('#files-upload').click()
+        second = wait(lambda: value if len((value := observation())['responses'])==2 else None,
+                      'the fresh lease publishes only after it uploads the remainder')
+        resumed = second['requests'][1]
+        assert resumed == dict(ticket=ticket, lease=desk.leases[-1], offset=prefix, length=len(payload)-prefix)
+        assert second['responses'][1] == dict(status=201, progress=dict(offset=len(payload), complete=True))
+        assert target.read_bytes() == payload and not list(staging.glob('upload-*'))
+        record('the new authenticated browser lease resumes the exact staged byte offset and publishes a complete file')
+
+        published = target.stat().st_ino
+        old = reconnect()
+        assert desk.post('/files/upload/progress',offer,lease=old) == (409, {'error':'stale_connection'})
+        page.locator('#files-upload').click()
+        expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+        assert observation() == second and target.stat().st_ino == published and target.read_bytes() == payload
+        record('after a lost final reply the next lease confirms the original publication without uploading it twice')
+        (desk.run/'file-upload-resume.json').write_text(json.dumps(dict(
+            file_bytes=len(payload), confirmed_offset=prefix, resumed_body_bytes=len(payload)-prefix,
+            payload_sha256=hashlib.sha256(payload).hexdigest(), single_published_inode=True), indent=2)+'\n')
+        desk.close_panel()
+    finally:
+        page.evaluate('() => window.uploadProbe.restore()')
+
+
 def exercise(desk, commands, downloads, playwright, record):
     page, run, control = desk.page, desk.run, desk.control
     directories = run/'remote-files'
@@ -504,6 +594,7 @@ def exercise(desk, commands, downloads, playwright, record):
     record('an actual browser download preserves UTF-8 name and bytes, and Outbox omits directories, links, FIFOs and oversized files')
     exercise_batch(desk,inbox,outbox,downloads,record)
     exercise_resumable_download(desk,outbox,downloads,record)
+    exercise_resumable_upload(desk,inbox,staging,record)
 
     _,listing = desk.post('/files/list')
     offer = listing['files'][0]
@@ -556,9 +647,25 @@ def exercise(desk, commands, downloads, playwright, record):
     record('a file modified during real streaming closes the response before the advertised size')
 
     page.locator('canvas').focus()
+    offer = dict(ticket=uuid.uuid4().hex, name='locked-resume.bin', size=len(PAYLOAD))
+    with desk.raw() as (connection, headers):
+        connection.putrequest('POST','/files/upload/resume')
+        upload_headers = dict(headers, **{
+            'X-Luma-Name':offer['name'], 'X-Luma-Upload':offer['ticket'],
+            'X-Luma-Upload-Size':str(offer['size']), 'X-Luma-Upload-Offset':'0',
+            'Content-Length':str(offer['size'])})
+        for key, value in upload_headers.items():
+            connection.putheader(key,value)
+        connection.endheaders(PAYLOAD[:4096])
+        wait(lambda: any(p.stat().st_size == 4096 for p in staging.glob('upload-*')),
+             'gateway records the actual bytes before the HTTP connection drops')
+    wait(lambda: desk.post('/files/upload/progress',offer) == (200, {'offset':4096,'complete':False}),
+         'premature socket closure preserves only the received bytes')
+    assert not (inbox/offer['name']).exists()
+    record('a real truncated HTTP request retains exactly what the gateway received')
     with desk.raw() as (connection, headers):
         desk.upload_begin(connection,headers,'locked.bin',len(PAYLOAD),PAYLOAD[:4096])
-        wait(lambda:list(staging.iterdir()),'first chunk staged but invisible')
+        wait(lambda:len(list(staging.iterdir()))==2,'legacy upload joins the private staging area')
         assert not (inbox/'locked.bin').exists()
         assert desk.post('/files/list')==(409,{'error':'files_busy'})
         page.keyboard.press('Meta+l')
@@ -567,13 +674,15 @@ def exercise(desk, commands, downloads, playwright, record):
         wait(lambda:(commands/'keyboard').exists(),'lockscreen owns the actual keyboard')
         connection.send(PAYLOAD[4096:])
         assert desk.response(connection)==(409,{'error':'files_locked'})
-    assert not (inbox/'locked.bin').exists() and not list(staging.iterdir())
+    assert not (inbox/'locked.bin').exists() and not (inbox/offer['name']).exists() and not list(staging.iterdir())
     assert desk.post('/files/list')==(409,{'error':'files_locked'})
     assert desk.post('/files/archive',{'files':[]})==(409,{'error':'files_locked'})
     page.locator('canvas').focus()
     page.keyboard.press('a')
     page.keyboard.press('Enter')
     wait(lambda:(commands/'unlocked').exists(),'real session unlock')
+    assert desk.post('/files/upload/progress',offer) == (200, {'offset':0,'complete':False})
+    record('locking discards the resumable staging and a fresh unlock cannot recover the old checkpoint')
     assert desk.upload_bytes('locked.bin',PAYLOAD)==(201,{'name':'locked.bin'})
     record('lock cancels an incomplete upload before publication and normal retry works after unlock')
 
@@ -594,9 +703,15 @@ def exercise(desk, commands, downloads, playwright, record):
     old_gateway = READ(run/'remote.json')
     command = Path('/proc',str(old_gateway['pid']),'cmdline').read_bytes().split(b'\0')
     assert b'remote/gateway.py' in command and str(run).encode() in command
+    old_progress = dict(ticket=uuid.uuid4().hex, name='gateway-resume.bin', size=len(PAYLOAD))
+    with desk.raw() as (connection, headers):
+        connection.request('POST','/files/upload/resume',body=PAYLOAD[:4096],headers=dict(headers, **{
+            'X-Luma-Name':old_progress['name'], 'X-Luma-Upload':old_progress['ticket'],
+            'X-Luma-Upload-Size':str(old_progress['size']), 'X-Luma-Upload-Offset':'0'}))
+        assert desk.response(connection) == (202, {'offset':4096,'complete':False})
     with desk.raw() as (connection, headers):
         desk.upload_begin(connection,headers,'gateway-died.bin',len(PAYLOAD),PAYLOAD[:4096])
-        wait(lambda:list(staging.iterdir()),'gateway owns an uncommitted upload')
+        wait(lambda:len(list(staging.iterdir()))==2,'gateway owns both private stages')
         os.kill(old_gateway['pid'],signal.SIGKILL)
     def replacement():
         current = READ(run/'remote.json')
@@ -604,8 +719,11 @@ def exercise(desk, commands, downloads, playwright, record):
     new_gateway = wait(replacement,'new supervised gateway URL')
     assert new_gateway['source_epoch']==old_gateway['source_epoch']
     assert not (inbox/'gateway-died.bin').exists() and not list(staging.iterdir())
+    assert not (inbox/old_progress['name']).exists()
     assert (inbox/FILENAME).read_bytes()==PAYLOAD
     replacement_view = Viewer(run,dict(desk.session,remote=new_gateway),control,page)
+    assert replacement_view.post('/files/upload/progress',old_progress) == (200, {'offset':0,'complete':False})
+    record('a replacement gateway clears the interrupted checkpoint and starts a retry from zero')
     assert replacement_view.upload_bytes('gateway-died.bin',PAYLOAD)==(201,{'name':'gateway-died.bin'})
     assert not desk.errors and not replacement_view.errors
     record('gateway death cleans its staged upload, preserves complete Inbox files and allows reauthentication and retry')

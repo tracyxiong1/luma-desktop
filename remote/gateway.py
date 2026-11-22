@@ -26,10 +26,11 @@ from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
 from remote_files import (CAPABILITY, MAX_FILE_BYTES, MAX_NAME_BYTES, FileError, FileTransfer,
-                          blocks, check_name, check_offer)
+                          blocks, check_name, check_offer, check_upload_offer)
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 
-FILE_ROUTES = ('/files/list', '/files/upload', '/files/download', '/files/archive')
+FILE_UPLOADS = ('/files/upload', '/files/upload/resume')
+FILE_ROUTES = (*FILE_UPLOADS, '/files/upload/progress', '/files/list', '/files/download', '/files/archive')
 
 
 @dataclass
@@ -156,7 +157,7 @@ class Handler(ProxyRequestHandler):
             return self.json_response(403, {'error': 'audio_disabled'}, close=True)
         if text_input and not self.server.ime:
             return self.json_response(403, {'error': 'text_input_disabled'}, close=True)
-        if self.path == '/files/upload':
+        if self.path in FILE_UPLOADS:
             return self.file_operation(self.headers.get('X-Luma-Lease'), {})
         try:
             size = int(self.headers.get('Content-Length', '0'))
@@ -243,6 +244,7 @@ class Handler(ProxyRequestHandler):
         try:
             lease = connection.lease
             generation = owner.transfer_generation(lease, 'files')
+            store.expire_pending_upload(generation)
             deadline = time.monotonic() + 90
             next_check = 0
             archive = self.path == '/files/archive'
@@ -270,6 +272,20 @@ class Handler(ProxyRequestHandler):
                 name, size = self.file_upload_header()
                 store.upload(name, size, self.rfile.read1, authorize)
                 return self.json_response(201, {'name': name}, close=True)
+            if self.path == '/files/upload/progress':
+                offer = check_upload_offer(data.get('ticket'), data.get('name'), data.get('size'))
+                progress = store.upload_progress(offer)
+                authorize(force=True)
+                return self.json_response(200, progress, close=True)
+            if self.path == '/files/upload/resume':
+                name, length = self.file_upload_header()
+                total = self.headers.get('X-Luma-Upload-Size', '')
+                offset = self.headers.get('X-Luma-Upload-Offset', '')
+                if not re.fullmatch(r'[0-9]{1,10}', total) or not re.fullmatch(r'[0-9]{1,10}', offset):
+                    raise FileError('file_upload_offset', 400)
+                offer = check_upload_offer(self.headers.get('X-Luma-Upload'), name, int(total))
+                progress = store.resume_upload(offer, int(offset), length, generation, self.rfile.read1, authorize)
+                return self.json_response(201 if progress['complete'] else 202, progress, close=True)
 
             if archive:
                 name = 'Luma Outbox.zip'
@@ -307,6 +323,11 @@ class Handler(ProxyRequestHandler):
                         authorize(force=True)
                     self.wfile.write(block)
         except (FileError, OwnerError, OSError) as error:
+            if isinstance(error, OwnerError) and error.reason == 'files_locked':
+                try:
+                    store.discard_pending_upload()
+                except OSError:
+                    pass
             if not started:
                 if isinstance(error, (FileError, OwnerError)):
                     status, reason = error.status, error.reason

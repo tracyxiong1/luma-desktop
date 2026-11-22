@@ -1,5 +1,6 @@
 """Read and publish only the two directories owned by this remote session."""
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ BLOCK_BYTES = 64 * 1024
 MAX_NAME_BYTES = 240
 MAX_BATCH_FILES = 16
 MAX_BATCH_BYTES = 128 * 1024 * 1024
+UPLOAD_RESUME_SECONDS = 600
 CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
                   batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES)
 DIRECTORIES = ('Inbox', 'Outbox', '.staging')
@@ -32,6 +34,25 @@ class FileError(Exception):
         super().__init__(reason)
         self.reason = reason
         self.status = status
+
+
+@dataclass(frozen=True)
+class UploadOffer:
+    ticket: str
+    name: str
+    size: int
+
+
+@dataclass
+class UploadProgress:
+    offer: UploadOffer
+    lock_generation: int
+    temporary: str | None
+    expires: float
+    offset: int = 0
+
+    def reply(self):
+        return dict(offset=self.offset, complete=self.temporary is None)
 
 
 def check_name(name):
@@ -61,6 +82,16 @@ def check_offer(data):
     return name, expected
 
 
+def check_upload_offer(ticket, name, size):
+    if not isinstance(ticket, str) or not re.fullmatch(r'[a-f0-9]{32}', ticket):
+        raise FileError('file_upload_identity', 400)
+    if type(size) is not int or size < 0:
+        raise FileError('file_request', 400)
+    if size > MAX_FILE_BYTES:
+        raise FileError('file_size', 413)
+    return UploadOffer(ticket, check_name(name), size)
+
+
 def blocks(source, size, authorize):
     remaining = size
     while remaining:
@@ -76,6 +107,7 @@ class FileTransfer:
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.Lock()
+        self.pending_upload = None
 
     def prepare(self):
         self.path.mkdir(mode=0o700)
@@ -143,6 +175,14 @@ class FileTransfer:
                     if used > MAX_INBOX_BYTES:
                         raise FileError('inbox_full')
 
+    def publish_upload(self, inbox, staging, temporary, name, size, authorize):
+        self.check_inbox(inbox, name, size)
+        authorize(force=True)
+        try:
+            os.link(temporary, name, src_dir_fd=staging, dst_dir_fd=inbox, follow_symlinks=False)
+        except FileExistsError:
+            raise FileError('file_exists') from None
+
     def upload(self, name, size, read, authorize):
         with self.directories('Inbox', '.staging') as (inbox, staging):
             self.check_inbox(inbox, name, size)
@@ -161,14 +201,84 @@ class FileTransfer:
                         remaining -= len(part)
                     output.flush()
                     os.fsync(output.fileno())
-                self.check_inbox(inbox, name, size)
-                authorize(force=True)
-                try:
-                    os.link(temporary, name, src_dir_fd=staging, dst_dir_fd=inbox, follow_symlinks=False)
-                except FileExistsError:
-                    raise FileError('file_exists') from None
+                self.publish_upload(inbox, staging, temporary, name, size, authorize)
             finally:
                 os.unlink(temporary, dir_fd=staging)
+
+    def discard_pending_upload(self):
+        pending = self.pending_upload
+        if pending and pending.temporary:
+            with self.directories('.staging') as (staging,):
+                try:
+                    os.unlink(pending.temporary, dir_fd=staging)
+                except FileNotFoundError:
+                    pass
+        self.pending_upload = None
+
+    def expire_pending_upload(self, lock_generation):
+        pending = self.pending_upload
+        if pending and (pending.lock_generation != lock_generation or time.monotonic() >= pending.expires):
+            self.discard_pending_upload()
+
+    def find_upload(self, offer):
+        pending = self.pending_upload
+        if pending is None or pending.offer.ticket != offer.ticket:
+            return None
+        if pending.offer != offer:
+            raise FileError('file_upload_identity')
+        return pending
+
+    def upload_progress(self, offer):
+        pending = self.find_upload(offer)
+        return pending.reply() if pending else dict(offset=0, complete=False)
+
+    def resume_upload(self, offer, offset, length, lock_generation, read, authorize):
+        if not 0 <= offset <= offer.size or length > offer.size - offset or (not length and offset < offer.size):
+            raise FileError('file_upload_offset', 400)
+        pending = self.find_upload(offer)
+        if pending and pending.temporary is None:
+            authorize(force=True)
+            return pending.reply()
+        if offset != (pending.offset if pending else 0):
+            raise FileError('file_upload_offset')
+        with self.directories('Inbox', '.staging') as (inbox, staging):
+            self.check_inbox(inbox, offer.name, offer.size)
+            if pending is None:
+                self.discard_pending_upload()
+                temporary = 'upload-' + secrets.token_hex(16)
+                fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                             0o600, dir_fd=staging)
+                os.close(fd)
+                pending = self.pending_upload = UploadProgress(
+                    offer, lock_generation, temporary, time.monotonic() + UPLOAD_RESUME_SECONDS)
+            fd = os.open(pending.temporary, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         dir_fd=staging)
+            with os.fdopen(fd, 'wb', buffering=0) as output:
+                info = os.fstat(output.fileno())
+                if not readable_file(info) or info.st_size != pending.offset:
+                    raise FileError('file_upload_identity')
+                remaining = length
+                while remaining:
+                    authorize()
+                    part = read(min(remaining, BLOCK_BYTES))
+                    if not part:
+                        raise FileError('file_incomplete', 400)
+                    authorize()
+                    written = output.write(part)
+                    pending.offset += written
+                    pending.expires = time.monotonic() + UPLOAD_RESUME_SECONDS
+                    if written != len(part):
+                        raise OSError('could not write the complete upload block')
+                    remaining -= written
+                os.fsync(output.fileno())
+            if pending.offset == offer.size:
+                self.publish_upload(inbox, staging, pending.temporary, offer.name, offer.size, authorize)
+                temporary = pending.temporary
+                pending.temporary = None
+                os.unlink(temporary, dir_fd=staging)
+            else:
+                authorize(force=True)
+        return pending.reply()
 
     @contextmanager
     def download(self, name, expected):
