@@ -17,11 +17,11 @@ from playwright.sync_api import Error as BrowserError
 from validation import wait
 from video_metrics import barcode
 from webrtc_compare import browser_frame
-from webrtc_network import (ADDRESS, BROWSER_ADDRESS, TURN_DESKTOP, TURN_PORTS, browser_network,
-                            interrupted_media_link)
+from webrtc_network import (ADDRESS, BROWSER_ADDRESS, TURN_DESKTOP, TURN_LISTENER_PORT, TURN_PORTS,
+                            TURN_TLS_PORT, browser_network, interrupted_media_link, turn_browser_home)
 
 
-def bound_udp_addresses(pid):
+def process_sockets(pid, *tables):
     process = Path('/proc', str(pid))
     sockets = set()
     for fd in (process / 'fd').iterdir():
@@ -31,9 +31,12 @@ def bound_udp_addresses(pid):
             continue
         if name.startswith('socket:['):
             sockets.add(name[8:-1])
-    return {row[1].split(':', 1)[0] for table in ('udp', 'udp6')
-            for line in (process / 'net' / table).read_text().splitlines()[1:]
-            if (row := line.split())[9] in sockets}
+    return [row for table in tables for line in (process / 'net' / table).read_text().splitlines()[1:]
+            if (row := line.split())[9] in sockets]
+
+
+def bound_udp_addresses(pid):
+    return {row[1].split(':', 1)[0] for row in process_sockets(pid, 'udp', 'udp6')}
 
 
 def process_live(pid):
@@ -99,17 +102,24 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         executable = '/usr/bin/chromium'
         expected_video = {'address': ADDRESS}
         network_report = None
+        turn_transport = json.loads(turn_config.read_text())['transport'] if turn_config else None
         if split_network:
             executable, namespace, network_report = stack.enter_context(
                 browser_network(run, output, turn_fixture, turn_config))
             if turn_fixture:
                 expected_video = {'address': TURN_DESKTOP, 'turn': True}
+                network_report['turn_transport'] = turn_transport
             else:
                 expected_video['client_address'] = BROWSER_ADDRESS
         client_address = expected_video.get('client_address', expected_video['address'])
         start_route = '/video/prepare' if turn_fixture else '/video/offer'
         candidate_type = 'relay' if turn_fixture else 'host'
-        browser = playwright.chromium.launch(executable_path=executable, env=env)
+        browser_env = {key: value for key, value in env.items() if not key.lower().endswith('_proxy')}
+        if turn_transport == 'tls':
+            home = turn_browser_home(output)
+            browser_env = dict(browser_env, HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'),
+                               XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'))
+        browser = playwright.chromium.launch(executable_path=executable, env=browser_env)
         stack.callback(browser.close)
         page = browser.new_page(viewport={'width': 1440, 'height': 920})
         if split_network:
@@ -119,7 +129,17 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         if split_network or hold_seconds:
             page.add_init_script("""globalThis.RTCPeerConnection = new Proxy(RTCPeerConnection, {
                 construct(target, args, newTarget) {
-                    return globalThis.measuredPeer = Reflect.construct(target, args, newTarget);
+                    const peer = globalThis.measuredPeer = Reflect.construct(target, args, newTarget);
+                    globalThis.iceDiagnostics = [];
+                    peer.addEventListener('icecandidateerror', event => {
+                        iceDiagnostics.push({code: event.errorCode, message: event.errorText});
+                    });
+                    peer.addEventListener('icecandidate', event => {
+                        const candidate = event.candidate;
+                        if (candidate) iceDiagnostics.push({type: candidate.type, protocol: candidate.protocol,
+                                                            address: candidate.address});
+                    });
+                    return peer;
                 }
             });""")
         link = (run / 'remote-url').read_text().strip()
@@ -176,11 +196,20 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 wait(lambda: button.get_attribute('aria-pressed') == 'true', 'visible WebRTC video', 12)
             except AssertionError as error:
                 raise AssertionError(f'{error}; HTTP statuses={replies}; '
-                                     f'status={page.locator("#video-status").text_content()}') from error
+                                     f'status={page.locator("#video-status").text_content()}; '
+                                     f'ICE={page.evaluate("globalThis.iceDiagnostics || []")}') from error
             worker = events('video_started')[-1]['pid']
             assert worker not in workers and Path(f'/proc/{worker}').exists()
             addresses = bound_udp_addresses(worker)
-            assert addresses == {socket.inet_aton(ADDRESS)[::-1].hex().upper()}, addresses
+            local_hex = socket.inet_aton(ADDRESS)[::-1].hex().upper()
+            assert addresses <= {local_hex}, addresses
+            if turn_transport in ('tcp', 'tls'):
+                port = TURN_TLS_PORT if turn_transport == 'tls' else TURN_LISTENER_PORT
+                relay_hex = socket.inet_aton(TURN_DESKTOP)[::-1].hex().upper()
+                assert any(row[1].startswith(local_hex + ':') and row[2] == f'{relay_hex}:{port:04X}'
+                           and row[3] == '01' for row in process_sockets(worker, 'tcp'))
+            else:
+                assert addresses == {local_hex}, addresses
             verify_media_runtime(worker, runtime, run / 'remote-video-registry.bin')
             offer_candidates = [line.split() for line in offers[-1]['offer'].splitlines()
                                 if line.startswith('a=candidate:')]
@@ -205,7 +234,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 expected_address = TURN_DESKTOP if turn_fixture else ADDRESS
                 assert (path['address'], path['type'], path['protocol']) == (expected_address, candidate_type, 'udp'), path
                 if turn_fixture:
-                    assert (path['localType'], path['relayProtocol']) == ('relay', 'udp'), path
+                    assert (path['localType'], path['relayProtocol']) == ('relay', turn_transport), path
                 network_report.setdefault('selected_paths', []).append(path)
             workers.append(worker)
 

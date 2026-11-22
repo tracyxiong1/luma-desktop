@@ -23,13 +23,49 @@ TURN_DESKTOP = '198.18.0.2'
 TURN_BROWSER = '198.18.0.6'
 TURN_CLIENT = '198.18.0.5'
 TURN_LISTENER_PORT = 34780
+TURN_TLS_PORT = 53490
 TURN_PORTS = (55000, 55099)
 
 
-def turn_test_config(output):
+def make_turn_certificate(output):
+    ca = output / 'turn-ca.pem'
+    ca_key = output / 'turn-ca.key'
+    cert = output / 'turn-server.pem'
+    key = output / 'turn-server.key'
+    request = output / 'turn-server.csr'
+    extensions = output / 'turn-cert.conf'
+    extensions.write_text(f'subjectAltName=IP:{TURN_DESKTOP},IP:{TURN_BROWSER}\n'
+                          'extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n')
+    with (output / 'turn-certificate.log').open('wb') as log:
+        for command in (
+            ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Luma TURN Test CA',
+             '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', ca_key, '-out', ca],
+            ['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=Luma Test Relay',
+             '-keyout', key, '-out', request],
+            ['x509', '-req', '-in', request, '-CA', ca, '-CAkey', ca_key, '-CAcreateserial',
+             '-days', '1', '-extfile', extensions, '-out', cert],
+        ):
+            subprocess.run(['openssl', *command], check=True, stdout=log, stderr=subprocess.STDOUT)
+    return ca
+
+
+def turn_browser_home(output):
+    home = output / 'tls-browser-home'
+    store = home / '.pki/nssdb'
+    store.mkdir(mode=0o700, parents=True)
+    db = ['certutil', '-d', f'sql:{store}']
+    subprocess.run([*db, '-N', '--empty-password'], check=True)
+    subprocess.run([*db, '-A', '-t', 'C,,', '-n', 'Luma TURN Test CA', '-i', output / 'turn-ca.pem'], check=True)
+    return home
+
+
+def turn_test_config(output, transport='udp'):
     path = output / 'turn.json'
+    port = TURN_TLS_PORT if transport == 'tls' else TURN_LISTENER_PORT
     content = {'address': TURN_DESKTOP, 'ports': TURN_PORTS, 'secret': secrets.token_urlsafe(32),
-               'desktop': f'{TURN_DESKTOP}:{TURN_LISTENER_PORT}', 'browser': f'{TURN_BROWSER}:{TURN_LISTENER_PORT}'}
+               'desktop': f'{TURN_DESKTOP}:{port}', 'browser': f'{TURN_BROWSER}:{port}', 'transport': transport}
+    if transport == 'tls':
+        content['desktop_ca'] = str(make_turn_certificate(output))
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
         json.dump(content, stream)
     return path
@@ -114,15 +150,27 @@ def turn_network(stack, output, browser, prefix, fixture, test_config):
     for source, target in (((), TURN_CLIENT), (prefix, ADDRESS)):
         result = subprocess.run([*source, 'ip', 'route', 'get', target], capture_output=True)
         assert result.returncode != 0, f'Unexpected direct route to {target}'
-    secret = json.loads(test_config.read_text())['secret']
+    settings = json.loads(test_config.read_text())
+    transport = settings['transport']
+    tls = transport == 'tls'
+    port = TURN_TLS_PORT if tls else TURN_LISTENER_PORT
     config = output / 'coturn.conf'
     fields = [
         f'listening-ip={TURN_DESKTOP}', f'listening-ip={TURN_BROWSER}', f'relay-ip={TURN_DESKTOP}',
         f'listening-port={TURN_LISTENER_PORT}', f'min-port={TURN_PORTS[0]}', f'max-port={TURN_PORTS[1]}',
-        'realm=luma-test.invalid', 'use-auth-secret', f'static-auth-secret={secret}', 'no-tcp',
-        'no-tls', 'no-dtls', 'no-cli', 'no-tcp-relay', 'relay-threads=1', 'user-quota=4',
+        'realm=luma-test.invalid', 'use-auth-secret', f'static-auth-secret={settings["secret"]}',
+        'no-dtls', 'no-cli', 'no-tcp-relay', 'relay-threads=1', 'user-quota=4',
         f'userdb={output / "coturn.db"}', f'pidfile={output / "coturn.pid"}', 'log-file=stdout',
     ]
+    if transport != 'tcp':
+        fields.append('no-tcp')
+    if transport != 'udp':
+        fields.append('no-udp')
+    if tls:
+        fields.extend((f'tls-listening-port={TURN_TLS_PORT}', f'cert={output / "turn-server.pem"}',
+                       f'pkey={output / "turn-server.key"}'))
+    else:
+        fields.append('no-tls')
     with os.fdopen(os.open(config, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
         stream.write('\n'.join(fields) + '\n')
     log = stack.enter_context((output / 'coturn.log').open('wb'))
@@ -132,8 +180,11 @@ def turn_network(stack, output, browser, prefix, fixture, test_config):
     for _ in range(40):
         if daemon_process.poll() is not None:
             break
-        sockets = subprocess.check_output([*relay, 'ss', '-Hlun', f'sport = :{TURN_LISTENER_PORT}'], text=True)
-        if all(f'{address}:{TURN_LISTENER_PORT}' in sockets for address in (TURN_DESKTOP, TURN_BROWSER)):
+        family = '-Hlun' if transport == 'udp' else '-Hltn'
+        sockets = subprocess.check_output([*relay, 'ss', family, f'sport = :{port}'], text=True)
+        if all(f'{address}:{port}' in sockets for address in (TURN_DESKTOP, TURN_BROWSER)):
+            if transport != 'udp':
+                assert not subprocess.check_output([*relay, 'ss', '-Hlun', f'sport = :{port}'], text=True).strip()
             return 'luma-browser'
         time.sleep(.1)
     raise RuntimeError('Private coturn listeners did not start; see coturn.log')

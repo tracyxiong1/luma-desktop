@@ -205,7 +205,7 @@ def video_receiver(session, size, browser_env, retransmission):
 
 
 def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle,
-            split_network, turn_fixture, hold_seconds):
+            split_network, turn_fixture, turn_transport, hold_seconds):
     use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
@@ -237,7 +237,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
         launcher.chmod(0o700)
         session_command.extend(['--remote-video-address', ADDRESS, '--session-locker', launcher])
         if turn_fixture:
-            turn_config = turn_test_config(output)
+            turn_config = turn_test_config(output, turn_transport)
             session_command.extend(['--remote-video-turn-config', turn_config])
         elif split_network:
             session_command.extend(['--remote-video-client-address', BROWSER_ADDRESS])
@@ -337,6 +337,8 @@ def main():
                         help='place the browser and desktop on separate isolated network endpoints')
     parser.add_argument('--turn-fixture', type=Path,
                         help='test through a private coturn extracted runtime with no direct route')
+    parser.add_argument('--turn-transport', choices=('udp', 'tcp', 'tls'), default='udp',
+                        help='client-to-TURN transport used by the private fixture')
     parser.add_argument('--video-hold-seconds', type=int, default=0,
                         help='sample sustained decoded video while the native fixture animates')
     parser.add_argument('--without-rtx', action='store_true',
@@ -347,6 +349,8 @@ def main():
         if not (args.turn_fixture / 'usr/bin/turnserver').is_file():
             parser.error('--turn-fixture requires a runtime containing usr/bin/turnserver')
         args.split_network = True
+    elif args.turn_transport != 'udp':
+        parser.error('--turn-transport requires --turn-fixture')
     if args.installed_bundle and not args.gateway_signaling:
         parser.error('--installed-bundle requires --gateway-signaling')
     if args.split_network and not args.gateway_signaling:
@@ -369,7 +373,7 @@ def main():
             shape_link(interface, rate)
         result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
                               not args.without_rtx, args.installed_bundle, args.split_network, args.turn_fixture,
-                              args.video_hold_seconds),
+                              args.turn_transport, args.video_hold_seconds),
                       passed=True)
     except Exception as error:
         result['error'] = repr(error)

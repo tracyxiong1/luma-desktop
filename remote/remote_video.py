@@ -61,7 +61,9 @@ class TurnRelay:
                 if len(content) > 4096:
                     raise ValueError()
                 config = json.loads(content)
-                if not isinstance(config, dict) or set(config) != {'address', 'ports', 'desktop', 'browser', 'secret'}:
+                required = {'address', 'ports', 'desktop', 'browser', 'secret'}
+                if (not isinstance(config, dict) or not required <= config.keys()
+                        or config.keys() - required - {'transport', 'desktop_ca'}):
                     raise ValueError()
                 address = private_video_address(config['address'])
                 if address.is_loopback:
@@ -75,6 +77,16 @@ class TurnRelay:
                 self.desktop = self.endpoint(config['desktop'])
                 self.browser = self.endpoint(config['browser'])
                 self.secret = config['secret'].encode('ascii')
+                self.transport = config.get('transport', 'udp')
+                if self.transport not in ('udp', 'tcp', 'tls'):
+                    raise ValueError()
+                self.desktop_ca = None
+                if 'desktop_ca' in config:
+                    if self.transport != 'tls' or not config['desktop_ca']:
+                        raise ValueError()
+                    self.desktop_ca = path.parent / Path(config['desktop_ca']).expanduser()
+                    if not self.desktop_ca.is_file():
+                        raise ValueError()
             except (ValueError, TypeError, RecursionError, KeyError):
                 raise ValueError('Invalid private TURN config') from None
 
@@ -101,12 +113,19 @@ class TurnRelay:
 
     def ice_server(self, lease):
         username, credential = self.credentials(lease, 'browser')
-        return {'urls': f'turn:{self.browser}?transport=udp', 'username': username, 'credential': credential}
+        scheme, transport = ('turns', 'tcp') if self.transport == 'tls' else ('turn', self.transport)
+        return {'urls': f'{scheme}:{self.browser}?transport={transport}',
+                'username': username, 'credential': credential}
 
     def worker_config(self, lease):
         username, password = self.credentials(lease, 'desktop')
-        return {'url': f'turn://{quote(username, safe="")}:{quote(password, safe="")}@{self.desktop}',
-                'address': self.address, 'ports': self.ports}
+        transport = 'tcp' if self.transport == 'tls' else self.transport
+        credentials = f'{quote(username, safe="")}:{quote(password, safe="")}'
+        config = {'url': f'turn://{credentials}@{self.desktop}?transport={transport}',
+                  'address': self.address, 'ports': self.ports}
+        if self.transport == 'tls':
+            config['tls'] = {'ca': str(self.desktop_ca) if self.desktop_ca else None}
+        return config
 
 
 def check_offer(offer, address, relay_ports=None):

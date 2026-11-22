@@ -17,6 +17,8 @@ gi.require_version('GstSdp', '1.0')
 gi.require_version('GstWebRTC', '1.0')
 from gi.repository import Gst, GstSdp, GstWebRTC
 
+from webrtc_turn_tls import tls_turn_url
+
 
 def request(peer, signal, *arguments):
     changed = threading.Event()
@@ -139,7 +141,13 @@ def main():
             raise RuntimeError('Media worker lost its owning gateway')
     assert ctypes.CDLL('libX11.so.6').XInitThreads() != 0
     Gst.init(None)
-    run(config)
+    turn = config.get('turn')
+    if turn and 'tls' in turn:
+        with tls_turn_url(turn['url'], config['ice_address'], turn['tls']['ca']) as url:
+            turn['url'] = url
+            run(config)
+    else:
+        run(config)
 
 
 if __name__ == '__main__':
