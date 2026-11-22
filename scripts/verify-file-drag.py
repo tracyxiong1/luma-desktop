@@ -103,7 +103,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         def settled(after=-1):
             state = files()
             return (state['generation'] > after and state['generation'] == state['ui']['generation']
-                    and not state['busy'] and not state['task_busy'] and not state['ui']['breadcrumbsMoving'])
+                    and not state['busy'] and not state['task_busy'] and not state['ui']['breadcrumbsMoving']
+                    and not state['ui'].get('fileDragActive', False))
 
         def crumb(path):
             depth = len(path.parts) - 1
@@ -123,7 +124,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches the source Files window')
             if mode == 'move':
                 desk.send('keydown', 'Shift_L')
-            drag(origin, target(parent), None)
+            # The destination can move as the previous task settles.
+            desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
+            wait(lambda: files()['ui'].get('fileDragActive'), 'Files starts the actual drag')
+            dest = target(parent)
+            desk.send('mousemove', *dest, 'sleep', .08, 'mousemove', dest[0]+2, dest[1])
             wait(lambda: (item := crumb(parent)) and item.get('mode') == mode, 'breadcrumb highlights the drop mode')
 
         def finish(moving=False):
@@ -233,7 +238,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         def settled():
             state = files()
-            return not state['task_busy'] and not state['busy'] and state['generation'] == state['ui']['generation']
+            return (not state['task_busy'] and not state['busy'] and state['generation'] == state['ui']['generation']
+                    and not state['ui'].get('fileDragActive', False))
 
         def local_drag(path, target, mode='copy'):
             wait(settled, 'source and Locations geometry are current')
