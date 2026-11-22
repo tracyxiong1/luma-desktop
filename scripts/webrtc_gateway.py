@@ -39,7 +39,18 @@ def process_live(pid):
         return False
 
 
-def verify_gateway(playwright, env, run, output, get_geometry, commands):
+def verify_media_runtime(pid, runtime, registry):
+    maps = Path(f'/proc/{pid}/maps').read_text().splitlines()
+    library_names = ('libgstreamer-1.0.so.', 'libgstwebrtc.so', 'libgstcoreelements.so', 'libnice.so.')
+    for name in library_names:
+        paths = {Path(fields[-1]) for line in maps if len(fields := line.split(maxsplit=5)) == 6
+                 and Path(fields[-1]).name.startswith(name)}
+        assert len(paths) == 1 and all(path.is_relative_to(runtime) for path in paths), (name, paths)
+    env = Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
+    assert b'GST_REGISTRY=' + os.fsencode(registry) in env and registry.is_file()
+
+
+def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime):
     browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', env=env)
     try:
         page = browser.new_page(viewport={'width': 1440, 'height': 920})
@@ -97,6 +108,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands):
             assert worker not in workers and Path(f'/proc/{worker}').exists()
             addresses = bound_udp_addresses(worker)
             assert addresses == {socket.inet_aton(ADDRESS)[::-1].hex().upper()}, addresses
+            verify_media_runtime(worker, runtime, run / 'remote-video-registry.bin')
             workers.append(worker)
 
         def stopped(worker):
@@ -205,6 +217,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands):
                 'lock_reaps_worker_and_blocks_offers': True,
                 'lock_notice_to_rfb_ms': lock_notice_ms,
                 'worker_exits_on_gateway_crash': True, 'udp_bound_only_to_configured_address': True,
+                'worker_uses_selected_media_runtime_and_session_registry': True,
                 'authentication_origin_candidate_and_stale_attempt_checks': True}}
     finally:
         browser.close()

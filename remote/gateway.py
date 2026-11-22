@@ -859,8 +859,9 @@ def main():
     server.record_event = record
     server.input_owner = InputOwner(server.runtime, args.source_epoch, args.exporter_pid,
                                     args.exporter_start_ticks, record)
-    server.video = (RemoteVideo(ROOT, args.video_runtime, args.video_address, os.environ['DISPLAY'],
-                                args.video_window, server.input_owner, server.stopping, record)
+    server.video = (RemoteVideo(ROOT, args.video_runtime, args.run / 'remote-video-registry.bin',
+                                args.video_address, os.environ['DISPLAY'], args.video_window,
+                                server.input_owner, server.stopping, record)
                     if args.video_address else None)
     if (args.run / 'remote-source-fault.json').exists():
         server.input_owner.fail('source_fault_recorded')

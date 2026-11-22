@@ -13,6 +13,7 @@ import threading
 import time
 
 from input_owner import OwnerError
+from webrtc_runtime import worker_environment
 
 MAX_OFFER = 16384
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -127,20 +128,12 @@ class VideoJob:
 
 
 class RemoteVideo:
-    def __init__(self, root, runtime, address, display, window, owner, stopping, record):
+    def __init__(self, root, runtime, registry, address, display, window, owner, stopping, record):
         self.address = video_address(address)
         self.display, self.window = display, window
         self.owner, self.stopping, self.record = owner, stopping, record
-        libraries = runtime / 'root/usr/lib/x86_64-linux-gnu'
-        plugins = runtime / 'plugins'
-        if not (plugins / 'libgstwebrtc.so').is_file():
-            raise RuntimeError('Run scripts/bootstrap-webrtc.sh before enabling remote video')
         self.command = [root / '.local/venv/bin/python', root / 'scripts/webrtc_media_worker.py']
-        self.env = dict(os.environ, LD_LIBRARY_PATH=str(libraries),
-                        GI_TYPELIB_PATH=str(libraries / 'girepository-1.0'),
-                        PYTHONPATH=str(runtime / 'root/usr/lib/python3/dist-packages'),
-                        GST_PLUGIN_PATH='', GST_PLUGIN_SYSTEM_PATH=f'{plugins}:/usr/lib/x86_64-linux-gnu/gstreamer-1.0',
-                        GST_REGISTRY=str(runtime / 'registry.bin'))
+        self.env = dict(os.environ, **worker_environment(runtime, registry))
         self.lock = threading.Lock()
         self.job = None
 

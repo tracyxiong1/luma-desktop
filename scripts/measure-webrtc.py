@@ -24,6 +24,7 @@ from qt_runtime import prepare
 from validation import wait
 from webrtc_compare import compare_live
 from webrtc_gateway import ADDRESS, verify_gateway
+from webrtc_runtime import worker_environment
 from webrtc_switch import verify_switch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,15 +203,28 @@ def video_receiver(session, size, browser_env, retransmission):
             web.join()
 
 
-def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission):
+def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle):
     use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
-    for name in ('LD_LIBRARY_PATH', 'GI_TYPELIB_PATH', 'PYTHONPATH', 'GST_PLUGIN_PATH',
-                 'GST_PLUGIN_SYSTEM_PATH', 'GST_REGISTRY'):
-        session_env.pop(name, None)
+    session_root, prepare_qt = ROOT, prepare
+    media_runtime = Path(session_env.get('LUMA_WEBRTC_RUNTIME', ROOT / '.local/webrtc')).resolve()
     session_command = [ROOT / 'scripts/run-session.sh', '--profile', 'release',
                        '--output-dir', run, '--with-remote' if use_rfb else '--with-demo']
+    if installed_bundle:
+        from releasectl import Releases
+
+        store, name = installed_bundle
+        releases = Releases(Path(store))
+        session_root, bundle_manifest = releases.validate(name)
+        media_runtime = session_root / '.local/webrtc'
+        session_env['LUMA_WEBRTC_RUNTIME'] = str(output / 'invalid-external-runtime')
+        session_env.pop('LUMA_QT_RUNTIME_PREFIX', None)
+        prepare_qt = runpy.run_path(str(session_root / 'scripts/qt_runtime.py'))['prepare']
+        session_command = ['/usr/bin/python3', ROOT / 'scripts/releasectl.py', '--store', releases.store,
+                           'launch', '--bundle', name, '--', '--output-dir', run, '--with-remote']
+    if not gateway_signaling:
+        os.environ.update(worker_environment(media_runtime, output / 'prototype-registry.bin'))
     if gateway_signaling:
         locker = runpy.run_path(str(ROOT / 'scripts/verify-session-lock.py'))['build_fixture'](output)[0]
         commands = output / 'locker-commands'
@@ -227,17 +241,19 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
             if manifest.is_file():
                 return json.loads(manifest.read_text())
 
-        session = wait(started, 'independent Luma Wayland session', 25)
+        session = wait(started, 'independent Luma Wayland session', 60 if installed_bundle else 25)
         executable = Path('/proc', str(session['compositor_pid']), 'exe')
         with executable.open('rb') as running:
             binary = hashlib.file_digest(running, 'sha256').hexdigest()
         assert binary == session['compositor_build']['sha256']
-        qt_env, _ = prepare(dict(session_env, XDG_RUNTIME_DIR=session['runtime'],
+        if installed_bundle:
+            assert executable.resolve() == session_root / 'target' / bundle_manifest['profile'] / 'luma-compositor'
+        qt_env, _ = prepare_qt(dict(session_env, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
             QT_IM_MODULE='none', XDG_CONFIG_HOME=str(output / 'qt-config'), XDG_CACHE_HOME=str(output / 'qt-cache')),
             'luma')
-        load_command = [ROOT / '.local/venv/bin/python', ROOT / 'tests/clients/render_probe.py']
+        load_command = [session_root / '.local/venv/bin/python', session_root / 'tests/clients/render_probe.py']
         if not use_rfb:
             load_command.append('--background-load')
         with launch(load_command, qt_env, output / 'motion.log') as workload, ControlClient(session['runtime']) as control:
@@ -260,7 +276,8 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
             outcome = {'negotiated_rtx': retransmission}
             if gateway_signaling:
                 with sync_playwright() as playwright:
-                    outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands))
+                    outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands,
+                                                  media_runtime))
             elif switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
@@ -286,6 +303,10 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
     stopped = json.loads((run / 'session.json').read_text())
     assert cleanup['server_exit'] == 0 and not cleanup['preserved'], cleanup
     assert stopped['session_status'] == 'stopped' and stopped['session_failure'] is None
+    if installed_bundle:
+        assert releases.validate(name) == (session_root, bundle_manifest)
+        outcome['installed_bundle'] = {'commit': bundle_manifest['commit'], 'name': name,
+                                       'sealed_after_run': True, 'video': bundle_manifest['remote']['video']}
     return {**outcome, 'cleanup': True}
 
 
@@ -299,9 +320,13 @@ def main():
                       help='verify browser switching between video and the existing RFB canvas')
     mode.add_argument('--gateway-signaling', action='store_true',
                       help='verify the product direct video route on the private test link')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='exercise gateway signaling from an installed bundle')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
+    if args.installed_bundle and not args.gateway_signaling:
+        parser.error('--installed-bundle requires --gateway-signaling')
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:
@@ -313,7 +338,7 @@ def main():
               'private_network_namespace': True}
     try:
         result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
-                              not args.without_rtx), passed=True)
+                              not args.without_rtx, args.installed_bundle), passed=True)
     except Exception as error:
         result['error'] = repr(error)
         raise

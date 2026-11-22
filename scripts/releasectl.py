@@ -29,6 +29,7 @@ BUILD_CACHE = ('cargo', 'rustup', 'downloads')
 QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 MANIFEST = 'bundle.json'
 REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
+VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
 
 
 def version_name(value):
@@ -173,6 +174,21 @@ def prepare_remote(candidate):
     return dict(exporter_sha256=checked['binary_sha256'], build_manifest_sha256=checked['build_manifest_sha256'])
 
 
+def prepare_video(candidate):
+    depot = ROOT/'.local/webrtc/debs'
+    lock = (candidate/VIDEO_PACKAGES).read_bytes()
+    with tempfile.TemporaryDirectory(prefix='.webrtc-packages-', dir=candidate) as temporary:
+        for row in lock.decode().splitlines():
+            checksum, name = row.split()
+            if (not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.+~%-]*\.deb', name)
+                    or not re.fullmatch(r'[0-9a-f]{64}', checksum)):
+                raise ValueError('Invalid WebRTC package lock entry')
+            shutil.copyfile(depot/name, Path(temporary)/name)
+        subprocess.run(['bash', 'scripts/bootstrap-webrtc.sh', '--from-debs', temporary],
+                       cwd=candidate, env=bundle_environment(), check=True, stdout=sys.stderr)
+    return dict(package_lock_sha256=hashlib.sha256(lock).hexdigest())
+
+
 def build(candidate, profile):
     env = dict(bundle_environment(), CARGO_TARGET_DIR=str(candidate/'target'))
     for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
@@ -267,7 +283,9 @@ class Releases:
                 release_reference(value[name])
         return value
 
-    def stage(self, name, revision, profile, *, with_remote=False):
+    def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False):
+        if with_remote_video and not with_remote:
+            raise ValueError('--with-remote-video requires --with-remote')
         target = self.versions/name
         if os.path.lexists(target):
             raise FileExistsError(f'Bundle already exists: {name}')
@@ -276,6 +294,8 @@ class Releases:
             commit = archive_revision(revision, candidate)
             prepare_runtime(candidate)
             remote = prepare_remote(candidate) if with_remote else None
+            if with_remote_video:
+                remote['video'] = prepare_video(candidate)
             build(candidate, profile)
             payload = fingerprint(candidate, seal=True)
             manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
@@ -384,6 +404,11 @@ class Releases:
         if name is None:
             raise ValueError('Activate a desktop bundle or select one with --bundle')
         directory, manifest = self.validate(name)
+        env = bundle_environment()
+        env['LUMA_WEBRTC_RUNTIME'] = str(directory/'.local/webrtc')
+        video_requested = any(option.split('=', 1)[0] == '--remote-video-address' for option in arguments)
+        if video_requested and 'video' not in manifest.get('remote', {}):
+            raise ValueError('Stage this version with --with-remote-video before enabling remote video')
         if '--with-remote' in arguments:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
@@ -393,7 +418,7 @@ class Releases:
         # Resolve the selected release once. All children and restarts use
         # the same physical path even when a new release becomes active.
         os.execve('/usr/bin/bash', ['bash', str(launch), '--output-dir', str(run), *arguments,
-                                   '--profile', manifest['profile']], bundle_environment())
+                                   '--profile', manifest['profile']], env)
 
 
 def main():
@@ -406,6 +431,7 @@ def main():
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
+    stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
     export.add_argument('name', type=release_reference)
     export.add_argument('archive', type=Path)
@@ -430,7 +456,8 @@ def main():
     try:
         releases = Releases(args.store, args.system_root)
         if args.command == 'stage':
-            result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote)
+            result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
+                                    with_remote_video=args.with_remote_video)
         elif args.command == 'export':
             result = releases.export(args.name, args.archive)
         elif args.command == 'install':

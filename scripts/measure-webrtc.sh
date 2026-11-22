@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-runtime="${LUMA_WEBRTC_RUNTIME:-$root/.local/webrtc}"
-runtime="$(realpath "$runtime")"
-libraries="$runtime/root/usr/lib/x86_64-linux-gnu"
-test -f "$runtime/plugins/libgstwebrtc.so"
-export LD_LIBRARY_PATH="$libraries"
-export GI_TYPELIB_PATH="$libraries/girepository-1.0"
-export PYTHONPATH="$runtime/root/usr/lib/python3/dist-packages"
-export GST_PLUGIN_PATH=""
-export GST_PLUGIN_SYSTEM_PATH="$runtime/plugins:/usr/lib/x86_64-linux-gnu/gstreamer-1.0"
-export GST_REGISTRY="$runtime/registry.bin"
 export LUMA_ORIGIN_NETNS="$(readlink /proc/self/ns/net)"
 export LUMA_WEBRTC_TEST_RATE_KBIT="${LUMA_WEBRTC_TEST_RATE_KBIT:-}"
 if [[ -n "$LUMA_WEBRTC_TEST_RATE_KBIT" && ! "$LUMA_WEBRTC_TEST_RATE_KBIT" =~ ^[1-9][0-9]*$ ]]; then

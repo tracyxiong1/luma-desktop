@@ -10,6 +10,8 @@ d38e5b5b40e8a94253d7e4ee9828fffb83b0e84b34948bd11809de395feca3d4  gstreamer1.0-p
 2734bb29083e9b80ecdc273f9af43937b6d34900c9674e128f4abeeffc715885  libgirepository-1.0-1_1.74.0-3_amd64.deb
 d8af2430b886d8b5fb037bd90eaabf71eb631e6bb482a0bd6ee1d0453e2f4b14  libgssdp-1.6-0_1.6.2-2_amd64.deb
 f2dda479e2d19a880ba6446323dd3d6dbeb23a0cf0b4fa6bcf43ececb691a2a1  libgstreamer-plugins-bad1.0-0_1.22.0-4+deb12u7_amd64.deb
+28a543ac3b395b38dac16e98597a3a2d1b09b0183ac6ec70675c5d468dfb4874  libgstreamer-plugins-base1.0-0_1.22.0-3+deb12u6_amd64.deb
+97fa34146e892871db0b60b70494b238519c5ae906ddbdd31c39a5a77b5e5499  libgstreamer1.0-0_1.22.0-2+deb12u1_amd64.deb
 9ad541d58899b8fb715231abfc4cd9f244fc814be95f7420ee5cdd02879d27f2  libgupnp-1.6-0_1.6.3-1_amd64.deb
 44eceb18ffd690318aec7f9b36e274b01e7dfcde2aa9f170d822a0feb3c0547f  libgupnp-igd-1.0-4_1.2.0-3_amd64.deb
 ce9618f0d3b5b756f00b2f7ec55a927c27ae1035d1d3e7f036ace324d90d61f3  libnice10_0.1.21-1_amd64.deb
