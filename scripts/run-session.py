@@ -212,6 +212,8 @@ def main():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--with-x11-ime", action="store_true",
+                        help="also enable XIM on the session's private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
     parser.add_argument("--with-screen-text", action="store_true",
@@ -246,6 +248,8 @@ def main():
     parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
     args = parser.parse_args()
+    if args.with_x11_ime and (not args.with_ime or not (args.with_x11 or args.with_gtk4_x11)):
+        parser.error('--with-x11-ime requires --with-ime and XWayland (--with-x11 or --with-gtk4-x11)')
     widget_rows = DEFAULT_WIDGETS if args.with_widgets else None
     widget_sandbox = None
     if args.allow_widget_extensions and args.widget_manifest is None:
@@ -701,6 +705,8 @@ def main():
             bus_env.pop(name, None)
         if xdisplay is not None:
             bus_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
+            if args.with_x11_ime:
+                bus_env['XMODIFIERS'] = '@im=fcitx'
         apply_gtk3(bus_env, gtk3_runtime)
         session_bus = launch(['setpriv', '--pdeathsig', 'TERM', 'dbus-daemon', '--session', '--nofork',
                               f'--address={bus_address}'],
@@ -736,7 +742,12 @@ def main():
                 pass
             ime_env = dict(env, WAYLAND_DEBUG=os.environ.get('LUMA_IME_WAYLAND_DEBUG', '0'))
             ime_env.pop('DISPLAY', None)
-            ime = launch(['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui'], 'ime', ime_env)
+            ime_command = ['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui']
+            if args.with_x11_ime:
+                ime_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
+                ime_command.append('--xwayland-xim')
+                env['XMODIFIERS'] = '@im=fcitx'
+            ime = launch(ime_command, 'ime', ime_env)
             def ime_ready():
                 with ControlClient(runtime) as control:
                     state = control.state()['state']
@@ -899,8 +910,7 @@ def main():
                                LUMA_GTK_STATE_LOG=str(run / "x11-state.json"),
                                LUMA_GTK_GEOMETRY_LOG=str(run / "x11-geometry.json"))
                 x11_env.pop("WAYLAND_DISPLAY", None)
-                # Native text-input-v3 does not provide XIM to X11 clients.
-                x11_env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
+                x11_env['GTK_IM_MODULE'] = 'xim' if args.with_x11_ime else 'gtk-im-context-simple'
                 apply_gtk3(x11_env, gtk3_runtime)
                 x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env,
                              hold_application=True)
@@ -1117,7 +1127,7 @@ def main():
                     "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     "xwayland_pid": xwayland_pid,
-                    "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions,
+                    "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
                     "portal_backend_pid": portal_backend.pid if portal_backend else None,
                     "portal_frontend_pid": portal_frontend.pid if portal_frontend else None,
                     "portal_permission_pid": portal_permission.pid if portal_permission else None,
@@ -1307,8 +1317,7 @@ def main():
                 if len(ime_restarts) < 5:
                     ime_restarts.append(now)
                     children.remove(ime)
-                    ime = launch(['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui'],
-                                 f"ime-{manifest['ime_restarts'] + 1}", ime_env)
+                    ime = launch(ime_command, f"ime-{manifest['ime_restarts'] + 1}", ime_env)
                     manifest['ime_pid'] = ime.pid
                     manifest['ime_restarts'] += 1
                     manifest['ime_status'] = 'restarting'

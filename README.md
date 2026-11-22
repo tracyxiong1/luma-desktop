@@ -304,7 +304,9 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 在文本框中按 Ctrl+Space 切换中英文，键入拼音后按空格或候选序号提交。
 当前依赖宿主已安装的 Fcitx/Pinyin 包，启动时按 `dependencies/ime-host-packages.tsv`
-核对版本；使用独立配置、词库数据和 D-Bus，不替换原有桌面输入法。X11 中文尚未接入。
+核对版本。Fcitx 使用该会话的配置、词库数据和 D-Bus。
+
+XWayland GTK3 样例可通过 XIM 输入中文。启动时同时加入 `--with-gtk --with-x11 --with-ime --with-x11-ime`。在 X11 文本框按 **Ctrl+Space**，键入拼音，用空格、候选序号或点击提交。Fcitx 在该会话的私有 XWayland 显示注册 XIM，原生 Wayland 应用继续使用 text-input-v3。
 输入法意外退出会自动恢复，连续失败后停止重试，可用 `sessionctl.py <会话目录> restart-ime` 恢复。
 
 浏览器访问实验入口：
