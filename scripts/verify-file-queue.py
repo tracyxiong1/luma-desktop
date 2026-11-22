@@ -76,7 +76,8 @@ def main():
                 return db.execute('SELECT id,position,request,state FROM items WHERE batch=? ORDER BY position',(batch,)).fetchall()
         def batch(events,batch_id):return next(b for e in reversed(events)if e.get('event')=='batches'for b in e['batches']if b['id']==batch_id)
         def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
-        def check_full_volume(volume, share_state):
+        def check_full_volume(volume, share_state, prior=None):
+            nonlocal worker
             block=1024*1024
             with tempfile.TemporaryDirectory(dir=volume,prefix='file-space-') as mounted:
                 root=Path(mounted);target=root/'replacement';target.write_bytes(b'original destination')
@@ -85,15 +86,29 @@ def main():
                 with ballast.open('wb') as stream:
                     os.posix_fallocate(stream.fileno(),0,8*block)
                 original_env=env.copy()
+                original_worker=worker
                 env['XDG_DATA_HOME']=str(root/'data')
                 if share_state:
                     env['XDG_STATE_HOME']=str(root/'state')
                 try:
+                    if prior:
+                        worker=prior
                     batch_id=enqueue([item(source,target)])
                     events=finish(start(dict(operation='run_batch',target_id=batch_id)),choice='replace')
                     failure=batch(events,batch_id)
                     assert failure['counts']=={'failed':1},failure
-                    assert failure['state']=='failed' and all(e.get('event')!='error' for e in events)
+                    if prior:
+                        ledger=root/'state/luma/file-queue/queue.sqlite3'
+                        with sqlite3.connect(ledger) as db:
+                            assert db.execute('SELECT state FROM batches WHERE id=?',(batch_id,)).fetchone()==('running',)
+                        ballast.unlink()
+                        worker=original_worker
+                        failure=batch(command('history'),batch_id)
+                        with sqlite3.connect(ledger) as db:
+                            assert db.execute('SELECT state FROM batches WHERE id=?',(batch_id,)).fetchone()==('failed',)
+                    else:
+                        assert all(e.get('event')!='error' for e in events)
+                    assert failure['state']=='failed'
                     detail=next(e['batch'] for e in command('batch_details',target_id=batch_id) if e.get('event')=='batch_details')
                     child=detail['items'][0]
                     receipt_dir=Path(env['XDG_STATE_HOME'])/'luma/file-tasks'
@@ -101,19 +116,19 @@ def main():
                     before=receipt_path.read_bytes()
                     receipt=json.loads(before)
                     assert child['state']=='failed' and child['can_retry'] and receipt['stage_removed']
-                    assert 'ran out of space' in child['message']
+                    assert ('No space left' if prior else 'ran out of space') in child['message']
                     assert 0<receipt['bytes_done']<receipt['bytes_total']==6*block
                     assert receipt['mutations']==[] and not list(root.glob('.luma-task-*'))
                     assert source.read_bytes()==b'x'*(6*block) and target.read_bytes()==b'original destination'
                     assert not (root/'data/Trash').exists()
-                    if share_state:
+                    if share_state and not prior:
                         events=finish(start(dict(operation='move',source=str(source),destination=str(target))),choice='replace')
                         move=next(e['task'] for e in reversed(events) if e.get('event')=='task')
                         assert move['state']=='failed' and move['stage_removed'] and not move['mutations']
                         assert 'ran out of space' in move['message'] and not move.get('source_trash')
                         assert source.read_bytes()==b'x'*(6*block) and target.read_bytes()==b'original destination'
                         assert not list(root.glob('.luma-task-*')) and all(e.get('event')!='error' for e in events)
-                    ballast.unlink()
+                    ballast.unlink(missing_ok=True)
                     admission=command('retry_batch_item',target_id=child['id'])
                     retry_id=next(e['batch']['id'] for e in admission if e.get('event')=='batch_accepted')
                     events=finish(start(dict(operation='run_batch',target_id=retry_id)),choice='replace')
@@ -122,9 +137,13 @@ def main():
                     command('undo',target_id=detail['items'][0]['id'])
                     assert target.read_bytes()==b'original destination' and receipt_path.read_bytes()==before
                 finally:
+                    worker=original_worker
                     env.update(original_env)
             label='destination and task state' if share_state else 'destination only'
-            check('real ENOSPC on '+label+' preserves files and permits Retry and Undo after space is freed')
+            if prior:
+                check('old batch left running after real ENOSPC becomes retryable from its durable failed receipt')
+            else:
+                check('real ENOSPC on '+label+' preserves files and permits Retry and Undo after space is freed')
 
         def check_full_receipt_after_rename(volume):
             with tempfile.TemporaryDirectory(dir=volume,prefix='receipt-space-') as mounted:
@@ -179,6 +198,10 @@ raise SystemExit(w.main())
                 check_full_volume(volume,share_state=False)
                 check_full_volume(volume,share_state=True)
                 check_full_receipt_after_rename(volume)
+                prior_root=base/'before-space-fix';prior_root.mkdir()
+                for name in ('task_worker.py','file_queue.py','recovery.py'):
+                    (prior_root/name).write_bytes(subprocess.check_output(['git','show',f'd6ef313:files/{name}'],cwd=ROOT))
+                check_full_volume(volume,share_state=True,prior=prior_root/'task_worker.py')
             originals=[]
             for i in range(3):
                 p=base/f'source-{i}.txt';p.write_text('original '+str(i));originals.append(p)

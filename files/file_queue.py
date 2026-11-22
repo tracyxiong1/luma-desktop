@@ -71,6 +71,17 @@ def settled_state(batch):
     return 'partial'
 
 
+def finished_run_state(batch):
+    counts = batch['counts']
+    if counts.get('cancelled'):
+        return 'cancelled'
+    if counts.get('completed') == batch['total']:
+        return 'completed'
+    if counts.get('skipped') == batch['total']:
+        return 'skipped'
+    return 'partial' if counts.get('completed') else 'failed'
+
+
 def reconcile_item(db, directory, item):
     receipt = item_receipt(directory, item['id'])
     state = receipt.get('state')
@@ -89,7 +100,12 @@ def history(directory,idle=False):
                 with transaction(db):
                     for item in db.execute('SELECT id,state FROM items WHERE batch=? AND state IN ("running","needs_attention","completed")',(row['id'],)).fetchall():
                         reconcile_item(db, directory, item)
-                row.update(summary(db,row['id']))
+                    row.update(summary(db,row['id']))
+                    # The global mutation lock is held. Receipts may have settled
+                    # every item before a previous worker lost its final DB write.
+                    if row['state']=='running' and row['counts'].keys()<={'completed','failed','skipped','cancelled'}:
+                        row['state']=finished_run_state(row)
+                        db.execute('UPDATE batches SET state=? WHERE id=?',(row['state'],row['id']))
                 if row['state'] in ('running','needs_attention','partial','completed'):
                     row['state'] = settled_state(row)
                 elif row['counts'].get('needs_attention'):
@@ -275,8 +291,7 @@ def run(request,channel,directory):
                 if state=='needs_attention':
                     with transaction(db):db.execute('UPDATE batches SET state="needs_attention" WHERE id=?',(batch_id,))
                     return
-            value=summary(db,batch_id);states=value['counts']
-            state='completed' if states.get('completed',0)==value['total'] else ('skipped' if states.get('skipped',0)==value['total'] else ('partial' if states.get('completed') else 'failed'))
+            state=finished_run_state(summary(db,batch_id))
             with transaction(db):db.execute('UPDATE batches SET state=? WHERE id=?',(state,batch_id))
         except w.Cancelled:
             with transaction(db):
