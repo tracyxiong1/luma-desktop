@@ -29,6 +29,7 @@ from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_remote import _transport, verify_frame_encoding
 from network_fault import FaultProxy
@@ -41,6 +42,7 @@ scope.add_argument('--display', action='store_true', help='also negotiate DPR an
 parser.add_argument('--max-layout', action='store_true',
                     help='with --display, exercise a 3200x2400 same-size layout change on a narrow link')
 parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
 parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and results')
 args = parser.parse_args()
 if args.max_layout and not args.display:
@@ -52,8 +54,19 @@ if run.exists():
     parser.error('report directory already exists')
 result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma output, lossless RFB',
           'gpu_validation': False, 'user_pc_browser': 'not_tested', 'checks': []}
+product_root, bundle = ROOT, None
+launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+profile = args.profile
+if args.installed_bundle:
+    store, bundle_name = args.installed_bundle
+    releases = Releases(Path(store))
+    product_root, bundle = releases.validate(bundle_name)
+    profile = bundle['profile']
+    launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                'launch', '--bundle', bundle_name, '--']
+    result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=profile)
 result['reference_processes'] = _transport.reference_processes()
-result['remote_directory_files'] = sorted(path.name for path in (ROOT / 'remote').iterdir() if path.is_file())
+result['remote_directory_files'] = sorted(path.name for path in (product_root/'remote').iterdir() if path.is_file())
 source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
                 ROOT / 'remote/index.html', ROOT / 'remote/style.css', Path(__file__),
                 ROOT / 'scripts/network_fault.py', ROOT / 'scripts/verify-transport.py',
@@ -67,8 +80,9 @@ source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote
 source_paths += [path for name in ('desktop_catalog.py', 'application_service.py')
                  if (path := ROOT / 'scripts' / name).exists()]
 source_paths += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
-result['sources'] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                     for path in source_paths}
+source_files = {str(path.relative_to(ROOT)): product_root/path.relative_to(ROOT) for path in source_paths}
+source_files[str(Path(__file__).relative_to(ROOT))] = Path(__file__)
+result['sources'] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()}
 result['git_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 result['command'] = ['.local/venv/bin/python', 'scripts/verify-remote.py', *sys.argv[1:]]
 session = browser = None
@@ -213,8 +227,7 @@ def held_input():
 
 
 clipboard_flag = ['--with-remote-clipboard'] if args.display else []
-process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
-                            '--with-remote', *clipboard_flag, '--profile', args.profile,
+process = subprocess.Popen([*launcher, '--with-demo', '--with-ime', '--with-remote', *clipboard_flag,
                             '--output-dir', str(run)], cwd=ROOT,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 try:
@@ -225,7 +238,11 @@ try:
     wait(ready, 'session startup', 40)
     session = manifest()
     result['binary'] = session.get('compositor_build')
-    with Path(f"/proc/{session['compositor_pid']}/exe").open('rb') as executable:
+    running_binary = Path(f"/proc/{session['compositor_pid']}/exe")
+    core_artifact = product_root/'target'/profile/'luma-compositor'
+    if bundle:
+        assert running_binary.resolve(strict=True) == core_artifact
+    with running_binary.open('rb') as executable:
         result['running_binary_sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
     assert result['running_binary_sha256'] == result['binary']['sha256']
     exporter_identity = session['remote_exporter']
@@ -240,6 +257,8 @@ try:
     with Path(f'/proc/{exporter_pid}/exe').open('rb') as executable:
         exporter_sha = hashlib.file_digest(executable, 'sha256').hexdigest()
     assert exporter_sha == exporter_identity['binary_sha256']
+    if bundle:
+        assert Path(exporter_identity['binary']).is_relative_to(product_root)
     loaded_vnc = {str(Path(line.split()[-1]).resolve()) for line in Path(f'/proc/{exporter_pid}/maps').read_text().splitlines()
                   if '/' in line and 'libvnc' in line}
     assert loaded_vnc == set(exporter_identity['loaded_libraries'])
@@ -808,6 +827,82 @@ try:
             wait(same_pixels, 'equal-size resize retains full pixel accuracy', 15)
             record('queued old full update keeps input disabled until the fresh layout is drawn',
                    held=trace, configuration=output['configuration_id'], differing_pixels=0)
+            page.locator('#resize').uncheck()
+            device(1440, 1040, 1)
+            settled(1)
+
+            result['stage'] = 'superseded-resize-returns-to-browser-extent'
+            device(800, 760, 1)
+            settled(1)
+            device(800, 600 + toolbar_height(), 1)
+            page.locator('#resize').check()
+            initial = settled(1, dynamic=True)
+            assert initial['browser']['pixels'] == [800, 600], initial
+            blur_editor()
+            wait(same_pixels, 'original canvas before the superseded layout', 15)
+            old_canvas = page.locator('canvas').evaluate('(canvas) => canvas.toDataURL()')
+            active_lease = leases[-1]
+            socket_count = len(leases)
+            connection = fault_proxy.latest()
+            sent_before = connection['sent_down']
+            transition = result['superseded_layout_return'] = {'initial': initial['output']}
+
+            def presented(width, scale):
+                output = control.state()['state']['outputs'][0]
+                if (output['width'] == width and output['scale'] == scale
+                        and output['presented_configuration_id'] == output['configuration_id']):
+                    return output
+
+            input_diagnostics['frames'].clear()
+            input_diagnostics['active'] = True
+            try:
+                connection['downstream_limit'] = sent_before
+                device(1000, 760, 1)
+                intermediate = wait(lambda: presented(1000, 1), 'undelivered intermediate output', 5)
+                transition['intermediate'] = intermediate
+                assert intermediate['physical_width'] == 1000
+                assert page.evaluate('document.body.dataset.state') == 'resizing'
+                device(640, 480 + narrow_toolbar, 1.25)
+                final = wait(lambda: presented(640, 1.25), 'latest output returns to the browser extent', 5)
+                transition['final'] = final
+                assert [final['physical_width'], final['physical_height']] == [800, 600], final
+                assert final['configuration_id'] != initial['output']['configuration_id']
+                # Keep the relay blocked across several browser output polls.
+                page.wait_for_timeout(350)
+                transition.update(state=page.evaluate('document.body.dataset.state'),
+                                  inert=page.locator('#desktop').evaluate('(node) => node.inert'),
+                                  old_pixels=page.locator('canvas').evaluate('(canvas) => canvas.toDataURL()') == old_canvas,
+                                  bytes_delivered=connection['sent_down'] - sent_before)
+                assert transition['old_pixels'] and transition['bytes_delivered'] == 0, transition
+                assert transition['state'] == 'resizing' and transition['inert'], transition
+                frame_start = len(input_diagnostics['frames'])
+                editor()
+                page.keyboard.type('STALE', delay=15)
+                premature_input = [frame for frame in input_diagnostics['frames'][frame_start:]
+                                   if frame['hex'] and bytes.fromhex(frame['hex'])[0] in (4, 5, 255)]
+                assert not premature_input and client_state()['text'] == expected, premature_input
+                connection['downstream_limit'] = None
+                details = settled(1.25, dynamic=True)
+                assert details['output']['configuration_id'] == final['configuration_id']
+                assert len(leases) == socket_count and leases[-1] == active_lease
+                frames = [frame['hex'] for frame in input_diagnostics['frames']]
+                transition['marker_offers'] = sum(frame.startswith('0200') and frame.endswith('fffe0001')
+                                                  for frame in frames)
+                refresh = struct.pack('>BBHHHH', 3, 0, 0, 0, 800, 600).hex()
+                transition['full_refresh_requests'] = frames.count(refresh)
+                assert transition['marker_offers'] == 1 and transition['full_refresh_requests'] >= 1, transition
+            finally:
+                connection['downstream_limit'] = None
+                input_diagnostics['active'] = False
+            wait(same_pixels, 'latest layout pixels after skipping the intermediate framebuffer', 15)
+            assert page.locator('canvas').evaluate('(canvas) => canvas.toDataURL()') != old_canvas
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-returned', delay=20)
+            expected += '-returned'
+            wait(lambda: client_state()['text'] == expected, 'original Qt editor accepts input after the fresh frame')
+            record('superseded resize returning to the same browser extent waits for fresh pixels',
+                   configuration=final['configuration_id'], differing_pixels=0)
             page.locator('#resize').uncheck()
             device(1440, 1040, 1)
             settled(1)
@@ -1604,16 +1699,15 @@ finally:
             result['passed'] = False
     if run.exists():
         result['source_changes'] = [name for name, digest in result['sources'].items()
-                                    if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest]
+                                    if hashlib.sha256(source_files[name].read_bytes()).hexdigest() != digest]
         result['sources_unchanged'] = not result['source_changes']
         result['reference_processes_unchanged'] = all(
             (_transport.identity(int(pid)) or {}).get('start_ticks') == original['start_ticks']
             for pid, original in result['reference_processes'].items())
-        result['remote_directory_files_end'] = sorted(path.name for path in (ROOT / 'remote').iterdir() if path.is_file())
+        result['remote_directory_files_end'] = sorted(path.name for path in (product_root/'remote').iterdir() if path.is_file())
         result['remote_directory_unchanged'] = result['remote_directory_files'] == result['remote_directory_files_end']
         if session:
-            executable = ROOT / 'target' / args.profile / 'luma-compositor'
-            with executable.open('rb') as artifact:
+            with (product_root/'target'/profile/'luma-compositor').open('rb') as artifact:
                 digest = hashlib.file_digest(artifact, 'sha256').hexdigest()
             result['core_artifact_unchanged'] = digest == result.get('running_binary_sha256')
         if 'exporter_identity' in locals():
@@ -1626,6 +1720,14 @@ finally:
             result['remote_directory_unchanged'] and
             result['reference_processes_unchanged'] and result.get('core_artifact_unchanged') and
             result.get('exporter_artifacts_unchanged') and process.returncode == 0)
+        if bundle:
+            try:
+                sealed = releases.validate(bundle_name)[1] == bundle
+            except (ValueError, OSError) as error:
+                result['installed_bundle']['seal_error'] = str(error)
+                sealed = False
+            result['installed_bundle']['sealed_after_run'] = sealed
+            result['passed'] = result['passed'] and sealed
         (run / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
     print(run)
 

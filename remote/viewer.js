@@ -550,7 +550,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     const change = secondaryChange ?? { width, height, scale };
     const samePhysicalSize = width * scale === target.physical_width && height * scale === target.physical_height;
     const logicalChange = width !== target.width || height !== target.height || scale !== target.scale;
-    const refreshNeeded = secondaryChange || (samePhysicalSize && (logicalChange || supersedesResize));
+    // A superseded size may have reached the compositor but not this canvas.
+    // The latest size can match the old canvas even when it differs from target.
+    const refreshNeeded = secondaryChange || supersedesResize || (samePhysicalSize && logicalChange);
     const applied = await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
