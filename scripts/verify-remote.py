@@ -362,6 +362,14 @@ try:
         def click(x, y):
             page.mouse.click(*point(x, y))
 
+        def blur_editor():
+            output = control.state()['state']['outputs'][0]
+            # Panel clicks keep the editor's keyboard focus. Use the empty
+            # desktop and wait for both the compositor and the Qt editor.
+            click(output['physical_width'] - 20, round(100 * output['scale']))
+            wait(lambda: client_state().get('focused') is False and not window()['active'],
+                 'Notes loses keyboard focus before the static pixel comparison')
+
         def editor():
             w = window()
             scale = control.state()['state']['outputs'][0]['scale']
@@ -459,7 +467,7 @@ try:
         page.locator('#fit').uncheck()
         page.wait_for_timeout(200)
         # Remove the blinking caret without modifying application text.
-        click(1200, 100)
+        blur_editor()
         def same_pixels():
             source = capture(session['display'], session['xauthority'], run / '02-source.png', session['host_window'])
             data = page.locator('canvas').evaluate('(canvas) => canvas.toDataURL("image/png")')
@@ -485,7 +493,7 @@ try:
             page.keyboard.type('x', delay=25)
             expected += 'x'
             wait(lambda: client_state()['text'] == expected, 'original editor accepts input after encoding change')
-            click(1200, 100)
+            blur_editor()
             wait(same_pixels, 'new text is decoded pixel for pixel after encoding change', 15)
         assert len(leases) == socket_count and leases[-1] == connected_lease
         assert (window()['id'], window()['pid']) == identity
@@ -547,7 +555,7 @@ try:
                 page.keyboard.type(f'-dpr{dpr}', delay=30)
                 expected += f'-dpr{dpr}'
                 wait(lambda: client_state()['text'] == expected, 'DPR pointer and text')
-                click(details['output']['physical_width'] - 20, 20)
+                blur_editor()
                 wait(same_pixels, 'all source and decoded pixels at DPR ' + str(dpr), 15)
                 record('DPR ' + str(dpr) + ': native buffers, logical size, pointer and exact pixels',
                        **details, differing_pixels=0)
@@ -593,7 +601,7 @@ try:
                 page.keyboard.type(text, delay=30)
                 expected += text
                 wait(lambda: client_state()['text'] == expected, 'dynamic output pointer and text')
-                click(details['output']['physical_width'] - 20, 20)
+                blur_editor()
                 wait(same_pixels, 'dynamic output exact decoded pixels', 15)
                 record('viewport follows ' + str([width, height, dpr]), **details, differing_pixels=0)
 
