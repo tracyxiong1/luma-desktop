@@ -368,6 +368,7 @@ impl Luma {
         &self,
         w: &Window,
         v: &Value,
+        worker: u64,
         pid: i32,
         start: u64,
     ) -> Result<(), &'static str> {
@@ -388,6 +389,7 @@ impl Luma {
             .ok_or("window_owner_unavailable")?;
         if decimal(&v["owner_binding"])? != b.id
             || b.owner.xwayland != self.xwayland_generation
+            || b.owner.worker != worker
             || b.owner.pid != pid
             || b.owner.start != start
         {

@@ -1603,13 +1603,6 @@ impl Luma {
                 if self.is_shell(&w) {
                     return Err("launch_window_mismatch");
                 }
-                if let Some(app_id) = i.bus_app_id.as_ref() {
-                    // A bus service may already have a Wayland connection, and
-                    // one connection can present windows for distinct app IDs.
-                    if !Self::native_app_id_matches(&w, app_id) {
-                        return Err("launch_window_mismatch");
-                    }
-                }
                 if self
                     .workspace_owner_instance(&w)
                     .is_some_and(|original| original != id)
@@ -1617,8 +1610,16 @@ impl Luma {
                     return Err("launch_window_conflict");
                 }
                 if let Some(x) = w.x11_surface() {
+                    // The XRes proof must already tie a D-Bus window to this
+                    // instance. X11 window metadata is not a service identity.
+                    if i.bus_app_id.is_some()
+                        && (v.get("owner_binding").is_none()
+                            || self.workspace_owner_instance(&w) != Some(id))
+                    {
+                        return Err("launch_window_mismatch");
+                    }
                     if v.get("owner_binding").is_some() {
-                        self.validate_window_owner_binding(&w, v, pid, start)?;
+                        self.validate_window_owner_binding(&w, v, worker, pid, start)?;
                     } else {
                         let c = self
                             .launch_intents
@@ -1641,6 +1642,12 @@ impl Luma {
                         }
                     }
                 } else {
+                    // One Wayland connection can present windows for distinct app IDs.
+                    if let Some(app_id) = i.bus_app_id.as_ref() {
+                        if !Self::native_app_id_matches(&w, app_id) {
+                            return Err("launch_window_mismatch");
+                        }
+                    }
                     let generation = self
                         .launch_window_client_generation(&w)
                         .ok_or("launch_window_mismatch")?;

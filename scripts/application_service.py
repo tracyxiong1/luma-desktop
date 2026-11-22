@@ -26,7 +26,7 @@ import time
 from application_model import process_start
 from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
-from application_dbus import BusOwnerChanged, BusProcess, activate, bus_command, prepare_activation
+from application_dbus import BusInvocation, BusOwnerChanged, BusProcess, activate, bus_command, prepare_activation
 from native_window_owners import NativeWindowOwners
 from portal_launch_lifetime import PortalRequestClosed, require_live_request, validate_reader
 from application_journal import ApplicationJournal, JournalConflict, JournalError
@@ -1505,6 +1505,27 @@ class ApplicationService(NativeWindowOwners):
                 return slot, identity
         return None
 
+    def match_x11_process(self, pid, start, deadline):
+        # XRes supplies the process identity. X11 class and title cannot
+        # identify which D-Bus service owns a window in a shared process.
+        candidates = [slot for slot in self.slots.values()
+            if slot.dbus_name and not slot.retired and slot.instance_generation
+            and slot.identity and (slot.identity.pid, slot.identity.start_ticks) == (pid, start)
+            and not slot.process.disconnected and slot.identity.live()]
+        if not candidates:
+            return self.match_process(pid, start)
+        if len(candidates) != 1:
+            raise EntryError('X11 window process belongs to multiple D-Bus applications')
+        slot = candidates[0]
+        invocation = BusInvocation(bus_command(self.environment), slot.dbus_name,
+                                   slot.process.owner, pid, start, deadline)
+        try:
+            invocation.check_owner()
+        except BusOwnerChanged:
+            slot.process.disconnected = True
+            raise
+        return slot, slot.identity
+
     def owner_window_key(self, window):
         if window.get('backend') != 'x11' or not decimal(self.worker_generation):
             return None
@@ -1723,9 +1744,15 @@ class ApplicationService(NativeWindowOwners):
                 temporary = identity = self.identity(proof['pid'])
             if identity.start_ticks != proof['start_ticks'] or not self.owner_process_live(identity):
                 raise EntryError('X11 owner process ended before binding')
-            matched = self.match_process(identity.pid, identity.start_ticks)
+            matched = self.match_x11_process(identity.pid, identity.start_ticks, deadline)
             placement = {}
             if matched is None:
+                # Activate may map an X11 window before the bus job returns
+                # its owner PID. Wait for registration before admitting a
+                # new owner as unmanaged.
+                if (any(self.slots[self.plans[plan].instance].process is None for plan in self.bus_pending)
+                        or (self.portal_bus_open is not None and self.portal_bus_open.slot.process is None)):
+                    return
                 self.prove_native_unmanaged(identity)
             else:
                 slot, held = matched
@@ -1828,7 +1855,8 @@ class ApplicationService(NativeWindowOwners):
             try:
                 fields = dict(window=wid)
                 if window.get('backend') == 'x11':
-                    matched = self.match_process(*owner.process_key)
+                    matched = self.match_x11_process(*owner.process_key,
+                                                     deadline=time.monotonic()+OWNER_PROOF_BUDGET)
                     fields['owner_binding'] = owner.owner_binding
                 else:
                     generation = window.get('client_generation')
