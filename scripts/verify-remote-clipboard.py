@@ -141,7 +141,9 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     browser.focus()
     desk.ready()
     expect(desk.button).to_be_enabled()
-    assert page.request.get(desk.base+'/session').json()['clipboard'] == {'max_bytes':3072, 'html_send':True}
+    assert page.request.get(desk.base+'/session').json()['clipboard'] == {
+        'max_bytes':3072, 'html_send':True, 'html_receive':True
+    }
     anonymous = playwright.request.new_context()
     try:
         assert desk.post(1, client=anonymous) == (403, {'error':'authentication'})
@@ -260,9 +262,16 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     record('a real downstream clipboard reply arriving during a resize stays in the same open panel')
     page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=desk.base)
     assert page.evaluate('navigator.clipboard.readText()') == ''
+    expect(desk.panel.locator('#clipboard-limit')).to_contain_text('含格式')
+    page.screenshot(path=str(run/'rich-clipboard.png'))
     desk.panel.locator('#clipboard-copy').click()
-    expect(desk.status).to_have_text('已复制到本机。')
+    expect(desk.status).to_have_text('已复制到本机，保留格式。')
     assert page.evaluate('navigator.clipboard.readText()') == NATIVE
+    markup = page.evaluate('''async () => {
+        const [item] = await navigator.clipboard.read();
+        return (await item.getType('text/html')).text();
+    }''')
+    assert NATIVE in markup
     page.screenshot(path=str(run/'clipboard-panel.png'))
     desk.close_panel()
     with page.expect_response(output_reply) as pending:
@@ -270,7 +279,7 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     assert pending.value.ok
     desk.ready()
     assert NATIVE not in json.dumps(control.state())
-    record('ordinary native copy is read on request and only an explicit Copy writes the browser system clipboard')
+    record('Wayland Notes rich text is read on request and only an explicit Copy writes both browser system formats')
 
     for replace_lease in (False, True):
         desk.button.click()
@@ -475,7 +484,7 @@ def enabled_session(root, playwright, record, *, session_root=ROOT, profile='deb
             browser.close()
 
 
-def read_xwayland(desk, client, record):
+def read_xwayland(desk, client, record, *, firefox=False):
     source_text = 'XWayland → 浏览器\n文本方向验证'
 
     def start_offer():
@@ -495,11 +504,14 @@ def read_xwayland(desk, client, record):
         finish_offer(targets, mimes)
         return owner
 
+    def read_request(owner, mime):
+        return wait(lambda: client.take(30, lambda event: event.owner == owner and
+                                        event.target == client.atom(mime)), 'browser requests X11 '+mime)
+
     def begin_read(owner):
         desk.button.click()
         desk.panel.locator('#clipboard-receive').click()
-        return wait(lambda: client.take(30, lambda event: event.owner == owner and
-                                        event.target == client.atom('UTF8_STRING')), 'browser requests X11 text')
+        return read_request(owner, 'UTF8_STRING')
 
     owner = offer()
     client.data(begin_read(owner), source_text.encode())
@@ -507,6 +519,59 @@ def read_xwayland(desk, client, record):
     assert desk.field.input_value() == source_text
     desk.close_panel()
     record('the browser reads UTF-8 text copied by an actual XWayland selection owner')
+
+    owner = offer(('UTF8_STRING', 'text/html'))
+    plain = '远端富文本'
+    markup = '<strong>远端富文本</strong>'
+    request = begin_read(owner)
+    html_request = read_request(owner, 'text/html')
+    client.data(request, plain.encode())
+    client.data(html_request, markup.encode())
+    expect(desk.status).to_contain_text('已读取')
+    expect(desk.field).to_have_value(plain)
+    expect(desk.panel.locator('#clipboard-limit')).to_contain_text('含格式')
+    page = desk.page
+    if not firefox:
+        page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=desk.base)
+    desk.panel.locator('#clipboard-copy').click()
+    expect(desk.status).to_contain_text('保留格式')
+    desk.close_panel()
+    page.evaluate('''() => {
+        const probe = document.createElement('textarea');
+        probe.id = 'clipboard-paste-probe';
+        probe.addEventListener('paste', event => {
+            event.preventDefault();
+            probe.dataset.plain = event.clipboardData.getData('text/plain');
+            probe.dataset.html = event.clipboardData.getData('text/html');
+        });
+        document.body.append(probe);
+    }''')
+    paste_probe = page.locator('#clipboard-paste-probe')
+    paste_probe.focus()
+    page.keyboard.press('Control+v')
+    expect(paste_probe).to_have_attribute('data-plain', plain)
+    assert markup in paste_probe.get_attribute('data-html')
+    paste_probe.evaluate('node => node.remove()')
+    record('remote XWayland rich text reaches the real browser system clipboard in both formats')
+
+    request = begin_read(owner)
+    html_request = read_request(owner, 'text/html')
+    client.data(request, plain.encode())
+    client.data(html_request, b'x'*3072)
+    expect(desk.status).to_contain_text('已读取')
+    expect(desk.field).to_have_value(plain)
+    expect(desk.panel.locator('#clipboard-limit')).not_to_contain_text('含格式')
+    desk.close_panel()
+
+    request = begin_read(owner)
+    html_request = read_request(owner, 'text/html')
+    client.data(request, plain.encode())
+    expect(desk.status).to_contain_text('已读取')
+    expect(desk.field).to_have_value(plain)
+    expect(desk.panel.locator('#clipboard-limit')).not_to_contain_text('含格式')
+    desk.close_panel()
+    client.notify(html_request, success=False)
+    record('oversized and stalled rich representations leave the original plain text available')
 
     generation = desk.generation()
     owner, targets = start_offer()
@@ -607,7 +672,7 @@ def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='de
                     assert read_mime('text/html') == markup.encode()
                     record('an injected browser paste sends both original representations to a real XWayland client')
 
-                    read_xwayland(desk, client, record)
+                    read_xwayland(desk, client, record, firefox=firefox is not None)
                 finally:
                     client.close()
                 assert not desk.errors, desk.errors

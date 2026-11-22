@@ -134,7 +134,8 @@ class Handler(ProxyRequestHandler):
                          'ime': self.server.ime}
                 if authenticated:
                     state.update(input_state)
-                    state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True} if self.server.clipboard else None
+                    state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True,
+                                          'html_receive': True} if self.server.clipboard else None
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
                     state['files'] = CAPABILITY if self.server.files else None
@@ -204,7 +205,8 @@ class Handler(ProxyRequestHandler):
             try:
                 connection = self.lease_connection(data.get('lease'))
                 result = self.server.input_owner.clipboard(connection.lease, data.get('sequence'),
-                                                           data.get('operation'), data.get('text'), data.get('html'))
+                                                           data.get('operation'), data.get('text'), data.get('html'),
+                                                           data.get('include_html', False))
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(200, result)

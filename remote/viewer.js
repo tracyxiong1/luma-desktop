@@ -174,6 +174,7 @@ let outputAbort = null;
 let connectAbort = null;
 let clipboardMax = 0;
 let clipboardHtmlSend = false;
+let clipboardHtmlReceive = false;
 let clipboardSequence = 0;
 let clipboardEdit = null;
 let clipboardAbort = null;
@@ -306,6 +307,8 @@ async function connect(token = null) {
     textInputCapability = session.text_input;
     clipboardMax = session.clipboard?.max_bytes || 0;
     clipboardHtmlSend = session.clipboard?.html_send === true;
+    clipboardHtmlReceive = session.clipboard?.html_receive === true &&
+      !!(window.ClipboardItem && navigator.clipboard?.write);
     audioFormat = session.audio;
     microphoneFormat = session.microphone;
     fileCapability = session.files;
@@ -526,6 +529,8 @@ async function transferClipboard(operation) {
   if (operation === 'send') {
     body.text = clipboardText.value;
     if (edit.html) body.html = edit.html;
+  } else if (clipboardHtmlReceive) {
+    body.include_html = true;
   }
   clipboardStatus.textContent = '正在传输…';
   updateClipboardButtons();
@@ -548,7 +553,7 @@ async function transferClipboard(operation) {
       clipboardStatus.textContent = errors[result.error] ?? '传输未完成，请重试。';
     } else if (operation === 'receive' && typeof result.text === 'string') {
       clipboardText.value = result.text;
-      edit.html = '';
+      edit.html = typeof result.html === 'string' ? result.html : '';
       clipboardStatus.textContent = '已读取，可选择复制到本机。';
     } else if (operation === 'send') {
       clipboardText.value = '';
@@ -601,10 +606,19 @@ clipboardCopy.addEventListener('click', async () => {
   const edit = clipboardEdit;
   if (!edit || !clipboardPanel.open || !clipboardText.value) return;
   const text = clipboardText.value;
-  const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardText.value === text;
+  const html = edit.html;
+  const richCopy = html && window.ClipboardItem && navigator.clipboard?.write;
+  const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardText.value === text && edit.html === html;
   try {
-    await navigator.clipboard.writeText(text);
-    if (current()) clipboardStatus.textContent = '已复制到本机。';
+    if (richCopy) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], {type: 'text/plain'}),
+        'text/html': new Blob([html], {type: 'text/html'}),
+      })]);
+    } else {
+      await navigator.clipboard.writeText(text);
+    }
+    if (current()) clipboardStatus.textContent = richCopy ? '已复制到本机，保留格式。' : '已复制到本机。';
   } catch {
     if (!current()) return;
     clipboardText.select();

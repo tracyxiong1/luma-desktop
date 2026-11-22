@@ -1,5 +1,9 @@
 //! Explicit clipboard transfer for the currently authorized browser lease.
-use std::{os::fd::OwnedFd, sync::Arc, time::Instant};
+use std::{
+    os::fd::OwnedFd,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde_json::{json, Value};
 use smithay::wayland::selection::{data_device, SelectionTarget};
@@ -12,6 +16,7 @@ use crate::{
 
 const MAX_BYTES: usize = 3072;
 const HTML: &str = "text/html";
+const HTML_WAIT: Duration = Duration::from_millis(500);
 
 struct Import {
     id: u64,
@@ -25,12 +30,47 @@ struct Export {
     lease: InputSource,
     generation: u64,
     capture: TextCapture,
+    html: Option<TextCapture>,
+    html_deadline: Instant,
+    text: Option<String>,
+}
+
+impl Export {
+    fn ready(&mut self, now: Instant) -> Result<Option<Value>, &'static str> {
+        let text = match self.text.take() {
+            Some(text) => text,
+            None => match self.capture.ready(now) {
+                Ok(Some(text)) if allowed_text(&text) => text,
+                Ok(None) => return Ok(None),
+                _ => return Err("clipboard_unavailable"),
+            },
+        };
+        if let Some(capture) = self.html.as_mut() {
+            match capture.ready(now) {
+                Ok(None) if now < self.html_deadline => {
+                    self.text = Some(text);
+                    return Ok(None);
+                }
+                Ok(Some(html)) if allowed_text(&html) && html.len() + text.len() <= MAX_BYTES => {
+                    return Ok(Some(json!({ "text": text, "html": html })));
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(json!({ "text": text })))
+    }
+}
+
+struct Selection {
+    lease: InputSource,
+    text: String,
+    html: Option<String>,
 }
 
 pub(crate) struct RemoteClipboard {
     enabled: bool,
     next_id: u64,
-    native: Option<(InputSource, String)>,
+    native: Option<Selection>,
     import: Option<Import>,
     export: Option<Export>,
 }
@@ -85,10 +125,17 @@ impl Luma {
         }
         self.remote_clipboard.import = None;
         self.remote_clipboard.export = None;
-        self.remote_clipboard.native = self
-            .remote_clipboard_lease()
-            .ok()
-            .zip(mimes.and_then(clipboard_text_mime).map(str::to_owned));
+        self.remote_clipboard.native = self.remote_clipboard_lease().ok().and_then(|lease| {
+            let mimes = mimes?;
+            Some(Selection {
+                lease,
+                text: clipboard_text_mime(mimes)?.to_owned(),
+                html: mimes
+                    .iter()
+                    .find(|mime| mime.eq_ignore_ascii_case(HTML))
+                    .cloned(),
+            })
+        });
         self.cancel_clipboard_deliveries();
     }
 
@@ -183,25 +230,35 @@ impl Luma {
             }
             Some("receive") => {
                 self.remote_clipboard.export = None;
+                let include_html = request["include_html"].as_bool().unwrap_or(false);
                 if let Some(offer) = self.remote_clipboard.import.as_ref().filter(|offer| {
                     offer.lease == lease && self.remote_clipboard_id() == Some(offer.id)
                 }) {
+                    if let Some(html) = offer.html.as_deref().filter(|_| include_html) {
+                        return Ok(json!({"text": offer.text.as_ref(), "html": html}));
+                    }
                     return Ok(json!({"text": offer.text.as_ref()}));
                 }
                 let ticket = request["ticket"].as_u64().ok_or("clipboard_read_expired")?;
-                let (_, mime) = self
+                let selection = self
                     .remote_clipboard
                     .native
                     .as_ref()
-                    .filter(|(owner, _)| *owner == lease)
+                    .filter(|offer| offer.lease == lease)
                     .ok_or("clipboard_unavailable")?;
-                let mime = mime.clone();
-                let capture = self.request_clipboard_text(&mime, MAX_BYTES)?;
+                let text_mime = selection.text.clone();
+                let html_mime = selection.html.clone().filter(|_| include_html);
+                let capture = self.request_clipboard_text(&text_mime, MAX_BYTES)?;
+                let html =
+                    html_mime.and_then(|mime| self.request_clipboard_text(&mime, MAX_BYTES).ok());
                 self.remote_clipboard.export = Some(Export {
                     ticket,
                     lease,
                     generation: self.clipboard_generation,
                     capture,
+                    html,
+                    html_deadline: Instant::now() + HTML_WAIT,
+                    text: None,
                 });
                 Ok(json!({"pending": true}))
             }
@@ -219,13 +276,12 @@ impl Luma {
                     self.remote_clipboard.export = Some(read);
                     return Err("clipboard_read_expired");
                 }
-                match read.capture.ready(Instant::now()) {
-                    Ok(None) => {
+                match read.ready(Instant::now())? {
+                    None => {
                         self.remote_clipboard.export = Some(read);
                         Ok(json!({"pending": true}))
                     }
-                    Ok(Some(text)) if allowed_text(&text) => Ok(json!({"text": text})),
-                    _ => Err("clipboard_unavailable"),
+                    Some(result) => Ok(result),
                 }
             }
             _ => Err("clipboard_operation"),

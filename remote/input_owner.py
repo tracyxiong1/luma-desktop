@@ -375,7 +375,7 @@ class InputOwner:
             self._output_sequence = sequence
             return reply
 
-    def clipboard(self, lease, sequence, operation, text, html=None):
+    def clipboard(self, lease, sequence, operation, text, html=None, include_html=False):
         if type(sequence) is not int or not 0 < sequence < 2**53:
             raise OwnerError('sequence', 400)
         if operation not in ('send', 'receive'):
@@ -395,6 +395,10 @@ class InputOwner:
             arguments['text'] = text
             if html is not None:
                 arguments['html'] = html
+        elif type(include_html) is not bool:
+            raise OwnerError('clipboard_operation', 400)
+        elif include_html:
+            arguments['include_html'] = True
         with self._serial() as deadline:
             self._active(lease)
             if sequence <= self._clipboard_sequence:
