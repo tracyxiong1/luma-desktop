@@ -272,6 +272,7 @@ async function connect(token = null) {
           (!session.busy && session.input_ready) || (session.busy && !previousLease)) break;
       state('draining', '正在结束上一次连接，确认完成后才能继续操作…');
       await new Promise(resolve => setTimeout(resolve, 100));
+      if (!current()) return;
     }
     if (!session.authenticated) {
       state('unauthorized', '请使用当前会话的连接链接。');

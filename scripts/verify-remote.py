@@ -15,6 +15,7 @@ import secrets
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -37,9 +38,14 @@ parser = argparse.ArgumentParser()
 scope = parser.add_mutually_exclusive_group()
 scope.add_argument('--network', action='store_true', help='also inject delay and directional blackholes')
 scope.add_argument('--display', action='store_true', help='also negotiate DPR and dynamic output geometry')
+parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and results')
 args = parser.parse_args()
 kind = 'remote-network' if args.network else 'remote-display' if args.display else 'remote'
-run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+run = args.report_dir.resolve() if args.report_dir else (
+    ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+if run.exists():
+    parser.error('report directory already exists')
 result = {'scope': 'sandboxed Chromium on a second private Xvfb, private Luma output, lossless RFB',
           'gpu_validation': False, 'user_pc_browser': 'not_tested', 'checks': []}
 result['reference_processes'] = _transport.reference_processes()
@@ -60,8 +66,7 @@ source_paths += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
 result['sources'] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                      for path in source_paths}
 result['git_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-result['command'] = ['.local/venv/bin/python', 'scripts/verify-remote.py'] + (
-    ['--network'] if args.network else ['--display'] if args.display else [])
+result['command'] = ['.local/venv/bin/python', 'scripts/verify-remote.py', *sys.argv[1:]]
 session = browser = None
 browser_display_process = None
 browser_display_lease = None
@@ -74,6 +79,31 @@ lease_watchers = []
 def record(name, **details):
     result['checks'].append(dict(name=name, passed=True, **details))
     print(name, flush=True)
+
+
+def hide_during_final_reconnect_wait(page):
+    page.evaluate("""() => {
+        const schedule = window.setTimeout;
+        window.reconnectPageHide = null;
+        let count = 0;
+        window.setTimeout = (callback, delay, ...args) => {
+            if (delay !== 100 || document.body.dataset.state !== 'draining' || ++count !== 50) {
+                return schedule(callback, delay, ...args);
+            }
+            window.setTimeout = schedule;
+            return schedule(() => {
+                const snapshot = () => ({state: document.body.dataset.state,
+                    retry: !document.querySelector('#reconnect').disabled});
+                window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+                const afterHide = snapshot();
+                callback(...args);
+                schedule(() => { window.reconnectPageHide = {count, afterHide, afterDelay: snapshot()}; }, 0);
+            }, delay);
+        };
+    }""")
+    page.locator('#reconnect').click()
+    return wait(lambda: page.evaluate('() => window.reconnectPageHide'),
+                'browser pagehide and the last draining retry delay', 12)
 
 
 def manifest():
@@ -180,7 +210,8 @@ def held_input():
 
 clipboard_flag = ['--with-remote-clipboard'] if args.display else []
 process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
-                            '--with-remote', *clipboard_flag, '--output-dir', str(run)], cwd=ROOT,
+                            '--with-remote', *clipboard_flag, '--profile', args.profile,
+                            '--output-dir', str(run)], cwd=ROOT,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 try:
     def ready():
@@ -1055,6 +1086,15 @@ try:
             assert still_draining['remote_input']['lease_generation'] == old_generation, still_draining
             assert still_draining['remote_input']['terminal_count'] < still_draining['remote_input']['expected_terminal']
             assert websocket_status(cookie=cookie, origin=base) == 409
+            result['stage'] = 'pagehide-on-final-reconnect-wait'
+            before_pagehide = list(leases)
+            hidden = hide_during_final_reconnect_wait(page)
+            result['reconnect_pagehide'] = hidden
+            disconnected = dict(state='disconnected', retry=True)
+            assert hidden == dict(count=50, afterHide=disconnected, afterDelay=disconnected), hidden
+            assert leases == before_pagehide
+            record('pagehide cancels the final reconnect wait without replacing the disconnected state',
+                   observation=hidden)
             os.kill(exporter, signal.SIGCONT)
             suspended_exporter = None
             ready_input = wait(lambda: (value if (value := json.loads(http('/session', cookie=cookie)[2]))['input_ready']
@@ -1231,7 +1271,10 @@ finally:
         result['remote_directory_files_end'] = sorted(path.name for path in (ROOT / 'remote').iterdir() if path.is_file())
         result['remote_directory_unchanged'] = result['remote_directory_files'] == result['remote_directory_files_end']
         if session:
-            result['core_artifact_unchanged'] = hashlib.sha256((ROOT / 'target/debug/luma-compositor').read_bytes()).hexdigest() == result.get('running_binary_sha256')
+            executable = ROOT / 'target' / args.profile / 'luma-compositor'
+            with executable.open('rb') as artifact:
+                digest = hashlib.file_digest(artifact, 'sha256').hexdigest()
+            result['core_artifact_unchanged'] = digest == result.get('running_binary_sha256')
         if 'exporter_identity' in locals():
             paths = {exporter_identity['binary']: exporter_identity['binary_sha256'],
                      exporter_identity['build_manifest']: exporter_identity['build_manifest_sha256'],
