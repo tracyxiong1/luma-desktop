@@ -86,8 +86,14 @@ def enqueue(request,channel,directory):
         if operation not in ('copy', 'move'):
             raise ValueError('Clipboard files can only be copied or moved')
         folder_row = clipboard.get('folder_row', False)
-        folder = (Path(w.absolute_item(clipboard['path'])) if folder_row
-                  else Path(clipboard['path']).resolve(strict=True))
+        drop_link = None
+        if folder_row:
+            folder = Path(w.absolute_item(clipboard['path']))
+            if link_identity := clipboard.get('link_identity'):
+                drop_link = dict(path=str(folder), identity=link_identity)
+                folder = w.resolve_drop_link(drop_link)
+        else:
+            folder = Path(clipboard['path']).resolve(strict=True)
         folder_identity = clipboard['identity']
         current = w.identity(folder)
         if not stat.S_ISDIR(current['mode']) or any(current[key] != folder_identity[key] for key in ('dev', 'ino')):
@@ -110,6 +116,8 @@ def enqueue(request,channel,directory):
             child.update(destination=str(target), target_parent_identity=folder_identity)
             if folder_row:
                 child['target_parent_exact'] = True
+            if drop_link is not None:
+                child['drop_link'] = drop_link
             try:
                 canonical_source = w.absolute_item(source)
                 child['source_identity'] = expected or w.identity(canonical_source)

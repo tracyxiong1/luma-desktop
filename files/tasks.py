@@ -188,11 +188,18 @@ class FileTasks(QObject):
             return None
         row = tab.rows[index] if index >= 0 else None
         source = self.clipboard.drag_offer
+        if row and row['link'] and row['unavailable']:
+            return None
         if row and row['directory']:
-            if row['link'] or not row['readable'] or row['read_only'] or not row.get('_identity'):
+            if not row['readable'] or row['read_only'] or not row.get('_identity'):
                 return None
             if source and any(item['source'] == row['_path'] for item in source[2]):
                 return None
+            if row['link']:
+                identity = row.get('_directory_identity')
+                if not identity:
+                    return None
+                return dict(path=row['_path'], identity=identity, folder_row=True, link_identity=row['_identity'])
             identity = {name: row['_identity'][name] for name in ('dev', 'ino')}
             return dict(path=row['_path'], identity=identity, folder_row=True)
         if tab.read_only or (source is not None and source[0] is self):
@@ -223,7 +230,16 @@ class FileTasks(QObject):
             self._message = str(error)
             self.changed.emit()
             return False
-        self.enqueue('copy', items, clipboard_destination=target)
+        view_path = tab.path
+
+        def admitted(accepted):
+            # A link can point outside the directory watcher. Refresh the original
+            # view after rejection so a later drag can select its current target.
+            if (not accepted and not self.closing and tab is self.browser.current
+                    and tab.path == view_path and not tab.loading):
+                self.browser.refresh()
+
+        self.enqueue('copy', items, on_admitted=admitted, clipboard_destination=target)
         return True
 
     def transfer_into_folder(self, receive):

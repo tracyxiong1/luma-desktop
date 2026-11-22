@@ -115,6 +115,60 @@ def main():
             assert (paste_folder/good.name).read_bytes() == good.read_bytes()
             assert not (paste_folder/missing.name).exists()
             check('file paste records a missing external source and still copies valid items')
+
+            link = base/'folder-link'
+            original_target = base/'link-target'
+            other_target = base/'other-link-target'
+            original_target.mkdir()
+            other_target.mkdir()
+            link.symlink_to(original_target, target_is_directory=True)
+
+            def link_request():
+                target = dict(path=str(link), folder_row=True, identity=identity(original_target),
+                              link_identity=identity(link))
+                return dict(operation='enqueue_batch', file_operation='copy', items=[dict(source=str(good))],
+                            clipboard_destination=target)
+
+            def replace_link(target):
+                replacement = link.with_name('replacement-link')
+                replacement.symlink_to(target, target_is_directory=True)
+                replacement.replace(link)
+
+            pending = start(link_request())
+            assert any(e.get('event') == 'batch_accepted' for e in finish(pending))
+            link_batch = pending[1]['id']
+            assert batch(command('run_batch', target_id=link_batch), link_batch)['counts'] == {'completed': 1}
+            assert (original_target/good.name).read_bytes() == good.read_bytes()
+            check('a scanned folder link resolves to its original directory and copies the file')
+
+            stale_link = link_request()
+            replace_link(original_target)
+            pending = start(stale_link)
+            assert any('drop destination link changed' in e.get('message', '') for e in finish(pending))
+            assert not rows(pending[1]['id'])
+            check('admission refuses a replaced link even when it points to the same directory')
+
+            occupied = original_target/good.name
+            occupied.write_text('existing destination')
+            pending = start(link_request())
+            assert any(e.get('event') == 'batch_accepted' for e in finish(pending))
+            link_batch = pending[1]['id']
+            active = start(dict(operation='run_batch', target_id=link_batch))
+            while True:
+                event = message(active)
+                assert event is not None, 'the worker exited before reporting the conflict'
+                if event.get('task', {}).get('state') == 'waiting_conflict':
+                    break
+            replace_link(other_target)
+            active[0].stdin.write(b'{"command":"choice","choice":"replace"}\n')
+            active[0].stdin.flush()
+            events = finish(active)
+            assert batch(events, link_batch)['counts'] == {'failed': 1}
+            assert any('drop destination link changed' in e.get('task', {}).get('message', '') for e in events)
+            assert occupied.read_text() == 'existing destination' and not list(other_target.iterdir())
+            assert list(original_target.iterdir()) == [occupied] and good.read_text() == 'unchanged'
+            check('retargeting a link during a real conflict prevents replacement and clears staging')
+
             conflict=dest/'conflict';conflict.write_text('old destination')
             batch_id=enqueue([item(originals[0],dest/'before-cancel'),item(originals[1],conflict),item(originals[2],dest/'after-cancel')])
             active=start(dict(operation='run_batch',target_id=batch_id));seen=[]

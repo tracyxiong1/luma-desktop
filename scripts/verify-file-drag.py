@@ -86,9 +86,15 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
     if folder_row:
         folder, readonly, link = (source/name for name in ('Target', 'Locked', 'Shortcut'))
+        link_target, new_link_target = (source.parent/name for name in ('linked-directory', 'other-linked-directory'))
+        readonly_link, broken_link = (source/name for name in ('Locked shortcut', 'Broken shortcut'))
         folder.mkdir()
         readonly.mkdir(mode=0o555)
-        link.symlink_to(folder, target_is_directory=True)
+        link_target.mkdir()
+        new_link_target.mkdir()
+        link.symlink_to(link_target, target_is_directory=True)
+        readonly_link.symlink_to(readonly, target_is_directory=True)
+        broken_link.symlink_to(source.parent/'nonexistent', target_is_directory=True)
         activate(files_id)
         application.navigate(desk, source)
         application.expect_tabs(run, [source], 0)
@@ -140,13 +146,61 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         assert control.request('metrics')['clipboard_generation'] == generation
         record('dropping on a folder row copies both original file names and bytes only into that directory')
 
+        initial_scan = files()['generation']
+        incoming(link, lambda: highlighted(link))
+        finish()
+        wait(lambda: settled_layout(initial_scan), 'Files refreshes after copying through the link')
+        assert {item.name: item.read_bytes() for item in link_target.iterdir()} == originals
+        assert link.is_symlink() and link.resolve() == link_target
+        assert not any((source/name).exists() for name in originals)
+        record('a drop on a folder link copies into the directory it originally names')
+
         copies = {b['id'] for b in files()['batches']}
-        for blocked in (readonly, link):
+        for blocked in (readonly, readonly_link, broken_link):
             incoming(blocked)
             finish()
             assert {b['id'] for b in files()['batches']} == copies and not list(readonly.iterdir())
         assert {item.name for item in folder.iterdir()} == originals.keys()
-        record('read-only and symlink directory rows refuse a drop without copying into the parent')
+        assert not any((source/name).exists() for name in originals)
+        record('read-only directories and read-only or broken links refuse a drop without copying into the parent')
+
+        incoming(link, lambda: highlighted(link))
+        initial_scan = files()['generation']
+        replacement_link = source/'.new-shortcut'
+        replacement_link.symlink_to(new_link_target, target_is_directory=True)
+        replacement_link.replace(link)
+        wait(lambda: settled_layout(initial_scan), 'Files rescans the link after its target changes')
+        finish()
+        assert not list(new_link_target.iterdir()) and {b['id'] for b in files()['batches']} == copies
+        assert {item.name: item.read_bytes() for item in link_target.iterdir()} == originals
+        record('retargeting the highlighted link with the pointer held does not copy to the new directory')
+
+        initial_scan = files()['generation']
+        incoming(link, lambda: highlighted(link))
+        finish()
+        wait(lambda: settled_layout(initial_scan), 'Files refreshes after a new drag to the replacement link')
+        assert {item.name: item.read_bytes() for item in new_link_target.iterdir()} == originals
+        record('a later drag can copy through the new link')
+
+        copies = {b['id'] for b in files()['batches']}
+        incoming(link, lambda: highlighted(link))
+        initial_scan = files()['generation']
+        previous_target = new_link_target.with_name('kept-link-target')
+        new_link_target.rename(previous_target)
+        new_link_target.mkdir()
+        finish()
+        wait(lambda: 'drop destination' in files()['task_message'].lower(), 'Files reports the changed link destination')
+        assert {b['id'] for b in files()['batches']} == copies and not list(new_link_target.iterdir())
+        assert {item.name: item.read_bytes() for item in previous_target.iterdir()} == originals
+        record('an unchanged link cannot send the drop to a replaced directory of the same name')
+        wait(lambda: settled_layout(initial_scan), 'the rejected drop refreshes the link in the original list')
+        initial_scan = files()['generation']
+        incoming(link, lambda: highlighted(link))
+        finish()
+        wait(lambda: settled_layout(initial_scan), 'Files refreshes after the recovered link drop')
+        assert {item.name: item.read_bytes() for item in new_link_target.iterdir()} == originals
+        record('a new drag through that same link uses the refreshed directory identity')
+        copies = {b['id'] for b in files()['batches']}
 
         incoming(folder, lambda: highlighted(folder))
         generation = files()['generation']
@@ -187,20 +241,27 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             activate(files_id)
             record('retiring the held RFB gesture leaves the destination and file queue intact')
 
-        filename = 'a #%.txt'
-        start_x, start_y = row_point(filename)
-        desk.send('mousemove', start_x, start_y, 'mousedown', 1)
-        wait(lambda: files()['selected_rows'] == [row_info(filename)['index']],
-             'mouse press selects the exact file to drag')
-        desk.send('mousemove', start_x + 25, start_y)
-        desk.send('sleep', .1, 'mousemove', start_x + 48, start_y)
-        desk.send('sleep', .08, 'mousemove', *row_point(folder.name))
-        wait(lambda: highlighted(folder), 'same-window drag highlights the destination after leaving its source row')
-        desk.send('mouseup', 1)
-        wait(lambda: (folder/filename).is_file() and not files()['task_busy'], 'same Files window completes the copy')
-        assert (folder/filename).read_bytes() == (source/filename).read_bytes()
-        assert (folder/filename).stat().st_ino != (source/filename).stat().st_ino
+        def copy_local(target_row, destination):
+            filename = 'a #%.txt'
+            initial_scan = files()['generation']
+            start_x, start_y = row_point(filename)
+            desk.send('mousemove', start_x, start_y, 'mousedown', 1)
+            wait(lambda: files()['selected_rows'] == [row_info(filename)['index']],
+                 'mouse press selects the exact file to drag')
+            desk.send('mousemove', start_x + 25, start_y)
+            desk.send('sleep', .1, 'mousemove', start_x + 48, start_y)
+            desk.send('sleep', .08, 'mousemove', *row_point(target_row.name))
+            wait(lambda: highlighted(target_row), 'same-window drag highlights the destination after leaving its source row')
+            desk.send('mouseup', 1)
+            wait(lambda: (destination/filename).is_file() and settled_layout(initial_scan),
+                 'same Files window completes the copy and refreshes')
+            assert (destination/filename).read_bytes() == (source/filename).read_bytes()
+            assert (destination/filename).stat().st_ino != (source/filename).stat().st_ino
+
+        copy_local(folder, folder)
         record('dragging a file into its neighboring directory in the same Files window copies it')
+        copy_local(link, new_link_target)
+        record('dragging a file onto a directory link in the same window copies into the resolved directory')
         return
 
     activate(files_id)
@@ -476,7 +537,7 @@ def main():
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
-    extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','files/task_worker.py','scripts/validation_dock.py',
+    extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','files/task_worker.py','files/scan.py','scripts/validation_dock.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',

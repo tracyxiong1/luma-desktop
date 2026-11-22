@@ -106,6 +106,8 @@ def scan(request):
                     row['link_error'] = error.errno
                 row.update(directory=stat.S_ISDIR(target.st_mode), size=target.st_size,
                            modified=target.st_mtime_ns, read_only=not access(entry.path, os.W_OK))
+                if row['directory'] and row['link']:
+                    row['_directory_identity'] = dict(dev=target.st_dev, ino=target.st_ino)
                 row['readable'] = access(entry.path, os.R_OK | (os.X_OK if row['directory'] else 0))
                 row['kind'] = ('Folder' if row['directory'] else 'File') + (' link' if row['link'] else '')
                 if row['unavailable']:
