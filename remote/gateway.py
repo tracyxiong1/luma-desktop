@@ -42,6 +42,17 @@ FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
 FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download')
 
 
+class ControlConnectionLost(Exception):
+    pass
+
+
+class GatewayServer(LibProxyServer):
+    def service_actions(self):
+        super().service_actions()
+        if self.input_owner.control_connection_lost():
+            raise ControlConnectionLost()
+
+
 @dataclass
 class Connection:
     browser_lease: str
@@ -824,8 +835,8 @@ def main():
             turn = TurnRelay(args.video_turn_config)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-    server = LibProxyServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
-                            web=str(ROOT / 'remote'), unix_target=args.socket)
+    server = GatewayServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
+                           web=str(ROOT / 'remote'), unix_target=args.socket)
     server.daemon_threads = True
     server.secret = secrets.token_urlsafe(32)
     server.cookie_name = 'luma_session_' + str(server.server_address[1])
@@ -903,6 +914,9 @@ def main():
         server.serve_forever(poll_interval=.1)
     except KeyboardInterrupt:
         pass
+    except ControlConnectionLost:
+        record('gateway_control_lost')
+        sys.exit(os.EX_TEMPFAIL)
     finally:
         link.unlink(missing_ok=True)
         server.stopping.set()

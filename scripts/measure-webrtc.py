@@ -205,7 +205,8 @@ def video_receiver(session, size, browser_env, retransmission):
 
 
 def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle,
-            split_network, turn_fixture, turn_transport, hold_seconds, control_blackhole, presentation_stall):
+            split_network, turn_fixture, turn_transport, hold_seconds, control_blackhole, presentation_stall,
+            owner_timeout):
     use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
@@ -289,7 +290,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
                     outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands,
                                                   media_runtime, split_network, turn_fixture, turn_config,
                                                   hold_seconds, control.request if control_blackhole else None,
-                                                  presentation_stall))
+                                                  presentation_stall, control.request if owner_timeout else None))
             elif switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
@@ -346,6 +347,8 @@ def main():
                         help='stall HTTP and RFB while media is active, then verify input and recovery')
     parser.add_argument('--presentation-stall', action='store_true',
                         help='withhold video frame callbacks while RTP keeps arriving')
+    parser.add_argument('--owner-timeout', action='store_true',
+                        help='withhold compositor replies through gateway timeout and verify supervised recovery')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
@@ -366,6 +369,8 @@ def main():
         parser.error('--control-blackhole requires --gateway-signaling')
     if args.presentation_stall and not args.gateway_signaling:
         parser.error('--presentation-stall requires --gateway-signaling')
+    if args.owner_timeout and (not args.gateway_signaling or args.split_network or args.control_blackhole):
+        parser.error('--owner-timeout requires --gateway-signaling on the same-host path without --control-blackhole')
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:
@@ -383,7 +388,7 @@ def main():
         result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
                               not args.without_rtx, args.installed_bundle, args.split_network, args.turn_fixture,
                               args.turn_transport, args.video_hold_seconds, args.control_blackhole,
-                              args.presentation_stall),
+                              args.presentation_stall, args.owner_timeout),
                       passed=True)
     except Exception as error:
         result['error'] = repr(error)

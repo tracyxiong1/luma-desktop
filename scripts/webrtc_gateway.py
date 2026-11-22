@@ -165,8 +165,71 @@ def stop_control_traffic(page, proxy, request, worker, events, old_lease, freeze
                     connection['blocked'].clear()
 
 
+def expire_gateway_control(page, run, request, events, worker, link):
+    before = json.loads((run / 'session.json').read_text())
+    old_gateway = json.loads((run / 'remote.json').read_text())
+    old = request('remote_input_status')['remote_input']
+    assert old['phase'] == 'active' and old['owner_pid'] == old_gateway['pid']
+    page.keyboard.down('Control')
+    page.mouse.down()
+    wait(lambda: held_controls(request) == (True, True), 'old owner holds real key and button')
+    pidfd = os.pidfd_open(before['compositor_pid'])
+    started = time.monotonic()
+    try:
+        signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+        loss = wait(lambda: next((entry for entry in events('owner_closed')
+                                  if entry['gateway_pid'] == old_gateway['pid']
+                                  and entry['reason'] == 'control_unavailable'), None),
+                    'gateway times out its private compositor connection', 4.2)
+    finally:
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+        finally:
+            os.close(pidfd)
+    pause_ms = (time.monotonic() - started) * 1000
+    page.keyboard.up('Control')
+    page.mouse.up()
+    wait(lambda: held_controls(request) == (False, False), 'core clears the old gateway inputs', 4)
+    wait(lambda: not process_live(worker), 'old gateway releases its media worker', 5)
+
+    def replacement():
+        current = json.loads((run / 'session.json').read_text())
+        if current['remote'] and current['remote']['pid'] != old_gateway['pid']:
+            return current
+
+    after = wait(replacement, 'supervisor replaces gateway after private control timeout', 8)
+    failure = next(entry for entry in events('control_rpc_failed') if entry['gateway_pid'] == old_gateway['pid'])
+    assert failure['error'] == 'TimeoutError'
+    assert any(entry['gateway_pid'] == old_gateway['pid'] for entry in events('gateway_control_lost'))
+    for key in ('compositor_pid', 'shell_pid', 'remote_exporter', 'remote_input_source'):
+        assert after[key] == before[key], key
+    assert after['remote_status'] == 'running' and after['remote_restarts'] == before['remote_restarts'] + 1
+    new_link = (run / 'remote-url').read_text().strip()
+    assert new_link != link
+    base = new_link.split('/#', 1)[0]
+    old_token = parse_qs(urlsplit(link).fragment)['token'][0]
+    stale = page.request.post(base + '/session', headers={'Origin': base}, data={'token': old_token})
+    assert stale.status == 403
+    page.goto(new_link)
+
+    def registered():
+        return next((entry for entry in events('owner_registered')
+                     if entry['gateway_pid'] == after['remote']['pid']), None)
+
+    ready = wait(registered, 'replacement waits for the real compositor fence', 5)['remote_input']
+    assert ready['phase'] == 'fenced' and ready['terminal_count'] == old['expected_terminal']
+    assert ready['owner_generation'] > old['owner_generation'] and ready['owner_pid'] == after['remote']['pid']
+    return {'compositor_pause_ms': round(pause_ms, 1),
+            'control_timeout_ms': round((loss['monotonic_ns']/1e9 - started) * 1000, 1),
+            'failed_operation': failure['operation'], 'control_error': failure['error'],
+            'original_exporter_and_core': True, 'old_credentials_rejected': True,
+            'terminal_count_before': old['terminal_count'], 'terminal_count_at_replacement': ready['terminal_count'],
+            'owner_generation_advanced': True}
+
+
 def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False,
-                   turn_fixture=None, turn_config=None, hold_seconds=0, control_request=None, presentation_stall=False):
+                   turn_fixture=None, turn_config=None, hold_seconds=0, control_request=None, presentation_stall=False,
+                   owner_timeout_request=None):
     with ExitStack() as stack:
         link = (run / 'remote-url').read_text().strip()
         fault_proxy = None
@@ -563,6 +626,19 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 start()
                 last_marker += 1
                 key(last_marker, True)
+        owner_recovery = None
+        if owner_timeout_request:
+            prior_lease = leases[-1]
+            owner_recovery = expire_gateway_control(page, run, owner_timeout_request,
+                                                     events, workers[-1], link)
+            canvas.wait_for()
+            assert leases[-1] != prior_lease
+            last_marker += 1
+            key(last_marker, False)
+            start()
+            last_marker += 1
+            key(last_marker, True)
+            assert (get_geometry()['id'], get_geometry()['pid']) == (original['id'], original['pid'])
         gateway = json.loads((run / 'remote.json').read_text())['pid']
         cmdline = Path(f'/proc/{gateway}/cmdline').read_bytes().split(b'\0')
         assert b'remote/gateway.py' in cmdline
@@ -590,4 +666,6 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             outcome['control_blackholes'] = control_faults
         if presentation is not None:
             outcome['presentation_stall'] = presentation
+        if owner_recovery is not None:
+            outcome['gateway_owner_timeout'] = owner_recovery
         return outcome

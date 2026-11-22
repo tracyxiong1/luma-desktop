@@ -131,6 +131,10 @@ class InputOwner:
         with self._state_lock:
             return bool(self._failure or self._closing)
 
+    def control_connection_lost(self):
+        with self._state_lock:
+            return self._failure == 'control_unavailable'
+
     def pump_allowed(self, lease):
         with self._state_lock:
             return (lease is self._lease and not self._retiring and not self._failure and not self._closing and
@@ -178,9 +182,11 @@ class InputOwner:
                     return reply
                 else:
                     raise ValueError()
-        except (OSError, EOFError, ValueError, RecursionError):
-            self.fail('control_unavailable')
-            raise OwnerError('control_unavailable') from None
+        except (OSError, EOFError, ValueError, RecursionError) as error:
+            reason = 'control_unavailable' if isinstance(error, (OSError, EOFError)) else 'control_protocol_invalid'
+            self.fail(reason)
+            self._event('control_rpc_failed', operation=command, error=type(error).__name__)
+            raise OwnerError(reason) from None
 
     def _store(self, reply):
         value = reply.get('remote_input')
