@@ -62,14 +62,25 @@ class FramebufferSample:
 
     def read(self, x, y):
         self.remote.send(struct.pack('!BBHHHH', 3, 0, x, y, 1, 1), 'actual RFB single-pixel refresh')
+        color, resized = self.receive_update(x, y)
+        if resized:
+            # LibVNCServer sends DesktopSize separately and leaves the
+            # requested region pending. Read its pixels before asking again.
+            color, resized = self.receive_update(x, y)
+            assert not resized, 'Two DesktopSize notifications for one settled mode'
+        return color
+
+    def receive_update(self, x, y):
         socket = self.remote.socket
         message, rectangles = struct.unpack('!BxH', socket.receive(4))
         assert message == 0, message
         color = None
+        resized = False
         for _ in range(rectangles):
             left, top, width, height, encoding = struct.unpack('!HHHHi', socket.receive(12))
             if encoding == -223:
                 self.size = [width, height]
+                resized = True
             else:
                 assert encoding == 0 and 0 < width <= self.size[0] - left and 0 < height <= self.size[1] - top
                 # An unnegotiated cursor can add a second Raw rectangle.
@@ -78,7 +89,7 @@ class FramebufferSample:
                     offset = ((y - top) * width + x - left) * 4
                     blue, green, red, _ = pixels[offset:offset + 4]
                     color = (red, green, blue)
-        return color
+        return color, resized
 
 
 def exercise(control, remote, session, run, count, expect_shm, result):
