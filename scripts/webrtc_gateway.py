@@ -544,6 +544,25 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                             'bounded_retirement_ms': round(retired_ms, 1),
                             'rtp_packets_during_short_stall': short_packets,
                             'rtp_packets_before_bounded_retirement': long_packets}
+            if split_network:
+                worker = workers[-1]
+                page.evaluate('globalThis.holdVideoPresentation = true')
+                try:
+                    wait(covered_by_rfb, 'lossless canvas shown before cutting the recovering media link', 1.6)
+                    with interrupted_media_link():
+                        interrupted_at = time.monotonic()
+                        stopped(worker)
+                        elapsed_ms = (time.monotonic() - interrupted_at) * 1000
+                        assert elapsed_ms < 1100, elapsed_ms
+                        presentation['cut_during_recovery_to_retirement_ms'] = round(elapsed_ms, 1)
+                        last_marker += 1
+                        key(last_marker, False)
+                finally:
+                    page.evaluate('globalThis.holdVideoPresentation = false')
+                assert len(leases) == lease_count
+                start()
+                last_marker += 1
+                key(last_marker, True)
         gateway = json.loads((run / 'remote.json').read_text())['pid']
         cmdline = Path(f'/proc/{gateway}/cmdline').read_bytes().split(b'\0')
         assert b'remote/gateway.py' in cmdline
