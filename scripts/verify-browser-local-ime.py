@@ -122,6 +122,7 @@ def browser_with_ime(stack, browser_run, driver, profile, firefox):
 def exercise(view, browser, record, use_system_ime):
     page = view.page
     submit = page.locator('#local-text-submit')
+    resize = page.locator('#resize')
     qt_log = view.run/'qt-ime.json'
     gtk_log = view.run/'gtk-state.json'
 
@@ -142,7 +143,20 @@ def exercise(view, browser, record, use_system_ime):
     def physical(*values):
         subprocess.run(['xdotool',*values], env=browser.env, check=True, timeout=5)
 
+    def resize_output(action):
+        with page.expect_response(lambda reply: reply.request.method == 'POST' and reply.url.endswith('/output'),
+                                  timeout=10000) as response:
+            action()
+        assert response.value.ok
+        view.ready()
+        output = view.control.state()['state']['outputs'][0]
+        return [output['physical_width'], output['physical_height']]
+
+    viewport = page.viewport_size
+    original_size = resize_output(resize.check)
     focus(QT_NOTE, None)
+    original_window = view.window(QT_NOTE)['id']
+    original_lease = view.leases[-1]
     clipboard_generation = view.generation()
     field = view.open_editor()
     page.evaluate("""() => {
@@ -163,6 +177,15 @@ def exercise(view, browser, record, use_system_ime):
          'trusted browser composition update')
     expect(submit).to_be_disabled()
     read(qt_log, '')
+    preedit = field.input_value()
+    composition = page.evaluate('window.compositionEvents')
+    assert preedit and not any(event[0]=='compositionend' for event in composition)
+    shrunk = resize_output(lambda: page.set_viewport_size({'width':1120, 'height':850}))
+    assert shrunk[0] < original_size[0], (original_size, shrunk)
+    expect(field).to_be_focused()
+    expect(field).to_have_value(preedit)
+    assert page.evaluate('window.compositionEvents') == composition
+    expect(submit).to_be_disabled()
     if use_system_ime:
         physical('key','space')
     else:
@@ -170,11 +193,32 @@ def exercise(view, browser, record, use_system_ime):
         devtools.detach()
     expect(field).to_have_value('你好')
     read(qt_log, '')
+    page.evaluate('''() => {
+      const button = document.querySelector('#local-text-submit');
+      window.localInputDuringResize = [];
+      new MutationObserver(() => {
+        if (document.body.dataset.state === 'resizing') {
+          window.localInputDuringResize.push({disabled: button.disabled,
+            value: document.querySelector('#local-text').value});
+        }
+      }).observe(document.body, {attributeFilter:['data-state']});
+    }''')
+    restored = resize_output(lambda: page.set_viewport_size(viewport))
+    observations = page.evaluate('window.localInputDuringResize')
+    assert restored == original_size and observations, (restored, original_size, observations)
+    assert all(item == {'disabled':True, 'value':'你好'} for item in observations), observations
+    expect(field).to_be_focused()
+    expect(submit).to_be_enabled()
+    assert view.leases[-1] == original_lease and view.window(QT_NOTE)['id'] == original_window
+    read(qt_log, '')
     view.submit()
     read(qt_log, '你好')
     assert view.generation() == clipboard_generation
     record('trusted browser composition commits only after Insert, with no clipboard mutation',
            system_ime=use_system_ime, browser_events=page.evaluate('window.compositionEvents'))
+    record('resizing preserves preedit and a selected candidate, and suspends Insert until the same lease is ready',
+           sizes=[original_size,shrunk,restored], during_resize=observations)
+    resize_output(resize.uncheck)
 
     field = view.open_editor()
     field.fill('只在浏览器')

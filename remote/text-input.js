@@ -21,6 +21,7 @@ export class TextInputPanel {
     this.submit = document.querySelector('#local-text-submit');
     this.lease = null;
     this.limit = 0;
+    this.ready = false;
     this.edit = null;
     this.composing = false;
     this.button.addEventListener('click', () => this.open());
@@ -41,15 +42,21 @@ export class TextInputPanel {
     this.submit.addEventListener('click', () => this.commit());
   }
 
-  update(lease, capability) {
+  get isOpen() {
+    return this.dialog.open;
+  }
+
+  update(lease, capability, ready) {
     if (lease !== this.lease) {
       this.close();
       this.result.textContent = '';
     }
     this.lease = lease;
     this.limit = capability?.max_bytes || 0;
+    this.ready = Boolean(lease && this.limit && ready);
     this.button.hidden = !this.limit;
-    this.button.disabled = !lease || !this.limit;
+    this.button.disabled = !this.ready;
+    this.render();
   }
 
   render() {
@@ -57,7 +64,7 @@ export class TextInputPanel {
     this.count.textContent = `${bytes} / ${this.limit} 字节`;
     this.field.disabled = !this.edit?.ticket && !this.field.value;
     this.field.readOnly = this.edit?.submitting === true;
-    this.submit.disabled = !this.edit?.ticket || this.edit.submitting || this.composing ||
+    this.submit.disabled = !this.ready || !this.edit?.ticket || this.edit.submitting || this.composing ||
       bytes === 0 || bytes > this.limit;
   }
 
@@ -74,7 +81,7 @@ export class TextInputPanel {
   }
 
   async open() {
-    if (!this.lease || !this.limit || this.edit || !this.healthy()) return;
+    if (!this.ready || this.edit || !this.healthy()) return;
     this.release();
     const edit = { lease: this.lease, controller: new AbortController(), ticket: null, submitting: false };
     this.edit = edit;

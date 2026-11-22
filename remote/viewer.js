@@ -178,14 +178,15 @@ function state(name, text) {
   document.body.dataset.state = name;
   status.textContent = text;
   connected = name === 'connected';
+  const activeLease = connected || name === 'resizing' ? lease : null;
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
-  audio.update(connected || name === 'resizing' ? lease : null, audioFormat);
-  files.update(connected || name === 'resizing' ? lease : null, fileCapability);
+  audio.update(activeLease, audioFormat);
+  files.update(activeLease, fileCapability);
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
-  textInput.update(connected ? lease : null, textInputCapability);
+  textInput.update(activeLease, textInputCapability, connected);
   if (!connected) clearClipboardPanel();
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
@@ -417,7 +418,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         if (right) secondaryRotation.value = String(right.rotation);
         state('connected', '已连接');
         reconnect.disabled = false;
-        client.focus();
+        if (!textInput.isOpen) client.focus();
         document.querySelector('footer').textContent =
           (devicePixelRatio > scale ? `此会话最高支持 ${scale} 倍清晰度。` : '清晰模式。') +
           (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
