@@ -170,7 +170,7 @@ let outputAbort = null;
 let connectAbort = null;
 let clipboardMax = 0;
 let clipboardSequence = 0;
-let clipboardLease = null;
+let clipboardEdit = null;
 let clipboardAbort = null;
 let textInputCapability = null;
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
@@ -188,7 +188,7 @@ function state(name, text) {
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
-  if (clipboardLease !== null && clipboardLease !== activeLease) clearClipboardPanel();
+  if (clipboardEdit && clipboardEdit.lease !== activeLease) clearClipboardPanel();
   else if (clipboardPanel.open) updateClipboardButtons();
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
@@ -492,7 +492,7 @@ function updateClipboardButtons() {
 }
 
 function clearClipboardPanel() {
-  clipboardLease = null;
+  clipboardEdit = null;
   clipboardAbort?.abort();
   clipboardAbort = null;
   clipboardText.value = '';
@@ -501,12 +501,12 @@ function clearClipboardPanel() {
 }
 
 async function transferClipboard(operation) {
-  if (!connected || !clipboardLease || !clipboardPanel.open || !clipboardMax || clipboardAbort || !rfb?.health.check()) return;
-  const connection = clipboardLease;
+  const edit = clipboardEdit;
+  if (!connected || !edit || !clipboardPanel.open || !clipboardMax || clipboardAbort || !rfb?.health.check()) return;
   const controller = new AbortController();
   clipboardAbort = controller;
-  const current = () => clipboardLease === connection && clipboardPanel.open && clipboardAbort === controller;
-  const body = { lease: connection, sequence: ++clipboardSequence, operation };
+  const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardAbort === controller;
+  const body = { lease: edit.lease, sequence: ++clipboardSequence, operation };
   if (operation === 'send') body.text = clipboardText.value;
   clipboardStatus.textContent = '正在传输…';
   updateClipboardButtons();
@@ -547,7 +547,7 @@ async function transferClipboard(operation) {
 clipboardOpen.addEventListener('click', () => {
   if (!clipboardMax || clipboardPanel.open || !release()) return;
   clearClipboardPanel();
-  clipboardLease = lease;
+  clipboardEdit = { lease };
   updateClipboardButtons();
   clipboardPanel.showModal();
   clipboardText.focus();
@@ -557,13 +557,15 @@ clipboardText.addEventListener('input', updateClipboardButtons);
 clipboardSend.addEventListener('click', () => transferClipboard('send'));
 clipboardReceive.addEventListener('click', () => transferClipboard('receive'));
 clipboardCopy.addEventListener('click', async () => {
-  if (!clipboardPanel.open || !clipboardText.value) return;
+  const edit = clipboardEdit;
+  if (!edit || !clipboardPanel.open || !clipboardText.value) return;
   const text = clipboardText.value;
+  const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardText.value === text;
   try {
     await navigator.clipboard.writeText(text);
-    if (clipboardPanel.open && clipboardText.value === text) clipboardStatus.textContent = '已复制到本机。';
+    if (current()) clipboardStatus.textContent = '已复制到本机。';
   } catch {
-    if (!clipboardPanel.open || clipboardText.value !== text) return;
+    if (!current()) return;
     clipboardText.select();
     clipboardStatus.textContent = '已选中文本，可用系统快捷键复制。';
   }

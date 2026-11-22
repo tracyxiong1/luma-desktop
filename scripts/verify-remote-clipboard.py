@@ -268,6 +268,46 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     assert NATIVE not in json.dumps(control.state())
     record('ordinary native copy is read on request and only an explicit Copy writes the browser system clipboard')
 
+    for replace_lease in (False, True):
+        desk.button.click()
+        desk.field.fill(NATIVE)
+        page.evaluate('''() => {
+          const clipboard = navigator.clipboard;
+          const write = clipboard.writeText;
+          let finish;
+          const completing = new Promise(resolve => { finish = resolve; });
+          window.oldCopyWritten = false;
+          window.finishOldCopy = () => { clipboard.writeText = write; finish(); };
+          clipboard.writeText = async text => {
+            await write.call(clipboard, text);
+            window.oldCopyWritten = true;
+            await completing;
+          };
+        }''')
+        desk.panel.locator('#clipboard-copy').click()
+        page.wait_for_function('() => window.oldCopyWritten === true')
+        if replace_lease:
+            previous = desk.leases[-1]
+            reply = page.request.post(desk.base+'/disconnect', data={'lease':previous}, headers={'Origin':desk.base})
+            assert reply.status == 202
+            expect(desk.panel).to_be_hidden()
+            wait(lambda: desk.owner()['phase'] == 'fenced', 'old clipboard connection retired')
+            page.locator('#reconnect').click()
+            desk.ready()
+            assert desk.leases[-1] != previous
+        else:
+            desk.close_panel()
+        desk.button.click()
+        desk.field.fill(NATIVE)
+        page.evaluate('''async () => {
+          window.finishOldCopy();
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }''')
+        assert desk.status.text_content() == '', 'old copy updated the new clipboard dialog'
+        expect(desk.field).to_have_value(NATIVE)
+        desk.close_panel()
+    record('completed local clipboard writes cannot update replacement dialogs or a new lease')
+
     with SelectionFixture(fixture_binary, desk.session, run) as fixture:
         def offer(text, *markers):
             desk.focus_window('org.luma.SelectionProtocol')
