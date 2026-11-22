@@ -1,4 +1,9 @@
 // Optional display plane. The original canvas remains the input target.
+const VIDEO_STALL_MS = 850;
+const VIDEO_RECOVERY_MS = 2200;
+const VIDEO_PACKET_SAMPLE_MS = 200;
+const VIDEO_PACKET_FRESH_MS = 450;
+
 export class RemoteVideo {
   constructor(desktop, button, status) {
     this.desktop = desktop;
@@ -90,6 +95,7 @@ export class RemoteVideo {
           align();
           video.style.opacity = '1';
           this.button.setAttribute('aria-pressed', 'true');
+          this.button.textContent = '返回无损画面';
           this.status.textContent = '正在显示实时画面';
         }
       }
@@ -146,12 +152,50 @@ export class RemoteVideo {
         body: JSON.stringify(attempt.identity), signal: controller.signal,
       }).then(ended, ended);
       const started = performance.now();
+      let lastSample = -Infinity;
+      let pendingStats = false;
+      let rtp = null;
+      const sampleRtp = (now, frame) => {
+        if (pendingStats || now - lastSample < VIDEO_PACKET_SAMPLE_MS) return;
+        lastSample = now;
+        pendingStats = true;
+        void peer.getStats().then(reports => {
+          if (!active() || attempt.lastFrame !== frame) return;
+          const stream = [...reports.values()].find(report => report.type === 'inbound-rtp' && report.kind === 'video');
+          if (!Number.isFinite(stream?.packetsReceived)) return;
+          const previous = rtp?.frame === frame && rtp.id === stream.id ? rtp : null;
+          const advanced = previous && stream.packetsReceived > previous.packets;
+          rtp = { frame, id: stream.id, packets: stream.packetsReceived,
+            lastProgress: advanced ? now : previous?.lastProgress ?? -Infinity };
+        }).catch(() => {}).finally(() => { pendingStats = false; });
+      };
+      const stopStalled = () => this.stop('实时画面已停更，继续显示无损画面。');
       attempt.timer = setInterval(() => {
         if (!active()) return;
         const now = performance.now();
-        const stalled = attempt.lastFrame === null ? now - started >= 5000
-          : now - attempt.lastFrame >= 850 || !matchingSize();
-        if (stalled) this.stop('实时画面已停更，继续显示无损画面。');
+        const frame = attempt.lastFrame;
+        if (frame === null) {
+          if (now - started >= 5000) stopStalled();
+          return;
+        }
+        if (!matchingSize()) {
+          stopStalled();
+          return;
+        }
+        const age = now - frame;
+        // Begin sampling before the first stall deadline so a packet delta
+        // can distinguish a presentation gap from a dead media link.
+        if (age >= VIDEO_STALL_MS - 2 * VIDEO_PACKET_SAMPLE_MS) sampleRtp(now, frame);
+        if (age < VIDEO_STALL_MS) return;
+        const receiving = rtp?.frame === frame && now - rtp.lastProgress < VIDEO_PACKET_FRESH_MS;
+        if (!receiving || age >= VIDEO_RECOVERY_MS) {
+          stopStalled();
+        } else if (video.style.opacity !== '0') {
+          video.style.opacity = '0';
+          this.button.setAttribute('aria-pressed', 'false');
+          this.button.textContent = '停止实时画面';
+          this.status.textContent = '正在恢复实时画面，暂时显示无损画面。';
+        }
       }, 50);
     } catch {
       if (active()) this.stop('实时画面不可用，继续显示无损画面。');

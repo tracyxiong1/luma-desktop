@@ -166,7 +166,7 @@ def stop_control_traffic(page, proxy, request, worker, events, old_lease, freeze
 
 
 def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False,
-                   turn_fixture=None, turn_config=None, hold_seconds=0, control_request=None):
+                   turn_fixture=None, turn_config=None, hold_seconds=0, control_request=None, presentation_stall=False):
     with ExitStack() as stack:
         link = (run / 'remote-url').read_text().strip()
         fault_proxy = None
@@ -201,7 +201,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             processes = browser.new_browser_cdp_session().send('SystemInfo.getProcessInfo')['processInfo']
             browser_pid = next(process['id'] for process in processes if process['type'] == 'browser')
             assert os.readlink(f'/proc/{browser_pid}/ns/net') == namespace
-        if split_network or hold_seconds:
+        if split_network or hold_seconds or presentation_stall:
             page.add_init_script("""globalThis.RTCPeerConnection = new Proxy(RTCPeerConnection, {
                 construct(target, args, newTarget) {
                     const peer = globalThis.measuredPeer = Reflect.construct(target, args, newTarget);
@@ -217,6 +217,18 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                     return peer;
                 }
             });""")
+        if presentation_stall:
+            page.add_init_script("""(() => {
+                const request = HTMLVideoElement.prototype.requestVideoFrameCallback;
+                HTMLVideoElement.prototype.requestVideoFrameCallback = function(callback) {
+                    const present = (now, info) => {
+                        if (globalThis.holdVideoPresentation) request.call(this, present);
+                        else callback(now, info);
+                    };
+                    return request.call(this, present);
+                };
+                globalThis.videoPresentationCanBeHeld = true;
+            })();""")
         base = link.split('/#', 1)[0]
         offers, replies, leases = [], [], []
         watched = set()
@@ -473,6 +485,65 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 key(last_marker, True)
                 assert (get_geometry()['id'], get_geometry()['pid']) == (original['id'], original['pid'])
                 control_faults.append(observation | {'late_old_bytes_attempted': old_socket['late_write_attempted']})
+        presentation = None
+        if presentation_stall:
+            assert page.evaluate('globalThis.videoPresentationCanBeHeld') is True
+            worker = workers[-1]
+            lease_count = len(leases)
+            initial_offer_count = len(offers)
+            def packets():
+                return page.evaluate("""async () => {
+                    const stats = await measuredPeer.getStats();
+                    return [...stats.values()].find(item => item.type === 'inbound-rtp'
+                                                   && item.kind === 'video')?.packetsReceived;
+                }""")
+
+            video = page.locator('video')
+            def covered_by_rfb():
+                if not video.count():
+                    raise AssertionError('browser retired the peer during a presentation-only stall')
+                return video.evaluate("node => node.style.opacity === '0'")
+
+            before = packets()
+            started = time.monotonic()
+            page.evaluate('globalThis.holdVideoPresentation = true')
+            try:
+                wait(covered_by_rfb, 'lossless canvas shown while RTP continues to arrive', 1.6)
+                hidden_ms = (time.monotonic() - started) * 1000
+                last_marker += 1
+                key(last_marker, False)
+                short_packets = packets() - before
+                assert short_packets > 0 and process_live(worker)
+            finally:
+                page.evaluate('globalThis.holdVideoPresentation = false')
+            wait(lambda: button.get_attribute('aria-pressed') == 'true', 'fresh frame restores the same peer', 2)
+            recovered_ms = (time.monotonic() - started) * 1000
+            last_marker += 1
+            key(last_marker, True)
+            assert len(leases) == lease_count and len(offers) == initial_offer_count and process_live(worker)
+
+            before = packets()
+            started = time.monotonic()
+            page.evaluate('globalThis.holdVideoPresentation = true')
+            try:
+                wait(covered_by_rfb, 'lossless canvas shown on the second presentation stall', 1.6)
+                long_packets = packets() - before
+                assert long_packets > 0
+                stopped(worker)
+                retired_ms = (time.monotonic() - started) * 1000
+                assert 1750 < retired_ms < 3000
+                last_marker += 1
+                key(last_marker, False)
+            finally:
+                page.evaluate('globalThis.holdVideoPresentation = false')
+            assert len(leases) == lease_count
+            start()
+            last_marker += 1
+            key(last_marker, True)
+            presentation = {'hide_ms': round(hidden_ms, 1), 'same_peer_recovery_ms': round(recovered_ms, 1),
+                            'bounded_retirement_ms': round(retired_ms, 1),
+                            'rtp_packets_during_short_stall': short_packets,
+                            'rtp_packets_before_bounded_retirement': long_packets}
         gateway = json.loads((run / 'remote.json').read_text())['pid']
         cmdline = Path(f'/proc/{gateway}/cmdline').read_bytes().split(b'\0')
         assert b'remote/gateway.py' in cmdline
@@ -498,4 +569,6 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             outcome['sustained_video'] = sustained
         if control_faults:
             outcome['control_blackholes'] = control_faults
+        if presentation is not None:
+            outcome['presentation_stall'] = presentation
         return outcome
