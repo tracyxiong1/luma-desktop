@@ -67,6 +67,7 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
                                cwd=session_root, env=environment,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = None
+    primary_failure = None
     try:
         def ready():
             if process.poll() is not None:
@@ -75,17 +76,36 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
             return state if state.get('shell_status') == 'running' else None
         session = wait(ready, 'Shell ready', 35)
         yield process, session
+    except BaseException as error:
+        primary_failure = error
+        raise
     finally:
-        if process.poll() is None:
-            stopped = command(run, 'stop', session_root=session_root) if session else None
-            if not stopped or stopped.returncode != 0:
-                os.killpg(process.pid, signal.SIGTERM)
-        stdout, stderr = process.communicate(timeout=18)
-        if run.is_dir():
-            (run/'launcher-stdout.log').write_bytes(stdout)
-            (run/'launcher-stderr.log').write_bytes(stderr)
-        if session:
-            assert not Path(session['runtime']).exists()
+        stop_error = None
+        try:
+            if process.poll() is None:
+                stopped = None
+                if session:
+                    try:
+                        stopped = command(run, 'stop', session_root=session_root)
+                    except (OSError, subprocess.TimeoutExpired) as error:
+                        stop_error = error
+                if (stopped is None or stopped.returncode != 0) and process.poll() is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+            stdout, stderr = process.communicate(timeout=18)
+            if stop_error:
+                stderr += f'\nSession stop command failed. Used the launcher process group: {stop_error}\n'.encode()
+            if run.is_dir():
+                (run/'launcher-stdout.log').write_bytes(stdout)
+                (run/'launcher-stderr.log').write_bytes(stderr)
+            if session:
+                assert not Path(session['runtime']).exists()
+        except Exception as error:
+            if primary_failure is None:
+                raise
+            primary_failure.add_note(f'Session cleanup also failed: {error!r}')
 
 
 class Desktop:
