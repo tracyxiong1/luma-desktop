@@ -161,17 +161,21 @@ def move_workload_window(page, control, canvas, output, window, handle, destinat
     dx, dy = handle
     title = window['title']
 
-    def positioned():
-        return any(w['id'] == window['id'] and abs(w['x'] - x) <= 2 and abs(w['y'] - y) <= 2
-                   for w in control.state()['state']['windows'])
+    def location():
+        return next(((w['x'], w['y']) for w in control.state()['state']['windows']
+                     if w['id'] == window['id']), None)
 
     page.mouse.move(*browser_point(window['x'] + dx, window['y'] + dy))
     wait(lambda: control.request('metrics')['pointer_window'] == window['id'], f'picking up {title}')
     page.mouse.down()
     try:
         wait(lambda: control.request('metrics')['pointer_grabbed'], f'{title} started moving')
-        page.mouse.move(*browser_point(x + dx, y + dy))
-        wait(positioned, f'{title} moved to the requested position')
+        page.mouse.move(*browser_point(x + dx, y + dy), steps=6)
+        try:
+            wait(lambda: (point := location()) and abs(point[0] - x) <= 2 and abs(point[1] - y) <= 2,
+                 f'{title} moved to the requested position')
+        except AssertionError as error:
+            raise AssertionError(f'{title} placement expected {destination}, observed {location()}') from error
     finally:
         page.mouse.up()
     wait(lambda: not control.request('metrics')['pointer_grabbed'], f'{title} released')
@@ -363,7 +367,7 @@ def main():
                         load = subprocess.Popen([*probe, '--background-load'], env=load_env,
                                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                  start_new_session=True)
-                    for title, y in zip(reversed(LOAD_TITLES[-3:]), (544, 322, 100)):
+                    for title, y in zip(reversed(LOAD_TITLES[-3:]), (500, 322, 100)):
                         panel = wait(lambda: (w := workload_windows(control)) and w[title], 'all workload windows')
                         move_workload_window(page, control, canvas, output, panel, (110, 16), (1010, y))
                 if original_window is None:
