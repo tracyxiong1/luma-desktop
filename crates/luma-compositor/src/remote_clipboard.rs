@@ -1,4 +1,4 @@
-//! Explicit text transfer for the currently authorized browser lease.
+//! Explicit clipboard transfer for the currently authorized browser lease.
 use std::{os::fd::OwnedFd, sync::Arc, time::Instant};
 
 use serde_json::{json, Value};
@@ -11,11 +11,13 @@ use crate::{
 };
 
 const MAX_BYTES: usize = 3072;
+const HTML: &str = "text/html";
 
 struct Import {
     id: u64,
     lease: InputSource,
     text: Arc<str>,
+    html: Option<Arc<str>>,
 }
 
 struct Export {
@@ -110,19 +112,23 @@ impl Luma {
         }
     }
 
-    pub(crate) fn deliver_remote_clipboard_text(&mut self, id: u64, mime: &str, fd: OwnedFd) {
+    pub(crate) fn deliver_remote_clipboard(&mut self, id: u64, mime: &str, fd: OwnedFd) {
         let Ok(lease) = self.remote_clipboard_lease() else {
             return;
         };
         let Some(offer) = self.remote_clipboard.import.as_ref() else {
             return;
         };
-        if offer.id == id
-            && offer.lease == lease
-            && TEXT_TYPES.contains(&mime)
-            && self.remote_clipboard_id() == Some(id)
-        {
-            self.queue_clipboard_text(fd, offer.text.clone(), Instant::now());
+        if offer.id != id || offer.lease != lease || self.remote_clipboard_id() != Some(id) {
+            return;
+        }
+        let data = match mime {
+            HTML => offer.html.clone(),
+            mime if TEXT_TYPES.contains(&mime) => Some(offer.text.clone()),
+            _ => None,
+        };
+        if let Some(data) = data {
+            self.queue_clipboard_text(fd, data, Instant::now());
         }
     }
 
@@ -137,6 +143,17 @@ impl Luma {
                     .as_str()
                     .filter(|text| allowed_text(text))
                     .ok_or("clipboard_text")?;
+                let html = match request.get("html") {
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .filter(|html| {
+                                allowed_text(html) && html.len() + text.len() <= MAX_BYTES
+                            })
+                            .ok_or("clipboard_text")?,
+                    ),
+                    None => None,
+                };
                 let id = self
                     .remote_clipboard
                     .next_id
@@ -148,9 +165,13 @@ impl Luma {
                     id,
                     lease,
                     text: text.into(),
+                    html: html.map(Arc::from),
                 });
                 self.clipboard_generation += 1;
-                let mimes = TEXT_TYPES.map(str::to_owned).to_vec();
+                let mut mimes = TEXT_TYPES.map(str::to_owned).to_vec();
+                if html.is_some() {
+                    mimes.push(HTML.to_owned());
+                }
                 data_device::set_data_device_selection(
                     &self.display_handle,
                     &self.seat,

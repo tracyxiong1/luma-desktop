@@ -173,6 +173,7 @@ let outputTimer = null;
 let outputAbort = null;
 let connectAbort = null;
 let clipboardMax = 0;
+let clipboardHtmlSend = false;
 let clipboardSequence = 0;
 let clipboardEdit = null;
 let clipboardAbort = null;
@@ -304,6 +305,7 @@ async function connect(token = null) {
     imeEnabled = session.ime;
     textInputCapability = session.text_input;
     clipboardMax = session.clipboard?.max_bytes || 0;
+    clipboardHtmlSend = session.clipboard?.html_send === true;
     audioFormat = session.audio;
     microphoneFormat = session.microphone;
     fileCapability = session.files;
@@ -490,13 +492,19 @@ function release() {
 }
 
 function updateClipboardButtons() {
-  const bytes = new TextEncoder().encode(clipboardText.value).byteLength;
-  clipboardLimit.textContent = `${bytes} / ${clipboardMax} 字节`;
+  const html = clipboardEdit?.html ?? '';
+  const bytes = clipboardSize(clipboardText.value, html);
+  clipboardLimit.textContent = `${bytes} / ${clipboardMax} 字节${html ? '（含格式）' : ''}`;
   const transferring = clipboardAbort !== null;
   clipboardText.readOnly = transferring;
   clipboardSend.disabled = !connected || transferring || !bytes || bytes > clipboardMax;
   clipboardReceive.disabled = !connected || transferring;
-  clipboardCopy.disabled = transferring || !bytes;
+  clipboardCopy.disabled = transferring || !clipboardText.value;
+}
+
+function clipboardSize(text, html) {
+  const encoder = new TextEncoder();
+  return encoder.encode(text).byteLength + encoder.encode(html).byteLength;
 }
 
 function clearClipboardPanel() {
@@ -515,7 +523,10 @@ async function transferClipboard(operation) {
   clipboardAbort = controller;
   const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardAbort === controller;
   const body = { lease: edit.lease, sequence: ++clipboardSequence, operation };
-  if (operation === 'send') body.text = clipboardText.value;
+  if (operation === 'send') {
+    body.text = clipboardText.value;
+    if (edit.html) body.html = edit.html;
+  }
   clipboardStatus.textContent = '正在传输…';
   updateClipboardButtons();
   clipboardText.focus();
@@ -530,16 +541,18 @@ async function transferClipboard(operation) {
     if (!response.ok) {
       const errors = {
         clipboard_locked: '桌面已锁定，解锁后可重试。',
-        clipboard_text: '请输入限额内的纯文本。',
+        clipboard_text: '请使用限额内的文本或格式化文本。',
         clipboard_unavailable: '远端没有可传输的文本。请在远端重新复制。',
         clipboard_read_expired: '读取未完成。请在远端重新复制后重试。',
       };
       clipboardStatus.textContent = errors[result.error] ?? '传输未完成，请重试。';
     } else if (operation === 'receive' && typeof result.text === 'string') {
       clipboardText.value = result.text;
+      edit.html = '';
       clipboardStatus.textContent = '已读取，可选择复制到本机。';
     } else if (operation === 'send') {
       clipboardText.value = '';
+      edit.html = '';
       clipboardStatus.textContent = '已发送。在远端应用中粘贴即可。';
     }
   } catch {
@@ -561,7 +574,27 @@ clipboardOpen.addEventListener('click', () => {
   clipboardText.focus();
 });
 clipboardPanel.addEventListener('close', () => { if (!clipboardPanel.open) clearClipboardPanel(); });
-clipboardText.addEventListener('input', updateClipboardButtons);
+clipboardText.addEventListener('input', () => {
+  if (clipboardEdit) clipboardEdit.html = '';
+  updateClipboardButtons();
+});
+clipboardText.addEventListener('paste', event => {
+  const edit = clipboardEdit;
+  if (!clipboardHtmlSend || !edit || clipboardAbort || clipboardText.selectionStart !== 0 ||
+      clipboardText.selectionEnd !== clipboardText.value.length) return;
+  const html = event.clipboardData?.getData('text/html');
+  const text = event.clipboardData?.getData('text/plain');
+  if (!html || !text) return;
+  if (clipboardSize(text, html) > clipboardMax) {
+    clipboardStatus.textContent = '格式超出限额，保留纯文本。';
+    return;
+  }
+  event.preventDefault();
+  clipboardText.value = text;
+  edit.html = html;
+  clipboardStatus.textContent = '';
+  updateClipboardButtons();
+});
 clipboardSend.addEventListener('click', () => transferClipboard('send'));
 clipboardReceive.addEventListener('click', () => transferClipboard('receive'));
 clipboardCopy.addEventListener('click', async () => {

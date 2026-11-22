@@ -443,7 +443,7 @@ impl XwmHandler for Luma {
     ) {
         if target == SelectionTarget::Clipboard {
             if let Some(id) = self.remote_clipboard_id() {
-                self.deliver_remote_clipboard_text(id, &mime_type, fd);
+                self.deliver_remote_clipboard(id, &mime_type, fd);
                 return;
             }
             let history =

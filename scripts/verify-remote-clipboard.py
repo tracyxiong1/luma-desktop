@@ -57,9 +57,9 @@ class Viewer:
         return wait(lambda: self.owner()['phase'] == 'active' and
                     self.owner()['browser_lease'] == self.leases[-1], 'real browser lease')
 
-    def post(self, sequence, operation='receive', text=None, lease=None, origin=None, client=None):
+    def post(self, sequence, operation='receive', text=None, lease=None, origin=None, client=None, html=None):
         response = (client or self.page.request).post(self.base+'/clipboard', data=dict(
-            lease=lease or self.leases[-1], sequence=sequence, operation=operation, text=text),
+            lease=lease or self.leases[-1], sequence=sequence, operation=operation, text=text, html=html),
             headers={'Origin': origin or self.base})
         return response.status, response.json()
 
@@ -141,7 +141,7 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     browser.focus()
     desk.ready()
     expect(desk.button).to_be_enabled()
-    assert page.request.get(desk.base+'/session').json()['clipboard'] == {'max_bytes':3072}
+    assert page.request.get(desk.base+'/session').json()['clipboard'] == {'max_bytes':3072, 'html_send':True}
     anonymous = playwright.request.new_context()
     try:
         assert desk.post(1, client=anonymous) == (403, {'error':'authentication'})
@@ -151,6 +151,8 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     assert desk.post(0) == (400, {'error':'sequence'})
     assert desk.post(1, 'send', '中文'*513) == (400, {'error':'clipboard_text'})
     assert desk.post(1, 'send', '\0') == (400, {'error':'clipboard_text'})
+    assert desk.post(1, 'send', 'plain', html='x'*3072) == (400, {'error':'clipboard_text'})
+    assert desk.post(1, 'send', 'plain', html=['text/html']) == (400, {'error':'clipboard_text'})
     direct = control.request('remote_clipboard', operation='receive', **{
         k:desk.owner()[k] for k in ('source_epoch','owner_generation','lease_generation','browser_lease')})
     assert direct['status'] == 'rejected' and direct['reason'] == 'remote_owner_mismatch', direct
@@ -311,6 +313,47 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     record('completed local clipboard writes cannot update replacement dialogs or a new lease')
 
     with SelectionFixture(fixture_binary, desk.session, run) as fixture:
+        rich_text = '中文加粗'
+        markup = '<strong>中文加粗</strong>'
+
+        def paste_rich():
+            page.evaluate('''([text, markup]) => navigator.clipboard.write([new ClipboardItem({
+                'text/plain': new Blob([text], {type:'text/plain'}),
+                'text/html': new Blob([markup], {type:'text/html'}),
+            })])''', [rich_text, markup])
+            desk.button.click()
+            page.keyboard.press('Control+v')
+            expect(desk.field).to_have_value(rich_text)
+            expect(desk.panel.locator('#clipboard-limit')).to_contain_text('含格式')
+
+        def send_open_dialog():
+            desk.panel.locator('#clipboard-send').click()
+            expect(desk.status).to_contain_text('已发送')
+            desk.close_panel()
+
+        def selection_data(mime, name):
+            destination = run / name
+            fixture.command('receive', mime, destination, '0')
+            fixture.wait(lambda value: value['receive']['eof'], 'selection data received')
+            return destination.read_bytes()
+
+        desk.focus_window('org.luma.SelectionProtocol')
+        paste_rich()
+        send_open_dialog()
+        fixture.wait(lambda value: {MIME, 'text/html'} <= set(value['mimes']), 'Wayland sees both clipboard formats')
+        assert selection_data(MIME, 'rich-fallback.txt').decode() == rich_text
+        assert markup in selection_data('text/html', 'rich-clipboard.html').decode()
+        record('a real Chromium system paste sends HTML formatting and the plain UTF-8 fallback to Wayland')
+
+        paste_rich()
+        desk.field.fill('edited plain text')
+        expect(desk.panel.locator('#clipboard-limit')).not_to_contain_text('含格式')
+        send_open_dialog()
+        fixture.wait(lambda value: MIME in value['mimes'] and 'text/html' not in value['mimes'],
+                     'editing the draft revokes its old formatting')
+        assert selection_data(MIME, 'edited-plain.txt') == b'edited plain text'
+        record('editing formatted clipboard text sends only the updated plain-text representation')
+
         def offer(text, *markers):
             desk.focus_window('org.luma.SelectionProtocol')
             focused = fixture.wait(lambda v:v if v.get('keyboard_focus') else None,
@@ -339,9 +382,9 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
         desk.close_panel()
         record('sensitive offers remain session-local, oversized offers fail and whitespace transfers byte for byte')
 
-        desk.send_text('lock revokes this import')
-        desk.close_panel()
-        fixture.wait(lambda v: MIME in v.get('mimes', []), 'fixture receives browser clipboard offer')
+        paste_rich()
+        send_open_dialog()
+        fixture.wait(lambda v: {MIME, 'text/html'} <= set(v['mimes']), 'fixture receives rich browser clipboard offer')
         fixture.command('hold-offer')
         before = desk.generation()
         desk.focus_window('org.luma.SelectionProtocol')
@@ -363,10 +406,11 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
         assert desk.receive_text('没有可传输') == ''
         desk.close_panel()
         desk.focus_window('org.luma.SelectionProtocol')
-        stale = run/'stale-offer.txt'
-        fixture.command('receive-held', MIME, stale, '0')
-        fixture.wait(lambda v: v['receive']['eof'], 'stale Wayland offer completes without data')
-        assert stale.read_bytes() == b''
+        for mime, name in ((MIME, 'stale-offer.txt'), ('text/html', 'stale-offer.html')):
+            stale = run/name
+            fixture.command('receive-held', mime, stale, '0')
+            fixture.wait(lambda v: v['receive']['eof'], 'stale Wayland offer completes without data')
+            assert stale.read_bytes() == b''
         record('lock blocks both transfer directions and revokes the live and previously retained imported offer')
 
         max_text = '中文' * 512
@@ -532,12 +576,37 @@ def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='de
                 client = X11Selection(session['xwayland_display'], session['xwayland_authority'])
                 try:
                     requestor = client.create('Remote clipboard requestor')
-                    client.convert(requestor, 'UTF8_STRING')
-                    reply = wait(lambda: client.take(31, lambda e: e.requestor == requestor
-                                         and e.target == client.atom('UTF8_STRING')), 'real X11 selection conversion')
-                    assert reply.property
-                    assert client.property_value(requestor, reply.property)[2] == UPLOADED.encode()
+
+                    def read_mime(mime):
+                        client.convert(requestor, mime)
+                        reply = wait(lambda: client.take(31, lambda e: e.requestor == requestor
+                                             and e.target == client.atom(mime)), 'real X11 selection conversion')
+                        assert reply.property
+                        return client.property_value(requestor, reply.property)[2]
+
+                    assert read_mime('UTF8_STRING') == UPLOADED.encode()
                     record('a real XWayland client receives browser text through the X11 selection bridge')
+
+                    text = '格式发送'
+                    markup = '<strong>格式发送</strong>'
+                    desk.button.click()
+                    desk.field.evaluate('''(field, [text, markup]) => {
+                        const data = new DataTransfer();
+                        data.setData('text/plain', text);
+                        data.setData('text/html', markup);
+                        const paste = new Event('paste', {bubbles:true, cancelable:true});
+                        Object.defineProperty(paste, 'clipboardData', {value:data});
+                        field.dispatchEvent(paste);
+                    }''', [text, markup])
+                    expect(desk.field).to_have_value(text)
+                    desk.panel.locator('#clipboard-send').click()
+                    expect(desk.status).to_contain_text('已发送')
+                    desk.close_panel()
+                    desk.focus_window('Luma X11 Probe')
+                    assert read_mime('UTF8_STRING') == text.encode()
+                    assert read_mime('text/html') == markup.encode()
+                    record('an injected browser paste sends both original representations to a real XWayland client')
+
                     read_xwayland(desk, client, record)
                 finally:
                     client.close()
@@ -560,10 +629,14 @@ def main():
     print(base, flush=True)
     source_paths = (
         'crates/luma-compositor/src/clipboard_history.rs',
+        'crates/luma-compositor/src/handlers/mod.rs',
         'crates/luma-compositor/src/remote_clipboard.rs',
         'crates/luma-compositor/src/xwayland.rs',
         'dependencies/smithay/0034-x11-clipboard-owner-transition.patch',
         'dependencies/smithay/source.json',
+        'remote/gateway.py',
+        'remote/input_owner.py',
+        'remote/viewer.js',
     )
     result = dict(checks=[], passed=False, source_sha256={
         name: hashlib.sha256((options['session_root']/name).read_bytes()).hexdigest()

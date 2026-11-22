@@ -375,20 +375,26 @@ class InputOwner:
             self._output_sequence = sequence
             return reply
 
-    def clipboard(self, lease, sequence, operation, text):
+    def clipboard(self, lease, sequence, operation, text, html=None):
         if type(sequence) is not int or not 0 < sequence < 2**53:
             raise OwnerError('sequence', 400)
         if operation not in ('send', 'receive'):
             raise OwnerError('clipboard_operation', 400)
+        arguments = {}
         if operation == 'send':
             try:
                 valid = (isinstance(text, str) and 0 < len(text.encode()) <= CLIPBOARD_MAX_BYTES
                          and not CLIPBOARD_INVALID.search(text))
+                if valid and html is not None:
+                    valid = (isinstance(html, str) and html and not CLIPBOARD_INVALID.search(html)
+                             and len(text.encode()) + len(html.encode()) <= CLIPBOARD_MAX_BYTES)
             except UnicodeEncodeError:
                 valid = False
             if not valid:
                 raise OwnerError('clipboard_text', 400)
-        arguments = dict(text=text) if operation == 'send' else {}
+            arguments['text'] = text
+            if html is not None:
+                arguments['html'] = html
         with self._serial() as deadline:
             self._active(lease)
             if sequence <= self._clipboard_sequence:

@@ -367,6 +367,8 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 
 远程文本剪贴板默认关闭。启动时合用 `--with-remote --with-remote-clipboard`，即可从浏览器工具栏打开“剪贴板”。输入或粘贴文本后点“发送到远端”，再在远端应用内粘贴。要取回文本，先在远端 Wayland 或 XWayland 应用中复制，再点“读取远端”和“复制到本机”。同一连接调整桌面尺寸时保留窗口内的文本，调整完成后可以继续发送或读取。单次上限为 3 KiB UTF-8。锁屏和断开会撤回浏览器发来的剪贴板内容。[远程文本剪贴板验证](docs/verification/2026-11-20-m4-remote-clipboard.md)
 
+在空白剪贴板输入框粘贴带格式的文本，再点「发送到远端」，远端应用可选择 HTML 格式或纯文本。两种内容合计最多 3 KiB。修改输入框中的文字后只发送新纯文本。[富文本发送验证](docs/verification/2026-11-20-m4-remote-clipboard.md#发送带格式的文本)
+
 远程文件传输默认关闭。启动时合用 `--with-remote --with-remote-files`，连接后点工具栏的“文件”。上传进入 Files 的 **Remote Inbox**。要取回文件，先将文件放进 Files 的 **Remote Outbox**，再在浏览器刷新并点击文件名。单个文件上限 32 MiB，上传保留已有同名文件。[远程文件验证](docs/verification/2026-11-20-m4-remote-files.md) 可同时上传多个文件，或在发件箱勾选文件后下载一个 ZIP。每批最多 16 个文件、128 MiB。[批量传输验证](docs/verification/2026-11-20-m4-remote-file-batches.md)
 
 点击“选择文件夹”，再点“上传文件夹”，可把本机目录连同层级送入 **Remote Inbox**。要保留空目录，把整个文件夹拖入文件面板的拖放区。目录收齐后才出现在收件箱。断线后在原页面重连，点“继续上传文件夹”可补传。网关更换或桌面经过锁屏后从头上传。[目录上传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录上传)
