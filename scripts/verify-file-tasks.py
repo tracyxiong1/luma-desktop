@@ -9,6 +9,7 @@ from pathlib import Path
 import select
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,17 @@ import uuid
 
 ROOT=Path(__file__).resolve().parents[1]
 WORKER=ROOT/'files/task_worker.py'
+USER_ATTRIBUTE='user.luma.fixture'
+ATTRIBUTE_VALUE=b'original\0\xff comment'
+ACCESS_ACL='system.posix_acl_access'
+DEFAULT_ACL='system.posix_acl_default'
+
+
+def named_acl(user_permissions):
+    # Linux POSIX ACL xattr layout: version, then tag, permissions and ID per entry.
+    entries=[(1,6,0xffffffff),(2,user_permissions,65534),(4,0,0xffffffff),
+             (16,4,0xffffffff),(32,0,0xffffffff)]
+    return struct.pack('<I',2)+b''.join(struct.pack('<HHI',*entry) for entry in entries)
 
 
 def main():
@@ -130,6 +142,35 @@ def main():
             assert task['state']=='completed' and (treecopy/'child').read_text()=='nested' and os.readlink(treecopy/'link')=='../absent'
             assert undo(task)['state']=='undone' and not treecopy.exists()
             check('recursive directory and broken symlink copy plus undo')
+            annotated=base/'annotated';annotated.mkdir()
+            child=annotated/'child';child.write_text('retained permissions')
+            os.setxattr(annotated,USER_ATTRIBUTE,b'folder comment')
+            os.setxattr(annotated,DEFAULT_ACL,named_acl(4))
+            os.setxattr(child,USER_ATTRIBUTE,ATTRIBUTE_VALUE)
+            os.setxattr(child,ACCESS_ACL,named_acl(4))
+            annotated_copy=base/'annotated-copy';copied_child=annotated_copy/'child'
+            task,_,_=operate('copy',annotated,annotated_copy)
+            assert task['state']=='completed'
+            for original,copied,names in ((annotated,annotated_copy,(USER_ATTRIBUTE,DEFAULT_ACL)),
+                                          (child,copied_child,(USER_ATTRIBUTE,ACCESS_ACL))):
+                assert all(os.getxattr(original,name)==os.getxattr(copied,name) for name in names)
+            check('recursive copy retains binary user attributes and exact access and default POSIX ACLs')
+            os.setxattr(copied_child,USER_ATTRIBUTE,b'later comment')
+            _,_,events=operate('undo',target_id=task['id'])
+            assert any(e.get('event')=='error' for e in events)
+            assert os.getxattr(copied_child,USER_ATTRIBUTE)==b'later comment'
+            os.setxattr(copied_child,USER_ATTRIBUTE,ATTRIBUTE_VALUE)
+            assert undo(task)['state']=='undone'
+            check('Undo preserves a later descendant user attribute edit and works when it is restored')
+
+            acl_parent=base/'inherited-acl';acl_parent.mkdir()
+            os.setxattr(acl_parent,DEFAULT_ACL,named_acl(4))
+            acl_copy=acl_parent/'without-acl'
+            task,_,_=operate('copy',tree,acl_copy)
+            assert task['state']=='completed'
+            assert ACCESS_ACL not in os.listxattr(acl_copy) and DEFAULT_ACL not in os.listxattr(acl_copy)
+            assert ACCESS_ACL not in os.listxattr(acl_copy/'child')
+            check('a successful directory copy removes ACLs inherited only through staging')
             links=linked_tree(base/'links');linked_copy=base/'links-copy'
             os.link(links/'original',base/'outside-link')
             task,_,_=operate('copy',links,linked_copy)
@@ -310,6 +351,19 @@ raise SystemExit(w.main())
                     assert sparse_layout(Path(undone['undo_trash']['path']))==moved_layout
                     result['cross_sparse']=moved_layout
                     check('cross filesystem sparse move and Undo preserve source and destination data ranges')
+                    cross=other/'annotated-replacement';cross.write_text('existing destination')
+                    try:
+                        os.setxattr(cross,USER_ATTRIBUTE,b'destination attribute')
+                    except OSError as error:
+                        assert error.errno==errno.ENOTSUP
+                        for operation in ('copy','move'):
+                            task,_,_=operate(operation,child,cross,choice='replace')
+                            assert task['state']=='failed' and 'extended attributes' in task['message']
+                            assert task['stage_removed'] and not task['mutations']
+                            assert cross.read_text()=='existing destination'
+                            assert child.read_text()=='retained permissions'
+                            assert os.getxattr(child,USER_ATTRIBUTE)==ATTRIBUTE_VALUE
+                        check('real target without user xattrs refuses both Copy and Move before replacing or trashing either item')
             else:result['cross_filesystem']='not available'
             conflict_source=base/'conflict-source.txt';conflict_source.write_text('source')
             conflict_target=base/'conflict-target.txt';conflict_target.write_text('destination')
@@ -472,6 +526,17 @@ raise SystemExit(w.main())
             _,_,events=recover(interrupted_id,plan)
             assert any(e.get('event')=='error' for e in events) and (published/'nested'/'alias').read_text()=='shared bytes'
             check('interrupted copy recovery blocks a hard-link split after review and keeps both locations')
+            published=base/'interrupted-acl'
+            interrupted_id=interrupt(dict(operation='copy',source=str(annotated),destination=str(published)))
+            plan=preview(interrupted_id);assert plan['can_apply'],plan
+            changed_acl=published/'child';before=changed_acl.stat()
+            os.setxattr(changed_acl,ACCESS_ACL,named_acl(0))
+            assert changed_acl.stat().st_mode==before.st_mode and changed_acl.stat().st_mtime_ns==before.st_mtime_ns
+            assert not preview(interrupted_id)['can_apply']
+            _,_,events=recover(interrupted_id,plan)
+            assert any(e.get('event')=='error' for e in events)
+            assert annotated.is_dir() and os.getxattr(changed_acl,ACCESS_ACL)==named_acl(0)
+            check('interrupted recovery rejects a descendant ACL edit with unchanged file mode, time and data')
             fifo=base/'special-fifo';os.mkfifo(fifo)
             task,_,_=operate('trash',fifo)
             assert task['state']=='failed' and fifo.exists() and not task['mutations']

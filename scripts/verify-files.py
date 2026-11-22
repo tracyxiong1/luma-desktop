@@ -613,6 +613,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 original_link=linked/'one.bin'
                 with original_link.open('wb') as writer:
                     writer.seek(4096);writer.write(b'linked content');writer.truncate(4*1024*1024)
+                os.setxattr(original_link,'user.luma.fixture',b'copy comment')
                 os.link(original_link,nested/'alias.txt')
                 wait(lambda:any(row['name']==linked.name for row in files()['rows']),'hard-linked folder is listed')
                 link_copy=fixture/'Linked folder copy'
@@ -621,9 +622,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert copy_file.samefile(link_copy/'Nested'/'alias.txt') and not copy_file.samefile(original_link)
                 assert copy_file.read_bytes()==original_link.read_bytes()
                 assert 0<copy_file.stat().st_blocks*512<copy_file.stat().st_size//4
+                assert os.getxattr(copy_file,'user.luma.fixture')==b'copy comment'
                 click('undoTask');undone(copied_links['id'])
                 assert not link_copy.exists() and original_link.samefile(nested/'alias.txt')
-                record('actual Copy dialog and Undo preserve hard links and sparse allocation without sharing source inodes')
+                record('actual Copy dialog and Undo preserve attributes, hard links and sparse allocation')
 
             if args.batch_tasks:
                 batch_folder=fixture/'Batch';batch_folder.mkdir()

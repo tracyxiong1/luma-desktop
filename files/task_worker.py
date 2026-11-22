@@ -191,14 +191,53 @@ def restore_trash(item, destination, mutate=rename_new):
     sync_directory(Path(item['info']).parent)
 
 
+def file_attributes(path):
+    try:
+        names = os.listxattr(path, follow_symlinks=False)
+    except OSError as error:
+        if error.errno in (errno.ENOTSUP, errno.ENOSYS):
+            return {}
+        raise
+    return {
+        name: os.getxattr(path, name, follow_symlinks=False)
+        for name in names
+        if name.startswith('user.') or name in ('system.posix_acl_access', 'system.posix_acl_default')
+    }
+
+
+def copy_metadata(source, target):
+    expected = file_attributes(source)
+    message = 'The destination could not preserve the source permissions or extended attributes'
+    try:
+        shutil.copystat(source, target, follow_symlinks=False)
+        actual = file_attributes(target)
+        if actual == expected:
+            return
+        # A private staging directory can still inherit its parent's default ACL.
+        for name in actual.keys() - expected.keys():
+            os.removexattr(target, name, follow_symlinks=False)
+        for name, value in expected.items():
+            if actual.get(name) != value:
+                os.setxattr(target, name, value, follow_symlinks=False)
+        if file_attributes(target) == expected:
+            return
+    except OSError as error:
+        raise ValueError(message) from error
+    raise ValueError(message)
+
+
 def tree_fingerprints(path, channel=None):
     digest=hashlib.sha256()
     link_digest=hashlib.sha256()
+    metadata_digest=hashlib.sha256()
     first_links={}
     def visit(current, relative):
         if channel:channel.poll()
         s=os.lstat(current)
         digest.update(json.dumps([relative,stat.S_IFMT(s.st_mode),stat.S_IMODE(s.st_mode),s.st_size,s.st_mtime_ns],ensure_ascii=True).encode()+b'\n')
+        if stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode):
+            for name, value in sorted(file_attributes(current).items()):
+                metadata_digest.update(json.dumps([relative,name,value.hex()],ensure_ascii=True).encode()+b'\n')
         if stat.S_ISLNK(s.st_mode):digest.update(os.fsencode(os.readlink(current)))
         elif stat.S_ISDIR(s.st_mode):
             with os.scandir(current)as entries:
@@ -222,13 +261,14 @@ def tree_fingerprints(path, channel=None):
         if identity(current)!=stat_identity(s):
             raise ValueError('The item changed while checking its contents')
     visit(str(path),'')
-    return dict(fingerprint=digest.hexdigest(),hardlink_fingerprint=link_digest.hexdigest())
+    return dict(fingerprint=digest.hexdigest(),hardlink_fingerprint=link_digest.hexdigest(),
+                metadata_fingerprint=metadata_digest.hexdigest())
 
 
 def same_tree(current, expected):
     return (current['fingerprint']==expected['fingerprint']
-            and ('hardlink_fingerprint' not in expected
-                 or current['hardlink_fingerprint']==expected['hardlink_fingerprint']))
+            and all(current[key]==expected[key] for key in ('hardlink_fingerprint','metadata_fingerprint')
+                    if key in expected))
 
 
 def file_data_ranges(fd, size):
@@ -347,7 +387,7 @@ class Task:
             os.mkdir(target,0o700)
             with os.scandir(source)as entries:
                 for entry in entries:self.copy(entry.path,os.path.join(target,entry.name),hardlinks)
-            shutil.copystat(source,target,follow_symlinks=False)
+            copy_metadata(source,target)
             sync_directory(target)
         elif stat.S_ISREG(mode):
             key=(source_stat.st_dev,source_stat.st_ino)
@@ -365,8 +405,9 @@ class Task:
                     self.copy_contents(reader,writer,before['size'])
                     if stat_identity(os.fstat(reader.fileno()))!=before:
                         raise ValueError('The source changed during the copy')
-                    writer.flush();os.fsync(writer.fileno())
-                shutil.copystat(source,target,follow_symlinks=False)
+                    writer.flush()
+                    copy_metadata(source,target)
+                    os.fsync(writer.fileno())
                 if source_stat.st_nlink>1:hardlinks[key]=(target,before)
         else:raise ValueError('This file type cannot be copied yet')
         if identity(source)!=before:raise ValueError('The source changed during the copy; no destination was published')
@@ -421,10 +462,18 @@ class Task:
         if operation=='copy'or not same_device:
             if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
             self.value['bytes_total']=self.inventory(source)
-            self.stage=parent/('.luma-task-'+self.value['id'])
-            self.stage.mkdir(mode=0o700);self.stage_identity=identity(self.stage)
-            self.update('running',stage=str(self.stage),stage_identity=self.stage_identity)
-            payload=self.stage/'payload';self.copy(source,payload,{})
+            stage=parent/('.luma-task-'+self.value['id'])
+            stage.mkdir(mode=0o700)
+            self.stage=stage;self.stage_identity=identity(stage)
+            self.update('running',stage=str(stage),stage_identity=self.stage_identity)
+            # The destination's default ACL can remove owner permissions or
+            # silently grant entries to payload children. Start with a private stage.
+            mode=stat.S_IMODE(self.stage_identity['mode'])
+            if mode&0o700!=0o700:
+                stage.chmod(mode|0o700)
+            for name in file_attributes(stage):
+                os.removexattr(stage,name,follow_symlinks=False)
+            payload=stage/'payload';self.copy(source,payload,{})
             fingerprints=tree_fingerprints(payload,self.channel)
         else:fingerprints=tree_fingerprints(source,self.channel)
         self.channel.poll()
