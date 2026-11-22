@@ -2,6 +2,7 @@
 """Loopback-only authenticated access to one private Luma output."""
 import argparse
 from dataclasses import dataclass, field
+import hashlib
 import hmac
 from http.cookies import CookieError, SimpleCookie
 import json
@@ -287,29 +288,42 @@ class Handler(ProxyRequestHandler):
                 progress = store.resume_upload(offer, int(offset), length, generation, self.rfile.read1, authorize)
                 return self.json_response(201 if progress['complete'] else 202, progress, close=True)
 
+            offset = data.get('offset', 0)
+            if type(offset) is not int or offset < 0:
+                raise FileError('file_offset', 400)
             if archive:
                 name = 'Luma Outbox.zip'
                 content_type = 'application/zip'
+                archive_revision = data.get('archive_revision')
+                if (offset or archive_revision is not None) and (
+                        not isinstance(archive_revision, str) or not re.fullmatch(r'[a-f0-9]{64}', archive_revision)):
+                    raise FileError('archive_changed')
                 download = store.archive(data.get('files'), authorize)
             else:
                 name, expected = check_offer(data)
                 content_type = 'application/octet-stream'
                 download = store.download(name, expected)
-                offset = data.get('offset', 0)
             with download as (source, size):
-                if not archive:
-                    if type(offset) is not int or offset < 0 or (offset and offset >= size):
-                        raise FileError('file_offset', 400)
-                    source.seek(offset)
-                    size -= offset
+                if offset and offset >= size:
+                    raise FileError('file_offset', 400)
+                if archive:
+                    digest = hashlib.sha256()
+                    for block in blocks(source, size, authorize):
+                        digest.update(block)
+                    revision = digest.hexdigest()
+                    if archive_revision is not None and archive_revision != revision:
+                        raise FileError('archive_changed')
+                source.seek(offset)
+                size -= offset
                 authorize(force=True)
                 # Send the last block only after revalidating the file and lease.
                 # A stopped response is rejected by fetch when shorter than Content-Length.
                 self.send_response(200)
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(size))
-                if not archive:
-                    self.send_header('X-Luma-Download-Offset', str(offset))
+                self.send_header('X-Luma-Download-Offset', str(offset))
+                if archive:
+                    self.send_header('X-Luma-Archive-Revision', revision)
                 self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(name, safe=''))
                 self.send_header('Connection', 'close')
                 started = True

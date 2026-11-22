@@ -298,6 +298,45 @@ def exercise_panel_reopen(desk, inbox, outbox, record):
         draft.unlink(missing_ok=True)
 
 
+def hold_download_prefix(page, endpoint, limit=None):
+    page.evaluate("""([endpoint, limit]) => {
+        const fetchFile = window.fetch;
+        const probe = {requests: [], interrupt: false, waiting: false, prefix: 0,
+                       restore: () => { window.fetch = fetchFile; }};
+        window.downloadProbe = probe;
+        window.fetch = async (path, options) => {
+            if (path !== endpoint) return fetchFile(path, options);
+            probe.requests.push(JSON.parse(options.body));
+            const response = await fetchFile(path, options);
+            if (!probe.interrupt || !response.ok) return response;
+            probe.interrupt = false;
+            const body = response.body.getReader();
+            let first = true;
+            return {ok: true, headers: response.headers, body: {getReader: () => ({
+                async read() {
+                    if (first) {
+                        first = false;
+                        const chunk = await body.read();
+                        if (limit !== null) chunk.value = chunk.value.subarray(0, limit);
+                        probe.prefix = chunk.value.byteLength;
+                        return chunk;
+                    }
+                    await new Promise((resolve, reject) => {
+                        probe.breakRead = () => reject(new TypeError('interrupted download'));
+                        if (options.signal.aborted) probe.breakRead();
+                        else options.signal.addEventListener('abort', probe.breakRead, {once: true});
+                        probe.waiting = true;
+                    });
+                },
+                releaseLock() {
+                    void body.cancel().catch(() => {});
+                    body.releaseLock();
+                },
+            })}};
+        };
+    }""", [endpoint, limit])
+
+
 def exercise_resumable_download(desk, outbox, downloads, record, *, download_event=False):
     page = desk.page
     path = outbox/'resume-download.bin'
@@ -320,41 +359,7 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
     assert tail.headers['content-length'] == str(len(payload)-offset) and tail.body() == payload[offset:]
     record('download offsets are validated and the authorized response contains exactly the requested tail')
 
-    page.evaluate("""() => {
-        const fetchFile = window.fetch;
-        const probe = {requests: [], interrupt: false, waiting: false, prefix: 0,
-                       restore: () => { window.fetch = fetchFile; }};
-        window.downloadProbe = probe;
-        window.fetch = async (path, options) => {
-            if (path !== '/files/download') return fetchFile(path, options);
-            probe.requests.push(JSON.parse(options.body));
-            const response = await fetchFile(path, options);
-            if (!probe.interrupt || !response.ok) return response;
-            probe.interrupt = false;
-            const body = response.body.getReader();
-            let first = true;
-            return {ok: true, headers: response.headers, body: {getReader: () => ({
-                async read() {
-                    if (first) {
-                        first = false;
-                        const chunk = await body.read();
-                        probe.prefix = chunk.value.byteLength;
-                        return chunk;
-                    }
-                    await new Promise((resolve, reject) => {
-                        probe.breakRead = () => reject(new TypeError('interrupted download'));
-                        if (options.signal.aborted) probe.breakRead();
-                        else options.signal.addEventListener('abort', probe.breakRead, {once: true});
-                        probe.waiting = true;
-                    });
-                },
-                releaseLock() {
-                    void body.cancel().catch(() => {});
-                    body.releaseLock();
-                },
-            })}};
-        };
-    }""")
+    hold_download_prefix(page, '/files/download')
     file = page.locator('#files-outbox').get_by_role('button', name=path.name, exact=True)
     saved = downloads/path.name
 
@@ -428,6 +433,121 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
     finally:
         page.evaluate('() => window.downloadProbe.restore()')
         path.unlink(missing_ok=True)
+
+
+def exercise_resumable_archive(desk, outbox, downloads, record, *, download_event=False):
+    page = desk.page
+    first, second = outbox/'归档续传.bin', outbox/'archive-resume.txt'
+    payload = hashlib.shake_256(b'zip member').digest(2 * 1024 * 1024)
+    replacement = hashlib.shake_256(b'updated zip member').digest(len(payload))
+    first.write_bytes(payload)
+    second.write_bytes(b'other member')
+    saved = downloads/'Luma Outbox.zip'
+    assert not saved.exists()
+
+    def offers():
+        _, listing = desk.post('/files/list')
+        listed = {row['name']:row['revision'] for row in listing['files']}
+        return [dict(name=p.name, revision=listed[p.name]) for p in (first,second)]
+
+    selected = offers()
+    original_lease = desk.leases[-1]
+    base = page.request.post(desk.base+'/files/archive', data=dict(lease=original_lease, files=selected),
+                             headers={'Origin':desk.base})
+    assert base.status==200
+    expected = base.body()
+    revision = base.headers['x-luma-archive-revision']
+    assert hashlib.sha256(expected).hexdigest()==revision and base.headers['x-luma-download-offset']=='0'
+    assert desk.post('/files/archive',dict(files=selected, offset=1)) == (409, {'error':'archive_changed'})
+    assert desk.post('/files/archive',dict(files=selected, offset=1, archive_revision='0'*64)) == (
+        409, {'error':'archive_changed'})
+
+    hold_download_prefix(page,'/files/archive',65536)
+    button = page.locator('#files-archive')
+    choices = [page.get_by_role('checkbox',name='选择 '+path.name,exact=True) for path in (first,second)]
+
+    def select():
+        expect(page.locator('#files-refresh')).to_be_enabled()
+        for choice in choices:
+            choice.check()
+        expect(button).to_be_enabled()
+
+    def interrupt():
+        page.evaluate('() => { window.downloadProbe.interrupt = true; window.downloadProbe.waiting = false; }')
+        button.click()
+        wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'viewer retains the first archive bytes')
+        prefix = page.evaluate('() => window.downloadProbe.prefix')
+        assert 0 < prefix < len(expected) and not saved.exists()
+        return prefix
+
+    def save():
+        if download_event:
+            with page.expect_download() as pending:
+                button.click()
+            pending.value.save_as(saved)
+        else:
+            button.click()
+
+    try:
+        desk.button.click()
+        select()
+        retained = interrupt()
+        status = page.evaluate("""async lease => (await fetch('/disconnect', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease})
+        })).status""", original_lease)
+        assert status==202
+        page.locator('body[data-state="disconnected"], body[data-state="lost"]').wait_for()
+        expect(desk.panel).to_be_hidden()
+        wait(lambda: desk.owner()['phase']=='fenced', 'original archive lease retires')
+        page.locator('#reconnect').click()
+        desk.ready()
+        new_lease = desk.leases[-1]
+        assert new_lease != original_lease
+        resume = dict(files=selected, offset=retained, archive_revision=revision)
+        assert desk.post('/files/archive', resume, lease=original_lease) == (409, {'error':'stale_connection'})
+        desk.button.click()
+        expect(desk.status).to_contain_text('继续下载')
+        for choice in choices:
+            expect(choice).to_be_checked()
+        save()
+        wait(lambda: saved.is_file() and saved.read_bytes()==expected, 'the resumed browser save is byte-identical')
+        assert page.evaluate('() => window.downloadProbe.requests') == [
+            dict(lease=original_lease, files=selected, offset=0), dict(lease=new_lease, **resume)]
+        with ZipFile(saved) as archive:
+            assert archive.testzip() is None
+            assert archive.read(first.name)==payload and archive.read(second.name)==b'other member'
+        record('ZIP resumes on a new lease with restored selections and a byte-identical valid archive')
+
+        saved.unlink()
+        second_offset = interrupt()
+        first.write_bytes(replacement)
+        page.evaluate('() => window.downloadProbe.breakRead()')
+        expect(desk.status).to_contain_text('继续下载')
+        assert desk.post('/files/archive', dict(resume, offset=second_offset)) == (409, {'error':'file_changed'})
+        page.locator('#files-refresh').click()
+        expect(desk.status).to_contain_text('归档内容已变化')
+        for choice in choices:
+            expect(choice).not_to_be_checked()
+        expect(button).to_be_disabled()
+        select()
+        save()
+        wait(saved.is_file,'changed members are downloaded from zero')
+        latest = page.evaluate('() => window.downloadProbe.requests.at(-1)')
+        assert latest == dict(lease=new_lease, files=offers(), offset=0)
+        with ZipFile(saved) as archive:
+            assert archive.testzip() is None
+            assert archive.read(first.name)==replacement and archive.read(second.name)==b'other member'
+        record('a changed archive member invalidates its old revision and a fresh selection starts at zero')
+        (desk.run/'file-zip-resume.json').write_text(json.dumps(dict(
+            archive_bytes=len(expected), offset=retained, original_sha256=revision,
+            replacement_sha256=hashlib.sha256(saved.read_bytes()).hexdigest(), replacement_offset=latest['offset']),
+            indent=2)+'\n')
+        desk.close_panel()
+    finally:
+        page.evaluate('() => window.downloadProbe.restore()')
+        first.unlink(missing_ok=True)
+        second.unlink(missing_ok=True)
+        saved.unlink(missing_ok=True)
 
 
 def exercise_resumable_upload(desk, inbox, staging, record):
@@ -592,6 +712,7 @@ def exercise(desk, commands, downloads, playwright, record):
     desk.close_panel()
     assert external.read_bytes()==b'private outside marker'
     record('an actual browser download preserves UTF-8 name and bytes, and Outbox omits directories, links, FIFOs and oversized files')
+    exercise_resumable_archive(desk,outbox,downloads,record)
     exercise_batch(desk,inbox,outbox,downloads,record)
     exercise_resumable_download(desk,outbox,downloads,record)
     exercise_resumable_upload(desk,inbox,staging,record)

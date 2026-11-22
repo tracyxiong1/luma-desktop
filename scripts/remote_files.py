@@ -21,9 +21,10 @@ BLOCK_BYTES = 64 * 1024
 MAX_NAME_BYTES = 240
 MAX_BATCH_FILES = 16
 MAX_BATCH_BYTES = 128 * 1024 * 1024
+MAX_ARCHIVE_BYTES = MAX_BATCH_BYTES + 64 * 1024
 UPLOAD_RESUME_SECONDS = 600
 CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
-                  batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES)
+                  batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES, archive_bytes=MAX_ARCHIVE_BYTES)
 DIRECTORIES = ('Inbox', 'Outbox', '.staging')
 PART_NAME = re.compile(r'upload-[a-f0-9]{32}\Z')
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -334,6 +335,8 @@ class FileTransfer:
                 self.check_download(source, expected)
             authorize(force=True)
             size = bundle.tell()
+            if size > MAX_ARCHIVE_BYTES:
+                raise FileError('archive_limits', 413)
             bundle.seek(0)
             yield bundle, size
 

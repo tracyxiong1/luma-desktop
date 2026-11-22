@@ -11,10 +11,15 @@ const messages = {
   files_locked: '桌面已锁定，解锁后再传输。',
   files_busy: '上一项传输正在结束，请稍后重试。',
   archive_limits: '请选择限额内的文件。',
+  archive_changed: '归档内容已变化，请重新选择文件。',
   archive_names: 'ZIP 中的文件名冲突或包含不兼容字符，请在远端重命名。',
 };
 const DEFAULT_ERROR = '文件暂时无法传输，可以重试。';
 const CONTINUE_UPLOAD = new Set(['file_name', 'file_size', 'file_exists']);
+
+function sameFile(file, previous) {
+  return previous && file.name === previous.name && file.revision === previous.revision && file.bytes === previous.bytes;
+}
 
 export class RemoteFiles {
   constructor() {
@@ -82,7 +87,7 @@ export class RemoteFiles {
   clear() {
     this.request?.abort();
     this.request = null;
-    if (!this.partial?.received) this.partial = null;
+    if (!this.partial?.received || this.partial.received === this.partial.buffer.byteLength) this.partial = null;
     this.input.value = '';
     this.status.textContent = '';
     this.list.replaceChildren();
@@ -238,14 +243,30 @@ export class RemoteFiles {
       const response = await json('/files/list');
       const {files, truncated} = await response.json();
       if (!current()) return;
-      if (this.partial && !files.some(file => this.matchesPartial(file))) this.partial = null;
       this.selected.clear();
+      let archiveChanged = false;
+      if (this.partial?.archive) {
+        const available = this.partial.archive.map(previous => files.find(file => sameFile(file, previous)));
+        if (available.every(Boolean)) {
+          for (const file of available) this.selected.set(file.name, file);
+        } else {
+          this.partial = null;
+          archiveChanged = true;
+        }
+      } else if (this.partial && !files.some(file => sameFile(file, this.partial.file))) {
+        this.partial = null;
+      }
       this.list.replaceChildren(...files.map(file => {
         const item = document.createElement('li');
         const choice = document.createElement('input');
         choice.type = 'checkbox';
+        choice.checked = this.selected.has(file.name);
         choice.setAttribute('aria-label', `选择 ${file.name}`);
         choice.addEventListener('change', () => {
+          if (this.partial?.archive) {
+            this.partial = null;
+            this.status.textContent = '';
+          }
           if (choice.checked) this.selected.set(file.name, file);
           else this.selected.delete(file.name);
           this.render();
@@ -261,83 +282,93 @@ export class RemoteFiles {
       }));
       const listing = truncated ? '仅显示部分文件，请整理远端发件箱。' :
         files.length ? '' : '远端发件箱没有可下载的文件。';
-      this.status.textContent = [listing, this.resumeMessage()].filter(Boolean).join(' ');
+      this.status.textContent = [listing, archiveChanged ? messages.archive_changed : this.resumeMessage()]
+        .filter(Boolean).join(' ');
     });
-  }
-
-  matchesPartial(file) {
-    const previous = this.partial?.file;
-    return previous && previous.name === file.name && previous.revision === file.revision && previous.bytes === file.bytes;
   }
 
   resumeMessage() {
     const partial = this.partial;
     if (!partial?.received) return '';
-    return `已保留 ${partial.received.toLocaleString()} 字节。点「${partial.file.name}」继续下载。`;
+    const action = partial.archive ? '下载 ZIP' : partial.name;
+    return `已保留 ${partial.received.toLocaleString()} 字节。点「${action}」继续下载。`;
   }
 
   async receive(file) {
     if (!this.capability || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
         file.bytes > this.capability.max_bytes) return;
-    const resume = this.matchesPartial(file) && this.partial.received > 0;
+    const resume = sameFile(file, this.partial?.file) && this.partial.received > 0;
     await this.perform(resume ? '正在续传…' : '正在下载…', async ({json, current}) => {
-      if (!resume) this.partial = {file, buffer: new Uint8Array(file.bytes), received: 0};
-      const download = this.partial;
-      const offset = download.received;
-      try {
-        const response = await json('/files/download', {name: file.name, revision: file.revision, offset});
-        if (!current()) return;
-        if (response.headers.get('X-Luma-Download-Offset') !== String(offset) ||
-            response.headers.get('Content-Length') !== String(file.bytes - offset)) {
-          this.partial = null;
-          throw new Error('下载响应的位置或长度有误，请重新下载。');
-        }
-        const reader = response.body.getReader();
-        try {
-          for (;;) {
-            const {done, value} = await reader.read();
-            if (!current()) return;
-            if (done) break;
-            if (value.byteLength > file.bytes - download.received) {
-              this.partial = null;
-              throw new Error('下载响应超过文件长度，请重新下载。');
-            }
-            download.buffer.set(value, download.received);
-            download.received += value.byteLength;
-          }
-        } finally {
-          reader.releaseLock();
-        }
-        if (download.received !== file.bytes) throw new Error('下载未完成。');
-        const blob = new Blob([download.buffer], {type: 'application/octet-stream'});
-        this.partial = null;
-        this.save(blob, file.name);
-      } catch (error) {
-        if (!current()) return;
-        if (error.code === 'file_changed' || error.code === 'file_offset' ||
-            !download.received || download.received === file.bytes) {
-          this.partial = null;
-        }
-        const message = this.resumeMessage();
-        throw message ? new Error(`${this.errorText(error)} ${message}`) : error;
-      }
+      if (!resume) this.partial = null;
+      await this.download({file, name: file.name, type: 'application/octet-stream'},
+        offset => json('/files/download', {name: file.name, revision: file.revision, offset}), current);
     });
   }
 
   async receiveArchive() {
     const files = Array.from(this.selected.values());
     if (files.length < 2 || !this.capability || this.limitError(files, 'bytes')) return;
-    await this.perform('正在打包和下载…', async ({json, current}) => {
-      const response = await json('/files/archive', {
-        files: files.map(({name, revision}) => ({name, revision})),
-      });
-      const blob = await response.blob();
-      if (!current()) return;
-      if (blob.size !== Number(response.headers.get('Content-Length')) || blob.type !== 'application/zip') {
-        throw new Error('ZIP 下载不完整，请刷新后重试。');
-      }
-      this.save(blob, 'Luma Outbox.zip');
+    const previous = this.partial?.archive;
+    const resume = previous?.length === files.length && files.every((file, i) => sameFile(file, previous[i]));
+    const offers = files.map(({name, revision}) => ({name, revision}));
+    await this.perform(resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current}) => {
+      if (!resume) this.partial = null;
+      const revision = this.partial?.revision;
+      await this.download({archive: files, name: 'Luma Outbox.zip', type: 'application/zip'},
+        offset => json('/files/archive', {files: offers, offset, archive_revision: revision}), current);
     });
+  }
+
+  async download(plan, request, current) {
+    const offset = this.partial?.received ?? 0;
+    try {
+      const response = await request(offset);
+      if (!current()) return;
+      const lengthHeader = response.headers.get('Content-Length');
+      const length = Number(lengthHeader);
+      const size = length + offset;
+      const revision = response.headers.get('X-Luma-Archive-Revision');
+      const limit = plan.archive ? this.capability.archive_bytes : plan.file.bytes;
+      if (!Number.isSafeInteger(length) || length < 0 || String(length) !== lengthHeader ||
+          !Number.isSafeInteger(limit) || size > limit || (!plan.archive && size !== limit) ||
+          (plan.archive && !/^[a-f0-9]{64}$/.test(revision)) ||
+          (this.partial && (size !== this.partial.buffer.byteLength || revision !== this.partial.revision)) ||
+          response.headers.get('Content-Type') !== plan.type ||
+          response.headers.get('X-Luma-Download-Offset') !== String(offset)) {
+        this.partial = null;
+        throw new Error('下载响应的位置、长度或版本有误，请重新下载。');
+      }
+      const download = this.partial ??= {...plan, revision, buffer: new Uint8Array(size), received: 0};
+      const reader = response.body.getReader();
+      try {
+        for (;;) {
+          const {done, value} = await reader.read();
+          if (!current()) return;
+          if (done) break;
+          if (value.byteLength > size - download.received) {
+            this.partial = null;
+            throw new Error('下载响应超过文件长度，请重新下载。');
+          }
+          download.buffer.set(value, download.received);
+          download.received += value.byteLength;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (download.received !== size) throw new Error('下载未完成。');
+      const blob = new Blob([download.buffer], {type: plan.type});
+      this.partial = null;
+      this.save(blob, plan.name);
+    } catch (error) {
+      if (!current()) return;
+      const partial = this.partial;
+      if (error.code === 'file_changed' || error.code === 'file_offset' || error.code === 'archive_changed' ||
+          !partial?.received || partial.received === partial.buffer.byteLength) {
+        this.partial = null;
+      }
+      const message = this.resumeMessage();
+      throw message ? new Error(`${this.errorText(error)} ${message}`) : error;
+    }
   }
 
   save(blob, name) {

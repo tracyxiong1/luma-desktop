@@ -368,6 +368,9 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 远程文件传输默认关闭。启动时合用 `--with-remote --with-remote-files`，连接后点工具栏的“文件”。上传进入 Files 的 **Remote Inbox**。要取回文件，先将文件放进 Files 的 **Remote Outbox**，再在浏览器刷新并点击文件名。单个文件上限 32 MiB，上传保留已有同名文件。[远程文件验证](docs/verification/2026-11-20-m4-remote-files.md) 可同时上传多个文件，或在发件箱勾选文件后下载一个 ZIP。每批最多 16 个文件、128 MiB。[批量传输验证](docs/verification/2026-11-20-m4-remote-file-batches.md)
 
 远程单文件下载中断后，在原页面重新连接，打开“文件”，再点同一个文件名即可续传。浏览器保留最近一次未完成下载的进度。发件箱中的原版本发生变化时，从头下载新版本。[单文件续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#单文件下载续传)
+
+ZIP 下载中断后，在原页面重新连接并打开“文件”。成员版本保持一致时，原勾选项会恢复，再点“下载 ZIP”继续。成员发生变化时，请重新勾选。[ZIP 续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#zip-下载续传)
+
 上传中断后，在原页面重新连接并打开“文件”，点“重试剩余文件”即可补传。网关更换或桌面经过锁屏后，未完成文件会从头上传。[上传续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#文件上传续传)
 
 浏览器关闭后应用继续运行；使用原链接重新连接。新连接须等待核心确认旧输入已经结束，
