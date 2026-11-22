@@ -1066,6 +1066,56 @@ try:
             record('static desktop stays connected with actual WebSocket echo and forced framebuffer requests',
                    probes=static_probes)
 
+            result['stage'] = 'browser-background-tab'
+            editor()
+            page.keyboard.down('Control')
+            page.mouse.down()
+            wait(lambda: held_input()['keys'] and held_input()['buttons'],
+                 'remote Ctrl and pointer held before switching tabs')
+            old_lease = leases[-1]
+            connection = fault_proxy.latest()
+            connection['delay'] = .20
+            try:
+                page.evaluate('''() => window.__lumaTestSockets.at(-1)
+                  .send(Uint8Array.of(3, 0, 0, 0, 0, 0, 5, 0, 3, 32))''')
+                other = context.new_page()
+                try:
+                    other.bring_to_front()
+                    wait(lambda: page.evaluate('document.hidden'), 'original lease is on a background tab')
+                    started = time.monotonic()
+                    wait(lambda: held_input() == {'keys': [], 'buttons': 0},
+                         'background tab releases remote Ctrl and pointer')
+                    released_s = time.monotonic() - started
+                    before = dict(health_frames)
+                    other.wait_for_timeout(4000)
+                    hidden_s = time.monotonic() - started
+                    background_probes = {key: health_frames[key] - before[key] for key in before}
+                    assert all(count >= 1 for count in background_probes.values()), background_probes
+                    assert page.evaluate('document.hidden && document.body.dataset.state === "connected"')
+                    assert fault_proxy.latest() is connection and leases[-1] == old_lease
+                    assert http('/output?lease=' + old_lease, cookie=cookie)[0] == 200
+                finally:
+                    page.bring_to_front()
+                    focus_browser('Luma Desktop')
+                    other.close()
+            finally:
+                connection['delay'] = 0
+            wait(lambda: page.evaluate('!document.hidden && document.hasFocus()'), 'original tab is in front')
+            page.keyboard.up('Control')
+            page.mouse.up()
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-foreground', delay=25)
+            expected += '-foreground'
+            wait(lambda: client_state()['text'] == expected, 'original Notes accepts input after switching tabs')
+            assert (window()['id'], window()['pid']) == identity and held_input() == {'keys': [], 'buttons': 0}
+            assert fault_proxy.latest() is connection and leases[-1] == old_lease
+            blur_editor()
+            wait(same_pixels, 'original lease draws Notes after switching tabs', 15)
+            record('ordinary background tab releases held input and retains the original desktop lease',
+                   hidden_s=round(hidden_s, 4), released_s=round(released_s, 4),
+                   probes=background_probes, one_way_delay_ms=200)
+
             result['stage'] = 'browser-renderer-frozen'
             page.evaluate('''() => {
               window.rendererLifecycle = [];
