@@ -42,6 +42,8 @@ gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 GLib.set_prgname(name)
+if backend == 'x11':
+    Gdk.set_program_class(name+'.Editor')
 flags = Gio.ApplicationFlags.IS_SERVICE if mode == 'bus' else Gio.ApplicationFlags.FLAGS_NONE
 app = Gtk.Application(application_id=name, flags=flags)
 
@@ -102,16 +104,21 @@ def exercise(desk, record):
         app = f'Org.luma.Ime.{backend}.{mode}'
         desktop_id = app+'.desktop'
         path = desk.run/(app+'.json')
+        entry = data/'applications'/desktop_id
         command = ['/usr/bin/python3', str(probe), app, backend, mode, str(path), str(ROOT/'.local/compat/usr')]
         if mode == 'bus':
-            (data/'applications'/desktop_id).write_text(
+            entry.write_text(
                 f'[Desktop Entry]\nType=Application\nName={app}\nDBusActivatable=true\n')
             (data/'dbus-1/services'/(app+'.service')).write_text(
                 f'[D-BUS Service]\nName={app}\nExec={shlex.join(command)}\n')
             assert bus_call(bus, time.monotonic()+3, DAEMON, 'NameHasOwner', 's', app) == ['b', 'false']
         else:
             install_fixture_entry(data, desktop_id, app, command, visible=True)
+        if backend == 'x11':
+            with entry.open('a') as stream:
+                stream.write(f'StartupWMClass={app}.Editor\n')
         window = desk.open_app(app, app, desktop_id=desktop_id)
+        assert window['app_id'] == (app+'.Editor' if backend == 'x11' else app), window['app_id']
         if mode == 'bus':
             owner = bus_call(bus, time.monotonic()+3, DAEMON, 'GetConnectionUnixProcessID', 's', app)
             assert owner == ['u', str(window['pid'])]
@@ -145,8 +152,17 @@ def exercise(desk, record):
         wait(lambda: SESSION['read'](path).get('text') == '你好a', f'{app} returns to Latin input')
         desk.send('key', 'BackSpace')
         wait(lambda: SESSION['read'](path).get('text') == '你好', f'{app} retains the Chinese commit')
+        def named_app():
+            state = desk.state()
+            return next((row for row in state['applications'] if row['desktop_id'] == desktop_id
+                         and row['name'] == app and window['id'] in row['window_ids']), None)
+        application = wait(named_app, f'{app} is grouped under the desktop entry')
+        wait(lambda: any(row.get('application_id') == application['id'] and row.get('name') == app
+                         for row in SESSION['read'](desk.run/'shell-state.json').get('dock_applications', ())),
+             f'{app} has its own Dock item')
         record(f'{backend} GTK {mode} uses the session frontend and commits Chinese',
-               module=state['module'], pid=window['pid'])
+               module=state['module'], pid=window['pid'], window_id=window['id'],
+               app_id=window['app_id'], desktop_id=application['desktop_id'], application_id=application['id'])
 
 
 def main():
@@ -160,7 +176,7 @@ def main():
     ref = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(p) for p in ref]
     files = [Path(__file__), *[ROOT/p for p in ('scripts/run-session.py', 'scripts/launch-ime.py',
-                   'scripts/application_service.py', 'scripts/verify-session-profile.py',
+                   'scripts/application_model.py', 'scripts/application_service.py', 'scripts/verify-session-profile.py',
                    'crates/luma-compositor/src/launch_intents.rs',
                    'crates/luma-compositor/src/window_owners.rs',
                    'crates/luma-compositor/src/xwayland.rs')]]

@@ -891,7 +891,7 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('The session has reached its application-instance limit')
             self.portal_sequence += 1
             slot = LaunchSlot(entry.desktop_id, f'portal-{self.worker_generation}-{self.portal_sequence}',
-                              entry.name, instance_fingerprint, argv, cwd, (entry.dbus_name,), spawned=True,
+                              entry.name, instance_fingerprint, argv, cwd, entry.app_ids, spawned=True,
                               dbus_name=entry.dbus_name, portal_sequence=self.portal_sequence)
         elif (not isinstance(slot.process, BusProcess) or slot.dbus_name != entry.dbus_name
               or slot.fingerprint != instance_fingerprint):
@@ -942,7 +942,8 @@ class ApplicationService(NativeWindowOwners):
             self.slots[slot.instance] = slot
             self.journal_call('update_instance', slot.instance, 'registered', instance_generation=slot.instance_generation)
             self.report_status(slot, 'executed')
-            self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, slot.app_ids)
+            self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, (slot.dbus_name,),
+                             x11_app_ids=slot.app_ids, x11_instance_generation=slot.instance_generation)
             self.model.save(self.run/'application-launches.json')
             for window in self.core_state['windows']:
                 if window.get('pid') == invocation.pid and window.get('app_id') == slot.dbus_name:
@@ -1029,7 +1030,8 @@ class ApplicationService(NativeWindowOwners):
                     slot.process = BusProcess(slot.identity, owner)
                     slot.execution_state = 'executed'
                     self.report_status(slot, 'executed')
-                    self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, (slot.dbus_name,))
+                    self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, (slot.dbus_name,),
+                                     x11_app_ids=slot.app_ids, x11_instance_generation=slot.instance_generation)
                     self.model.save(self.run/'application-launches.json')
                     for window in self.core_state['windows']:
                         if window.get('pid') == pid and window.get('app_id') == slot.dbus_name:

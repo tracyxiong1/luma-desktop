@@ -16,6 +16,17 @@ class Launch:
     instance: str
     name: str
     app_ids: tuple[str, ...]
+    x11_app_ids: tuple[str, ...] = ()
+    x11_instance_generation: str | None = None
+
+    def matches(self, window):
+        if self.pid != window['pid']:
+            return False
+        if window['backend'] != 'x11' or self.x11_instance_generation is None:
+            return window['app_id'] in self.app_ids
+        return (window.get('x11_owner') is not None
+                and window.get('launch_instance_generation') == self.x11_instance_generation
+                and window['app_id'] in self.x11_app_ids)
 
 
 def process_start(pid):
@@ -69,7 +80,8 @@ class SessionApplications:
         self.records = list(records)
         self.owned = set()
 
-    def track(self, process, desktop_id, instance, name, app_ids):
+    def track(self, process, desktop_id, instance, name, app_ids, *,
+              x11_app_ids=(), x11_instance_generation=None):
         error = identity_error(desktop_id, name, instance)
         if error:
             raise RuntimeError(error)
@@ -78,7 +90,8 @@ class SessionApplications:
         ticks = process_start(process.pid)
         if ticks is None or process.poll() is not None:
             raise RuntimeError('Cannot identify the newly launched application process')
-        record = Launch(process.pid, ticks, desktop_id, instance, name, tuple(app_ids))
+        record = Launch(process.pid, ticks, desktop_id, instance, name, tuple(app_ids),
+                        tuple(x11_app_ids), x11_instance_generation)
         self.records.append(record)
         return record
 
@@ -107,7 +120,7 @@ class SessionApplications:
         for window in state['windows']:
             if window['role'] != 'application' or (not window['mapped'] and not window['app_id']):
                 continue
-            matches = {r for r in live if r.pid == window['pid'] and window['app_id'] in r.app_ids}
+            matches = {r for r in live if r.matches(window)}
             if len(matches) != 1:
                 if window['id'] in self.owned:
                     mutate('unbind_application', window=window['id'])
