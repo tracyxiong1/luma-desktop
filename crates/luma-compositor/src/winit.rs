@@ -1,6 +1,6 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
@@ -20,7 +20,7 @@ use smithay::{
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
-            EventLoop,
+            EventLoop, RegistrationToken,
         },
         wayland_server::{backend::GlobalId, DisplayHandle},
     },
@@ -36,6 +36,58 @@ pub(crate) use virtual_secondary::VirtualSecondary;
 pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
 const SECONDARY_NAME: &str = "winit-right";
 const MAX_RETAINED_THUMBNAILS: usize = 32;
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+struct RedrawScheduler {
+    backend: Rc<RefCell<winit::WinitGraphicsBackend<GlesRenderer>>>,
+    next_frame: Cell<Option<Instant>>,
+    timer: Cell<Option<RegistrationToken>>,
+    requested: Cell<bool>,
+}
+
+impl RedrawScheduler {
+    fn schedule(self: &Rc<Self>, state: &mut Luma) {
+        if !state.needs_redraw || self.requested.get() || self.timer.get().is_some() {
+            return;
+        }
+
+        if let Some(deadline) = self.next_frame.get().filter(|time| *time > Instant::now()) {
+            let scheduler = self.clone();
+            match state.loop_handle.insert_source(
+                Timer::from_deadline(deadline),
+                move |_, _, state| {
+                    scheduler.timer.set(None);
+                    if state.needs_redraw {
+                        scheduler.request(state);
+                    }
+                    TimeoutAction::Drop
+                },
+            ) {
+                Ok(token) => {
+                    self.timer.set(Some(token));
+                    return;
+                }
+                Err(error) => tracing::warn!(%error, "Unable to pace the redraw"),
+            }
+        }
+
+        self.request(state);
+    }
+
+    fn request(&self, state: &mut Luma) {
+        self.requested.set(true);
+        state.frame_trace.requested();
+        self.backend.borrow().window().request_redraw();
+    }
+
+    fn begin(&self, state: &Luma) {
+        if let Some(token) = self.timer.take() {
+            state.loop_handle.remove(token);
+        }
+        self.requested.set(false);
+        self.next_frame.set(Some(Instant::now() + FRAME_INTERVAL));
+    }
+}
 
 /// XWayland may destroy a window's wl_surface when the XWM iconifies it.
 /// Copy the last available frame before that request can retire the buffer.
@@ -501,7 +553,7 @@ fn create_output(
 pub fn init_winit(
     event_loop: &mut EventLoop<'static, Luma>,
     data: &mut Luma,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<impl Fn(&mut Luma), Box<dyn std::error::Error>> {
     let display_handle = data.display_handle.clone();
     let state = data;
     if let Ok(value) = std::env::var("LUMA_MAX_OUTPUT_SIZE") {
@@ -601,6 +653,14 @@ pub fn init_winit(
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
     let backend = Rc::new(RefCell::new(backend));
+    // Per-dispatch redraws increased tail latency in the software RFB workload.
+    let schedule_after_dispatch = !state.remote_input.enabled();
+    let redraw = Rc::new(RedrawScheduler {
+        backend: backend.clone(),
+        next_frame: Cell::new(None),
+        timer: Cell::new(None),
+        requested: Cell::new(false),
+    });
     state.dock_thumbnail_cache = Some(DockThumbnailCache {
         backend: backend.clone(),
         images: VecDeque::new(),
@@ -629,7 +689,7 @@ pub fn init_winit(
                     );
                 }
             }
-            if data.needs_redraw {
+            if !schedule_after_dispatch && data.needs_redraw {
                 data.frame_trace.requested();
                 frame_backend.borrow().window().request_redraw();
             }
@@ -637,6 +697,7 @@ pub fn init_winit(
         },
     )?;
 
+    let redraw_event = redraw.clone();
     let mut applied_cursor = Some(CursorIcon::Default);
     event_loop
         .handle()
@@ -677,6 +738,9 @@ pub fn init_winit(
                     state.release_host_keys();
                 }
                 WinitEvent::Redraw => {
+                    if schedule_after_dispatch {
+                        redraw_event.begin(state);
+                    }
                     let trace = state.frame_trace.begin();
                     state.needs_redraw = false;
                     let was_overview = state.overview.scene.is_some();
@@ -867,5 +931,9 @@ pub fn init_winit(
             };
         })?;
 
-    Ok(())
+    Ok(move |state: &mut Luma| {
+        if schedule_after_dispatch {
+            redraw.schedule(state);
+        }
+    })
 }

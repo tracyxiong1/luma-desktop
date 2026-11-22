@@ -96,7 +96,11 @@ def main():
                 wait_for_idle(control)
                 assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
                 before = control.request('metrics')['rendered_frames']
+                idle_cpu_started = cpu_seconds(session['compositor_pid'])
+                idle_started = time.monotonic()
                 time.sleep(1.2)
+                idle_cpu = cpu_seconds(session['compositor_pid']) - idle_cpu_started
+                idle_elapsed = time.monotonic() - idle_started
                 idle = control.request('metrics')
                 assert idle['rendered_frames'] - before <= 1, idle
                 animation('start')
@@ -133,6 +137,7 @@ def main():
                     ('interval_us', 'oldest_commit_wait_us', 'redraw_request_wait_us', 'bind_render_us', 'submit_us',
                      'post_submit_us', 'total_us')}
                 case = {'scale': scale, 'idle_frames_in_1_2s': idle['rendered_frames'] - before,
+                        'idle_cpu_seconds': idle_cpu, 'idle_wall_seconds': idle_elapsed,
                         'cpu_seconds_during_polling': cpu, 'polling_wall_seconds': elapsed, 'timing_us': timing,
                         'samples': records, 'polls': polls, 'trace_total': trace['total'], 'trace_capacity': 128,
                         'overwritten': trace['overwritten']}

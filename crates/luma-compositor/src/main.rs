@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    crate::winit::init_winit(&mut event_loop, &mut data)?;
+    let schedule_redraw = crate::winit::init_winit(&mut event_loop, &mut data)?;
     color_management::init(&data.display_handle);
     background_effect::init(&data.display_handle);
     data.control = Some(control::Control::new()?);
@@ -138,6 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Err(error) = data.display_handle.flush_clients() {
             tracing::warn!(%error, "Wayland client flush failed");
         }
+        schedule_redraw(data);
     });
     // Revoke transfer callbacks and join the dedicated reader while our event
     // loop is still alive. Socket shutdown also works with a stopped X server.
