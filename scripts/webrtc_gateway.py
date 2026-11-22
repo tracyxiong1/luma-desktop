@@ -1,6 +1,7 @@
 """Verify the product WebRTC controls and lease-owned worker on a private link."""
 
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -53,8 +54,38 @@ def verify_media_runtime(pid, runtime, registry):
     assert b'GST_REGISTRY=' + os.fsencode(registry) in env and registry.is_file()
 
 
+def sustained_video(page, button, geometry, worker, output, seconds):
+    start = time.monotonic()
+    samples = []
+    with (output / 'sustained-video.jsonl').open('x', buffering=1) as report:
+        while True:
+            assert process_live(worker) and button.get_attribute('aria-pressed') == 'true', (
+                page.locator('#video-status').text_content())
+            stats = page.evaluate("""async () => {
+                const reports = await measuredPeer.getStats();
+                const video = [...reports.values()].find(item => item.type === 'inbound-rtp' && item.kind === 'video');
+                return {decoded: video.framesDecoded, dropped: video.framesDropped, bytes: video.bytesReceived};
+            }""")
+            x, y = geometry()['x'] + 24, geometry()['y'] + 404
+            row = browser_frame(page, True).crop((x, y, x + 852, y + 2))
+            sample = {**stats, 'elapsed_seconds': round(time.monotonic() - start, 3),
+                      'motion_sha256': hashlib.sha256(row.tobytes()).hexdigest()}
+            if samples:
+                assert sample['decoded'] > samples[-1]['decoded'] and sample['bytes'] > samples[-1]['bytes']
+            samples.append(sample)
+            report.write(json.dumps(sample) + '\n')
+            remaining = start + seconds - time.monotonic()
+            if remaining <= 0:
+                break
+            page.wait_for_timeout(1000 * min(10, remaining))
+    assert len({sample['motion_sha256'] for sample in samples}) > 1, 'Native animation did not reach the browser'
+    return {'seconds': samples[-1]['elapsed_seconds'], 'samples': len(samples),
+            'decoded': samples[-1]['decoded'] - samples[0]['decoded'],
+            'dropped': samples[-1]['dropped'] - samples[0]['dropped']}
+
+
 def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False,
-                   turn_fixture=None, turn_config=None):
+                   turn_fixture=None, turn_config=None, hold_seconds=0):
     with ExitStack() as stack:
         executable = '/usr/bin/chromium'
         expected_video = {'address': ADDRESS}
@@ -76,6 +107,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             processes = browser.new_browser_cdp_session().send('SystemInfo.getProcessInfo')['processInfo']
             browser_pid = next(process['id'] for process in processes if process['type'] == 'browser')
             assert os.readlink(f'/proc/{browser_pid}/ns/net') == namespace
+        if split_network or hold_seconds:
             page.add_init_script("""globalThis.RTCPeerConnection = new Proxy(RTCPeerConnection, {
                 construct(target, args, newTarget) {
                     return globalThis.measuredPeer = Reflect.construct(target, args, newTarget);
@@ -220,6 +252,8 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         assert post('/video/stop', obsolete).status == 200
         assert Path(f'/proc/{workers[-1]}').exists()
         assert post('/video/offer', initial).json()['error'] == 'stale_video'
+        if turn_fixture:
+            assert post('/video/prepare', initial).json()['error'] == 'stale_video'
         key(3, True)
 
         page.set_viewport_size({'width': 1120, 'height': 920})
@@ -269,6 +303,8 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         page.locator('#disconnect').click()
         stopped(workers[-1])
         assert post('/video/offer', offers[-1]).status == 409
+        if turn_fixture:
+            assert post('/video/prepare', offers[-1]).status == 409
         assert button.is_disabled()
 
         page.locator('#reconnect').click()
@@ -286,6 +322,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             key(9, True)
             network_report['original_rfb_connection_used_during_media_outage'] = len(leases) == 2
             assert network_report['original_rfb_connection_used_during_media_outage']
+        sustained = sustained_video(page, button, get_geometry, workers[-1], output, hold_seconds) if hold_seconds else None
         gateway = json.loads((run / 'remote.json').read_text())['pid']
         cmdline = Path(f'/proc/{gateway}/cmdline').read_bytes().split(b'\0')
         assert b'remote/gateway.py' in cmdline
@@ -307,4 +344,6 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             outcome['split_network'] = network_report
         if turn_fixture:
             outcome['wire_signaling']['credentials_require_active_unlocked_lease'] = True
+        if sustained is not None:
+            outcome['sustained_video'] = sustained
         return outcome

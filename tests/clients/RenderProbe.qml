@@ -9,6 +9,7 @@ ApplicationWindow {
     title: "Luma Render Probe"
     color: "#f8f6f2"
     property int sequence: 0
+    property bool continuousMotion: false
     onFrameSwapped: if (typeof probeTiming !== "undefined" && probeTiming) probeTiming.frame(sequence)
     Item {
         anchors.fill: parent
@@ -67,6 +68,15 @@ ApplicationWindow {
         Rectangle {
             x: 24; y: 402; width: 852; height: 112; color: "#dce2e8"
             clip: true
+            Rectangle {
+                visible: root.continuousMotion
+                y: 1; width: 56; height: 108
+                color: "#a94826"
+                NumberAnimation on x {
+                    from: 0; to: 796; duration: 2700; loops: Animation.Infinite
+                    running: root.continuousMotion
+                }
+            }
             Rectangle {
                 x: (root.sequence * 23) % 720; y: 10; width: 128; height: 92
                 radius: 16; color: "#2859d9"

@@ -43,13 +43,16 @@ class Timing(QObject):
 
 
 workload = sys.argv[1:] == ['--background-load']
-app = QGuiApplication(sys.argv[:1] if workload else sys.argv)
+motion = sys.argv[1:] == ['--continuous-motion']
+app = QGuiApplication(sys.argv[:1] if workload or motion else sys.argv)
 app.setDesktopFileName('org.luma.LatencyLoad' if workload else 'org.luma.RenderProbe')
 app.setApplicationName('Luma Latency Load' if workload else 'Luma Render Probe')
 engine = QQmlApplicationEngine()
 timing_path = os.environ.get('LUMA_RENDER_PROBE_TIMING')
 timing = Timing(timing_path) if timing_path else None
 engine.rootContext().setContextProperty('probeTiming', timing)
+if motion:
+    engine.setInitialProperties({'continuousMotion': True})
 engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('LatencyLoad.qml' if workload else 'RenderProbe.qml'))))
 if not engine.rootObjects():
     raise SystemExit(1)
