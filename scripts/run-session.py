@@ -213,7 +213,7 @@ def main():
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
     parser.add_argument("--with-x11-ime", action="store_true",
-                        help="also enable XIM on the session's private XWayland display")
+                        help="also enable Fcitx input for applications on the private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
     parser.add_argument("--with-screen-text", action="store_true",
@@ -604,7 +604,12 @@ def main():
             env["LUMA_XWAYLAND_AUTH"] = str(run / "Xwayland-authority")
             env["LUMA_XWAYLAND_DISPLAY"] = str(xdisplay)
             env["PATH"] = str(ROOT / "scripts/compat-bin") + ":" + env["PATH"]
-            env["LD_LIBRARY_PATH"] = str(ROOT / ".local/compat/usr/lib/x86_64-linux-gnu") + ":" + env.get("LD_LIBRARY_PATH", "")
+            compat_lib = ROOT / ".local/compat/usr/lib/x86_64-linux-gnu"
+            env["LD_LIBRARY_PATH"] = str(compat_lib) + ":" + env.get("LD_LIBRARY_PATH", "")
+            if args.with_x11_ime:
+                gtk4_modules = str(compat_lib / "gtk-4.0")
+                inherited_gtk_path = env.get("GTK_PATH")
+                env["GTK_PATH"] = gtk4_modules + (os.pathsep + inherited_gtk_path if inherited_gtk_path else "")
             subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)

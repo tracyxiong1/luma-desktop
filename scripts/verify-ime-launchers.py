@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify GTK3 picks the session input method under Exec and D-Bus activation."""
+"""Verify GTK picks the session input method under Exec and D-Bus activation."""
 import argparse
 import hashlib
 import json
@@ -18,6 +18,7 @@ from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+GTK_COMPAT = ROOT/'.local/compat/usr'
 
 EDITOR = """\
 from ctypes import CDLL
@@ -26,7 +27,7 @@ import os
 from pathlib import Path
 import sys
 
-name, backend, mode, destination, compat_path = sys.argv[1:]
+name, backend, mode, destination, compat_path, toolkit = sys.argv[1:]
 dest = Path(destination)
 with dest.with_suffix('.stderr').open('ab') as log:
     os.dup2(log.fileno(), 2)
@@ -35,14 +36,16 @@ sys.path.insert(0, str(compat/'lib/python3/dist-packages'))
 native = compat/'lib/x86_64-linux-gnu'
 os.environ['GI_TYPELIB_PATH'] = str(native/'girepository-1.0')
 os.environ['GDK_BACKEND'] = backend
+if toolkit == '4.0':
+    os.environ['GSK_RENDERER'] = 'cairo'
 CDLL(str(native/'libgirepository-1.0.so.1'))
 import gi
-gi.require_version('Gtk', '3.0')
-gi.require_version('Gdk', '3.0')
+gi.require_version('Gtk', toolkit)
+gi.require_version('Gdk', toolkit)
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 GLib.set_prgname(name)
-if backend == 'x11':
+if backend == 'x11' and toolkit == '3.0':
     Gdk.set_program_class(name+'.Editor')
 flags = Gio.ApplicationFlags.IS_SERVICE if mode == 'bus' else Gio.ApplicationFlags.FLAGS_NONE
 app = Gtk.Application(application_id=name, flags=flags)
@@ -58,13 +61,17 @@ def activate(application):
     entry.set_margin_start(32)
     entry.set_margin_end(32)
     entry.set_valign(Gtk.Align.CENTER)
-    window.add(entry)
+    if toolkit == '4.0':
+        window.set_child(entry)
+    else:
+        window.add(entry)
 
     def record(*args):
         box = entry.get_allocation()
         temp = dest.with_suffix('.tmp')
         temp.write_text(json.dumps({
             'pid': os.getpid(), 'text': entry.get_text(), 'backend': Gdk.Display.get_default().__gtype__.name,
+            'toolkit_version': [Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version()],
             'module': Gtk.Settings.get_default().get_property('gtk-im-module'),
             'environment_module': os.environ.get('GTK_IM_MODULE'),
             'xmodifiers': os.environ.get('XMODIFIERS'),
@@ -72,9 +79,17 @@ def activate(application):
         }))
         temp.replace(dest)
 
-    entry.connect('size-allocate', record)
     entry.connect('changed', record)
-    window.show_all()
+    if toolkit == '4.0':
+        def first_frame(widget, clock):
+            if widget.get_width() <= 5:
+                return GLib.SOURCE_CONTINUE
+            record()
+            return GLib.SOURCE_REMOVE
+        entry.add_tick_callback(first_frame)
+    else:
+        entry.connect('size-allocate', record)
+        window.show_all()
     entry.grab_focus()
     window.present()
 
@@ -95,17 +110,18 @@ class Desktop(SESSION['Desktop']):
                      and w['launch_instance_generation'] in instances), None)
 
 
-def exercise(desk, record):
+def exercise(desk, record, toolkit):
     probe = desk.run/'gtk-ime-launch.py'
     probe.write_text(EDITOR)
     data = desk.run/'data'
     bus = ('/usr/bin/busctl', desk.session['dbus_address'])
-    for backend, mode in (('x11', 'exec'), ('x11', 'bus'), ('wayland', 'exec'), ('wayland', 'bus')):
+    for backend, mode in (('wayland', 'exec'), ('wayland', 'bus'), ('x11', 'exec'), ('x11', 'bus')):
         app = f'Org.luma.Ime.{backend}.{mode}'
         desktop_id = app+'.desktop'
         path = desk.run/(app+'.json')
         entry = data/'applications'/desktop_id
-        command = ['/usr/bin/python3', str(probe), app, backend, mode, str(path), str(ROOT/'.local/compat/usr')]
+        command = ['/usr/bin/python3', str(probe), app, backend, mode, str(path),
+                   str(GTK_COMPAT), toolkit]
         if mode == 'bus':
             entry.write_text(
                 f'[Desktop Entry]\nType=Application\nName={app}\nDBusActivatable=true\n')
@@ -114,32 +130,52 @@ def exercise(desk, record):
             assert bus_call(bus, time.monotonic()+3, DAEMON, 'NameHasOwner', 's', app) == ['b', 'false']
         else:
             install_fixture_entry(data, desktop_id, app, command, visible=True)
+        expected_app_id = app+'.Editor' if backend == 'x11' and toolkit == '3.0' else app
         if backend == 'x11':
             with entry.open('a') as stream:
-                stream.write(f'StartupWMClass={app}.Editor\n')
+                stream.write(f'StartupWMClass={expected_app_id}\n')
         window = desk.open_app(app, app, desktop_id=desktop_id)
-        assert window['app_id'] == (app+'.Editor' if backend == 'x11' else app), window['app_id']
+        assert window['app_id'] == expected_app_id, window['app_id']
         if mode == 'bus':
             owner = bus_call(bus, time.monotonic()+3, DAEMON, 'GetConnectionUnixProcessID', 's', app)
             assert owner == ['u', str(window['pid'])]
         state = wait(lambda: s if (s := SESSION['read'](path)).get('box', {}).get('width', 0) > 5 else None,
                      'GTK has allocated the entry')
         assert state['backend'] == {'x11': 'GdkX11Display', 'wayland': 'GdkWaylandDisplay'}[backend]
-        print(app, {k: state[k] for k in ('backend','module','environment_module')}, flush=True)
+        print(app, {k: state[k] for k in ('backend', 'toolkit_version', 'module', 'environment_module')}, flush=True)
         desk.click(window, state['box'])
         desk.send('key', 'ctrl+space')
         if desk.remote:
             desk.send('type', '--clearmodifiers', '--', 'nihao')
         else:
             desk.send('type', '--clearmodifiers', '--delay', 60, '--', 'nihao')
+        implementation = 'text-input-v3'
         if backend == 'x11':
-            wait(lambda: any(w['visible'] and w['title'] == 'Fcitx5 Input Window'
-                             for w in desk.state()['windows']), 'X11 candidate')
+            candidate = wait(lambda: next((w for w in desk.state()['windows']
+                                           if w['visible'] and w['buffer'] and w['title'] == 'Fcitx5 Input Window'),
+                                          None), 'X11 candidate')
+            assert candidate['backend'] == 'x11' and candidate['role'] == 'popup'
+            assert candidate['x11_owner']['pid'] == desk.session['ime_pid']
+            assert not candidate['active'] and desk.window(app)['active']
             assert not desk.state()['input_method_keyboard_grabbed']
-            assert state['module'] == 'xim' and state['xmodifiers'] == '@im=fcitx'
+            assert state['module'] == 'xim:fcitx' and state['xmodifiers'] == '@im=fcitx'
+            maps = Path(f"/proc/{window['pid']}/maps").read_text()
+            if toolkit == '3.0':
+                assert '/immodules/im-xim.so' in maps
+                implementation = 'XIM'
+            else:
+                libraries = GTK_COMPAT/'lib/x86_64-linux-gnu'
+                plugin = libraries/'gtk-4.0/4.0.0/immodules/libim-fcitx5.so'
+                assert str(plugin) in maps
+                assert str((libraries/'libFcitx5GClient.so.2').resolve(strict=True)) in maps
+                owner = bus_call(bus, time.monotonic()+3, DAEMON, 'GetConnectionUnixProcessID',
+                                 's', 'org.fcitx.Fcitx5')
+                assert owner == ['u', str(desk.session['ime_pid'])]
+                implementation = 'Fcitx D-Bus'
         else:
             wait(lambda: (w := desk.window(app)) and w['input_popups'], 'Wayland candidate')
-            assert state['module'] == 'wayland' and desk.state()['input_method_keyboard_grabbed']
+            expected = ('wayland',) if toolkit == '3.0' else ('', 'wayland')
+            assert state['module'] in expected and desk.state()['input_method_keyboard_grabbed']
         if mode == 'bus':
             capture(desk.session['display'], desk.session['xauthority'],
                     desk.run/(backend+'-candidates.png'), desk.session['host_window'])
@@ -160,14 +196,17 @@ def exercise(desk, record):
         wait(lambda: any(row.get('application_id') == application['id'] and row.get('name') == app
                          for row in SESSION['read'](desk.run/'shell-state.json').get('dock_applications', ())),
              f'{app} has its own Dock item')
-        record(f'{backend} GTK {mode} uses the session frontend and commits Chinese',
-               module=state['module'], pid=window['pid'], window_id=window['id'],
+        record(f'{backend} GTK {toolkit} {mode} uses the session frontend and commits Chinese',
+               module=state['module'], implementation=implementation, toolkit_version=state['toolkit_version'],
+               pid=window['pid'], window_id=window['id'],
                app_id=window['app_id'], desktop_id=application['desktop_id'], application_id=application['id'])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--toolkit', choices=('3.0', '4.0'), default='3.0')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='ime-launchers-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -177,17 +216,19 @@ def main():
     identities = [path_identity(p) for p in ref]
     files = [Path(__file__), *[ROOT/p for p in ('scripts/run-session.py', 'scripts/launch-ime.py',
                    'scripts/application_model.py', 'scripts/application_service.py', 'scripts/verify-session-profile.py',
+                   'dependencies/compat-packages.sha256',
                    'crates/luma-compositor/src/launch_intents.rs',
                    'crates/luma-compositor/src/window_owners.rs',
                    'crates/luma-compositor/src/xwayland.rs')]]
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, toolkit=args.toolkit, profile=args.profile,
+                  checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
     def record(message, **detail):
         result['checks'].append(dict(name=message, **detail))
         print(message, flush=True)
 
-    flags = ('--with-x11', '--with-ime', '--with-x11-ime')
+    flags = ('--with-x11', '--with-ime', '--with-x11-ime', '--profile', args.profile)
     try:
         with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input,
                                extra_args=flags) as (process, session):
@@ -195,7 +236,7 @@ def main():
             with ControlClient(session['runtime']) as control:
                 seat = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(Desktop(run, session, control, seat), record)
+                    exercise(Desktop(run, session, control, seat), record, args.toolkit)
                 finally:
                     if seat:
                         seat.close(control)

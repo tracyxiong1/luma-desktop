@@ -313,7 +313,9 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 当前依赖宿主已安装的 Fcitx/Pinyin 包，启动时按 `dependencies/ime-host-packages.tsv`
 核对版本。Fcitx 使用该会话的配置、词库数据和 D-Bus。
 
-启动时同时加入 `--with-x11 --with-ime --with-x11-ime`，可在支持 XIM 的 XWayland GTK3 应用中输入中文。桌面条目的 `Exec` 与 D-Bus 激活均使用会话的输入法设置。在文本框按 **Ctrl+Space**，键入拼音，用空格、候选序号或点击提交。Fcitx 在该会话的私有 XWayland 显示注册 XIM，原生 Wayland GTK3 应用继续使用 text-input-v3。[应用启动验证](docs/verification/2026-11-22-m0-gtk-ime-launchers.md)
+运行 `scripts/bootstrap-compat.sh` 准备 GTK4 输入法模块。启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland GTK3 使用 XIM，GTK4 通过私有 D-Bus 连接本会话的 Fcitx。桌面条目的 `Exec` 和 D-Bus 激活均使用这组设置。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。[GTK4 启动与输入验证](docs/verification/2026-11-22-m0-gtk4-ime-launchers.md) · [GTK3 启动与输入验证](docs/verification/2026-11-22-m0-gtk-ime-launchers.md)
+
+在文本框按 **Ctrl+Space**，键入拼音，用空格或候选序号提交。XIM 候选也支持点击提交。
 输入法意外退出会自动恢复，连续失败后停止重试，可用 `sessionctl.py <会话目录> restart-ime` 恢复。
 
 浏览器访问实验入口：
