@@ -9,7 +9,8 @@ export class ConnectionHealth {
     this.stopped = false;
     this.pending = null;
     this.framePending = null;
-    this.bufferStarted = null;
+    this.sentBytes = 0;
+    this.sendQueue = [];
     this.nextProbe = 0;
     this.connectStarted = performance.now();
     this.timer = setInterval(() => this.tick(), 100);
@@ -25,7 +26,12 @@ export class ConnectionHealth {
         this.fail('send_limit');
         return;
       }
+      const started = performance.now();
       send(data);
+      if (size) {
+        this.sentBytes += size;
+        this.sendQueue.push({ end: this.sentBytes, started });
+      }
       this.check();
     };
     socket.addEventListener('message', event => {
@@ -55,15 +61,22 @@ export class ConnectionHealth {
       this.fail('connect_timeout');
       return false;
     }
-    if (this.socket.bufferedAmount) {
-      this.bufferStarted ??= now;
-      if (this.socket.bufferedAmount > this.limits.send_bytes ||
-          now - this.bufferStarted >= this.limits.send_age_s * 1000) {
+    const buffered = this.socket.bufferedAmount;
+    if (buffered) {
+      // The aggregate can stay nonzero while previous writes drain and new
+      // writes arrive. Expire the oldest write with bytes still buffered.
+      const drained = this.sentBytes - buffered;
+      let complete = 0;
+      while (complete < this.sendQueue.length && this.sendQueue[complete].end <= drained) complete++;
+      if (complete) this.sendQueue.splice(0, complete);
+      const oldest = this.sendQueue[0]?.started ?? this.connectStarted;
+      if (buffered > this.limits.send_bytes || now - oldest >= this.limits.send_age_s * 1000) {
         this.fail('send_timeout');
         return false;
       }
     } else {
-      this.bufferStarted = null;
+      this.sentBytes = 0;
+      this.sendQueue.length = 0;
     }
     if (this.pending && now - this.pending.started >= this.limits.probe_timeout_s * 1000) {
       this.fail('probe_timeout');
