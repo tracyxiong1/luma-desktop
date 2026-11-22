@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import select
+import secrets
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 
@@ -17,6 +19,20 @@ ADDRESS = '198.18.0.1'
 BROWSER_ADDRESS = '198.18.0.2'
 DESKTOP_INTERFACE = 'luma-media'
 BROWSER_INTERFACE = 'luma-peer'
+TURN_DESKTOP = '198.18.0.2'
+TURN_BROWSER = '198.18.0.6'
+TURN_CLIENT = '198.18.0.5'
+TURN_LISTENER_PORT = 34780
+TURN_PORTS = (55000, 55099)
+
+
+def turn_test_config(output):
+    path = output / 'turn.json'
+    content = {'address': TURN_DESKTOP, 'ports': TURN_PORTS, 'secret': secrets.token_urlsafe(32),
+               'desktop': f'{TURN_DESKTOP}:{TURN_LISTENER_PORT}', 'browser': f'{TURN_BROWSER}:{TURN_LISTENER_PORT}'}
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+        json.dump(content, stream)
+    return path
 
 
 def shape_link(interface, rate, prefix=()):
@@ -39,6 +55,16 @@ def interrupted_media_link():
         subprocess.run(['ip', 'link', 'set', DESKTOP_INTERFACE, 'up'], check=True)
 
 
+def stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
 @contextmanager
 def relay_process(command, log):
     with log.open('wb') as diagnostics:
@@ -47,13 +73,7 @@ def relay_process(command, log):
         try:
             yield process
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+            stop_process(process)
             process.stdin.close()
             process.stdout.close()
 
@@ -64,8 +84,63 @@ def relay_ready(process, expected):
         raise RuntimeError(f'HTTP forwarding process did not signal {expected}')
 
 
+def ip_run(*arguments, prefix=()):
+    subprocess.run([*prefix, 'ip', *arguments], check=True)
+
+
+def configure_link(interface, address, prefix):
+    ip_run('addr', 'add', f'{address}/30', 'dev', interface, prefix=prefix)
+    ip_run('link', 'set', interface, 'up', prefix=prefix)
+
+
+def turn_network(stack, output, browser, prefix, fixture, test_config):
+    daemon = fixture / 'usr/bin/turnserver'
+    env = dict(os.environ, LD_LIBRARY_PATH=str(fixture / 'usr/lib/x86_64-linux-gnu'))
+    hold = stack.enter_context(relay_process(
+        ['unshare', '--net', sys.executable, '-c', 'import sys; print("namespace", flush=True); sys.stdin.read()'],
+        output / 'turn-namespace.log'))
+    relay_ready(hold, 'namespace')
+    relay = ['nsenter', '-t', str(hold.pid), '-n']
+    assert len({os.readlink(f'/proc/{pid}/ns/net') for pid in (os.getpid(), browser.pid, hold.pid)}) == 3
+    ip_run('route', 'del', 'default', 'dev', DESKTOP_INTERFACE)
+    ip_run('link', 'set', BROWSER_INTERFACE, 'netns', str(hold.pid))
+    ip_run('link', 'add', 'luma-turn', 'type', 'veth', 'peer', 'name', 'luma-browser')
+    ip_run('link', 'set', 'luma-turn', 'netns', str(hold.pid))
+    ip_run('link', 'set', 'luma-browser', 'netns', str(browser.pid))
+    ip_run('link', 'set', 'lo', 'up', prefix=relay)
+    configure_link(BROWSER_INTERFACE, TURN_DESKTOP, relay)
+    configure_link('luma-turn', TURN_BROWSER, relay)
+    configure_link('luma-browser', TURN_CLIENT, prefix)
+    for source, target in (((), TURN_CLIENT), (prefix, ADDRESS)):
+        result = subprocess.run([*source, 'ip', 'route', 'get', target], capture_output=True)
+        assert result.returncode != 0, f'Unexpected direct route to {target}'
+    secret = json.loads(test_config.read_text())['secret']
+    config = output / 'coturn.conf'
+    fields = [
+        f'listening-ip={TURN_DESKTOP}', f'listening-ip={TURN_BROWSER}', f'relay-ip={TURN_DESKTOP}',
+        f'listening-port={TURN_LISTENER_PORT}', f'min-port={TURN_PORTS[0]}', f'max-port={TURN_PORTS[1]}',
+        'realm=luma-test.invalid', 'use-auth-secret', f'static-auth-secret={secret}', 'no-tcp',
+        'no-tls', 'no-dtls', 'no-cli', 'no-tcp-relay', 'relay-threads=1', 'user-quota=4',
+        f'userdb={output / "coturn.db"}', f'pidfile={output / "coturn.pid"}', 'log-file=stdout',
+    ]
+    with os.fdopen(os.open(config, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+        stream.write('\n'.join(fields) + '\n')
+    log = stack.enter_context((output / 'coturn.log').open('wb'))
+    daemon_process = subprocess.Popen([*relay, daemon, '-c', config], env=env,
+                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    stack.callback(stop_process, daemon_process)
+    for _ in range(40):
+        if daemon_process.poll() is not None:
+            break
+        sockets = subprocess.check_output([*relay, 'ss', '-Hlun', f'sport = :{TURN_LISTENER_PORT}'], text=True)
+        if all(f'{address}:{TURN_LISTENER_PORT}' in sockets for address in (TURN_DESKTOP, TURN_BROWSER)):
+            return 'luma-browser'
+        time.sleep(.1)
+    raise RuntimeError('Private coturn listeners did not start; see coturn.log')
+
+
 @contextmanager
-def browser_network(run, output):
+def browser_network(run, output, turn_fixture=None, turn_config=None):
     link = (run / 'remote-url').read_text().strip()
     port = str(urlsplit(link).port)
     rate = os.environ.get('LUMA_WEBRTC_TEST_RATE_KBIT')
@@ -83,28 +158,33 @@ def browser_network(run, output):
         peer_ns = os.readlink(f'/proc/{peer.pid}/ns/net')
         assert peer_ns != desktop_ns
         prefix = ['nsenter', '-t', str(peer.pid), '-n']
-        subprocess.run(['ip', 'link', 'set', BROWSER_INTERFACE, 'netns', str(peer.pid)], check=True)
-        for args in (('link', 'set', 'lo', 'up'),
-                     ('addr', 'add', f'{BROWSER_ADDRESS}/30', 'dev', BROWSER_INTERFACE),
-                     ('link', 'set', BROWSER_INTERFACE, 'up'),
-                     ('route', 'add', 'default', 'dev', BROWSER_INTERFACE)):
-            subprocess.run([*prefix, 'ip', *args], check=True)
+        ip_run('link', 'set', 'lo', 'up', prefix=prefix)
+        interface, client_address = BROWSER_INTERFACE, BROWSER_ADDRESS
+        if turn_fixture:
+            interface = turn_network(stack, output, peer, prefix, turn_fixture, turn_config)
+            client_address = TURN_CLIENT
+        else:
+            ip_run('link', 'set', BROWSER_INTERFACE, 'netns', str(peer.pid))
+            configure_link(BROWSER_INTERFACE, BROWSER_ADDRESS, prefix)
+            ip_run('route', 'add', 'default', 'dev', BROWSER_INTERFACE, prefix=prefix)
         if rate:
-            shape_link(BROWSER_INTERFACE, rate, prefix)
+            shape_link(interface, rate, prefix)
         peer.stdin.write('listen\n')
         peer.stdin.flush()
         relay_ready(peer, 'listening')
         chromium = output / 'chromium-peer'
         chromium.write_text('#!/bin/sh\nexec ' + shlex.join([*prefix, '/usr/bin/chromium']) + ' "$@"\n')
         chromium.chmod(0o700)
-        report = {'desktop': ADDRESS, 'browser': BROWSER_ADDRESS, 'separate_namespaces': True,
+        report = {'desktop': ADDRESS, 'browser': client_address, 'separate_namespaces': True,
                   'http_forwarded_between_loopbacks': True}
+        if turn_fixture:
+            report.update(turn_relay=TURN_DESKTOP, direct_route=False, network_namespaces=3)
         try:
             yield chromium, peer_ns, report
         finally:
             if rate:
                 report['desktop_qdisc'] = queue_stats(DESKTOP_INTERFACE)
-                report['browser_qdisc'] = queue_stats(BROWSER_INTERFACE, prefix)
+                report['browser_qdisc'] = queue_stats(interface, prefix)
 
 
 async def forward(reader, writer, connect):

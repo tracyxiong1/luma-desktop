@@ -1,6 +1,9 @@
-"""Lease-owned media workers for the opt-in direct video path."""
+"""Lease-owned media workers for the opt-in WebRTC video path."""
 
+import base64
 from contextlib import contextmanager, suppress
+import hashlib
+import hmac
 from ipaddress import IPv4Address
 import json
 import os
@@ -8,9 +11,11 @@ from pathlib import Path
 import re
 import select
 import socket
+import stat
 import subprocess
 import threading
 import time
+from urllib.parse import quote
 
 from input_owner import OwnerError
 from webrtc_runtime import worker_environment
@@ -45,7 +50,66 @@ def video_addresses(local, client):
     return str(local), str(client)
 
 
-def check_offer(offer, address):
+class TurnRelay:
+    def __init__(self, path):
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('Use a TURN config file owned by this user with private permissions')
+            try:
+                content = stream.read(4097)
+                if len(content) > 4096:
+                    raise ValueError()
+                config = json.loads(content)
+                if not isinstance(config, dict) or set(config) != {'address', 'ports', 'desktop', 'browser', 'secret'}:
+                    raise ValueError()
+                address = private_video_address(config['address'])
+                if address.is_loopback:
+                    raise ValueError()
+                self.address = str(address)
+                first, last = config['ports']
+                if (type(first) is not int or type(last) is not int or not 1024 <= first <= last <= 65535
+                        or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', config['secret'])):
+                    raise ValueError()
+                self.ports = first, last
+                self.desktop = self.endpoint(config['desktop'])
+                self.browser = self.endpoint(config['browser'])
+                self.secret = config['secret'].encode('ascii')
+            except (ValueError, TypeError, RecursionError, KeyError):
+                raise ValueError('Invalid private TURN config') from None
+
+    @staticmethod
+    def endpoint(value):
+        if not isinstance(value, str):
+            raise ValueError()
+        host, port = value.split(':')
+        if not re.fullmatch(r'[0-9]{1,5}', port) or not 1 <= int(port) <= 65535:
+            raise ValueError()
+        address = private_video_address(host)
+        if address.is_loopback:
+            raise ValueError()
+        return f'{address}:{int(port)}'
+
+    def credentials(self, lease, role):
+        # Use the same account during a time window so relay quotas apply to
+        # repeated negotiations on this lease.
+        expires = (int(time.time()) // 900 + 2) * 900
+        name = hashlib.sha256(lease.encode()).hexdigest()[:24]
+        username = f'{expires}:luma-{role}-{name}'
+        password = base64.b64encode(hmac.digest(self.secret, username.encode(), 'sha1')).decode('ascii')
+        return username, password
+
+    def ice_server(self, lease):
+        username, credential = self.credentials(lease, 'browser')
+        return {'urls': f'turn:{self.browser}?transport=udp', 'username': username, 'credential': credential}
+
+    def worker_config(self, lease):
+        username, password = self.credentials(lease, 'desktop')
+        return {'url': f'turn://{quote(username, safe="")}:{quote(password, safe="")}@{self.desktop}',
+                'address': self.address, 'ports': self.ports}
+
+
+def check_offer(offer, address, relay_ports=None):
     if (not isinstance(offer, str) or not offer.isascii() or len(offer) > MAX_OFFER or
             re.search(r'[^\x20-\x7e\r\n]|\r(?!\n)', offer)):
         raise OwnerError('video_offer', 400)
@@ -60,11 +124,13 @@ def check_offer(offer, address):
                    (line.startswith('a=rtcp:') and line != 'a=rtcp:9 IN IP4 0.0.0.0') for line in lines)
             or not 1 <= len(candidates) <= 8):
         raise OwnerError('video_offer', 400)
+    first, last = relay_ports or (1024, 65535)
+    candidate_type = 'relay' if relay_ports else 'host'
     for fields in candidates:
         if (len(fields) < 8 or not re.fullmatch(r'a=candidate:[A-Za-z0-9+/]{1,32}', fields[0])
                 or fields[1] != '1' or fields[2].lower() != 'udp' or fields[4] != address
                 or not re.fullmatch(r'[0-9]{1,10}', fields[3]) or not re.fullmatch(r'[0-9]{1,5}', fields[5])
-                or not 1024 <= int(fields[5]) <= 65535 or fields[6:8] != ['typ', 'host']):
+                or not first <= int(fields[5]) <= last or fields[6:8] != ['typ', candidate_type]):
             raise OwnerError('video_candidate', 400)
     lines = [' '.join(line.split()[:8]) if line.startswith('a=candidate:') else line for line in lines]
     return '\r\n'.join(lines) + '\r\n'
@@ -137,10 +203,11 @@ class VideoJob:
 
 
 class RemoteVideo:
-    def __init__(self, root, runtime, registry, address, client_address, display, window, owner, stopping, record):
+    def __init__(self, root, runtime, registry, address, client_address, turn, display, window, owner, stopping, record):
         self.address, self.client_address = video_addresses(address, client_address)
-        self.capability = {'address': self.address}
-        if self.client_address != self.address:
+        self.turn = turn
+        self.capability = {'address': turn.address, 'turn': True} if turn else {'address': self.address}
+        if not turn and self.client_address != self.address:
             self.capability['client_address'] = self.client_address
         self.display, self.window = display, window
         self.owner, self.stopping, self.record = owner, stopping, record
@@ -149,25 +216,42 @@ class RemoteVideo:
         self.lock = threading.Lock()
         self.job = None
 
+    def checked_layout(self, connection, sequence, revision):
+        if type(revision) is not int:
+            raise OwnerError('video_request', 400)
+        if sequence <= connection.video_sequence:
+            raise OwnerError('stale_video', 409)
+        if self.job and not self.job.done.is_set():
+            raise OwnerError('video_busy', 409)
+        stamp = self.owner.video_state(connection.lease)
+        topology = self.owner.output(connection.lease)
+        output = topology['canvas'] or topology['output']
+        if revision != stamp[1] or output['configuration_id'] != revision or connection.stop.is_set():
+            raise OwnerError('video_layout_pending', 409)
+        return stamp, output
+
+    def prepare(self, connection, data):
+        if not self.turn:
+            raise OwnerError('video_turn_disabled', 403)
+        _, sequence = request_identity(data)
+        with self.lock:
+            self.checked_layout(connection, sequence, data.get('configuration_id'))
+            return {'ice_server': self.turn.ice_server(connection.browser_lease)}
+
     def start(self, connection, data):
         attempt, sequence = request_identity(data)
         revision = data.get('configuration_id')
         if type(revision) is not int:
             raise OwnerError('video_request', 400)
-        offer = check_offer(data.get('offer'), self.client_address)
+        offer = check_offer(data.get('offer'), self.turn.address if self.turn else self.client_address,
+                            self.turn.ports if self.turn else None)
         with self.lock:
-            if sequence <= connection.video_sequence:
-                raise OwnerError('stale_video', 409)
-            if self.job and not self.job.done.is_set():
-                raise OwnerError('video_busy', 409)
-            stamp = self.owner.video_state(connection.lease)
-            topology = self.owner.output(connection.lease)
-            output = topology['canvas'] or topology['output']
-            if revision != stamp[1] or output['configuration_id'] != revision or connection.stop.is_set():
-                raise OwnerError('video_layout_pending', 409)
+            stamp, output = self.checked_layout(connection, sequence, revision)
             config = {'offer': offer, 'display': self.display, 'window': self.window,
                       'size': [output['physical_width'], output['physical_height']],
                       'ice_address': self.address, 'retransmission': True, 'parent_pid': os.getpid()}
+            if self.turn:
+                config['turn'] = self.turn.worker_config(connection.browser_lease)
             connection.video_sequence = sequence
             self.job = job = VideoJob(self, connection, (attempt, sequence), stamp, config)
             threading.Thread(target=job.run, name='remote-video', daemon=True).start()

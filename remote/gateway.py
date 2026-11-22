@@ -35,7 +35,7 @@ from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BY
                           MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
                           check_upload_offer, read_directory_manifest)
 from transport import BoundedWebSocket, BROWSER_LIMITS, Expired, LIMITS, proxy
-from remote_video import MAX_OFFER, RemoteVideo
+from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
@@ -174,7 +174,7 @@ class Handler(ProxyRequestHandler):
         image = self.path == '/clipboard/png'
         clipboard = image or self.path == '/clipboard'
         audio = self.path == '/audio'
-        video = self.path in ('/video/offer', '/video/stop', '/video/watch')
+        video = self.path in ('/video/prepare', '/video/offer', '/video/stop', '/video/watch')
         text_input = self.path == '/text-input'
         if (files or clipboard or audio or text_input or video) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
@@ -242,6 +242,8 @@ class Handler(ProxyRequestHandler):
         if video:
             try:
                 connection = self.lease_connection(data.get('lease'))
+                if self.path == '/video/prepare':
+                    return self.json_response(200, self.server.video.prepare(connection, data), close=True)
                 if self.path == '/video/offer':
                     return self.json_response(200, self.server.video.start(connection, data), close=True)
                 if self.path == '/video/watch':
@@ -800,15 +802,24 @@ def main():
     parser.add_argument('--files', action='store_true')
     parser.add_argument('--video-address')
     parser.add_argument('--video-client-address')
+    parser.add_argument('--video-turn-config', type=Path)
     parser.add_argument('--video-window', type=int)
     parser.add_argument('--video-runtime', type=Path)
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
         parser.error('Invalid remote source or exporter process identity')
     video_arguments = (args.video_address, args.video_window, args.video_runtime)
-    if any(value is not None for value in (*video_arguments, args.video_client_address)) and (
+    if any(value is not None for value in (*video_arguments, args.video_client_address, args.video_turn_config)) and (
             not all(video_arguments) or args.video_window <= 0):
         parser.error('Remote video requires an ICE address, host window and media runtime')
+    turn = None
+    if args.video_turn_config is not None:
+        if args.video_client_address is not None:
+            parser.error('TURN video cannot also set a direct client address')
+        try:
+            turn = TurnRelay(args.video_turn_config)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     server = LibProxyServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
                             web=str(ROOT / 'remote'), unix_target=args.socket)
     server.daemon_threads = True
@@ -861,7 +872,7 @@ def main():
     server.input_owner = InputOwner(server.runtime, args.source_epoch, args.exporter_pid,
                                     args.exporter_start_ticks, record)
     server.video = (RemoteVideo(ROOT, args.video_runtime, args.run / 'remote-video-registry.bin',
-                                args.video_address, args.video_client_address, os.environ['DISPLAY'], args.video_window,
+                                args.video_address, args.video_client_address, turn, os.environ['DISPLAY'], args.video_window,
                                 server.input_owner, server.stopping, record)
                     if args.video_address else None)
     if (args.run / 'remote-source-fault.json').exists():

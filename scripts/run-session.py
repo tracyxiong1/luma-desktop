@@ -282,6 +282,8 @@ def main():
                         help="enable direct video on an explicitly selected local private IPv4 address")
     parser.add_argument("--remote-video-client-address",
                         help="allow direct video to this private IPv4 address on the browser's machine")
+    parser.add_argument("--remote-video-turn-config", type=Path,
+                        help="use the private TURN configuration file for relayed video")
     remote_mode.add_argument("--host-wayland", type=Path,
                              help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
@@ -322,6 +324,10 @@ def main():
         parser.error("--remote-video-address requires --with-remote")
     if args.remote_video_client_address is not None and not args.remote_video_address:
         parser.error("--remote-video-client-address requires --remote-video-address")
+    if args.remote_video_turn_config is not None:
+        if not args.remote_video_address or args.remote_video_client_address is not None:
+            parser.error("--remote-video-turn-config requires --remote-video-address and excludes --remote-video-client-address")
+        args.remote_video_turn_config = args.remote_video_turn_config.expanduser().absolute()
     if args.host_wayland is not None:
         args.host_wayland = args.host_wayland.expanduser().resolve()
         if not args.host_wayland.is_socket():
@@ -1124,6 +1130,7 @@ def main():
                                 if args.remote_video_address else []),
                               *(['--video-client-address', args.remote_video_client_address]
                                 if args.remote_video_client_address is not None else []),
+                              *(['--video-turn-config', str(args.remote_video_turn_config)] if args.remote_video_turn_config else []),
                               *(['--clipboard'] if args.with_remote_clipboard else [])],
                              f'remote-gateway-{remote_generation}', remote_environment)
             gateway_pids.add(gateway.pid)

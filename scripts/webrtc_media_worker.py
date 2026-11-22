@@ -70,6 +70,7 @@ def run(config):
     try:
         peer = pipeline.get_by_name('peer')
         address = config.get('ice_address')
+        turn = config.get('turn')
         if address:
             ice = peer.get_property('ice-agent')
             agent = ice.get_property('agent')
@@ -77,6 +78,10 @@ def run(config):
             if not ice.emit('add-local-ip-address', address):
                 raise RuntimeError('GStreamer refused the configured ICE address')
             ice.set_property('ice-tcp', False)
+        if turn:
+            peer.set_property('ice-transport-policy', GstWebRTC.WebRTCICETransportPolicy.RELAY)
+            if not peer.emit('add-turn-server', turn['url']):
+                raise RuntimeError('GStreamer refused the configured TURN endpoint')
         transceiver = peer.get_static_pad('sink_0').get_property('transceiver')
         retransmission = config['retransmission']
         transceiver.set_property('do-nack', retransmission)
@@ -86,8 +91,16 @@ def run(config):
         has_rtx = any(re.search(rf'a=fmtp:{pt} apt={payload}\b', answer) for pt in rtx_payloads)
         assert has_rtx == retransmission, f'requested RTX={retransmission}, negotiated RTX={has_rtx}'
         assert 'a=candidate:' in answer, 'GStreamer did not gather an ICE candidate'
-        if address and any(line.split()[4] != address for line in answer.splitlines()
-                           if line.startswith('a=candidate:')):
+        candidates = [line.split() for line in answer.splitlines() if line.startswith('a=candidate:')]
+        if turn:
+            first, last = turn['ports']
+            for fields in candidates:
+                if (fields[2].lower() != 'udp' or fields[4] != turn['address']
+                        or not first <= int(fields[5]) <= last or fields[6:8] != ['typ', 'relay']):
+                    raise RuntimeError('Unexpected TURN ICE candidate')
+            answer = '\r\n'.join(' '.join(line.split()[:8]) if line.startswith('a=candidate:') else line
+                                 for line in answer.splitlines()) + '\r\n'
+        elif address and any(fields[4] != address for fields in candidates):
             raise RuntimeError('Unexpected local ICE candidate')
         print(json.dumps({'answer': answer, 'gstreamer': Gst.version_string()}), flush=True)
         connect_deadline = time.monotonic() + 12

@@ -10,11 +10,11 @@ export class RemoteVideo {
     button.addEventListener('click', () => this.attempt ? this.stop() : void this.start());
   }
 
-  update(address, lease, revision) {
+  update(config, lease, revision) {
     this.stop();
-    const available = address && typeof RTCPeerConnection === 'function' &&
+    const available = config?.address && typeof RTCPeerConnection === 'function' &&
       typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function';
-    this.session = available && lease && { address, lease, revision };
+    this.session = available && lease && { config, lease, revision };
     this.button.hidden = !available;
     this.button.disabled = !this.session;
   }
@@ -30,7 +30,7 @@ export class RemoteVideo {
     attempt.controller.abort();
     clearInterval(attempt.timer);
     attempt.geometry?.disconnect();
-    attempt.peer.close();
+    attempt.peer?.close();
     attempt.video.srcObject = null;
     attempt.video.remove();
     if (attempt.sent) {
@@ -45,7 +45,6 @@ export class RemoteVideo {
     const session = this.session;
     const canvas = this.desktop.querySelector('canvas');
     if (!session || !canvas || this.desktop.inert) return;
-    const peer = new RTCPeerConnection({ iceServers: [] });
     const controller = new AbortController();
     const video = document.createElement('video');
     video.muted = true;
@@ -60,7 +59,7 @@ export class RemoteVideo {
     container.append(video);
 
     const attempt = {
-      peer, video, controller,
+      peer: null, video, controller,
       identity: { lease: session.lease, id: crypto.randomUUID(), sequence: ++this.sequence },
       sent: false, lastFrame: null,
     };
@@ -85,7 +84,7 @@ export class RemoteVideo {
     const matchingSize = () => video.videoWidth === canvas.width && video.videoHeight === canvas.height;
     const present = (now) => {
       if (!active()) return;
-      if (peer.connectionState === 'connected' && matchingSize()) {
+      if (attempt.peer?.connectionState === 'connected' && matchingSize()) {
         attempt.lastFrame = now;
         if (video.style.opacity !== '1') {
           align();
@@ -99,6 +98,20 @@ export class RemoteVideo {
     video.requestVideoFrameCallback(present);
 
     try {
+      const { config } = session;
+      const options = { iceServers: [] };
+      if (config.turn) {
+        const response = await fetch('/video/prepare', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...attempt.identity, configuration_id: session.revision }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        if (!response.ok) throw new Error('TURN credentials unavailable');
+        options.iceServers.push((await response.json()).ice_server);
+        options.iceTransportPolicy = 'relay';
+        if (!active()) return;
+      }
+      const peer = attempt.peer = new RTCPeerConnection(options);
       peer.onconnectionstatechange = () => {
         if (active() && ['failed', 'disconnected', 'closed'].includes(peer.connectionState)) {
           this.stop('实时画面已断开，继续显示无损画面。');
@@ -111,7 +124,7 @@ export class RemoteVideo {
           if (active()) this.stop('实时画面无法播放，继续显示无损画面。');
         });
       };
-      const offer = await localOffer(peer, session.address, controller.signal);
+      const offer = await localOffer(peer, config.client_address ?? config.address, config.turn, controller.signal);
       if (!active()) return;
       attempt.sent = true;
       const response = await fetch('/video/offer', {
@@ -146,7 +159,7 @@ export class RemoteVideo {
   }
 }
 
-async function localOffer(peer, address, signal) {
+async function localOffer(peer, address, turn, signal) {
   const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
   const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs || [];
   transceiver.setCodecPreferences(codecs.filter(({ mimeType }) => ['video/vp8', 'video/rtx'].includes(mimeType.toLowerCase())));
@@ -167,12 +180,13 @@ async function localOffer(peer, address, signal) {
   const candidates = new Set(lines.filter(line => {
     if (!line.startsWith('a=candidate:')) return false;
     const fields = line.split(' ');
-    return fields[1] === '1' && fields[2].toLowerCase() === 'udp' && fields[7] === 'host' &&
-      (fields[4] === address || /^[a-z0-9-]+\.local$/i.test(fields[4]));
+    return fields[1] === '1' && fields[2].toLowerCase() === 'udp' &&
+      (turn ? fields[7] === 'relay' && fields[4] === address :
+        fields[7] === 'host' && (fields[4] === address || /^[a-z0-9-]+\.local$/i.test(fields[4])));
   }).map(line => {
     const fields = line.split(' ');
     fields[4] = address;
-    return fields.join(' ');
+    return fields.slice(0, 8).join(' ');
   }));
   if (!candidates.size) throw new Error('No local ICE candidate');
   const sdp = lines.filter(line => !line.startsWith('a=candidate:') && line !== 'a=end-of-candidates')

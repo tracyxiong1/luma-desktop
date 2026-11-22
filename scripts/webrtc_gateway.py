@@ -16,7 +16,8 @@ from playwright.sync_api import Error as BrowserError
 from validation import wait
 from video_metrics import barcode
 from webrtc_compare import browser_frame
-from webrtc_network import ADDRESS, BROWSER_ADDRESS, browser_network, interrupted_media_link
+from webrtc_network import (ADDRESS, BROWSER_ADDRESS, TURN_DESKTOP, TURN_PORTS, browser_network,
+                            interrupted_media_link)
 
 
 def bound_udp_addresses(pid):
@@ -52,15 +53,22 @@ def verify_media_runtime(pid, runtime, registry):
     assert b'GST_REGISTRY=' + os.fsencode(registry) in env and registry.is_file()
 
 
-def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False):
+def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False,
+                   turn_fixture=None, turn_config=None):
     with ExitStack() as stack:
         executable = '/usr/bin/chromium'
         expected_video = {'address': ADDRESS}
         network_report = None
         if split_network:
-            executable, namespace, network_report = stack.enter_context(browser_network(run, output))
-            expected_video['client_address'] = BROWSER_ADDRESS
-        client_address = expected_video.get('client_address', ADDRESS)
+            executable, namespace, network_report = stack.enter_context(
+                browser_network(run, output, turn_fixture, turn_config))
+            if turn_fixture:
+                expected_video = {'address': TURN_DESKTOP, 'turn': True}
+            else:
+                expected_video['client_address'] = BROWSER_ADDRESS
+        client_address = expected_video.get('client_address', expected_video['address'])
+        start_route = '/video/prepare' if turn_fixture else '/video/offer'
+        candidate_type = 'relay' if turn_fixture else 'host'
         browser = playwright.chromium.launch(executable_path=executable, env=env)
         stack.callback(browser.close)
         page = browser.new_page(viewport={'width': 1440, 'height': 920})
@@ -83,7 +91,9 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
 
         assert post('/video/offer', {}).status == 403
         assert post('/video/watch', {}).status == 403
+        assert post('/video/prepare', {}).status == 403
         assert post('/video/offer', {}, 'https://example.invalid').status == 403
+        assert post('/video/prepare', {}, 'https://example.invalid').status == 403
         assert 'video' not in page.request.get(base + '/session').json()
 
         def socket_opened(socket):
@@ -109,6 +119,9 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         assert button.is_visible()
         assert page.request.get(base + '/session').json()['video'] == expected_video
         assert post('/video/offer', {'lease': str(uuid4())}).status == 409
+        assert post('/video/prepare', {'lease': str(uuid4())}).status == 409
+        if not turn_fixture:
+            assert post('/video/prepare', {'lease': leases[-1]}).status == 403
 
         def events(name):
             return [item for line in gate_events.read_text().splitlines()
@@ -119,7 +132,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         def start():
             button.click()
             try:
-                wait(lambda: button.get_attribute('aria-pressed') == 'true', 'visible direct video', 12)
+                wait(lambda: button.get_attribute('aria-pressed') == 'true', 'visible WebRTC video', 12)
             except AssertionError as error:
                 raise AssertionError(f'{error}; HTTP statuses={replies}; '
                                      f'status={page.locator("#video-status").text_content()}') from error
@@ -128,9 +141,11 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             addresses = bound_udp_addresses(worker)
             assert addresses == {socket.inet_aton(ADDRESS)[::-1].hex().upper()}, addresses
             verify_media_runtime(worker, runtime, run / 'remote-video-registry.bin')
-            offer_addresses = {line.split()[4] for line in offers[-1]['offer'].splitlines()
-                               if line.startswith('a=candidate:')}
-            assert offer_addresses == {client_address}, offer_addresses
+            offer_candidates = [line.split() for line in offers[-1]['offer'].splitlines()
+                                if line.startswith('a=candidate:')]
+            assert {(fields[4], fields[7]) for fields in offer_candidates} == {(client_address, candidate_type)}
+            if turn_fixture:
+                assert all(TURN_PORTS[0] <= int(fields[5]) <= TURN_PORTS[1] for fields in offer_candidates)
             if split_network:
                 def selected_path():
                     return page.evaluate("""async () => {
@@ -139,12 +154,17 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                         const pair = reports.get(transport?.selectedCandidatePairId);
                         if (pair?.state !== 'succeeded' || pair.bytesReceived <= 0) return null;
                         const candidate = reports.get(pair.remoteCandidateId);
+                        const local = reports.get(pair.localCandidateId);
                         return {state: pair.state, received: pair.bytesReceived, address: candidate.address,
-                                type: candidate.candidateType, protocol: candidate.protocol};
+                                type: candidate.candidateType, protocol: candidate.protocol,
+                                localType: local.candidateType, relayProtocol: local.relayProtocol};
                     }""")
 
                 path = wait(selected_path, 'Chromium reports a selected and successful media path', 5)
-                assert (path['address'], path['type'], path['protocol']) == (ADDRESS, 'host', 'udp'), path
+                expected_address = TURN_DESKTOP if turn_fixture else ADDRESS
+                assert (path['address'], path['type'], path['protocol']) == (expected_address, candidate_type, 'udp'), path
+                if turn_fixture:
+                    assert (path['localType'], path['relayProtocol']) == ('relay', 'udp'), path
                 network_report.setdefault('selected_paths', []).append(path)
             workers.append(worker)
 
@@ -184,6 +204,14 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             assert replaced != initial['offer']
             forbidden = post('/video/offer', {**initial, 'id': str(uuid4()), 'offer': replaced})
             assert forbidden.status == 400 and forbidden.json()['error'] == 'video_candidate'
+        if turn_fixture:
+            for invalid in (
+                initial['offer'].replace(' typ relay', ' typ host'),
+                re.sub(r'(' + re.escape(TURN_DESKTOP) + r') \d+ typ relay', r'\1 54000 typ relay', initial['offer']),
+            ):
+                assert invalid != initial['offer']
+                forbidden = post('/video/offer', {**initial, 'id': str(uuid4()), 'offer': invalid})
+                assert forbidden.status == 400 and forbidden.json()['error'] == 'video_candidate'
 
         button.click()
         stopped(workers[-1])
@@ -220,7 +248,9 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         locked = {**offers[-1], 'id': str(uuid4()), 'sequence': offers[-1]['sequence'] + 1}
         rejection = post('/video/offer', locked)
         assert rejection.status == 409 and rejection.json()['error'] == 'video_locked'
-        with page.expect_response(lambda response: urlsplit(response.url).path == '/video/offer') as rejected:
+        if turn_fixture:
+            assert post('/video/prepare', locked).json()['error'] == 'video_locked'
+        with page.expect_response(lambda response: urlsplit(response.url).path == start_route) as rejected:
             button.click()
         assert rejected.value.status == 409
         wait(lambda: not page.locator('video').count(), 'locked viewer keeps the lossless fallback')
@@ -275,4 +305,6 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 'authentication_origin_candidate_and_stale_attempt_checks': True}}
         if network_report is not None:
             outcome['split_network'] = network_report
+        if turn_fixture:
+            outcome['wire_signaling']['credentials_require_active_unlocked_lease'] = True
         return outcome

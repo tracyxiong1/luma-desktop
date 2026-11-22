@@ -280,7 +280,7 @@ let audioFormat = null;
 let microphoneFormat = null;
 let fileCapability = null;
 let fileSource = null;
-let videoAddress = null;
+let videoConfig = null;
 let connectGeneration = 0;
 let outputGeneration = 0;
 let outputSequence = 0;
@@ -301,7 +301,7 @@ function state(name, text) {
   document.body.dataset.state = name;
   status.textContent = text;
   connected = name === 'connected';
-  if (!connected) video.update(videoAddress);
+  if (!connected) video.update(videoConfig);
   const activeLease = connected || name === 'resizing' ? lease : null;
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
@@ -440,7 +440,7 @@ async function connect(token = null) {
     microphoneFormat = session.microphone;
     fileCapability = session.files;
     fileSource = session.remote_input?.source_epoch;
-    videoAddress = session.video?.client_address ?? session.video?.address;
+    videoConfig = session.video;
     clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
     clipboardSequence = 0;
     document.querySelector('footer').textContent = imeEnabled
@@ -588,7 +588,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         secondaryOrientation.hidden = !secondary || !right;
         if (right) secondaryRotation.value = String(right.rotation);
         state('connected', '已连接');
-        video.update(videoAddress, connectionLease, output.configuration_id);
+        video.update(videoConfig, connectionLease, output.configuration_id);
         reconnect.disabled = false;
         if (!textInput.isOpen && !clipboardPanel.open) client.focus();
         document.querySelector('footer').textContent =

@@ -24,7 +24,7 @@ from qt_runtime import prepare
 from validation import wait
 from webrtc_compare import compare_live
 from webrtc_gateway import verify_gateway
-from webrtc_network import ADDRESS, BROWSER_ADDRESS, DESKTOP_INTERFACE, queue_stats, shape_link
+from webrtc_network import ADDRESS, BROWSER_ADDRESS, DESKTOP_INTERFACE, queue_stats, shape_link, turn_test_config
 from webrtc_runtime import worker_environment
 from webrtc_switch import verify_switch
 
@@ -205,7 +205,7 @@ def video_receiver(session, size, browser_env, retransmission):
 
 
 def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle,
-            split_network):
+            split_network, turn_fixture):
     use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
@@ -227,6 +227,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
                            'launch', '--bundle', name, '--', '--output-dir', run, '--with-remote']
     if not gateway_signaling:
         os.environ.update(worker_environment(media_runtime, output / 'prototype-registry.bin'))
+    turn_config = None
     if gateway_signaling:
         locker = runpy.run_path(str(ROOT / 'scripts/verify-session-lock.py'))['build_fixture'](output)[0]
         commands = output / 'locker-commands'
@@ -235,7 +236,10 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
         launcher.write_text('#!/bin/sh\nexec ' + shlex.join([str(locker), str(commands)]) + '\n')
         launcher.chmod(0o700)
         session_command.extend(['--remote-video-address', ADDRESS, '--session-locker', launcher])
-        if split_network:
+        if turn_fixture:
+            turn_config = turn_test_config(output)
+            session_command.extend(['--remote-video-turn-config', turn_config])
+        elif split_network:
             session_command.extend(['--remote-video-client-address', BROWSER_ADDRESS])
 
     with launch(session_command, session_env, output / 'session.log') as supervisor:
@@ -281,7 +285,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
             if gateway_signaling:
                 with sync_playwright() as playwright:
                     outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands,
-                                                  media_runtime, split_network))
+                                                  media_runtime, split_network, turn_fixture, turn_config))
             elif switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
@@ -328,9 +332,16 @@ def main():
                         help='exercise gateway signaling from an installed bundle')
     parser.add_argument('--split-network', action='store_true',
                         help='place the browser and desktop on separate isolated network endpoints')
+    parser.add_argument('--turn-fixture', type=Path,
+                        help='test through a private coturn extracted runtime with no direct route')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
+    if args.turn_fixture:
+        args.turn_fixture = args.turn_fixture.resolve()
+        if not (args.turn_fixture / 'usr/bin/turnserver').is_file():
+            parser.error('--turn-fixture requires a runtime containing usr/bin/turnserver')
+        args.split_network = True
     if args.installed_bundle and not args.gateway_signaling:
         parser.error('--installed-bundle requires --gateway-signaling')
     if args.split_network and not args.gateway_signaling:
@@ -350,7 +361,8 @@ def main():
         if rate:
             shape_link(interface, rate)
         result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
-                              not args.without_rtx, args.installed_bundle, args.split_network), passed=True)
+                              not args.without_rtx, args.installed_bundle, args.split_network, args.turn_fixture),
+                      passed=True)
     except Exception as error:
         result['error'] = repr(error)
         raise
