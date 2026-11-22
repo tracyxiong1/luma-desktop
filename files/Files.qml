@@ -511,8 +511,8 @@ ApplicationWindow {
                         Drag.active = false
                         fileTasks.endFileDrag()
                     }
-                    function startFileDrag() {
-                        const payload = fileTasks.beginFileDrag()
+                    function startFileDrag(moving) {
+                        const payload = fileTasks.beginFileDrag(fileDragSource, moving)
                         if (!payload.length) return
                         Drag.mimeData = {"text/uri-list": payload}
                         Drag.active = true
@@ -524,6 +524,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         property int folderRow: -1
                         property int generation: -1
+                        property string mode: ""
                         readonly property bool showingTarget: containsDrag && generation === browser.generation
                         function offersCopy(drag) {
                             return !root.chromeBlocked && !previewDialog.visible
@@ -537,10 +538,12 @@ ApplicationWindow {
                         function updateTarget(drag, entering) {
                             const index = rowAt(drag)
                             const supported = offersCopy(drag)
-                            if (supported && fileTasks.hoverFileDrop(index)) {
+                            const action = supported ? fileTasks.hoverFileDrop(index, drag.source || null) : ""
+                            if (action.length) {
                                 const item = listing.itemAtIndex(index)
                                 folderRow = item && item.entryInfo.directory ? index : -1
                                 generation = browser.generation
+                                mode = action
                                 drag.accept(Qt.CopyAction)
                             } else {
                                 clearTarget()
@@ -554,12 +557,14 @@ ApplicationWindow {
                             fileTasks.clearFileDrop()
                             folderRow = -1
                             generation = -1
+                            mode = ""
                         }
                         onEntered: drag => updateTarget(drag, true)
                         onPositionChanged: drag => updateTarget(drag, false)
                         onExited: clearTarget()
                         onDropped: drop => {
-                            if (offersCopy(drop) && fileTasks.dropFiles(rowAt(drop), drop.getDataAsArrayBuffer("text/uri-list")))
+                            if (offersCopy(drop) && fileTasks.dropFiles(rowAt(drop), drop.source || null,
+                                                                       drop.getDataAsArrayBuffer("text/uri-list")))
                                 drop.accept(Qt.CopyAction)
                             else drop.accepted = false
                             clearTarget()
@@ -573,6 +578,15 @@ ApplicationWindow {
                         color: "transparent"
                         border.width: 2
                         border.color: theme.tokens.colors.focus
+                        Label {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 8
+                            visible: fileDrop.mode === "move"
+                            text: "Move"
+                            color: theme.tokens.colors.text
+                            background: Rectangle { color: theme.tokens.colors.surface }
+                        }
                     }
                     ScrollBar.vertical: ScrollBar {}
                     Keys.onDownPressed: event => { browser.stepModified(1, event.modifiers); event.accepted = true; }
@@ -633,33 +647,41 @@ ApplicationWindow {
                             property bool dragAttempted: false
                             property point pressPoint
                             property int pressGeneration
+                            property int pressModifiers
                             onPressed: mouse => {
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                                 pressGeneration = browser.generation
+                                pressModifiers = mouse.modifiers
                                 dragAttempted = false
                                 preserveSelection = mouse.modifiers === Qt.NoModifier && row.entryInfo.selected
-                                if (!preserveSelection) browser.pick(index,mouse.modifiers)
+                                // A Shift click selects a range on release. A Shift drag
+                                // starts with just the pressed row or the existing selection.
+                                if (!preserveSelection && mouse.modifiers !== Qt.ShiftModifier)
+                                    browser.pick(index,mouse.modifiers)
                                 listing.forceActiveFocus()
                                 activationHandle = fileOpener.beginDefault(index,fileOpener.inputReceipt())
                             }
                             onPositionChanged: mouse => {
+                                const moving = pressModifiers === Qt.ShiftModifier
                                 if (!pressed || dragAttempted || pressGeneration !== browser.generation
-                                        || mouse.modifiers !== Qt.NoModifier) return
+                                        || (!moving && pressModifiers !== Qt.NoModifier)
+                                        || mouse.modifiers !== pressModifiers) return
                                 if (Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y)
                                         < fileTasks.dragDistance) return
                                 dragAttempted = true
                                 activationHandle = ""
                                 doubleActivation = false
                                 fileOpener.cancelDefault()
-                                listing.startFileDrag()
+                                if (!row.entryInfo.selected) browser.pick(index, Qt.NoModifier)
+                                listing.startFileDrag(moving)
                             }
                             onClicked: mouse => { listing.forceActiveFocus(); }
                             onDoubleClicked: mouse => { doubleActivation = true; mouse.accepted = false; }
                             onReleased: mouse => {
                                 const original = activationHandle; activationHandle = ""
-                                if (!dragAttempted && preserveSelection && containsMouse
+                                if (!dragAttempted && (preserveSelection || pressModifiers === Qt.ShiftModifier) && containsMouse
                                         && pressGeneration === browser.generation)
-                                    browser.pick(index, Qt.NoModifier)
+                                    browser.pick(index, pressModifiers)
                                 if (!dragAttempted && doubleActivation && containsMouse) {
                                     if (original.length) fileOpener.finishDefault(original,fileOpener.inputReceipt())
                                     else fileOpener.activateFolder(index)
@@ -700,6 +722,7 @@ ApplicationWindow {
                                 Label { text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible" : (row.entryInfo.read_only ? " · Read-only" : "")); font.pixelSize: theme.tokens.font.caption; color: theme.tokens.colors.muted }
                             }
                             Label { visible: root.width >= 760; text: row.entryInfo.modified_label; color: theme.tokens.colors.muted }
+                            Label { visible: row.dropTarget && fileDrop.mode === "move"; text: "Move"; color: theme.tokens.colors.text }
                             Label { Layout.preferredWidth: 70; text: row.entryInfo.size_label; horizontalAlignment: Text.AlignRight; color: theme.tokens.colors.muted }
                         }
                     }
@@ -771,7 +794,8 @@ ApplicationWindow {
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
-            tabs: box(tabs), listingFocused: listing.activeFocus, fileDropActive: fileDrop.showingTarget, contentY: listing.contentY,
+            tabs: box(tabs), listingFocused: listing.activeFocus, fileDropActive: fileDrop.showingTarget,
+            fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,

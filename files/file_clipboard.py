@@ -1,4 +1,5 @@
 """Read and write standard lists of local file URIs."""
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QObject, Property, Signal
@@ -11,6 +12,15 @@ URI_LIST = 'text/uri-list'
 GNOME_FILES = 'x-special/gnome-copied-files'
 MAX_FILES = 4096
 MAX_BYTES = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class FileDrag:
+    owner: QObject
+    origin: QObject
+    payload: bytes
+    items: list
+    operation: str
 
 
 class FileOffer(QMimeData):
@@ -77,20 +87,20 @@ class FileClipboard(QObject):
             self.clipboard.clear()
         self.changed.emit()
 
-    def begin_drag(self, source, items):
+    def begin_drag(self, owner, origin, items, operation):
         if self.drag_offer is not None:
             return ''
         payload = self.offer_payload(items)
-        self.drag_offer = (source, payload, items)
+        self.drag_offer = FileDrag(owner, origin, payload, items, operation)
         return payload.decode('ascii')
 
-    def end_drag(self, source):
-        if self.drag_offer is not None and self.drag_offer[0] is source:
+    def end_drag(self, owner):
+        if self.drag_offer is not None and self.drag_offer.owner is owner:
             self.drag_offer = None
 
     def drop_items(self, payload):
-        if self.drag_offer is not None and self.drag_offer[1] == payload:
-            return self.drag_offer[2]
+        if self.drag_offer is not None and self.drag_offer.payload == payload:
+            return self.drag_offer.items
         return self.parse_items(payload, 'drop')
 
     def copy_image(self, png):

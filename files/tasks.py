@@ -156,15 +156,15 @@ class FileTasks(QObject):
     def dragDistance(self):
         return QGuiApplication.styleHints().startDragDistance()
 
-    @Slot(result=str)
-    def beginFileDrag(self):
-        if self.closing or self.browser.busy or not self.clipboard:
+    @Slot(QObject, bool, result=str)
+    def beginFileDrag(self, origin, moving):
+        if self.closing or self.browser.busy or not self.clipboard or origin is None:
             return ''
         items = self.selected_items()
         if not items:
             return ''
         try:
-            return self.clipboard.begin_drag(self, items)
+            return self.clipboard.begin_drag(self, origin, items, 'move' if moving else 'copy')
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()
@@ -193,7 +193,7 @@ class FileTasks(QObject):
         if row and row['directory']:
             if not row['readable'] or row['read_only'] or not row.get('_identity'):
                 return None
-            if source and any(item['source'] == row['_path'] for item in source[2]):
+            if source and any(item['source'] == row['_path'] for item in source.items):
                 return None
             if row['link']:
                 identity = row.get('_directory_identity')
@@ -202,30 +202,43 @@ class FileTasks(QObject):
                 return dict(path=row['_path'], identity=identity, folder_row=True, link_identity=row['_identity'])
             identity = {name: row['_identity'][name] for name in ('dev', 'ino')}
             return dict(path=row['_path'], identity=identity, folder_row=True)
-        if tab.read_only or (source is not None and source[0] is self):
+        if tab.read_only or (source is not None and source.owner is self):
             return None
         return dict(path=tab.path, identity=tab.directory_identity)
 
-    @Slot(int, result=bool)
-    def hoverFileDrop(self, index):
+    @Slot(int, QObject, result=str)
+    def hoverFileDrop(self, index, origin):
         target = self.drop_target(index)
-        self._drop_hover = (self.browser.current, target) if target else None
-        return target is not None
+        self._drop_hover = None
+        if target is None:
+            return ''
+        source = self.clipboard.drag_offer
+        mode = source.operation if source is not None else 'copy'
+        if mode == 'move' and source.origin is not origin:
+            return ''
+        self._drop_hover = (self.browser.current, target, source)
+        return mode
 
     @Slot()
     def clearFileDrop(self):
         self._drop_hover = None
 
-    @Slot(int, QByteArray, result=bool)
-    def dropFiles(self, index, payload):
+    @Slot(int, QObject, QByteArray, result=bool)
+    def dropFiles(self, index, origin, payload):
         hover, self._drop_hover = self._drop_hover, None
         if hover is None:
             return False
-        tab, target = hover
+        tab, target, source = hover
+        payload = bytes(payload)
         try:
             if tab is not self.browser.current or self.drop_target(index) != target:
                 raise ValueError('The drop destination changed.')
-            items = self.clipboard.drop_items(bytes(payload))
+            if self.clipboard.drag_offer is not source:
+                raise ValueError('The file drag changed.')
+            operation = source.operation if source is not None else 'copy'
+            if operation == 'move' and (source.origin is not origin or source.payload != payload):
+                raise ValueError('The move must come from the original Files drag.')
+            items = self.clipboard.drop_items(payload)
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()
@@ -239,7 +252,7 @@ class FileTasks(QObject):
                     and tab.path == view_path and not tab.loading):
                 self.browser.refresh()
 
-        self.enqueue('copy', items, on_admitted=admitted, clipboard_destination=target)
+        self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=target)
         return True
 
     def transfer_into_folder(self, receive):
