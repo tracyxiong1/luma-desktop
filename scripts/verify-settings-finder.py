@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import time
 
 from capture import capture
 from control_client import ControlClient
@@ -17,6 +18,53 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 APP_ID = 'org.luma.Settings'
+
+
+def exercise_file_type_actions(desk, actor, record):
+    def state():
+        return SESSION['read'](desk.run / 'display-settings.json')
+
+    def type_query(mime):
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', mime)
+
+    field_name = 'Search default application file types'
+    field = actor.node(field_name, 'text', focused=True)
+    previous_events = actor.request('events')
+    checkpoint = previous_events[-1]['sequence'] if previous_events else 0
+    type_query('image/jpeg')
+    wait(lambda: state()['defaults']['query'] == 'image/jpeg', 'MIME query is committed before leaving')
+    desk.send('key', 'ctrl+f')
+    wait(lambda: (report := state())['defaults']['query'] == 'image/jpeg'
+         and report['ui']['finder']['field']['focused'], 'leaving the MIME filter after editing the query')
+    time.sleep(1.4)  # Longer than the result description debounce.
+    changed = [event for event in actor.request('events', after=checkpoint)
+               if event['sender'] == field['service'] and event['path'] == field['path']
+               and event['member'] == 'PropertyChange' and event['args'][0] == 'accessible-description'
+               and event['args'][3]]
+    assert not changed, changed
+    record('leaving the file type field cancels a pending AT-SPI description')
+
+    desk.send('type', '--clearmodifiers', '--', 'mime handler')
+    wait(lambda: state()['ui']['finder']['names'] == ['Default Applications'], 'returning to Default Applications')
+    desk.send('key', 'Return')
+    wait(lambda: (search := actor.find(field_name, 'text', focused=True))
+         and search['description'] == '1 matching file type.',
+         'the original query is described again after returning to the field')
+    record('returning to the file type field restores the description for the current query')
+
+    type_query('image/png')
+    entries = wait(lambda: model['filtered_types'] if (model := state()['defaults'])['query'] == 'image/png'
+                   and len(model['filtered_types']) == 1 else None, 'one PNG file type result')
+    name = f"{entries[0]['label']}, {entries[0]['mime_type']}"
+    previous = state()['defaults']['generation']
+    actor.press(name, 'list item')
+    wait(lambda: (report := state())['defaults']['mime_type'] == 'image/png'
+         and report['defaults']['generation'] > previous and report['defaults']['last']['command'] == 'describe'
+         and report['ui']['defaults']['list']['focused'],
+         'AT-SPI Press selects the PNG result and focuses the list')
+    actor.node(name, 'list item', selected=True)
+    record('AT-SPI Press activates a MIME result from the search field')
 
 
 def exercise_file_types(desk, orca, record):
@@ -227,11 +275,12 @@ def exercise(desk, args, record, orca):
          'the existing Default Apps entry loads file types and focuses its search')
     record('a MIME keyword opens the original Default Apps route and loads file types')
 
-    if not desk.remote:
-        accessible = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
-        actor = accessible(session, run)
-        try:
-            wait(lambda: actor.request('retarget', pid=window['pid']), 'accessible Settings process')
+    accessible = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+    actor = accessible(session, run)
+    try:
+        wait(lambda: actor.request('retarget', pid=window['pid']), 'accessible Settings process')
+        exercise_file_type_actions(desk, actor, record)
+        if not desk.remote:
             desk.send('key', 'ctrl+f')
             field = actor.node('Find a setting', 'text', focused=True)
             assert actor.request('set_text', path=field['path'], text='深色') is True
@@ -239,8 +288,8 @@ def exercise(desk, args, record, orca):
             actor.press('Dark appearance, Appearance', 'list item')
             assert page('appearance', 'dark')['mode'] == initial['mode']
             record('native AT-SPI enters a Chinese keyword and activates the named result without toggling it')
-        finally:
-            actor.close()
+    finally:
+        actor.close()
 
     query('search', ['Launcher Search'])
     desk.send('key', 'Return')

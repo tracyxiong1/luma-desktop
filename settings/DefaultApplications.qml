@@ -35,14 +35,17 @@ ScrollView {
         }
     }
     onVisibleChanged: revealResult()
-    onFeedbackActiveChanged: if (feedbackActive && search.activeFocus) scheduleSearchSummary()
+    onFeedbackActiveChanged: {
+        if (!feedbackActive) searchFeedback.stop()
+        else if (search.activeFocus) scheduleSearchSummary()
+    }
     Connections { target: preferences; function onChanged() { root.revealResult() } }
     function typeName(entry) {
         return qsTr("%1, %2").arg(entry.label).arg(entry.mime_type)
     }
     function scheduleSearchSummary() {
         searchFeedback.stop()
-        if (preferences.query.length > 0 && !search.inputMethodComposing)
+        if (feedbackActive && preferences.query.length > 0)
             searchFeedback.start()
     }
 
@@ -51,7 +54,7 @@ ScrollView {
         // Let the screen reader finish the key echoes queued during a page switch.
         interval: 1200
         onTriggered: {
-            if (search.inputMethodComposing) return
+            if (!root.feedbackActive) return
             const count = typeList.count
             if (count > 0) {
                 root.searchSummary = count === 1 ? qsTr("1 matching file type.")
@@ -163,12 +166,19 @@ ScrollView {
                     Accessible.name: root.typeName(modelData)
                     Accessible.role: Accessible.ListItem
                     Accessible.selected: highlighted
+                    Accessible.onPressAction: if (settingsWindow.active) activate(Qt.OtherFocusReason)
                     contentItem: Column {
                         Text { width: parent.width; text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text; font: theme.uiFont }
                         Text { width: parent.width; text: modelData.mime_type; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted; font: theme.uiFont }
                     }
                     background: Rectangle { color: highlighted ? theme.tokens.colors.selection : theme.tokens.colors.transparent; radius: theme.tokens.radius.small }
-                    onClicked: { typeList.forceActiveFocus(Qt.MouseFocusReason); typeList.choose(index) }
+                    onClicked: activate(Qt.MouseFocusReason)
+
+                    function activate(reason) {
+                        if (!enabled || !root.visible) return
+                        typeList.forceActiveFocus(reason)
+                        typeList.choose(index)
+                    }
                 }
                 ScrollBar.vertical: ScrollBar { }
             }
