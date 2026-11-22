@@ -460,6 +460,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:files()['ui']['scale']==1.5 and window()['width']<=640 and window()['height']<=state()['outputs'][0]['work_area']['height'] and not window()['layout_pending'],'actual narrow task work area')
                     loaded(fixture)
                 wait(lambda:not files().get('task_busy',True),'initial task history worker settles')
+                earlier_tasks={task['id'] for task in files().get('task_history',[])}
                 def task_start(operation,name,destination_path=None):
                     loaded(fixture)
                     choose(name,False)
@@ -531,7 +532,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert not refused.exists() and (fixture/'a.txt').read_text()=='later edit'
                 record('actual dialog refuses a changed original selection and preserves later file edits')
                 click('taskHistory')
-                wait(lambda:files()['ui'].get('historyVisible') and files()['ui'].get('historyCount',0)==7==len(files().get('task_history',[])) and not files().get('task_busy',True),'actual persisted task history rows')
+                wait(lambda:files()['ui'].get('historyVisible')
+                     and files()['ui'].get('historyCount',0)==len(earlier_tasks)+7==len(files().get('task_history',[]))
+                     and not files().get('task_busy',True),'actual persisted task history rows')
                 ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'actual History close')
                 record('actual History displays persisted completed, undone, cancelled and failed tasks')
                 result['file_tasks']=files()
