@@ -25,6 +25,7 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from qt_runtime import prepare
 from validation import wait
+from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOCK_GUARD_NS = 1_000_000
@@ -265,6 +266,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--background-load', action='store_true',
                         help='include eight mapped windows, two with visible continuous updates')
+    parser.add_argument('--bandwidth-saving', action='store_true',
+                        help='enable the viewer’s lossless bandwidth-saving option')
     args = parser.parse_args()
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
@@ -274,6 +277,7 @@ def main():
     result = {'scope': 'trusted CDP browser keydown through RFB/native Qt to canvas pixel observation',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
               'background_load': args.background_load,
+              'bandwidth_saving': args.bandwidth_saving,
               'requested_profile': args.profile,
               'spacing_seed': 20261106, 'spacing_range_ms': [5, 45],
               'samples_per_case': args.samples, 'scales': args.scales,
@@ -282,8 +286,10 @@ def main():
               'source_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (
                   'scripts/measure-latency.py', 'scripts/network_fault.py', 'scripts/browser_fixture.py',
                   'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/run-session.py',
+                  'scripts/validation_remote.py',
                   'scripts/qt_runtime.py', 'scripts/remote_exporter.py', 'dependencies/remote-exporter/source.json',
-                  'remote/viewer.js', 'remote/connection-health.js', 'remote/gateway.py', 'remote/transport.py',
+                  'remote/index.html', 'remote/style.css', 'remote/viewer.js', 'remote/connection-health.js',
+                  'remote/gateway.py', 'remote/transport.py',
                   'tests/clients/render_probe.py', 'tests/clients/qt_bootstrap.py', 'tests/clients/RenderProbe.qml',
                   'tests/clients/LatencyLoad.qml', 'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
                   'scripts/capture.py')}}
@@ -329,6 +335,7 @@ def main():
             original_window = None
             workload_identity = None
             rng = random.Random(result['spacing_seed'])
+            exporter_log = run / 'remote-exporter-1.log'
             profiles = [('direct-loopback', 0, None), ('relay-loopback', 0, None),
                         ('rtt20-50mbps', .01, 50_000_000), ('rtt80-5mbps', .04, 5_000_000)]
             for scale, (name, delay, rate) in product(args.scales, profiles):
@@ -339,8 +346,17 @@ def main():
                 if name != 'direct-loopback':
                     proxy = FaultProxy(session['remote']['port'], delay=delay, bits_per_second=rate)
                     link = proxy.url(link)
+                export_offset = exporter_log.stat().st_size
                 page.goto(link)
                 page.locator('body[data-state="connected"]').wait_for()
+                bandwidth = page.locator('#bandwidth-saving')
+                if args.bandwidth_saving:
+                    export_offset = exporter_log.stat().st_size
+                    bandwidth.check()
+                else:
+                    assert not bandwidth.is_checked()
+                encoding = 'tight' if args.bandwidth_saving else 'hextile'
+                wait_for_frame_encoding(exporter_log, encoding, export_offset)
                 browser.focus()
                 def settled(focused=False):
                     desktop = control.state()['state']
@@ -389,6 +405,7 @@ def main():
                 stage = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(x=geom['x'], y=geom['y'], scale=scale, sequence=sequence))
                 assert initial == sequence, (initial, sequence)
+                relay_before = proxy.latest().copy() if proxy else None
                 spacing = []
                 for index in range(args.samples + 10):
                     spacing.append(rng.uniform(5, 45))
@@ -399,6 +416,7 @@ def main():
                     assert not error, error
                 page.evaluate('latency.stop()')
                 state = page.evaluate('({samples:latency.samples, sequence:latency.sequence})')
+                relay_after = proxy.latest().copy() if proxy else None
                 stage.extend(clock_anchors(page))
                 bounds = clock_bounds(stage)
                 fixture.stdin.write(b'snapshot\n')
@@ -426,11 +444,15 @@ def main():
                                        'upper': summarize(s[field][1] for s in measured)}
                 segments['qt_key_to_swap_ms'] = summarize(s['qt_key_to_swap_ms'] for s in measured)
                 segments['canvas_observation_window_ms'] = summarize(s['observation_window_ms'] for s in measured)
-                case = {'name': name, 'scale': scale, 'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
+                case = {'name': name, 'scale': scale, 'encoding': encoding,
+                        'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
                         'summary': summarize(s['latency_ms'] for s in measured),
                         'segments': segments, 'clock_offset_bounds_ns': bounds, 'clock_anchors': stage,
                         'warmup': state['samples'][:10], 'samples': measured, 'output': output, 'canvas': view,
                         'relay_bytes': {direction: relay['sent_' + direction] for direction in ('up', 'down')} if relay else None,
+                        'relay_bytes_during_samples': {
+                            direction: relay_after['sent_' + direction] - relay_before['sent_' + direction]
+                            for direction in ('up', 'down')} if relay_after else None,
                         'geometry': geom, 'viewport': page.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})')}
                 if args.background_load:
                     _, load_after = observe_workload(page, control, scale, workload_identity, run, session)
