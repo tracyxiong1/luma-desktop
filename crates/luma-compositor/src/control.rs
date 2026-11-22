@@ -1241,6 +1241,7 @@ impl Luma {
                 "color_encoding":crate::color_management::ENCODING,
                 "work_area":self.output_work_area(output).map(|r| json!({"x":r.loc.x,"y":r.loc.y,"width":r.size.w,"height":r.size.h})),
                 "configuration_id":self.output_applied_serial,
+                "presented_configuration_id":self.output_presented_serial,
                 "pending_configuration_id":self.pending_output.map(|request| request.serial),
                 "max_physical_size":[self.output_max_size.0,self.output_max_size.1]}),
                 )

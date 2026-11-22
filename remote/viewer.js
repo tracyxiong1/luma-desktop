@@ -48,7 +48,7 @@ class ClearRFB extends RFB {
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
     if (complete) {
-      this.decodedFrames = (this.decodedFrames ?? 0) + 1;
+      this.skipRefreshCoverage = false;
       if (this.unpaintedFrame?.length === 0) {
         this.fullFrameReady = true;
         this.unpaintedFrame = null;
@@ -61,7 +61,8 @@ class ClearRFB extends RFB {
   }
   _handleDataRect() {
     const complete = super._handleDataRect();
-    if (complete && this.unpaintedFrame?.length && this._FBU.encoding !== encodings.encodingCopyRect) {
+    if (complete && !this.skipRefreshCoverage && this.unpaintedFrame?.length &&
+        this._FBU.encoding !== encodings.encodingCopyRect) {
       // RFB may split the fresh pixels over several updates. Remove only the
       // pixels written by this rectangle, including when updates overlap.
       const { x, y, width, height } = this._FBU;
@@ -84,8 +85,8 @@ class ClearRFB extends RFB {
   }
   _resize(width, height) {
     if (width !== this._fbWidth || height !== this._fbHeight) {
-      this.fullFrameReady = false;
-      this.unpaintedFrame = [[0, 0, width, height]];
+      this.invalidateFrameCoverage(width, height);
+      this.skipRefreshCoverage = false;
     }
     super._resize(width, height);
   }
@@ -93,7 +94,14 @@ class ClearRFB extends RFB {
     RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, 1, 1);
   }
   requestOutputFrame() {
+    this.invalidateFrameCoverage(this._fbWidth, this._fbHeight);
+    // An update already being decoded predates this request.
+    this.skipRefreshCoverage = this._FBU.rects > 0;
     RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+  }
+  invalidateFrameCoverage(width, height) {
+    this.fullFrameReady = false;
+    this.unpaintedFrame = [[0, 0, width, height]];
   }
   _updateScale() {
     const native = 1 / (this.framebufferScale || 1);
@@ -501,13 +509,16 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     const rotating = secondaryChange && 'rotation' in secondaryChange;
     const endpoint = rotating ? '/output/secondary/rotation' : secondaryChange ? '/output/secondary' : '/output';
     const change = secondaryChange ?? { width, height, scale };
+    const samePhysicalSize = width * scale === target.physical_width && height * scale === target.physical_height;
+    const logicalChange = width !== target.width || height !== target.height || scale !== target.scale;
+    const refreshNeeded = secondaryChange || (samePhysicalSize && logicalChange);
     const applied = await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
     });
     const geometryDeadline = performance.now() + 6000;
     let frameDeadline = null;
-    let framesBeforeRefresh = null;
+    let refreshRequested = false;
     while (current()) {
       const { canvas, output: primary, outputs, secondary_connected: secondary } = await request(path);
       const output = canvas ?? primary;
@@ -515,18 +526,19 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       const hasExpectedGeometry = output.configuration_id === applied.configuration_id && output.scale === scale &&
           output.width === width && output.height === height &&
           client._fbWidth === output.physical_width && client._fbHeight === output.physical_height;
-      const secondaryPresented = secondaryChange && canvas?.presented_configuration_id === applied.configuration_id &&
+      const secondaryReady = !secondaryChange ||
         (rotating ? right?.rotation === secondaryChange.rotation : secondary === secondaryChange.connected);
-      if (hasExpectedGeometry && (!secondaryChange || secondaryPresented)) {
+      const hasPresentation = !refreshNeeded || output.presented_configuration_id === applied.configuration_id;
+      if (hasExpectedGeometry && secondaryReady && hasPresentation) {
         const frameBudget = client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s;
         frameDeadline ??= performance.now() + 1000 * frameBudget;
+        if (refreshNeeded && !refreshRequested) {
+          refreshRequested = true;
+          client.requestOutputFrame();
+        }
       }
-      if (hasExpectedGeometry && secondaryPresented && framesBeforeRefresh === null) {
-        framesBeforeRefresh = client.decodedFrames ?? 0;
-        client.requestOutputFrame();
-      }
-      if (hasExpectedGeometry && client.fullFrameReady && !client._display.pending() &&
-          (!secondaryChange || (secondaryPresented && client.decodedFrames > framesBeforeRefresh))) {
+      if (hasExpectedGeometry && secondaryReady && hasPresentation && client.fullFrameReady &&
+          !client._display.pending()) {
         client.framebufferScale = scale;
         client._updateScale();
         if (!client.health.check()) return;

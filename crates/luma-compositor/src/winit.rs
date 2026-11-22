@@ -839,8 +839,7 @@ pub fn init_winit(
                         render::capture_screenshot_window(backend.renderer(), request, scale);
                     }
                     state.confirm_session_lock_frame(locked);
-                    if state.virtual_secondary.is_some()
-                        && state.output_presented_serial != state.output_applied_serial
+                    if state.output_presented_serial != state.output_applied_serial
                         && presented.iter().all(|window| {
                             state
                                 .window_layouts

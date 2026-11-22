@@ -653,6 +653,71 @@ try:
                             'shell_position': [shell['x'], shell['y']]}
                 return wait(check, 'negotiated native output and browser pixels', 15)
 
+            result['stage'] = 'equal-framebuffer-layout'
+            def toolbar_height():
+                return round(page.evaluate("innerHeight - document.querySelector('#desktop').getBoundingClientRect().height"))
+
+            toolbar = toolbar_height()
+            device(1024, 800, 1.25)
+            settled(1.25)
+            narrow_toolbar = toolbar_height()
+            device(1280, 800 + toolbar, 1)
+            settled(1)
+            page.locator('#resize').check()
+            before = settled(1, dynamic=True)
+            assert before['browser']['pixels'] == [1280, 800], before
+            lease_before = leases[-1]
+            page.evaluate('''() => {
+              window.equalSizeStates = [];
+              new MutationObserver(() => equalSizeStates.push(document.body.dataset.state))
+                .observe(document.body, {attributes: true, attributeFilter: ['data-state']});
+            }''')
+            connection = fault_proxy.latest()
+            sent_before = connection['sent_down']
+            connection['blocked'] = {'down'}
+            try:
+                device(1024, 640 + narrow_toolbar, 1.25)
+                def applied_same_extent():
+                    output = control.state()['state']['outputs'][0]
+                    return output if [output['width'], output['height'], output['scale']] == [1024, 640, 1.25] else None
+
+                output = wait(applied_same_extent, 'new layout remains 1280 by 800 physical pixels', 1.5)
+                assert [output['physical_width'], output['physical_height']] == [1280, 800], output
+                page.wait_for_timeout(350)
+                during = page.evaluate('''() => ({
+                  states: equalSizeStates,
+                  inert: document.querySelector('#desktop').inert
+                })''')
+                during['delivered_bytes'] = connection['sent_down'] - sent_before
+                result['equal_framebuffer_pause'] = during
+                assert during == {'states': ['resizing'], 'inert': True, 'delivered_bytes': 0}, during
+                input_diagnostics['frames'].clear()
+                input_diagnostics['active'] = True
+                editor()
+                page.keyboard.type('STALE', delay=15)
+                assert not any(frame['hex'] and bytes.fromhex(frame['hex'])[0] in (4, 5, 255)
+                               for frame in input_diagnostics['frames']), input_diagnostics['frames']
+                assert client_state()['text'] == expected
+            finally:
+                input_diagnostics['active'] = False
+                connection['blocked'] = set()
+            details = settled(1.25, dynamic=True)
+            assert details['output']['presented_configuration_id'] == output['configuration_id'], details
+            assert leases[-1] == lease_before
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-layout', delay=20)
+            expected += '-layout'
+            wait(lambda: client_state()['text'] == expected, 'same Notes accepts input after the refreshed layout')
+            blur_editor()
+            wait(same_pixels, 'logical resize retains full pixel accuracy', 15)
+            record('equal-size logical resize waits for refreshed pixels and resumes original-editor input',
+                   paused=during, states=page.evaluate('equalSizeStates'), configuration=output['configuration_id'],
+                   differing_pixels=0)
+            page.locator('#resize').uncheck()
+            device(1440, 1040, 1)
+            settled(1)
+
             # Resize through real RFB while delivery is still in progress.
             # These samples lie outside the previous 1280x800 framebuffer.
             result['stage'] = 'paced-dpr-resize'
