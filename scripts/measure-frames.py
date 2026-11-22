@@ -64,12 +64,17 @@ def main():
         process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--max-output-size', '3200x2400', '--profile', args.profile,
                                     '--output-dir', str(run)],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        session_path = run / 'session.json'
+
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(process.communicate())
-            return (run / 'session.json').exists()
-        wait(ready, 'frame session', 40)
-        session = json.loads((run / 'session.json').read_text())
+            if session_path.exists():
+                snapshot = json.loads(session_path.read_text())
+                if snapshot.get('shell_ready_ns') and snapshot['shell_status'] == 'running':
+                    return snapshot
+
+        session = wait(ready, 'frame session with both Shell panels mapped', 40)
         result['compositor_build'] = session['compositor_build']
         assert result['compositor_build']['profile'] == args.profile
         environment, qt_build = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
