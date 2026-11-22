@@ -21,6 +21,7 @@ from input_owner import OwnerError
 from webrtc_runtime import worker_environment
 
 MAX_OFFER = 16384
+DNS_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
@@ -74,12 +75,12 @@ class TurnRelay:
                         or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', config['secret'])):
                     raise ValueError()
                 self.ports = first, last
-                self.desktop = self.endpoint(config['desktop'])
-                self.browser = self.endpoint(config['browser'])
-                self.secret = config['secret'].encode('ascii')
                 self.transport = config.get('transport', 'udp')
                 if self.transport not in ('udp', 'tcp', 'tls'):
                     raise ValueError()
+                self.desktop = self.endpoint(config['desktop'])
+                self.browser = self.endpoint(config['browser'], allow_dns=self.transport == 'tls')
+                self.secret = config['secret'].encode('ascii')
                 self.desktop_ca = None
                 if 'desktop_ca' in config:
                     if self.transport != 'tls' or not config['desktop_ca']:
@@ -91,12 +92,18 @@ class TurnRelay:
                 raise ValueError('Invalid private TURN config') from None
 
     @staticmethod
-    def endpoint(value):
+    def endpoint(value, *, allow_dns=False):
         if not isinstance(value, str):
             raise ValueError()
         host, port = value.split(':')
         if not re.fullmatch(r'[0-9]{1,5}', port) or not 1 <= int(port) <= 65535:
             raise ValueError()
+        name = host.removesuffix('.').lower()
+        labels = name.split('.')
+        if (allow_dns and host.isascii() and len(name) <= 253 and len(labels) > 1
+                and not labels[-1].isdigit() and labels[-1] != 'localhost'
+                and all(DNS_LABEL.fullmatch(label) for label in labels)):
+            return f'{name}:{int(port)}'
         address = private_video_address(host)
         if address.is_loopback:
             raise ValueError()

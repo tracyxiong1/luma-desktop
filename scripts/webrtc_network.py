@@ -21,20 +21,22 @@ DESKTOP_INTERFACE = 'luma-media'
 BROWSER_INTERFACE = 'luma-peer'
 TURN_DESKTOP = '198.18.0.2'
 TURN_BROWSER = '198.18.0.6'
+TURN_BROWSER_NAME = 'luma-relay.test'
 TURN_CLIENT = '198.18.0.5'
 TURN_LISTENER_PORT = 34780
 TURN_TLS_PORT = 53490
 TURN_PORTS = (55000, 55099)
 
 
-def make_turn_certificate(output):
+def make_turn_certificate(output, browser_host):
     ca = output / 'turn-ca.pem'
     ca_key = output / 'turn-ca.key'
     cert = output / 'turn-server.pem'
     key = output / 'turn-server.key'
     request = output / 'turn-server.csr'
     extensions = output / 'turn-cert.conf'
-    extensions.write_text(f'subjectAltName=IP:{TURN_DESKTOP},IP:{TURN_BROWSER}\n'
+    browser_san = f'IP:{TURN_BROWSER}' if browser_host == TURN_BROWSER else f'DNS:{browser_host}'
+    extensions.write_text(f'subjectAltName=IP:{TURN_DESKTOP},{browser_san}\n'
                           'extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n')
     with (output / 'turn-certificate.log').open('wb') as log:
         for command in (
@@ -49,23 +51,21 @@ def make_turn_certificate(output):
     return ca
 
 
-def turn_browser_home(output):
-    home = output / 'tls-browser-home'
-    store = home / '.pki/nssdb'
+def install_turn_test_ca(output, store):
     store.mkdir(mode=0o700, parents=True)
     db = ['certutil', '-d', f'sql:{store}']
     subprocess.run([*db, '-N', '--empty-password'], check=True)
     subprocess.run([*db, '-A', '-t', 'C,,', '-n', 'Luma TURN Test CA', '-i', output / 'turn-ca.pem'], check=True)
-    return home
 
 
-def turn_test_config(output, transport='udp'):
+def turn_test_config(output, transport='udp', *, browser_dns=False):
     path = output / 'turn.json'
     port = TURN_TLS_PORT if transport == 'tls' else TURN_LISTENER_PORT
+    browser_host = TURN_BROWSER_NAME if browser_dns and transport == 'tls' else TURN_BROWSER
     content = {'address': TURN_DESKTOP, 'ports': TURN_PORTS, 'secret': secrets.token_urlsafe(32),
-               'desktop': f'{TURN_DESKTOP}:{port}', 'browser': f'{TURN_BROWSER}:{port}', 'transport': transport}
+               'desktop': f'{TURN_DESKTOP}:{port}', 'browser': f'{browser_host}:{port}', 'transport': transport}
     if transport == 'tls':
-        content['desktop_ca'] = str(make_turn_certificate(output))
+        content['desktop_ca'] = str(make_turn_certificate(output, browser_host))
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
         json.dump(content, stream)
     return path
@@ -205,7 +205,17 @@ def browser_network(link, output, executable, turn_fixture=None, turn_config=Non
         desktop = stack.enter_context(relay_process([*command, 'desktop', tunnel, port],
                                                     output / 'desktop-forward.log'))
         relay_ready(desktop, 'listening')
-        peer = stack.enter_context(relay_process(['unshare', '--net', *command, 'browser', tunnel, port],
+        hostname = json.loads(turn_config.read_text())['browser'].split(':')[0] if turn_config else None
+        browser_command = ['unshare', '--net']
+        mount_args = []
+        if hostname == TURN_BROWSER_NAME:
+            hosts = directory / 'hosts'
+            hosts.write_text(f'127.0.0.1 localhost\n::1 localhost\n{TURN_BROWSER} {hostname}\n')
+            nscd = directory / 'empty-nscd'
+            nscd.mkdir()
+            browser_command.extend(('--mount', '--propagation', 'private'))
+            mount_args = [hosts, nscd]
+        peer = stack.enter_context(relay_process([*browser_command, *command, 'browser', tunnel, port, *mount_args],
                                                  output / 'browser-forward.log'))
         relay_ready(peer, 'namespace')
         desktop_ns = os.readlink('/proc/self/ns/net')
@@ -223,6 +233,10 @@ def browser_network(link, output, executable, turn_fixture=None, turn_config=Non
             ip_run('route', 'add', 'default', 'dev', BROWSER_INTERFACE, prefix=prefix)
         if rate:
             shape_link(interface, rate, prefix)
+        if mount_args:
+            prefix.append('-m')
+            resolved = subprocess.check_output([*prefix, 'getent', 'ahostsv4', hostname], text=True)
+            assert {line.split()[0] for line in resolved.splitlines()} == {TURN_BROWSER}
         peer.stdin.write('listen\n')
         peer.stdin.flush()
         relay_ready(peer, 'listening')
@@ -236,6 +250,8 @@ def browser_network(link, output, executable, turn_fixture=None, turn_config=Non
                   'http_forwarded_between_loopbacks': True}
         if turn_fixture:
             report.update(turn_relay=TURN_DESKTOP, direct_route=False, network_namespaces=3)
+        if mount_args:
+            report['browser_turn_dns'] = {'name': hostname, 'address': TURN_BROWSER}
         try:
             yield launcher, pid_file, peer_ns, report
         finally:
@@ -283,8 +299,14 @@ async def serve(side, tunnel, port):
 
 
 if __name__ == '__main__':
-    name, path, local_port = sys.argv[1:]
+    name, path, local_port, *mount_args = sys.argv[1:]
     if name == 'browser':
+        if mount_args:
+            hosts, nscd = mount_args
+            subprocess.run(['mount', '--bind', hosts, '/etc/hosts'], check=True)
+            if Path('/run/nscd/socket').is_socket():
+                # Resolve the private name inside this namespace, not via the host resolver cache.
+                subprocess.run(['mount', '--bind', nscd, '/run/nscd'], check=True)
         print('namespace', flush=True)
         if sys.stdin.readline() != 'listen\n':
             raise SystemExit(1)

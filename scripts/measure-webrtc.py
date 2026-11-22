@@ -238,7 +238,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
         launcher.chmod(0o700)
         session_command.extend(['--remote-video-address', ADDRESS, '--session-locker', launcher])
         if turn_fixture:
-            turn_config = turn_test_config(output, turn_transport)
+            turn_config = turn_test_config(output, turn_transport, browser_dns=bool(firefox_executable))
             session_command.extend(['--remote-video-turn-config', turn_config])
         elif split_network:
             session_command.extend(['--remote-video-client-address', BROWSER_ADDRESS])

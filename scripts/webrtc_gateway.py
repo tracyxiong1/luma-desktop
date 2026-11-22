@@ -19,7 +19,7 @@ from validation import wait
 from video_metrics import barcode
 from webrtc_compare import browser_frame
 from webrtc_network import (ADDRESS, BROWSER_ADDRESS, TURN_DESKTOP, TURN_LISTENER_PORT, TURN_PORTS,
-                            TURN_TLS_PORT, browser_network, interrupted_media_link, turn_browser_home)
+                            TURN_TLS_PORT, browser_network, install_turn_test_ca, interrupted_media_link)
 
 
 def process_sockets(pid, *tables):
@@ -265,14 +265,25 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         start_route = '/video/prepare' if turn_fixture else '/video/offer'
         candidate_type = 'relay' if turn_fixture else 'host'
         browser_env = {key: value for key, value in env.items() if not key.lower().endswith('_proxy')}
+        firefox_profile = None
         if turn_transport == 'tls':
-            home = turn_browser_home(output)
+            home = output / 'tls-browser-home'
+            firefox_profile = home / 'firefox-profile' if firefox_executable else None
+            install_turn_test_ca(output, firefox_profile or home / '.pki/nssdb')
             browser_env = dict(browser_env, HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'),
                                XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'))
         browser_type = playwright.firefox if firefox_executable else playwright.chromium
-        browser = browser_type.launch(executable_path=executable, env=browser_env)
-        stack.callback(browser.close)
-        page = browser.new_page(viewport={'width': 1440, 'height': 920})
+        viewport = {'width': 1440, 'height': 920}
+        if firefox_profile:
+            context = browser_type.launch_persistent_context(firefox_profile, executable_path=executable,
+                                                             env=browser_env, viewport=viewport)
+            stack.callback(context.close)
+            browser = context.browser
+            page = context.pages[0] if context.pages else context.new_page()
+        else:
+            browser = browser_type.launch(executable_path=executable, env=browser_env)
+            stack.callback(browser.close)
+            page = browser.new_page(viewport=viewport)
         if split_network:
             browser_pid = int(browser_pid_file.read_text())
             assert os.readlink(f'/proc/{browser_pid}/ns/net') == namespace
