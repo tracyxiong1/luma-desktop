@@ -313,6 +313,10 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         def post(path, payload, origin=base):
             return page.request.post(base + path, headers={'Origin': origin}, data=payload)
 
+        def prepare(offer):
+            payload = {key: offer[key] for key in ('lease', 'id', 'sequence', 'configuration_id')}
+            return post('/video/prepare', payload)
+
         assert post('/video/offer', {}).status == 403
         assert post('/video/watch', {}).status == 403
         assert post('/video/prepare', {}).status == 403
@@ -405,6 +409,10 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             assert {(fields[4], fields[7]) for fields in offer_candidates} == {(client_address, candidate_type)}
             if turn_fixture:
                 assert all(TURN_PORTS[0] <= int(fields[5]) <= TURN_PORTS[1] for fields in offer_candidates)
+                answer = offer_responses[-1].json()['answer']
+                relay_candidates = [line.split() for line in answer.splitlines() if line.startswith('a=candidate:')]
+                assert relay_candidates and all(fields[8:] == ['raddr', '0.0.0.0', 'rport', '9']
+                                                for fields in relay_candidates)
             if split_network:
                 def selected_path():
                     return page.evaluate("""async () => {
@@ -484,7 +492,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         assert Path(f'/proc/{workers[-1]}').exists()
         assert post('/video/offer', initial).json()['error'] == 'stale_video'
         if turn_fixture:
-            assert post('/video/prepare', initial).json()['error'] == 'stale_video'
+            assert prepare(initial).json()['error'] == 'stale_video'
         key(3, True)
 
         page.set_viewport_size({'width': 1120, 'height': 920})
@@ -514,7 +522,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         rejection = post('/video/offer', locked)
         assert rejection.status == 409 and rejection.json()['error'] == 'video_locked'
         if turn_fixture:
-            assert post('/video/prepare', locked).json()['error'] == 'video_locked'
+            assert prepare(locked).json()['error'] == 'video_locked'
         with page.expect_response(lambda response: urlsplit(response.url).path == start_route) as rejected:
             button.click()
         assert rejected.value.status == 409
@@ -535,7 +543,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         stopped(workers[-1])
         assert post('/video/offer', offers[-1]).status == 409
         if turn_fixture:
-            assert post('/video/prepare', offers[-1]).status == 409
+            assert prepare(offers[-1]).status == 409
         assert button.is_disabled()
 
         page.locator('#reconnect').click()

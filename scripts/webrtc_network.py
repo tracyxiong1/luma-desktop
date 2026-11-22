@@ -147,6 +147,10 @@ def turn_network(stack, output, browser, prefix, fixture, test_config):
     configure_link(BROWSER_INTERFACE, TURN_DESKTOP, relay)
     configure_link('luma-turn', TURN_BROWSER, relay)
     configure_link('luma-browser', TURN_CLIENT, prefix)
+    # Gecko needs a default route when choosing an interface for relay-only ICE.
+    # Keep the desktop explicitly unreachable from the browser namespace.
+    ip_run('route', 'add', 'unreachable', f'{ADDRESS}/32', prefix=prefix)
+    ip_run('route', 'add', 'default', 'via', TURN_BROWSER, prefix=prefix)
     for source, target in (((), TURN_CLIENT), (prefix, ADDRESS)):
         result = subprocess.run([*source, 'ip', 'route', 'get', target], capture_output=True)
         assert result.returncode != 0, f'Unexpected direct route to {target}'

@@ -100,7 +100,10 @@ def run(config):
                 if (fields[2].lower() != 'udp' or fields[4] != turn['address']
                         or not first <= int(fields[5]) <= last or fields[6:8] != ['typ', 'relay']):
                     raise RuntimeError('Unexpected TURN ICE candidate')
-            answer = '\r\n'.join(' '.join(line.split()[:8]) if line.startswith('a=candidate:') else line
+            # Firefox needs related-address fields to accept a relay candidate.
+            # Use placeholders so the answer exposes only the relay endpoint.
+            answer = '\r\n'.join(' '.join(line.split()[:8]) + ' raddr 0.0.0.0 rport 9'
+                                 if line.startswith('a=candidate:') else line
                                  for line in answer.splitlines()) + '\r\n'
         elif address and any(fields[4] != address for fields in candidates):
             raise RuntimeError('Unexpected local ICE candidate')
