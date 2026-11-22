@@ -19,6 +19,54 @@ SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 APP_ID = 'org.luma.Settings'
 
 
+def exercise_file_types(desk, orca, record):
+    report = desk.run / 'display-settings.json'
+
+    def current():
+        return SESSION['read'](report)
+
+    desk.send('key', 'ctrl+f')
+    wait(lambda: current()['ui']['finder']['field']['focused'], 'global Settings search is focused')
+    desk.send('type', '--clearmodifiers', '--', 'file type association')
+    wait(lambda: current()['ui']['finder']['names'] == ['Default Applications'], 'default applications result')
+    desk.send('key', 'Return')
+    wait(lambda: (state := current())['ui']['section'] == 'applications'
+         and state['ui']['defaults']['search']['focused']
+         and state['defaults']['type_count'] > 0 and not state['defaults']['busy'],
+         'file type search is focused and the MIME catalog is available')
+
+    def results(query, populated):
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', query)
+        model = wait(lambda: model if (model := current()['defaults'])['query'] == query
+                     and bool(model['filtered_types']) == populated else None,
+                     'file type filter reflects ' + query)
+        return model['filtered_types']
+
+    checkpoint = orca.checkpoint()
+    entries = results('image/', populated=True)
+    assert len(entries) > 1
+    assert current()['ui']['defaults']['search']['focused']
+    record('Orca speaks the number of matching file types without moving focus',
+           speech=orca.hear(checkpoint, f'{len(entries)} matching file types.'))
+
+    for position, entry in enumerate(entries[:2], start=1):
+        checkpoint = orca.checkpoint()
+        desk.send('key', 'Down')
+        wait(lambda: (state := current())['defaults']['mime_type'] == entry['mime_type']
+             and state['ui']['defaults']['type_index'] == position - 1
+             and state['ui']['defaults']['list']['focused'], 'keyboard selects the actual MIME type')
+        name = f"{entry['label']}, {entry['mime_type']}"
+        record('Orca reads the selected type and its position',
+               speech=orca.hear(checkpoint, f'{name}. {position} of {len(entries)}'))
+
+    desk.send('key', 'shift+Tab')
+    wait(lambda: current()['ui']['defaults']['search']['focused'], 'Shift+Tab returns to the file type filter')
+    checkpoint = orca.checkpoint()
+    results('zzzz-no-luma-file-type', populated=False)
+    record('Orca speaks when no file types match', speech=orca.hear(checkpoint, 'No matching file types.'))
+
+
 def exercise(desk, args, record, orca):
     run, session = desk.run, desk.session
     if desk.remote:
@@ -105,6 +153,7 @@ def exercise(desk, args, record, orca):
         desk.send('key', 'Return')
         wait(lambda: page('battery')['battery_navigation']['focused'], 'Battery navigation receives focus')
         record('Escape restores search and a battery keyword opens the Battery page', speech=speech)
+        exercise_file_types(desk, orca, record)
         return
 
     query('  DaRK MoDe  ', ['Dark appearance'])

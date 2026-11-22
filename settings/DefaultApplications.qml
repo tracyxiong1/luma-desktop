@@ -7,6 +7,8 @@ ScrollView {
     required property var settingsWindow
     readonly property var focusControls: [search, typeList, applicationChoice, saveButton, reloadButton]
     property alias typeSearch: search
+    readonly property bool feedbackActive: visible && settingsWindow.active && !search.inputMethodComposing
+                                          && (search.activeFocus || typeList.activeFocus)
     property int lastResultGeneration: -1
     property int resultReadyGeneration: -1
     property bool resultRevealPending: false
@@ -32,7 +34,26 @@ ScrollView {
         }
     }
     onVisibleChanged: revealResult()
+    onFeedbackActiveChanged: if (!feedbackActive) searchFeedback.stop()
     Connections { target: preferences; function onChanged() { root.revealResult() } }
+    function typeName(entry) {
+        return qsTr("%1, %2").arg(entry.label).arg(entry.mime_type)
+    }
+
+    Timer {
+        id: searchFeedback
+        interval: 350
+        onTriggered: {
+            if (!root.feedbackActive) return
+            const count = typeList.count
+            if (count > 0) {
+                speechStatus.announce(count === 1 ? qsTr("1 matching file type.")
+                                                  : qsTr("%1 matching file types.").arg(count))
+            } else if (noMatches.visible) {
+                speechStatus.announce(noMatches.text)
+            }
+        }
+    }
     contentWidth: availableWidth
     clip: true
     function diagnostics() {
@@ -71,12 +92,16 @@ ScrollView {
             text: preferences.query
             onTextEdited: preferences.setQuery(text)
             Keys.onDownPressed: event => {
-                if (typeList.count > 0) {
+                event.accepted = !inputMethodComposing && typeList.enabled && typeList.count > 0
+                if (event.accepted) {
                     typeList.forceActiveFocus(Qt.TabFocusReason)
-                    typeList.currentIndex = 0
-                    preferences.selectMime(typeList.model[0].mime_type)
+                    typeList.choose(0)
                 }
-                event.accepted = true
+            }
+            AccessibleSearchStatus {
+                id: speechStatus
+                anchors.fill: parent
+                active: root.feedbackActive
             }
         }
         Rectangle {
@@ -92,16 +117,26 @@ ScrollView {
                 anchors { fill: parent; margins: 2 }
                 clip: true
                 model: preferences.types
+                onModelChanged: {
+                    speechStatus.reset()
+                    searchFeedback.stop()
+                    if (root.feedbackActive && preferences.query.length > 0)
+                        searchFeedback.start()
+                }
                 activeFocusOnTab: true
                 enabled: !preferences.saving && !preferences.closing
                 Accessible.name: "File types"
                 Accessible.role: Accessible.List
                 currentIndex: -1
                 function choose(index) {
-                    if (index < 0 || index >= count) return
+                    if (!enabled || index < 0 || index >= count) return
                     currentIndex = index
                     positionViewAtIndex(index, ListView.Contain)
-                    preferences.selectMime(model[index].mime_type)
+                    const entry = model[index]
+                    searchFeedback.stop()
+                    preferences.selectMime(entry.mime_type)
+                    speechStatus.announce(qsTr("%1. %2 of %3")
+                        .arg(root.typeName(entry)).arg(index + 1).arg(count))
                 }
                 Keys.onDownPressed: event => { choose(Math.min(count - 1, currentIndex + 1)); event.accepted = true }
                 Keys.onUpPressed: event => { choose(Math.max(0, currentIndex - 1)); event.accepted = true }
@@ -111,6 +146,7 @@ ScrollView {
                     else event.accepted = false
                 }
                 Keys.onReturnPressed: event => { choose(currentIndex); event.accepted = true }
+                Keys.onEnterPressed: event => { choose(currentIndex); event.accepted = true }
                 delegate: ItemDelegate {
                     required property var modelData
                     required property int index
@@ -118,7 +154,7 @@ ScrollView {
                     height: 48
                     activeFocusOnTab: false
                     highlighted: modelData.mime_type === preferences.mimeType
-                    Accessible.name: modelData.label + ", " + modelData.mime_type
+                    Accessible.name: root.typeName(modelData)
                     Accessible.role: Accessible.ListItem
                     Accessible.selected: highlighted
                     contentItem: Column {
@@ -132,10 +168,11 @@ ScrollView {
             }
         }
         Label {
+            id: noMatches
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
             visible: typeList.count === 0 && !preferences.busy
-            text: preferences.query.length ? "No matching file types." : "No file types are available."
+            text: preferences.query.length ? qsTr("No matching file types.") : qsTr("No file types are available.")
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }

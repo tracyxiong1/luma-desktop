@@ -35,7 +35,6 @@ ColumnLayout {
         else
             searchFeedback.stop()
     }
-    onFeedbackActiveChanged: if (!feedbackActive) speechStatus.reset()
 
     function clearSearch() { field.clear() }
     function focusSearch() {
@@ -112,25 +111,10 @@ ColumnLayout {
             event.accepted = root.searching && !inputMethodComposing
             if (event.accepted) root.cancelSearch()
         }
-        Item {
+        AccessibleSearchStatus {
             id: speechStatus
             anchors.fill: parent
-            visible: false
-            property string message: ""
-            Accessible.role: Accessible.Notification
-            Accessible.focusable: false
-            Accessible.name: message
-            function reset() {
-                visible = false
-                message = ""
-            }
-            function announce(text) {
-                visible = false
-                message = text
-                // Publish the final name before the AT-SPI showing event.
-                Qt.callLater(show)
-            }
-            function show() { visible = root.feedbackActive && message.length > 0 }
+            active: root.feedbackActive
         }
     }
     Label {
