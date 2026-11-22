@@ -22,7 +22,8 @@ spec.loader.exec_module(application)
 helpers = application.helpers
 
 
-def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None):
+def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
+             folder_row=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -82,6 +83,125 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('sleep', .08, 'mousemove', dest[0]+2, dest[1])
         if ready:
             wait(ready, 'actual destination accepts the file drag')
+
+    if folder_row:
+        folder, readonly, link = (source/name for name in ('Target', 'Locked', 'Shortcut'))
+        folder.mkdir()
+        readonly.mkdir(mode=0o555)
+        link.symlink_to(folder, target_is_directory=True)
+        activate(files_id)
+        application.navigate(desk, source)
+        application.expect_tabs(run, [source], 0)
+
+        def settled_layout(after=-1):
+            state = files()
+            ui = state['ui']
+            return (state['generation'] > after and ui['generation'] == state['generation']
+                    and not state['busy'] and not ui['busy'] and not state['task_busy'])
+
+        def row_info(name):
+            return next((row for row in files()['ui']['visibleRows'] if row['name'] == name), None)
+
+        def row_point(name):
+            wait(settled_layout, 'file rows reflect the current scanned directory')
+            row = wait(lambda: row_info(name), f'visible file row {name}')
+            return point(files_id, row['geometry'], .4)
+
+        def highlighted(target):
+            row = row_info(target.name)
+            return row and row.get('dropTarget')
+
+        def incoming(target, ready=None):
+            before = gtk_state()['file_drags_started']
+            x, y = gtk_point('file_drag_source')
+            origin = (x + (8 if before % 2 else -8), y)
+            desk.send('mousemove', *origin)
+            wait(lambda: control.request('metrics')['pointer_window'] == gtk_id,
+                 'pointer reaches the actual drag source window before pressing')
+            drag(origin, row_point(target.name), ready,
+                 lambda: gtk_state()['file_drags_started'] > before)
+
+        def finish():
+            before = gtk_state()['file_drags_finished']
+            desk.send('mouseup', 1)
+            wait(lambda: gtk_state()['file_drags_finished'] > before, 'GTK finishes the actual drag')
+            wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the original pointer grab has ended')
+            wait(lambda: not files()['ui']['fileDropActive'] and not files()['task_busy'],
+                 'drop and any queued copy finish')
+
+        originals = {item.name: item.read_bytes() for item in external.iterdir()}
+        generation = control.request('metrics')['clipboard_generation']
+        initial_scan = files()['generation']
+        incoming(folder, lambda: highlighted(folder))
+        finish()
+        wait(lambda: settled_layout(initial_scan), 'Files refreshes after the first copy')
+        assert {item.name: item.read_bytes() for item in folder.iterdir()} == originals
+        assert not any((source/name).exists() for name in originals)
+        assert control.request('metrics')['clipboard_generation'] == generation
+        record('dropping on a folder row copies both original file names and bytes only into that directory')
+
+        copies = {b['id'] for b in files()['batches']}
+        for blocked in (readonly, link):
+            incoming(blocked)
+            finish()
+            assert {b['id'] for b in files()['batches']} == copies and not list(readonly.iterdir())
+        assert {item.name for item in folder.iterdir()} == originals.keys()
+        record('read-only and symlink directory rows refuse a drop without copying into the parent')
+
+        incoming(folder, lambda: highlighted(folder))
+        generation = files()['generation']
+        original = source.parent/'original-drop-target'
+        folder.rename(original)
+        folder.mkdir()
+        wait(lambda: files()['generation'] > generation and not files()['busy'], 'Files rescans the replaced target')
+        finish()
+        assert {b['id'] for b in files()['batches']} == copies and not list(folder.iterdir())
+        assert {item.name for item in original.iterdir()} == originals.keys()
+        assert not any((source/name).exists() for name in originals)
+        record('without pointer motion a replacement directory does not acquire the pending drop')
+
+        initial_scan = files()['generation']
+        incoming(folder, lambda: highlighted(folder))
+        finish()
+        wait(lambda: settled_layout(initial_scan), 'Files refreshes after the fresh copy')
+        assert {item.name: item.read_bytes() for item in folder.iterdir()} == originals
+        record('a new drag into the same row can copy into the new directory')
+
+        batches = {b['id'] for b in files()['batches']}
+        incoming(folder, lambda: highlighted(folder))
+        before = gtk_state()['file_drags_finished']
+        desk.send('key', 'Escape')
+        wait(lambda: gtk_state()['file_drags_finished'] > before and not files()['ui']['fileDropActive'],
+             'Escape cancels a highlighted folder drop')
+        desk.send('mouseup', 1)
+        assert {b['id'] for b in files()['batches']} == batches
+        record('Escape cancels the highlighted folder drop without admitting a batch')
+        if desk.remote:
+            incoming(folder, lambda: highlighted(folder))
+            before = gtk_state()['file_drags_finished']
+            desk.remote.close(control)
+            wait(lambda: gtk_state()['file_drags_finished'] > before and not files()['ui']['fileDropActive'],
+                 'lease retirement clears the highlighted folder')
+            assert {b['id'] for b in files()['batches']} == batches
+            desk.remote = RemoteInput(desk.session, run, control)
+            activate(files_id)
+            record('retiring the held RFB gesture leaves the destination and file queue intact')
+
+        filename = 'a #%.txt'
+        start_x, start_y = row_point(filename)
+        desk.send('mousemove', start_x, start_y, 'mousedown', 1)
+        wait(lambda: files()['selected_rows'] == [row_info(filename)['index']],
+             'mouse press selects the exact file to drag')
+        desk.send('mousemove', start_x + 25, start_y)
+        desk.send('sleep', .1, 'mousemove', start_x + 48, start_y)
+        desk.send('sleep', .08, 'mousemove', *row_point(folder.name))
+        wait(lambda: highlighted(folder), 'same-window drag highlights the destination after leaving its source row')
+        desk.send('mouseup', 1)
+        wait(lambda: (folder/filename).is_file() and not files()['task_busy'], 'same Files window completes the copy')
+        assert (folder/filename).read_bytes() == (source/filename).read_bytes()
+        assert (folder/filename).stat().st_ino != (source/filename).stat().st_ino
+        record('dragging a file into its neighboring directory in the same Files window copies it')
+        return
 
     activate(files_id)
     application.navigate(desk, source)
@@ -332,11 +452,14 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     backend = parser.add_mutually_exclusive_group()
     backend.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
     backend.add_argument('--xwayland-source', action='store_true', help='exercise XWayland GTK to Files copy drags')
     backend.add_argument('--xwayland-incremental', action='store_true', help='exercise large X11 source transfers into Files')
     args = parser.parse_args()
+    if args.folder_row and (args.xwayland or args.xwayland_incremental):
+        parser.error('--folder-row exercises a regular GTK source; use --xwayland-source for X11')
     xwayland_source = args.xwayland_source or args.xwayland_incremental
     xwayland = args.xwayland or xwayland_source
     base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -353,7 +476,7 @@ def main():
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
-    extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','scripts/validation_dock.py',
+    extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','files/task_worker.py','scripts/validation_dock.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',
@@ -363,6 +486,7 @@ def main():
     reference_before = [path_identity(path) for path in references]
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
                   xwayland_source=xwayland_source, incremental=args.xwayland_incremental,
+                  folder_row=args.folder_row,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -378,7 +502,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental)
+                    exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental, args.folder_row)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

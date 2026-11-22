@@ -288,6 +288,8 @@ class Task:
             self.update('completed',fingerprint=fingerprint,output_identity=identity(item['path']),undo_available=True)
             return
         destination=absolute_item(request['destination'])
+        if request.get('target_parent_exact') and destination != request['destination']:
+            raise ValueError('The queued destination folder changed; no file was published')
         if source==destination:raise ValueError('Choose a different destination')
         if stat.S_ISDIR(os.lstat(source).st_mode)and Path(os.path.realpath(destination)).is_relative_to(Path(os.path.realpath(source))):
             raise ValueError('A folder cannot be copied or moved inside itself')

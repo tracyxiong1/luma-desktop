@@ -503,7 +503,8 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
-                    Drag.source: listing
+                    // Qt rejects a DropArea below the drag source in the item tree.
+                    Drag.source: fileDragSource
                     Drag.dragType: Drag.Automatic
                     Drag.supportedActions: Qt.CopyAction
                     Drag.onDragFinished: {
@@ -516,34 +517,59 @@ ApplicationWindow {
                         Drag.mimeData = {"text/uri-list": payload}
                         Drag.active = true
                     }
+                    Item { id: fileDragSource }
                     DropArea {
                         id: fileDrop
                         parent: listing
                         anchors.fill: parent
+                        property int folderRow: -1
+                        property int generation: -1
+                        readonly property bool showingTarget: containsDrag && generation === browser.generation
                         function offersCopy(drag) {
                             return !root.chromeBlocked && !previewDialog.visible
                                 && drag.formats.indexOf("text/uri-list") >= 0
                                 && (drag.supportedActions & Qt.CopyAction) && fileTasks.canDropFiles()
                         }
-                        onEntered: drag => {
-                            if (offersCopy(drag)) drag.accept(Qt.CopyAction)
-                            else drag.accepted = false
+                        function rowAt(event) {
+                            const point = listing.mapToItem(listing.contentItem, event.x, event.y)
+                            return listing.indexAt(point.x, point.y)
                         }
-                        onPositionChanged: drag => {
-                            if (offersCopy(drag)) drag.accept(Qt.CopyAction)
-                            else drag.accepted = false
+                        function updateTarget(drag, entering) {
+                            const index = rowAt(drag)
+                            const supported = offersCopy(drag)
+                            if (supported && fileTasks.hoverFileDrop(index)) {
+                                const item = listing.itemAtIndex(index)
+                                folderRow = item && item.entryInfo.directory ? index : -1
+                                generation = browser.generation
+                                drag.accept(Qt.CopyAction)
+                            } else {
+                                clearTarget()
+                                // Track matching drags even when they first cross an invalid row.
+                                // The following move and the drop still require a valid destination.
+                                if (supported && entering) drag.accept(Qt.CopyAction)
+                                else drag.accepted = false
+                            }
                         }
+                        function clearTarget() {
+                            fileTasks.clearFileDrop()
+                            folderRow = -1
+                            generation = -1
+                        }
+                        onEntered: drag => updateTarget(drag, true)
+                        onPositionChanged: drag => updateTarget(drag, false)
+                        onExited: clearTarget()
                         onDropped: drop => {
-                            if (offersCopy(drop) && fileTasks.dropFiles(drop.getDataAsArrayBuffer("text/uri-list")))
+                            if (offersCopy(drop) && fileTasks.dropFiles(rowAt(drop), drop.getDataAsArrayBuffer("text/uri-list")))
                                 drop.accept(Qt.CopyAction)
                             else drop.accepted = false
+                            clearTarget()
                         }
                     }
                     Rectangle {
                         parent: listing
                         z: 3
                         anchors.fill: parent
-                        visible: fileDrop.containsDrag
+                        visible: fileDrop.showingTarget && fileDrop.folderRow === -1
                         color: "transparent"
                         border.width: 2
                         border.color: theme.tokens.colors.focus
@@ -592,6 +618,7 @@ ApplicationWindow {
                         required property var entryInfo
                         objectName: "file-row-" + index
                         property alias nameLabel: fileName
+                        readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         width: ListView.view.width
                         height: 48
                         highlighted: entryInfo.selected
@@ -643,7 +670,7 @@ ApplicationWindow {
                         }
                         background: Rectangle {
                             color: row.highlighted ? theme.tokens.colors.selection : (row.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
-                            border.width: row.visualFocus || (listing.activeFocus && browser.selectedRow === row.index) ? 2 : 0
+                            border.width: row.dropTarget || row.visualFocus || (listing.activeFocus && browser.selectedRow === row.index) ? 2 : 0
                             border.color: theme.tokens.colors.focus
                         }
                         contentItem: RowLayout {
@@ -709,7 +736,7 @@ ApplicationWindow {
             let crumbs = [];
             for (let item of listing.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("file-row-") === 0)
-                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item)});
+                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item), dropTarget: item.dropTarget});
             }
             for (let item of places.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("place-row-") === 0)
@@ -744,7 +771,7 @@ ApplicationWindow {
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
-            tabs: box(tabs), listingFocused: listing.activeFocus, fileDropActive: fileDrop.containsDrag, contentY: listing.contentY,
+            tabs: box(tabs), listingFocused: listing.activeFocus, fileDropActive: fileDrop.showingTarget, contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,

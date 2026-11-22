@@ -19,6 +19,7 @@ class FileTasks(QObject):
         super().__init__(browser)
         self.browser=browser
         self.clipboard=clipboard
+        self._drop_hover = None
         self.process=None
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
         self._recovery={};self._request_operation=''
@@ -176,18 +177,54 @@ class FileTasks(QObject):
 
     @Slot(result=bool)
     def canDropFiles(self):
-        if self.closing or not self.clipboard:
-            return False
-        source = self.clipboard.drag_offer
         tab = self.browser.current
-        return bool((source is None or source[0] is not self)
-                    and not tab.loading and tab.directory_identity and not tab.read_only)
+        return bool(not self.closing and self.clipboard and not tab.loading and tab.directory_identity)
 
-    @Slot(QByteArray, result=bool)
-    def dropFiles(self, payload):
+    def drop_target(self, index):
         if not self.canDropFiles():
+            return None
+        tab = self.browser.current
+        if not -1 <= index < len(tab.rows):
+            return None
+        row = tab.rows[index] if index >= 0 else None
+        source = self.clipboard.drag_offer
+        if row and row['directory']:
+            if row['link'] or not row['readable'] or row['read_only'] or not row.get('_identity'):
+                return None
+            if source and any(item['source'] == row['_path'] for item in source[2]):
+                return None
+            identity = {name: row['_identity'][name] for name in ('dev', 'ino')}
+            return dict(path=row['_path'], identity=identity, folder_row=True)
+        if tab.read_only or (source is not None and source[0] is self):
+            return None
+        return dict(path=tab.path, identity=tab.directory_identity)
+
+    @Slot(int, result=bool)
+    def hoverFileDrop(self, index):
+        target = self.drop_target(index)
+        self._drop_hover = (self.browser.current, target) if target else None
+        return target is not None
+
+    @Slot()
+    def clearFileDrop(self):
+        self._drop_hover = None
+
+    @Slot(int, QByteArray, result=bool)
+    def dropFiles(self, index, payload):
+        hover, self._drop_hover = self._drop_hover, None
+        if hover is None:
             return False
-        return self.transfer_into_folder(lambda: ('copy', self.clipboard.drop_items(bytes(payload)), None))
+        tab, target = hover
+        try:
+            if tab is not self.browser.current or self.drop_target(index) != target:
+                raise ValueError('The drop destination changed.')
+            items = self.clipboard.drop_items(bytes(payload))
+        except ValueError as error:
+            self._message = str(error)
+            self.changed.emit()
+            return False
+        self.enqueue('copy', items, clipboard_destination=target)
+        return True
 
     def transfer_into_folder(self, receive):
         tab = self.browser.current
