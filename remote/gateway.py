@@ -54,8 +54,8 @@ class Connection:
 
 
 def stop_connection(server, connection):
+    # Wake the pump so it can quarantine the lease and reap its media worker.
     connection.stop.set()
-    stop_video(server, connection)
     with server.state_lock:
         lease, raw_socket = connection.lease, connection.socket
     if lease is not None:
@@ -641,32 +641,36 @@ class Handler(ProxyRequestHandler):
             stats = {'reason': 'target_connect_error'}
         finally:
             connection.stop.set()
-            stop_video(self.server, connection)
             details = {'peer_close': stats['peer_close']} if 'peer_close' in stats else {}
             self.server.record_event('pump_stopped', browser_lease=connection.browser_lease,
                                      reason=stats['reason'], **details)
-            if lease is not None:
-                try:
-                    owner.begin_retire(lease, stats['reason'])
-                    stats['retire_acknowledged'] = True
-                except OwnerError as error:
-                    # An unavailable controller never certifies a normal drain.
-                    # Closing its owner connection leaves the core fenced from
-                    # future grants until the actual old terminal is observed.
-                    owner.fail(error.reason)
-                    stats.update(retire_acknowledged=False, retire_error=error.reason)
-            target.close()
-            if lease is not None:
-                stats['input'] = owner.target_closed(lease)
-            # Do not attempt a blocking WebSocket close handshake on a peer
-            # that may have vanished. No old queues survive this connection.
             try:
-                raw_socket.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            raw_socket.close()
-            with self.server.state_lock:
-                connection.socket = None
+                if lease is not None:
+                    try:
+                        owner.begin_retire(lease, stats['reason'])
+                        stats['retire_acknowledged'] = True
+                    except OwnerError as error:
+                        # An unavailable controller never certifies a normal drain.
+                        # Closing its owner connection leaves the core fenced from
+                        # future grants until the actual old terminal is observed.
+                        owner.fail(error.reason)
+                        stats.update(retire_acknowledged=False, retire_error=error.reason)
+                target.close()
+                if lease is not None:
+                    stats['input'] = owner.target_closed(lease)
+                # Do not attempt a blocking WebSocket close handshake on a peer
+                # that may have vanished. No old queues survive this connection.
+                try:
+                    raw_socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                raw_socket.close()
+                with self.server.state_lock:
+                    connection.socket = None
+            finally:
+                # The stop flag already invalidates media. Reap its process
+                # after the compositor has quarantined the old input lease.
+                stop_video(self.server, connection)
         with self.server.state_lock:
             self.server.last_transport = stats
         temporary = self.server.run / 'remote-transport.json.tmp'

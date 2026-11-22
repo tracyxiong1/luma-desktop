@@ -191,8 +191,7 @@ def turn_network(stack, output, browser, prefix, fixture, test_config):
 
 
 @contextmanager
-def browser_network(run, output, turn_fixture=None, turn_config=None):
-    link = (run / 'remote-url').read_text().strip()
+def browser_network(link, output, turn_fixture=None, turn_config=None):
     port = str(urlsplit(link).port)
     rate = os.environ.get('LUMA_WEBRTC_TEST_RATE_KBIT')
     with ExitStack() as stack:

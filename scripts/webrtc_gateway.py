@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError
 
+from network_fault import FaultProxy
 from validation import wait
 from video_metrics import barcode
 from webrtc_compare import browser_frame
@@ -96,16 +97,86 @@ def sustained_video(page, button, geometry, worker, output, seconds):
     return result
 
 
+def held_controls(request):
+    metrics = request('metrics')
+    assert metrics['status'] == 'accepted'
+    return metrics['keyboard_ctrl'], bool(metrics['pointer_internal_pressed_count'])
+
+
+def stop_control_traffic(page, proxy, request, worker, events, old_lease, freeze, output):
+    socket_state = proxy.latest()
+    page.keyboard.down('Control')
+    page.mouse.down()
+    wait(lambda: held_controls(request) == (True, True), 'old lease holds real core inputs')
+    video = page.locator('video')
+    frames = video.evaluate('node => node.getVideoPlaybackQuality().totalVideoFrames')
+    started = time.monotonic_ns()
+    with proxy.lock:
+        proxy.block_http = True
+        for connection in proxy.connections:
+            if not connection['closed']:
+                connection['blocked'] = {'up', 'down'}
+    try:
+        page.keyboard.up('Control')
+        page.mouse.up()
+        page.keyboard.press('Space')
+        wait(lambda: socket_state['queued_up'] > 0, 'old control bytes retained by the blackout')
+        page.wait_for_timeout(220)
+        live_frames = video.evaluate('node => node.getVideoPlaybackQuality().totalVideoFrames') - frames
+        assert live_frames > 0 and held_controls(request) == (True, True)
+        if freeze:
+            os.kill(worker, signal.SIGSTOP)
+        page.locator('body[data-state=lost]').wait_for(timeout=5000)
+        browser_loss = time.monotonic_ns()
+        reason = page.locator('body').get_attribute('data-health-reason')
+        assert reason in ('probe_timeout', 'graphics_timeout')
+        assert page.locator('#desktop').evaluate('node => node.inert') and page.locator('#video-mode').is_disabled()
+        wait(lambda: held_controls(request) == (False, False), 'core releases old lease inputs', 4)
+        wait(lambda: not process_live(worker), 'media worker reaped after control loss', 4)
+        wait(lambda: not video.count(), 'browser withdraws media plane')
+        pump = next(item for item in events('pump_stopped') if item['browser_lease'] == old_lease)
+        quarantine = next(item for item in events('core_quarantined') if item['monotonic_ns'] >= pump['monotonic_ns'])
+        reaped = next(item for item in events('video_stopped') if item['pid'] == worker)
+        assert pump['reason'] in ('pong_timeout', 'output_timeout'), pump['reason']
+        observation = {
+            'frozen_media_worker': freeze, 'frames_while_control_blocked': live_frames,
+            'browser_loss_ms': round((browser_loss - started) / 1e6, 1), 'browser_reason': reason,
+            'gateway_reason': pump['reason'],
+            'core_quarantine_ms': round((quarantine['monotonic_ns'] - started) / 1e6, 1),
+            'worker_exit_ms': round((reaped['monotonic_ns'] - started) / 1e6, 1),
+            'retirement_before_media_exit': quarantine['monotonic_ns'] < reaped['monotonic_ns'],
+        }
+        with (output / 'control-blackholes.jsonl').open('a') as diagnostics:
+            diagnostics.write(json.dumps(observation) + '\n')
+        if freeze:
+            assert observation['retirement_before_media_exit'], observation
+        return observation, socket_state
+    finally:
+        if freeze and process_live(worker):
+            os.kill(worker, signal.SIGCONT)
+        with proxy.lock:
+            proxy.block_http = False
+            for connection in proxy.connections:
+                if connection is not socket_state:
+                    connection['blocked'].clear()
+
+
 def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False,
-                   turn_fixture=None, turn_config=None, hold_seconds=0):
+                   turn_fixture=None, turn_config=None, hold_seconds=0, control_request=None):
     with ExitStack() as stack:
+        link = (run / 'remote-url').read_text().strip()
+        fault_proxy = None
+        if control_request:
+            fault_proxy = FaultProxy(urlsplit(link).port)
+            stack.callback(fault_proxy.close)
+            link = fault_proxy.url(link)
         executable = '/usr/bin/chromium'
         expected_video = {'address': ADDRESS}
         network_report = None
         turn_transport = json.loads(turn_config.read_text())['transport'] if turn_config else None
         if split_network:
             executable, namespace, network_report = stack.enter_context(
-                browser_network(run, output, turn_fixture, turn_config))
+                browser_network(link, output, turn_fixture, turn_config))
             if turn_fixture:
                 expected_video = {'address': TURN_DESKTOP, 'turn': True}
                 network_report['turn_transport'] = turn_transport
@@ -142,9 +213,9 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                     return peer;
                 }
             });""")
-        link = (run / 'remote-url').read_text().strip()
         base = link.split('/#', 1)[0]
         offers, replies, leases = [], [], []
+        watched = set()
         gate_events = run / 'remote-input.jsonl'
 
         def post(path, payload, origin=base):
@@ -163,8 +234,11 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 leases.append(parse_qs(url.query)['lease'][0])
 
         def request_sent(request):
-            if urlsplit(request.url).path == '/video/offer':
+            path = urlsplit(request.url).path
+            if path == '/video/offer':
                 offers.append(request.post_data_json)
+            elif path == '/video/watch':
+                watched.add(request.post_data_json['id'])
 
         def response_received(response):
             if urlsplit(response.url).path == '/video/offer':
@@ -366,6 +440,35 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             network_report['original_rfb_connection_used_during_media_outage'] = len(leases) == 2
             assert network_report['original_rfb_connection_used_during_media_outage']
         sustained = sustained_video(page, button, get_geometry, workers[-1], output, hold_seconds) if hold_seconds else None
+        last_marker = 9 if split_network else 7
+        control_faults = []
+        if fault_proxy:
+            for freeze in (False, True):
+                old_lease = leases[-1]
+                wait(lambda: button.get_attribute('aria-pressed') == 'true'
+                     and offers[-1]['id'] in watched, 'browser started watching the active media attempt')
+                observation, old_socket = stop_control_traffic(
+                    page, fault_proxy, control_request, workers[-1], events, old_lease, freeze, output)
+                page.locator('#reconnect').click()
+                canvas.wait_for()
+                assert leases[-1] != old_lease
+                key(last_marker + 1, False)
+                page.keyboard.down('Control')
+                page.mouse.down()
+                wait(lambda: held_controls(control_request) == (True, True), 'new lease owns the test inputs')
+                old_socket['blocked'].clear()
+                wait(lambda: old_socket['closed'], 'retained old socket was closed')
+                assert old_socket['late_write_attempted'] > 0
+                assert held_controls(control_request) == (True, True), 'old release affected the replacement lease'
+                page.keyboard.up('Control')
+                page.mouse.up()
+                wait(lambda: held_controls(control_request) == (False, False), 'new lease inputs released normally')
+                assert post('/video/offer', offers[-1]).status == 409
+                start()
+                last_marker += 2
+                key(last_marker, True)
+                assert (get_geometry()['id'], get_geometry()['pid']) == (original['id'], original['pid'])
+                control_faults.append(observation | {'late_old_bytes_attempted': old_socket['late_write_attempted']})
         gateway = json.loads((run / 'remote.json').read_text())['pid']
         cmdline = Path(f'/proc/{gateway}/cmdline').read_bytes().split(b'\0')
         assert b'remote/gateway.py' in cmdline
@@ -377,7 +480,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         assert (get_geometry()['id'], get_geometry()['pid']) == (original['id'], original['pid'])
         outcome = {'browser': browser.version, 'wire_signaling': {'workers_started': len(workers),
                 'worker_exit_after_stop_resize_and_disconnect': True, 'one_rfb_websocket': True,
-                'trusted_input_markers': list(range(1, 10 if split_network else 8)), 'resized_width': 1120,
+                'trusted_input_markers': list(range(1, last_marker + 1)), 'resized_width': 1120,
                 'lock_reaps_worker_and_blocks_offers': True,
                 'lock_notice_to_rfb_ms': lock_notice_ms,
                 'worker_exits_on_gateway_crash': True, 'udp_bound_only_to_configured_address': True,
@@ -389,4 +492,6 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             outcome['wire_signaling']['credentials_require_active_unlocked_lease'] = True
         if sustained is not None:
             outcome['sustained_video'] = sustained
+        if control_faults:
+            outcome['control_blackholes'] = control_faults
         return outcome

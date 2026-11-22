@@ -205,7 +205,7 @@ def video_receiver(session, size, browser_env, retransmission):
 
 
 def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle,
-            split_network, turn_fixture, turn_transport, hold_seconds):
+            split_network, turn_fixture, turn_transport, hold_seconds, control_blackhole):
     use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
@@ -288,7 +288,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
                 with sync_playwright() as playwright:
                     outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands,
                                                   media_runtime, split_network, turn_fixture, turn_config,
-                                                  hold_seconds))
+                                                  hold_seconds, control.request if control_blackhole else None))
             elif switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
@@ -341,6 +341,8 @@ def main():
                         help='client-to-TURN transport used by the private fixture')
     parser.add_argument('--video-hold-seconds', type=int, default=0,
                         help='sample sustained decoded video while the native fixture animates')
+    parser.add_argument('--control-blackhole', action='store_true',
+                        help='stall HTTP and RFB while media is active, then verify input and recovery')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
@@ -357,6 +359,8 @@ def main():
         parser.error('--split-network requires --gateway-signaling')
     if args.video_hold_seconds < 0 or (args.video_hold_seconds and not args.gateway_signaling):
         parser.error('--video-hold-seconds requires a nonnegative duration and --gateway-signaling')
+    if args.control_blackhole and not args.gateway_signaling:
+        parser.error('--control-blackhole requires --gateway-signaling')
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:
@@ -373,7 +377,7 @@ def main():
             shape_link(interface, rate)
         result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
                               not args.without_rtx, args.installed_bundle, args.split_network, args.turn_fixture,
-                              args.turn_transport, args.video_hold_seconds),
+                              args.turn_transport, args.video_hold_seconds, args.control_blackhole),
                       passed=True)
     except Exception as error:
         result['error'] = repr(error)
