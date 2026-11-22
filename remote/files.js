@@ -34,11 +34,15 @@ export class RemoteFiles {
     this.retry = false;
 
     this.button.addEventListener('click', () => {
-      if (!this.lease || !this.capability) return;
+      if (!this.lease || !this.capability || this.panel.open) return;
+      // A previous opening's close event can still be queued.
+      this.clear();
       this.panel.showModal();
       void this.load();
     });
-    this.panel.addEventListener('close', () => this.clear());
+    this.panel.addEventListener('close', () => {
+      if (!this.panel.open) this.clear();
+    });
     this.input.addEventListener('change', () => {
       this.queue = Array.from(this.input.files);
       this.retry = false;

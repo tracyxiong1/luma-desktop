@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify fixed-directory file exchange using Chromium and the actual Files app."""
+import argparse
 from contextlib import contextmanager
 import hashlib
 from http.client import HTTPConnection, IncompleteRead
@@ -125,10 +126,11 @@ class Viewer(DESKTOP):
         self.click(self.window(APP),box)
 
 
-def default_session(root, playwright, record):
+def default_session(root, playwright, record, profile):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
-    with LAUNCH(run, home, None, remote=True) as (_, session), ControlClient(session['runtime']) as control:
+    with LAUNCH(run, home, None, remote=True, extra_args=('--profile', profile)) as (_, session), \
+            ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run, playwright)
         try:
             desk = Viewer(run, session, control, browser.page)
@@ -224,6 +226,76 @@ def exercise_batch(desk, inbox, outbox, downloads, record):
     record('archive validates selected count, total bytes and potentially colliding ZIP entry names on the server')
 
 
+def exercise_panel_reopen(desk, inbox, outbox, record):
+    page = desk.page
+    fresh = outbox/'new-opening.txt'
+    draft = inbox/'new-draft.txt'
+    original_lease = desk.leases[-1]
+    page.evaluate("""() => {
+        const realFetch = window.fetch;
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        const panel = document.querySelector('#files-panel');
+        const recordClose = () => { test.closed = true; };
+        const test = {
+            waiting: false, delivered: false, closed: false, release,
+            restore() {
+                window.fetch = realFetch;
+                panel.removeEventListener('close', recordClose);
+            },
+        };
+        window.filePanelTest = test;
+        panel.addEventListener('close', recordClose);
+        window.fetch = async (path, options) => {
+            const defer = path === '/files/list' && !test.firstList;
+            if (defer) test.firstList = true;
+            const response = await realFetch(path, options);
+            if (!defer) return response;
+            const body = await response.json();
+            return {
+                ok: response.ok,
+                async json() {
+                    test.originalCount = body.files.length;
+                    test.waiting = true;
+                    await held;
+                    test.delivered = true;
+                    return body;
+                },
+            };
+        };
+    }""")
+    try:
+        desk.button.click()
+        wait(lambda: page.evaluate('() => window.filePanelTest.waiting && window.filePanelTest.originalCount === 0'),
+             'old real list response is held')
+        fresh.write_text('new listing')
+        page.evaluate("""() => {
+            document.querySelector('#files-panel form button').click();
+            document.querySelector('#files-open').click();
+            const input = document.querySelector('#files-input');
+            const files = new DataTransfer();
+            files.items.add(new File(['new draft'], 'new-draft.txt'));
+            input.files = files.files;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        }""")
+        wait(lambda: page.evaluate('() => window.filePanelTest.closed'), 'queued old close event')
+        page.evaluate('() => window.filePanelTest.release()')
+        wait(lambda: page.evaluate('() => window.filePanelTest.delivered'), 'old list response is released')
+        expect(page.locator('#files-outbox button')).to_have_text(['new-opening.txt'])
+        assert page.locator('#files-input').evaluate('(input) => input.files[0]?.name') == draft.name
+        expect(page.locator('#files-upload')).to_be_enabled()
+        page.locator('#files-upload').click()
+        expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+        assert draft.read_text() == 'new draft'
+        assert desk.leases[-1] == original_lease and desk.owner()['browser_lease'] == original_lease
+        desk.close_panel()
+        record('reopening the file panel keeps its fresh listing and draft after the previous close event and list reply')
+    finally:
+        page.evaluate('() => window.filePanelTest.restore()')
+        fresh.unlink(missing_ok=True)
+        draft.unlink(missing_ok=True)
+
+
 def exercise(desk, commands, downloads, playwright, record):
     page, run, control = desk.page, desk.run, desk.control
     directories = run/'remote-files'
@@ -242,6 +314,8 @@ def exercise(desk, commands, downloads, playwright, record):
         assert desk.upload_bytes(name,b'x') == (400, {'error':'file_name'})
     assert not list(inbox.iterdir()) and not list(staging.iterdir())
     record('file exchange checks same-origin browser lease and rejects non-leaf or unsupported names')
+
+    exercise_panel_reopen(desk, inbox, outbox, record)
 
     desk.button.click()
     expect(desk.status).to_contain_text('没有可下载')
@@ -404,7 +478,7 @@ def exercise(desk, commands, downloads, playwright, record):
     return replacement_view
 
 
-def enabled_session(root, playwright, record):
+def enabled_session(root, playwright, record, profile):
     run, home, commands = root/'session',root/'home',root/'commands'
     home.mkdir(parents=True)
     commands.mkdir()
@@ -412,7 +486,7 @@ def enabled_session(root, playwright, record):
     locker = root/'locker'
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary),str(commands)])+'\n')
     locker.chmod(0o700)
-    options = ['--with-remote-files','--session-locker',str(locker)]
+    options = ['--with-remote-files','--session-locker',str(locker),'--profile',profile]
     browser_home = root/'browser-home'
     downloads = browser_home/'Downloads'
     browser_home.mkdir(mode=0o700)
@@ -441,7 +515,15 @@ def enabled_session(root, playwright, record):
 
 
 def main():
-    base = Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-files-'))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
+    args = parser.parse_args()
+    if args.report_dir:
+        base = args.report_dir.resolve()
+        base.mkdir(mode=0o700, parents=True)
+    else:
+        base = Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-files-'))
     print(base,flush=True)
     result = {'passed':False,'checks':[]}
 
@@ -451,8 +533,8 @@ def main():
 
     try:
         with sync_playwright() as playwright:
-            default_session(base/'default',playwright,record)
-            result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record)
+            default_session(base/'default',playwright,record,args.profile)
+            result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record,args.profile)
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
     finally:
