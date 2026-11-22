@@ -1,5 +1,6 @@
 """Verify the product WebRTC controls and lease-owned worker on a private link."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -13,8 +14,7 @@ from uuid import uuid4
 from validation import wait
 from video_metrics import barcode
 from webrtc_compare import browser_frame
-
-ADDRESS = '198.18.0.1'
+from webrtc_network import ADDRESS, BROWSER_ADDRESS, browser_network, interrupted_media_link
 
 
 def bound_udp_addresses(pid):
@@ -50,10 +50,27 @@ def verify_media_runtime(pid, runtime, registry):
     assert b'GST_REGISTRY=' + os.fsencode(registry) in env and registry.is_file()
 
 
-def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime):
-    browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', env=env)
-    try:
+def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False):
+    with ExitStack() as stack:
+        executable = '/usr/bin/chromium'
+        expected_video = {'address': ADDRESS}
+        network_report = None
+        if split_network:
+            executable, namespace, network_report = stack.enter_context(browser_network(run, output))
+            expected_video['client_address'] = BROWSER_ADDRESS
+        client_address = expected_video.get('client_address', ADDRESS)
+        browser = playwright.chromium.launch(executable_path=executable, env=env)
+        stack.callback(browser.close)
         page = browser.new_page(viewport={'width': 1440, 'height': 920})
+        if split_network:
+            processes = browser.new_browser_cdp_session().send('SystemInfo.getProcessInfo')['processInfo']
+            browser_pid = next(process['id'] for process in processes if process['type'] == 'browser')
+            assert os.readlink(f'/proc/{browser_pid}/ns/net') == namespace
+            page.add_init_script("""globalThis.RTCPeerConnection = new Proxy(RTCPeerConnection, {
+                construct(target, args, newTarget) {
+                    return globalThis.measuredPeer = Reflect.construct(target, args, newTarget);
+                }
+            });""")
         link = (run / 'remote-url').read_text().strip()
         base = link.split('/#', 1)[0]
         offers, replies, leases = [], [], []
@@ -88,7 +105,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         canvas.wait_for()
         button = page.locator('#video-mode')
         assert button.is_visible()
-        assert page.request.get(base + '/session').json()['video'] == {'address': ADDRESS}
+        assert page.request.get(base + '/session').json()['video'] == expected_video
         assert post('/video/offer', {'lease': str(uuid4())}).status == 409
 
         def events(name):
@@ -109,6 +126,21 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             addresses = bound_udp_addresses(worker)
             assert addresses == {socket.inet_aton(ADDRESS)[::-1].hex().upper()}, addresses
             verify_media_runtime(worker, runtime, run / 'remote-video-registry.bin')
+            offer_addresses = {line.split()[4] for line in offers[-1]['offer'].splitlines()
+                               if line.startswith('a=candidate:')}
+            assert offer_addresses == {client_address}, offer_addresses
+            if split_network:
+                path = page.evaluate("""async () => {
+                    const reports = await measuredPeer.getStats();
+                    const transport = [...reports.values()].find(item => item.selectedCandidatePairId);
+                    const pair = reports.get(transport.selectedCandidatePairId);
+                    const candidate = reports.get(pair.remoteCandidateId);
+                    return {state: pair.state, received: pair.bytesReceived, address: candidate.address,
+                            type: candidate.candidateType, protocol: candidate.protocol};
+                }""")
+                assert (path['state'], path['address'], path['type'], path['protocol']) == (
+                    'succeeded', ADDRESS, 'host', 'udp') and path['received'] > 0, path
+                network_report.setdefault('selected_paths', []).append(path)
             workers.append(worker)
 
         def stopped(worker):
@@ -135,12 +167,13 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         key(2, True)
         page.screenshot(path=str(output / '01-direct-video.png'))
         initial = offers[0]
-        rejected = {**initial, 'id': str(uuid4()),
-                    'offer': re.sub(r'(a=candidate:[^\r\n]* )' + re.escape(ADDRESS) + r' ',
-                                    r'\g<1>192.0.2.1 ', initial['offer'])}
-        assert rejected['offer'] != initial['offer']
-        forbidden = post('/video/offer', rejected)
-        assert forbidden.status == 400 and forbidden.json()['error'] == 'video_candidate'
+        forbidden_addresses = ('192.0.2.1', ADDRESS) if split_network else ('192.0.2.1',)
+        for address in forbidden_addresses:
+            replaced = re.sub(r'(a=candidate:[^\r\n]* )' + re.escape(client_address) + r' ',
+                              lambda match: f'{match.group(1)}{address} ', initial['offer'])
+            assert replaced != initial['offer']
+            forbidden = post('/video/offer', {**initial, 'id': str(uuid4()), 'offer': replaced})
+            assert forbidden.status == 400 and forbidden.json()['error'] == 'video_candidate'
 
         button.click()
         stopped(workers[-1])
@@ -202,6 +235,17 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         canvas.wait_for()
         start()
         key(7, True)
+        if split_network:
+            with interrupted_media_link():
+                interrupted_at = time.monotonic()
+                stopped(workers[-1])
+                network_report['media_link_loss_to_rfb_ms'] = round((time.monotonic() - interrupted_at) * 1000, 1)
+                assert canvas.is_visible()
+                key(8, False)
+            start()
+            key(9, True)
+            network_report['original_rfb_connection_used_during_media_outage'] = len(leases) == 2
+            assert network_report['original_rfb_connection_used_during_media_outage']
         gateway = json.loads((run / 'remote.json').read_text())['pid']
         cmdline = Path(f'/proc/{gateway}/cmdline').read_bytes().split(b'\0')
         assert b'remote/gateway.py' in cmdline
@@ -211,13 +255,14 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         page.locator('body[data-state=disconnected], body[data-state=lost]').wait_for()
         wait(lambda: not page.locator('video').count(), 'browser withdraws video after gateway failure')
         assert (get_geometry()['id'], get_geometry()['pid']) == (original['id'], original['pid'])
-        return {'browser': browser.version, 'wire_signaling': {'workers_started': len(workers),
+        outcome = {'browser': browser.version, 'wire_signaling': {'workers_started': len(workers),
                 'worker_exit_after_stop_resize_and_disconnect': True, 'one_rfb_websocket': True,
-                'trusted_input_markers': [1, 2, 3, 4, 5, 6, 7], 'resized_width': 1120,
+                'trusted_input_markers': list(range(1, 10 if split_network else 8)), 'resized_width': 1120,
                 'lock_reaps_worker_and_blocks_offers': True,
                 'lock_notice_to_rfb_ms': lock_notice_ms,
                 'worker_exits_on_gateway_crash': True, 'udp_bound_only_to_configured_address': True,
                 'worker_uses_selected_media_runtime_and_session_registry': True,
                 'authentication_origin_candidate_and_stale_attempt_checks': True}}
-    finally:
-        browser.close()
+        if network_report is not None:
+            outcome['split_network'] = network_report
+        return outcome

@@ -23,7 +23,8 @@ from control_client import ControlClient
 from qt_runtime import prepare
 from validation import wait
 from webrtc_compare import compare_live
-from webrtc_gateway import ADDRESS, verify_gateway
+from webrtc_gateway import verify_gateway
+from webrtc_network import ADDRESS, BROWSER_ADDRESS, DESKTOP_INTERFACE, queue_stats, shape_link
 from webrtc_runtime import worker_environment
 from webrtc_switch import verify_switch
 
@@ -203,7 +204,8 @@ def video_receiver(session, size, browser_env, retransmission):
             web.join()
 
 
-def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle):
+def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle,
+            split_network):
     use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
@@ -233,6 +235,8 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
         launcher.write_text('#!/bin/sh\nexec ' + shlex.join([str(locker), str(commands)]) + '\n')
         launcher.chmod(0o700)
         session_command.extend(['--remote-video-address', ADDRESS, '--session-locker', launcher])
+        if split_network:
+            session_command.extend(['--remote-video-client-address', BROWSER_ADDRESS])
 
     with launch(session_command, session_env, output / 'session.log') as supervisor:
         def started():
@@ -277,7 +281,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
             if gateway_signaling:
                 with sync_playwright() as playwright:
                     outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands,
-                                                  media_runtime))
+                                                  media_runtime, split_network))
             elif switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
@@ -322,11 +326,15 @@ def main():
                       help='verify the product direct video route on the private test link')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='exercise gateway signaling from an installed bundle')
+    parser.add_argument('--split-network', action='store_true',
+                        help='place the browser and desktop on separate isolated network endpoints')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
     if args.installed_bundle and not args.gateway_signaling:
         parser.error('--installed-bundle requires --gateway-signaling')
+    if args.split_network and not args.gateway_signaling:
+        parser.error('--split-network requires --gateway-signaling')
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:
@@ -336,20 +344,21 @@ def main():
     result = {'passed': False, 'source': 'numbered Qt render fixture on the owned Luma output'
               if args.compare_rfb or args.switch_presentation or args.gateway_signaling else 'owned Luma host window with native Qt motion',
               'private_network_namespace': True}
+    rate = os.environ.get('LUMA_WEBRTC_TEST_RATE_KBIT')
+    interface = DESKTOP_INTERFACE if args.split_network else 'lo'
     try:
+        if rate:
+            shape_link(interface, rate)
         result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
-                              not args.without_rtx, args.installed_bundle), passed=True)
+                              not args.without_rtx, args.installed_bundle, args.split_network), passed=True)
     except Exception as error:
         result['error'] = repr(error)
         raise
     finally:
-        rate = os.environ.get('LUMA_WEBRTC_TEST_RATE_KBIT')
         if rate:
-            qdisc = subprocess.run(['tc', '-s', '-j', 'qdisc', 'show', 'dev', 'lo'],
-                                   capture_output=True, text=True, check=False)
             result['test_link'] = {'one_way_delay_ms': 20, 'random_loss_percent': 1,
-                                   'rate_kbit': int(rate), 'qdisc': json.loads(qdisc.stdout)
-                                   if qdisc.returncode == 0 else None}
+                                   'rate_kbit': int(rate), 'interface': interface,
+                                   'qdisc': queue_stats(interface)}
         (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
 
 

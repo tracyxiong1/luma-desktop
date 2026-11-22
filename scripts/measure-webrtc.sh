@@ -17,8 +17,5 @@ exec unshare --user --map-root-user --net bash -euc '
     ip link set luma-media up
     ip link set luma-peer up
     ip route add default dev luma-media
-    if [ -n "$LUMA_WEBRTC_TEST_RATE_KBIT" ]; then
-        tc qdisc add dev lo root netem delay 20ms loss 1% rate "${LUMA_WEBRTC_TEST_RATE_KBIT}kbit"
-    fi
     exec "$@"
 ' luma-media "$root/.local/venv/bin/python" "$root/scripts/measure-webrtc.py" "$@"

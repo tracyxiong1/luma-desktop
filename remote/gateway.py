@@ -154,7 +154,7 @@ class Handler(ProxyRequestHandler):
                         state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     if self.server.video:
-                        state['video'] = {'address': self.server.video.address}
+                        state['video'] = self.server.video.capability
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
                     state['files'] = CAPABILITY if self.server.files else None
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
@@ -799,13 +799,14 @@ def main():
     parser.add_argument('--microphone', action='store_true')
     parser.add_argument('--files', action='store_true')
     parser.add_argument('--video-address')
+    parser.add_argument('--video-client-address')
     parser.add_argument('--video-window', type=int)
     parser.add_argument('--video-runtime', type=Path)
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
         parser.error('Invalid remote source or exporter process identity')
     video_arguments = (args.video_address, args.video_window, args.video_runtime)
-    if any(value is not None for value in video_arguments) and (
+    if any(value is not None for value in (*video_arguments, args.video_client_address)) and (
             not all(video_arguments) or args.video_window <= 0):
         parser.error('Remote video requires an ICE address, host window and media runtime')
     server = LibProxyServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
@@ -860,7 +861,7 @@ def main():
     server.input_owner = InputOwner(server.runtime, args.source_epoch, args.exporter_pid,
                                     args.exporter_start_ticks, record)
     server.video = (RemoteVideo(ROOT, args.video_runtime, args.run / 'remote-video-registry.bin',
-                                args.video_address, os.environ['DISPLAY'], args.video_window,
+                                args.video_address, args.video_client_address, os.environ['DISPLAY'], args.video_window,
                                 server.input_owner, server.stopping, record)
                     if args.video_address else None)
     if (args.run / 'remote-source-fault.json').exists():

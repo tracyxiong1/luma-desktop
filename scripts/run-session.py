@@ -280,6 +280,8 @@ def main():
                         help="enable browser exchange with the session's Remote Inbox and Outbox")
     parser.add_argument("--remote-video-address",
                         help="enable direct video on an explicitly selected local private IPv4 address")
+    parser.add_argument("--remote-video-client-address",
+                        help="allow direct video to this private IPv4 address on the browser's machine")
     remote_mode.add_argument("--host-wayland", type=Path,
                              help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
@@ -318,6 +320,8 @@ def main():
         parser.error("--with-remote-files requires --with-remote")
     if args.remote_video_address and not args.with_remote:
         parser.error("--remote-video-address requires --with-remote")
+    if args.remote_video_client_address is not None and not args.remote_video_address:
+        parser.error("--remote-video-client-address requires --remote-video-address")
     if args.host_wayland is not None:
         args.host_wayland = args.host_wayland.expanduser().resolve()
         if not args.host_wayland.is_socket():
@@ -1118,6 +1122,8 @@ def main():
                               *(['--video-address', args.remote_video_address, '--video-window', host_window,
                                  '--video-runtime', os.environ.get('LUMA_WEBRTC_RUNTIME', str(ROOT / '.local/webrtc'))]
                                 if args.remote_video_address else []),
+                              *(['--video-client-address', args.remote_video_client_address]
+                                if args.remote_video_client_address is not None else []),
                               *(['--clipboard'] if args.with_remote_clipboard else [])],
                              f'remote-gateway-{remote_generation}', remote_environment)
             gateway_pids.add(gateway.pid)

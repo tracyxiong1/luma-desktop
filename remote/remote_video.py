@@ -27,13 +27,22 @@ def request_identity(data):
     return attempt, sequence
 
 
-def video_address(value):
+def private_video_address(value):
     address = IPv4Address(value)
-    if not (address.is_loopback or address.is_private) or address.is_unspecified or address.is_multicast:
-        raise ValueError('Video ICE requires a private IPv4 address owned by this host')
+    if (not (address.is_loopback or address.is_private) or address.packed[0] == 0
+            or address.is_multicast or address.is_reserved):
+        raise ValueError('Video ICE requires a private IPv4 unicast address')
+    return address
+
+
+def video_addresses(local, client):
+    local = private_video_address(local)
+    client = local if client is None else private_video_address(client)
+    if local != client and (local.is_loopback or client.is_loopback):
+        raise ValueError('Video ICE requires network addresses on both ends when the addresses differ')
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.bind((str(address), 0))
-    return str(address)
+        probe.bind((str(local), 0))
+    return str(local), str(client)
 
 
 def check_offer(offer, address):
@@ -128,8 +137,11 @@ class VideoJob:
 
 
 class RemoteVideo:
-    def __init__(self, root, runtime, registry, address, display, window, owner, stopping, record):
-        self.address = video_address(address)
+    def __init__(self, root, runtime, registry, address, client_address, display, window, owner, stopping, record):
+        self.address, self.client_address = video_addresses(address, client_address)
+        self.capability = {'address': self.address}
+        if self.client_address != self.address:
+            self.capability['client_address'] = self.client_address
         self.display, self.window = display, window
         self.owner, self.stopping, self.record = owner, stopping, record
         self.command = [root / '.local/venv/bin/python', root / 'scripts/webrtc_media_worker.py']
@@ -142,7 +154,7 @@ class RemoteVideo:
         revision = data.get('configuration_id')
         if type(revision) is not int:
             raise OwnerError('video_request', 400)
-        offer = check_offer(data.get('offer'), self.address)
+        offer = check_offer(data.get('offer'), self.client_address)
         with self.lock:
             if sequence <= connection.video_sequence:
                 raise OwnerError('stale_video', 409)
