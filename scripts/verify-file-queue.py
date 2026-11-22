@@ -169,6 +169,28 @@ def main():
             assert list(original_target.iterdir()) == [occupied] and good.read_text() == 'unchanged'
             check('retargeting a link during a real conflict prevents replacement and clears staging')
 
+            replace_link(original_target)
+            tab_input = dict(path=str(link), tab_drop=True, identity=identity(original_target))
+            pending = start(dict(operation='enqueue_batch', file_operation='move', items=[item(good)],
+                                 clipboard_destination=tab_input))
+            assert any(e.get('event') == 'batch_accepted' for e in finish(pending))
+            tab_batch = pending[1]['id']
+            active = start(dict(operation='run_batch', target_id=tab_batch))
+            while True:
+                event = message(active)
+                assert event is not None, 'the tab move exited before reporting the conflict'
+                if event.get('task', {}).get('state') == 'waiting_conflict':
+                    break
+            replace_link(other_target)
+            active[0].stdin.write(b'{"command":"choice","choice":"replace"}\n')
+            active[0].stdin.flush()
+            events = finish(active)
+            assert batch(events, tab_batch)['counts'] == {'failed': 1}
+            assert any('drop destination folder changed' in e.get('task', {}).get('message', '') for e in events)
+            assert good.read_text() == 'unchanged' and occupied.read_text() == 'existing destination'
+            assert list(original_target.iterdir()) == [occupied] and not list(other_target.iterdir())
+            check('retargeting a tab path during a real move conflict preserves the source and original destination')
+
             conflict=dest/'conflict';conflict.write_text('old destination')
             batch_id=enqueue([item(originals[0],dest/'before-cancel'),item(originals[1],conflict),item(originals[2],dest/'after-cancel')])
             active=start(dict(operation='run_batch',target_id=batch_id));seen=[]

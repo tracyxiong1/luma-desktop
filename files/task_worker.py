@@ -57,6 +57,20 @@ def resolve_drop_link(link, expected_directory=None):
     return directory
 
 
+def resolve_drop_tab(tab, expected_directory=None):
+    message = 'The drop destination folder changed; reopen the tab and try again'
+    try:
+        directory = Path(tab['path']).resolve(strict=True)
+        current = identity(directory)
+        if (not stat.S_ISDIR(current['mode'])
+                or any(current[key] != tab['identity'][key] for key in ('dev', 'ino'))
+                or (expected_directory is not None and directory != expected_directory)):
+            raise ValueError(message)
+    except (OSError, RuntimeError):
+        raise ValueError(message) from None
+    return directory
+
+
 def exists(path): return os.path.lexists(path)
 
 
@@ -308,6 +322,9 @@ class Task:
         drop_link = request.get('drop_link')
         if drop_link is not None:
             resolve_drop_link(drop_link, Path(destination).parent)
+        drop_tab = request.get('drop_tab')
+        if drop_tab is not None:
+            resolve_drop_tab(drop_tab, Path(destination).parent)
         if source==destination:raise ValueError('Choose a different destination')
         if stat.S_ISDIR(os.lstat(source).st_mode)and Path(os.path.realpath(destination)).is_relative_to(Path(os.path.realpath(source))):
             raise ValueError('A folder cannot be copied or moved inside itself')
@@ -335,6 +352,8 @@ class Task:
             raise ValueError('The destination folder changed')
         if drop_link is not None:
             resolve_drop_link(drop_link, parent)
+        if drop_tab is not None:
+            resolve_drop_tab(drop_tab, parent)
         if expected is not None and identity(source)!=expected:raise ValueError('The selected item changed before completion')
         self.update('committing')
         if replacement:

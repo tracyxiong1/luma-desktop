@@ -24,7 +24,7 @@ helpers = application.helpers
 
 
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
-             folder_row=False, move=False):
+             folder_row=False, move=False, tab_drop=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -84,6 +84,136 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('sleep', .08, 'mousemove', dest[0]+2, dest[1])
         if ready:
             wait(ready, 'actual destination accepts the file drag')
+
+    if tab_drop:
+        target = source.parent/'Destination'
+        target.mkdir()
+        activate(files_id)
+        application.navigate(desk, source)
+        application.expect_tabs(run, [source], 0)
+        desk.send('key', 'ctrl+t')
+        application.expect_tabs(run, [source, source], 1)
+        application.navigate(desk, target)
+        paths = [source, target]
+        application.expect_tabs(run, paths, 1)
+        desk.send('key', 'ctrl+Tab')
+        application.expect_tabs(run, paths, 0)
+
+        first = source/'a #%.txt'
+        second = next(path for path in source.iterdir() if path != first)
+        initial_inode = first.stat().st_ino
+        clipboard = control.request('metrics')['clipboard_generation']
+
+        def settled(after=-1):
+            state = files()
+            return (state['generation'] > after and state['generation'] == state['ui']['generation']
+                    and not state['busy'] and not state['ui']['busy'] and not state['task_busy'])
+
+        def row_point(path):
+            wait(settled, 'Files model and row geometry are current')
+            display_name = os.fsencode(path.name).decode('utf-8', 'replace')
+            row = wait(lambda: next((r for r in files()['ui']['visibleRows'] if r['name'] == display_name), None),
+                       'the source row is drawn')
+            return point(files_id, row['geometry'], .4)
+
+        def tab_point():
+            ui = files()['ui']
+            tab = next((t for t in ui.get('tabTargets', []) if t['index'] == 1), None)
+            if tab:
+                return point(files_id, tab['geometry'])
+            # The older build has two 100px tabs and exposes only the strip.
+            return point(files_id, ui['tabs'], 154/ui['tabs']['width'])
+
+        def highlighted(mode):
+            return any(t['index'] == 1 and t['mode'] == mode for t in files()['ui'].get('tabTargets', []))
+
+        def start_local(path, moving=False):
+            origin = row_point(path)
+            desk.send('mousemove', *origin)
+            wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches Files')
+            if moving:
+                desk.send('keydown', 'Shift_L')
+            drag(origin, tab_point(), None)
+
+        def finish(moving=False):
+            desk.send('mouseup', 1)
+            if moving:
+                desk.send('keyup', 'Shift_L')
+            wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the drag no longer has a pointer grab')
+
+        generation = files()['generation']
+        start_local(first)
+        if 'tabTargets' in files()['ui']:
+            wait(lambda: highlighted('copy'), 'the inactive tab highlights the copy target')
+        finish()
+        wait(lambda: (target/first.name).exists() and settled(generation), 'drop copies into the inactive tab directory')
+        assert first.stat().st_ino == initial_inode and (target/first.name).read_bytes() == first.read_bytes()
+        application.expect_tabs(run, paths, 0)
+        record('a Files drag copies to an inactive tab without switching away from the source')
+
+        generation = files()['generation']
+        start_local(second, moving=True)
+        wait(lambda: highlighted('move'), 'the inactive tab highlights the move target')
+        if not desk.remote and not xwayland:
+            capture(desk.session['display'], desk.session['xauthority'], run.parent/'files-tab-drop.png',
+                    desk.session['host_window'])
+        finish(moving=True)
+        wait(lambda: not second.exists() and (target/second.name).exists() and settled(generation),
+             'Shift drop moves into the inactive tab directory')
+        button = wait(lambda: (v := files()['ui']['undoTask']) and v['enabled'] and v, 'Undo is enabled')
+        generation = files()['generation']
+        desk.send('mousemove', *point(files_id, button), 'click', 1)
+        wait(lambda: second.exists() and not (target/second.name).exists() and settled(generation),
+             'Undo restores the second source')
+        application.expect_tabs(run, paths, 0)
+        record('Shift moves into the inactive tab and Undo restores the original source')
+
+        source_started = gtk_state()['file_drags_started']
+        origin = gtk_point('file_drag_source')
+        desk.send('mousemove', *origin)
+        wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches GTK')
+        generation = files()['generation']
+        drag(origin, tab_point(), lambda: highlighted('copy'),
+             lambda: gtk_state()['file_drags_started'] > source_started)
+        finish()
+        wait(lambda: settled(generation) and all((target/p.name).exists() for p in external.iterdir()),
+             'external URI list copies to the inactive tab')
+        assert all((target/p.name).read_bytes() == p.read_bytes() for p in external.iterdir())
+        assert control.request('metrics')['clipboard_generation'] == clipboard
+        record('GTK copies both files and keeps the clipboard generation and active tab')
+
+        activate(files_id)
+        start_local(second, moving=True)
+        wait(lambda: highlighted('move'), 'the original directory is pinned while the pointer is held')
+        original = target.with_name('Original destination')
+        target.rename(original)
+        target.mkdir()
+        finish(moving=True)
+        wait(lambda: 'drop destination' in files()['task_message'].lower() and not files()['task_busy'],
+             'the queued tab move refuses the replaced destination')
+        assert second.exists() and not list(target.iterdir()) and not (original/second.name).exists()
+        record('a directory replaced during the gesture cannot receive or remove the source')
+
+        desk.send('key', 'ctrl+Tab')
+        application.expect_tabs(run, paths, 1)
+        desk.send('key', 'ctrl+Tab')
+        application.expect_tabs(run, paths, 0)
+        start_local(second, moving=True)
+        wait(lambda: highlighted('move'), 'reopening the tab accepts the new directory identity')
+        if desk.remote:
+            before = {batch['id'] for batch in files()['batches']}
+            desk.remote.close(control)
+            wait(lambda: not highlighted('move'), 'losing the lease cancels the tab drop')
+            assert second.exists() and not list(target.iterdir()) and {batch['id'] for batch in files()['batches']} == before
+            desk.remote = RemoteInput(desk.session, run, control)
+            activate(files_id)
+            start_local(second, moving=True)
+            wait(lambda: highlighted('move'), 'the new lease can start a fresh tab drop')
+            record('retiring an RFB lease cancels the held tab drop before admission')
+        finish(moving=True)
+        wait(lambda: not second.exists() and (target/second.name).exists(), 'a fresh drop moves into the reopened tab')
+        record('reopening the inactive tab permits a new drag to the replacement directory')
+        return
 
     if move:
         folder = source/'Target'
@@ -666,6 +796,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
+    parser.add_argument('--tab-drop', action='store_true', help='copy and move into an inactive Files tab')
     backend = parser.add_mutually_exclusive_group()
     backend.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
     backend.add_argument('--xwayland-source', action='store_true', help='exercise XWayland GTK to Files copy drags')
@@ -675,6 +806,8 @@ def main():
         parser.error('--folder-row exercises a regular GTK source; use --xwayland-source for X11')
     if args.move and (args.folder_row or args.xwayland_source or args.xwayland_incremental):
         parser.error('--move uses a Files source; use --xwayland for an X11 comparison target')
+    if args.tab_drop and (args.folder_row or args.move or args.xwayland or args.xwayland_incremental):
+        parser.error('--tab-drop runs separately, with an optional --xwayland-source')
     xwayland_source = args.xwayland_source or args.xwayland_incremental
     xwayland = args.xwayland or xwayland_source
     base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -702,7 +835,7 @@ def main():
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
                   xwayland_source=xwayland_source, incremental=args.xwayland_incremental,
                   folder_row=args.folder_row,
-                  move=args.move,
+                  move=args.move, tab_drop=args.tab_drop,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -719,7 +852,7 @@ def main():
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
-                             args.folder_row, args.move)
+                             args.folder_row, args.move, args.tab_drop)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

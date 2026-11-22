@@ -35,6 +35,51 @@ ApplicationWindow {
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
+    component FileDropArea: DropArea {
+        id: area
+        property int tabId: 0
+        property int row: -1
+        property int generation: -1
+        property string mode: ""
+        property var rowAt: function(event) { return -1; }
+        readonly property bool showingTarget: containsDrag && generation === browser.generation
+        function offersCopy(drag) {
+            return !root.chromeBlocked && !previewDialog.visible
+                && drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
+        }
+        function clearTarget() {
+            fileTasks.clearFileDrop(area)
+            row = -1
+            generation = -1
+            mode = ""
+        }
+        function updateTarget(drag, entering) {
+            const index = rowAt(drag)
+            const supported = offersCopy(drag)
+            const action = supported ? fileTasks.hoverFileDrop(area, tabId, index, drag.source || null) : ""
+            if (action.length) {
+                row = index
+                generation = browser.generation
+                mode = action
+                drag.accept(Qt.CopyAction)
+            } else {
+                clearTarget()
+                // Keep tracking a matching drag across invalid file rows.
+                if (supported && entering) drag.accept(Qt.CopyAction)
+                else drag.accepted = false
+            }
+        }
+        onEntered: drag => updateTarget(drag, true)
+        onPositionChanged: drag => updateTarget(drag, false)
+        onExited: clearTarget()
+        onDropped: drop => {
+            if (offersCopy(drop) && fileTasks.dropFiles(area, tabId, rowAt(drop), drop.source || null,
+                                                       drop.getDataAsArrayBuffer("text/uri-list")))
+                drop.accept(Qt.CopyAction)
+            else drop.accepted = false
+            clearTarget()
+        }
+    }
     Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
     Shortcut { sequence: "Ctrl+N"; onActivated: fileWindows.newWindow(browser) }
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
@@ -351,6 +396,8 @@ ApplicationWindow {
                         id: tabButton
                         required property int index
                         required property var modelData
+                        objectName: "file-tab-" + index
+                        readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
                         width: Math.min(220, Math.max(100, implicitWidth))
                         height: root.compactHeight ? 28 : 36
                         text: modelData.title
@@ -358,7 +405,32 @@ ApplicationWindow {
                         checkable: true
                         Accessible.name: "Tab " + modelData.title
                         onClicked: browser.switchTab(index)
-                        contentItem: Label { text: tabButton.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideMiddle }
+                        contentItem: Label {
+                            text: tabButton.text
+                            textFormat: Text.PlainText
+                            color: theme.tokens.colors.text
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideMiddle
+                        }
+                        Label {
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 3
+                            visible: tabButton.dropMode === "move"
+                            text: "Move"
+                            font.pixelSize: theme.tokens.font.caption
+                            color: theme.tokens.colors.text
+                            background: Rectangle { color: theme.tokens.colors.surface }
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: tabButton.dropMode.length > 0
+                            color: "transparent"
+                            border.color: theme.tokens.colors.focus
+                            border.width: 2
+                            radius: 3
+                        }
+                        FileDropArea { id: tabDrop; anchors.fill: parent; tabId: tabButton.modelData.id }
                         ToolTip {
                             id: tabTip
                             visible: tabButton.hovered
@@ -518,56 +590,17 @@ ApplicationWindow {
                         Drag.active = true
                     }
                     Item { id: fileDragSource }
-                    DropArea {
+                    FileDropArea {
                         id: fileDrop
                         parent: listing
                         anchors.fill: parent
-                        property int folderRow: -1
-                        property int generation: -1
-                        property string mode: ""
-                        readonly property bool showingTarget: containsDrag && generation === browser.generation
-                        function offersCopy(drag) {
-                            return !root.chromeBlocked && !previewDialog.visible
-                                && drag.formats.indexOf("text/uri-list") >= 0
-                                && (drag.supportedActions & Qt.CopyAction) && fileTasks.canDropFiles()
+                        readonly property int folderRow: {
+                            const item = listing.itemAtIndex(row)
+                            return item && item.entryInfo.directory ? row : -1
                         }
-                        function rowAt(event) {
+                        rowAt: function(event) {
                             const point = listing.mapToItem(listing.contentItem, event.x, event.y)
                             return listing.indexAt(point.x, point.y)
-                        }
-                        function updateTarget(drag, entering) {
-                            const index = rowAt(drag)
-                            const supported = offersCopy(drag)
-                            const action = supported ? fileTasks.hoverFileDrop(index, drag.source || null) : ""
-                            if (action.length) {
-                                const item = listing.itemAtIndex(index)
-                                folderRow = item && item.entryInfo.directory ? index : -1
-                                generation = browser.generation
-                                mode = action
-                                drag.accept(Qt.CopyAction)
-                            } else {
-                                clearTarget()
-                                // Track matching drags even when they first cross an invalid row.
-                                // The following move and the drop still require a valid destination.
-                                if (supported && entering) drag.accept(Qt.CopyAction)
-                                else drag.accepted = false
-                            }
-                        }
-                        function clearTarget() {
-                            fileTasks.clearFileDrop()
-                            folderRow = -1
-                            generation = -1
-                            mode = ""
-                        }
-                        onEntered: drag => updateTarget(drag, true)
-                        onPositionChanged: drag => updateTarget(drag, false)
-                        onExited: clearTarget()
-                        onDropped: drop => {
-                            if (offersCopy(drop) && fileTasks.dropFiles(rowAt(drop), drop.source || null,
-                                                                       drop.getDataAsArrayBuffer("text/uri-list")))
-                                drop.accept(Qt.CopyAction)
-                            else drop.accepted = false
-                            clearTarget()
                         }
                     }
                     Rectangle {
@@ -774,6 +807,11 @@ ApplicationWindow {
             let rows = [];
             let locations = [];
             let crumbs = [];
+            let tabTargets = [];
+            for (let item of tabs.contentItem.children) {
+                if (item.objectName && item.objectName.indexOf("file-tab-") === 0)
+                    tabTargets.push({index: item.index, mode: item.dropMode, geometry: box(item)});
+            }
             for (let item of listing.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("file-row-") === 0)
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item), dropTarget: item.dropTarget});
@@ -811,7 +849,7 @@ ApplicationWindow {
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
-            tabs: box(tabs), listingFocused: listing.activeFocus, fileDropActive: fileDrop.showingTarget,
+            tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,

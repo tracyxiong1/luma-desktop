@@ -18,6 +18,7 @@ MAX_BYTES = 4 * 1024 * 1024
 class FileDrag:
     owner: QObject
     origin: QObject
+    directory_identity: dict
     payload: bytes
     items: list
     operation: str
@@ -87,11 +88,11 @@ class FileClipboard(QObject):
             self.clipboard.clear()
         self.changed.emit()
 
-    def begin_drag(self, owner, origin, items, operation):
+    def begin_drag(self, owner, origin, directory_identity, items, operation):
         if self.drag_offer is not None:
             return ''
         payload = self.offer_payload(items)
-        self.drag_offer = FileDrag(owner, origin, payload, items, operation)
+        self.drag_offer = FileDrag(owner, origin, directory_identity, payload, items, operation)
         return payload.decode('ascii')
 
     def end_drag(self, owner):

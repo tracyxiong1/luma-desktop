@@ -122,6 +122,9 @@ class Browser(QAbstractListModel):
     def current(self):
         return self._tabs[self._active]
 
+    def tab_by_id(self, identity):
+        return next((tab for tab in self._tabs if tab.identity == identity), None)
+
     def roleNames(self):
         return {self.EntryRole: b'entryInfo'}
 

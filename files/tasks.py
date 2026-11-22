@@ -158,13 +158,14 @@ class FileTasks(QObject):
 
     @Slot(QObject, bool, result=str)
     def beginFileDrag(self, origin, moving):
-        if self.closing or self.browser.busy or not self.clipboard or origin is None:
+        tab = self.browser.current
+        if self.closing or tab.loading or not tab.directory_identity or not self.clipboard or origin is None:
             return ''
         items = self.selected_items()
         if not items:
             return ''
         try:
-            return self.clipboard.begin_drag(self, origin, items, 'move' if moving else 'copy')
+            return self.clipboard.begin_drag(self, origin, tab.directory_identity, items, 'move' if moving else 'copy')
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()
@@ -175,15 +176,9 @@ class FileTasks(QObject):
         if self.clipboard:
             self.clipboard.end_drag(self)
 
-    @Slot(result=bool)
-    def canDropFiles(self):
-        tab = self.browser.current
-        return bool(not self.closing and self.clipboard and not tab.loading and tab.directory_identity)
-
-    def drop_target(self, index):
-        if not self.canDropFiles():
+    def drop_target(self, tab, index, on_tab):
+        if self.closing or not self.clipboard or tab is None or tab.loading or not tab.directory_identity:
             return None
-        tab = self.browser.current
         if not -1 <= index < len(tab.rows):
             return None
         row = tab.rows[index] if index >= 0 else None
@@ -202,36 +197,44 @@ class FileTasks(QObject):
                 return dict(path=row['_path'], identity=identity, folder_row=True, link_identity=row['_identity'])
             identity = {name: row['_identity'][name] for name in ('dev', 'ino')}
             return dict(path=row['_path'], identity=identity, folder_row=True)
-        if tab.read_only or (source is not None and source.owner is self):
+        if tab.read_only or (source is not None and source.owner is self
+                             and tab.directory_identity == source.directory_identity):
             return None
-        return dict(path=tab.path, identity=tab.directory_identity)
+        target = dict(path=tab.path, identity=tab.directory_identity)
+        if on_tab:
+            target['tab_drop'] = True
+        return target
 
-    @Slot(int, QObject, result=str)
-    def hoverFileDrop(self, index, origin):
-        target = self.drop_target(index)
-        self._drop_hover = None
+    @Slot(QObject, int, int, QObject, result=str)
+    def hoverFileDrop(self, area, tab_id, index, origin):
+        tab = self.browser.tab_by_id(tab_id) if tab_id else self.browser.current
+        target = self.drop_target(tab, index, bool(tab_id))
+        self.clearFileDrop(area)
         if target is None:
             return ''
         source = self.clipboard.drag_offer
         mode = source.operation if source is not None else 'copy'
         if mode == 'move' and source.origin is not origin:
             return ''
-        self._drop_hover = (self.browser.current, target, source)
+        self._drop_hover = (area, tab, target, source)
         return mode
 
-    @Slot()
-    def clearFileDrop(self):
-        self._drop_hover = None
+    @Slot(QObject)
+    def clearFileDrop(self, area):
+        if self._drop_hover is not None and self._drop_hover[0] is area:
+            self._drop_hover = None
 
-    @Slot(int, QObject, QByteArray, result=bool)
-    def dropFiles(self, index, origin, payload):
-        hover, self._drop_hover = self._drop_hover, None
-        if hover is None:
+    @Slot(QObject, int, int, QObject, QByteArray, result=bool)
+    def dropFiles(self, area, tab_id, index, origin, payload):
+        hover = self._drop_hover
+        if hover is None or hover[0] is not area:
             return False
-        tab, target, source = hover
+        self._drop_hover = None
+        _, tab, target, source = hover
+        current = self.browser.tab_by_id(tab_id) if tab_id else self.browser.current
         payload = bytes(payload)
         try:
-            if tab is not self.browser.current or self.drop_target(index) != target:
+            if tab is not current or self.drop_target(current, index, bool(tab_id)) != target:
                 raise ValueError('The drop destination changed.')
             if self.clipboard.drag_offer is not source:
                 raise ValueError('The file drag changed.')
@@ -246,11 +249,13 @@ class FileTasks(QObject):
         view_path = tab.path
 
         def admitted(accepted):
-            # A link can point outside the directory watcher. Refresh the original
-            # view after rejection so a later drag can select its current target.
-            if (not accepted and not self.closing and tab is self.browser.current
-                    and tab.path == view_path and not tab.loading):
+            if accepted or self.closing or tab.path != view_path or tab.loading:
+                return
+            # The destination can change outside the running directory watcher.
+            if tab is self.browser.current:
                 self.browser.refresh()
+            elif tab_id and tab.directory_identity is target['identity']:
+                tab.directory_identity = None
 
         self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=target)
         return True
