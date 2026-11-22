@@ -33,6 +33,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--held-read', action='store_true')
     parser.add_argument('--large-directory', action='store_true')
+    parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
     parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
@@ -94,7 +95,8 @@ def main():
         print(name, flush=True)
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
-        environment = dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1') if args.orca_runtime else None
+        environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
+                       if args.orca_runtime or args.scan_stability else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -392,6 +394,75 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.scan_stability:
+                scan = fixture/'Scan'
+                scan.mkdir()
+                for name in ('b.txt', 'm.txt', 'y.txt'):
+                    (scan/name).write_text('old')
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(scan))
+                ev('key', 'Return')
+                loaded(scan)
+                click('sort')
+                wait(lambda: files()['ui']['sortPopupVisible'], 'sorting menu opens')
+                ev('key', 'Home', 'Return')
+                wait(lambda: files()['sort'] == 0 and not files()['ui']['sortPopupVisible'], 'sort by Name')
+                loaded(scan)
+                if files()['descending']:
+                    click('descending')
+                    wait(lambda: not files()['descending'], 'sort ascending')
+                    loaded(scan)
+                choose('m.txt', False)
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
+
+                def object_path(name, size=3):
+                    return actor.node(f'{name}, File, {size} B')['path']
+
+                def refreshed(previous, matches):
+                    def observed():
+                        view = files()
+                        if (view['generation'] <= previous or view['busy']
+                                or view['ui']['generation'] != view['generation'] or view['ui']['busy']):
+                            return None
+                        return view if matches(view['rows']) else None
+                    view = wait(observed, 'real scan publishes the expected rows')
+                    assert [view['rows'][i]['name'] for i in view['selected_rows']] == ['m.txt']
+
+                original_paths = {name: object_path(name) for name in ('b.txt', 'm.txt', 'y.txt')}
+                before = files()['generation']
+                ev('key', 'ctrl+r')
+                refreshed(before, lambda rows: len(rows) == 3)
+                actual = {name: object_path(name) for name in original_paths}
+                assert actual == original_paths, (original_paths, actual)
+                record('Ctrl+R with no directory changes keeps existing accessible row objects', objects=actual)
+
+                before = files()['generation']
+                inserted = scan/'aa.txt'
+                inserted.write_text('new')
+                refreshed(before, lambda rows: [row['name'] for row in rows] == ['aa.txt', *original_paths])
+                assert {name: object_path(name) for name in original_paths} == original_paths
+                assert object_path(inserted.name) not in original_paths.values()
+                record('watcher inserts a file before the selection and keeps the original accessible rows')
+
+                before = files()['generation']
+                (scan/'m.txt').write_text('updated')
+                refreshed(before, lambda rows: any(row['name'] == 'm.txt' and row['size'] == 7 for row in rows))
+                assert object_path('m.txt', 7) == original_paths['m.txt']
+                record('watcher updates the size on the same selected accessible row')
+
+                before = files()['generation']
+                inserted.unlink()
+                refreshed(before, lambda rows: [row['name'] for row in rows] == list(original_paths))
+                assert not actor.find('aa.txt, File, 3 B')
+                assert {name: object_path(name, 7 if name == 'm.txt' else 3)
+                        for name in original_paths} == original_paths
+                record('watcher removes a row and preserves the original accessible objects')
+                actor.close()
+                actor = None
+                ev('key', 'alt+Left')
+                loaded(fixture)
             if args.undo_file_batch:
                 source, output = (fixture/name for name in ('Undo input', 'Undo output'))
                 source.mkdir()

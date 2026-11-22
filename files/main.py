@@ -1,6 +1,7 @@
 """Independent native Files application; directory I/O stays in scan workers."""
 import argparse
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 import json
 import os
 from pathlib import Path
@@ -289,6 +290,47 @@ class Browser(QAbstractListModel):
         tab.anchor = saved.anchor[0] if matches(saved.anchor) else tab.selected
         tab.selection_pending = False
 
+    def apply_scan_rows(self, tab, rows, previous_selection, same_directory):
+        previous_names = [row['_name'] for row in tab.rows]
+        names = [row['_name'] for row in rows]
+        if same_directory and previous_names != names:
+            previous_files, files = set(previous_names), set(names)
+            same_directory = ([name for name in previous_names if name in files]
+                              == [name for name in names if name in previous_files])
+        if not same_directory:
+            self.beginResetModel()
+            tab.rows = rows
+            self.endResetModel()
+            return
+
+        if previous_names != names:
+            changes = SequenceMatcher(None, previous_names, names, autojunk=False).get_opcodes()
+            # Apply edits from the end so the remaining old indices stay valid.
+            for operation, first, end, start_new, end_new in reversed(changes):
+                if operation == 'equal':
+                    continue
+                if first != end:
+                    self.beginRemoveRows(QModelIndex(), first, end - 1)
+                    del tab.rows[first:end]
+                    self.endRemoveRows()
+                if start_new != end_new:
+                    self.beginInsertRows(QModelIndex(), first, first + end_new - start_new - 1)
+                    tab.rows[first:first] = rows[start_new:end_new]
+                    self.endInsertRows()
+
+        selection_changes = previous_selection ^ tab.selection
+        previous_rows, tab.rows = tab.rows, rows
+        first = None
+        for index, (previous, current) in enumerate(zip(previous_rows, rows)):
+            if previous != current or current['_name'] in selection_changes:
+                if first is None:
+                    first = index
+            elif first is not None:
+                self.dataChanged.emit(self.index(first, 0), self.index(index - 1, 0), [self.EntryRole])
+                first = None
+        if first is not None:
+            self.dataChanged.emit(self.index(first, 0), self.index(len(rows) - 1, 0), [self.EntryRole])
+
     def cancel(self):
         self._refresh.stop()
         if self._process:
@@ -418,8 +460,9 @@ class Browser(QAbstractListModel):
                         return
                     elif message['event'] == 'done':
                         complete = True
-                        self.beginResetModel()
-                        tab.rows, tab.read_only, tab.loading = pending, message['read_only'], False
+                        same_directory = tab.directory_identity == message['directory_identity']
+                        previous_selection = tab.selection.copy()
+                        tab.read_only, tab.loading = message['read_only'], False
                         tab.directory_identity = message['directory_identity']
                         tab.breadcrumb_targets = (request['path'], message.get('breadcrumb_targets', []))
                         by_name = {row['_name']: row for row in pending}
@@ -436,7 +479,7 @@ class Browser(QAbstractListModel):
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
                         places_changed = self._places != message['places']
                         self._places = message['places']
-                        self.endResetModel()
+                        self.apply_scan_rows(tab, pending, previous_selection, same_directory)
                         if places_changed:
                             self.placesChanged.emit()
                         tab.watching = message['watching']
