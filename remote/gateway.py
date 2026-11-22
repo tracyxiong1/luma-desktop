@@ -43,6 +43,7 @@ FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/
 @dataclass
 class Connection:
     browser_lease: str
+    receipts: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     lease: object = None
@@ -598,7 +599,8 @@ class Handler(ProxyRequestHandler):
                 owner.verify_target(target)
                 raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 stats = proxy(self.request, target, lambda: connection.stop.is_set() or
-                              self.server.stopping.is_set() or not owner.pump_allowed(lease))
+                              self.server.stopping.is_set() or not owner.pump_allowed(lease),
+                              receipts=connection.receipts)
         except OwnerError as error:
             stats = {'reason': error.reason}
         except OSError:
@@ -736,7 +738,7 @@ class Handler(ProxyRequestHandler):
             if self.server.stopping.is_set() or not readiness['input_ready'] or readiness['input_state'] != 'fenced':
                 return self.json_response(409 if readiness['input_state'] in ('active', 'draining', 'fenced') else 503,
                                           {'error': 'input_unavailable', **readiness})
-            connection = Connection(lease)
+            connection = Connection(lease, receipts=params.get('receipt') == ['1'])
             self.connection_context = connection
             with self.server.state_lock:
                 self.server.connection = connection

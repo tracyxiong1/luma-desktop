@@ -204,33 +204,36 @@ def upgrade(page, lease):
     })''', lease)
 
 
-def check_desktop_input(desk, value):
+def check_desktop_input(desk, value, dpr):
     page, control = desk.page, desk.control
     canvas = page.locator('canvas')
     state = control.state()['state']
     window = next(window for window in state['windows'] if window['app_id'] == 'org.luma.Probe')
     scale = state['outputs'][0]['scale']
+    assert scale == dpr
     x, y = round((window['x']+20)*scale), round((window['y']+120)*scale)
+    width, height = round(360*scale), round(72*scale)
     box = canvas.bounding_box()
     dimensions = canvas.evaluate('canvas => [canvas.width, canvas.height]')
+    assert dimensions == [round(1280*dpr), round(800*dpr)]
     wait(lambda: canvas.evaluate('''(canvas, [x, y]) => {
         const pixel = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
         return pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180 && pixel[3] === 255;
     }''', [x,y]), 'the Notes client area is visible in the decoded framebuffer')
     # Compare the text area only. The desktop clock and the caret can change
     # independently of this input.
-    canvas.evaluate('''(canvas, [x, y]) => {
-        window.notesBefore = canvas.getContext('2d').getImageData(x, y, 360, 72).data;
-    }''', [x,y])
+    canvas.evaluate('''(canvas, [x, y, width, height]) => {
+        window.notesBefore = canvas.getContext('2d').getImageData(x, y, width, height).data;
+    }''', [x,y,width,height])
     page.mouse.click(box['x']+box['width']/dimensions[0]*(window['x']+100)*scale,
                      box['y']+box['height']/dimensions[1]*(window['y']+180)*scale)
     page.keyboard.type(value, delay=40)
     notes = desk.run/'input.txt'
     wait(lambda: notes.exists() and value in notes.read_text(), 'isolated Notes receives shaped-link input')
-    wait(lambda: canvas.evaluate('''(canvas, [x, y]) => {
-        const later = canvas.getContext('2d').getImageData(x, y, 360, 72).data;
+    wait(lambda: canvas.evaluate('''(canvas, [x, y, width, height]) => {
+        const later = canvas.getContext('2d').getImageData(x, y, width, height).data;
         return later.reduce((count, byte, index) => count + Number(byte !== window.notesBefore[index]), 0) > 120;
-    }''', [x,y]), 'Notes text changes decoded framebuffer pixels')
+    }''', [x,y,width,height]), 'Notes text changes decoded framebuffer pixels')
 
 
 def degraded_desktop(desk, proxy, record):
@@ -263,7 +266,7 @@ def degraded_desktop(desk, proxy, record):
 
 
 def impaired_link(desk, destination, proxy, log, firefox, result, record, *, expect_automatic=False,
-                  expect_bandwidth=False, interact=False):
+                  expect_bandwidth=False, interact=False, dpr=1):
     page = desk.page
     if not firefox:
         page.context.grant_permissions(['microphone'], origin=desk.base)
@@ -321,7 +324,7 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     expect(button).to_have_attribute('aria-pressed', 'true')
     record('remote PulseAudio receives the known tone and the shaped link delivers at least 90% of captured frames')
     if interact:
-        check_desktop_input(desk, 'Luma shaped link')
+        check_desktop_input(desk, 'Luma shaped link', dpr)
         record('keyboard input reaches Notes and the shaped desktop displays the updated pixels')
 
     channel['blocked'] = {'up'}
@@ -349,7 +352,7 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
         assert 7 in page.evaluate('desktopWire.encodings.at(-1)')
         expect(button).to_have_attribute('aria-pressed', 'false')
         assert 'Luma shaped link' in (desk.run/'input.txt').read_text()
-        check_desktop_input(desk, 'Reconnected input')
+        check_desktop_input(desk, 'Reconnected input', dpr)
         record('a later reconnect selects Tight again and displays new input in the original Notes window')
 
 
@@ -366,13 +369,15 @@ def main():
     mode.add_argument('--expect-automatic', action='store_true', help='require Tight on a delayed RFB handshake')
     mode.add_argument('--expect-bandwidth', action='store_true', help='require Tight on slow startup downloads')
     parser.add_argument('--degrade-desktop', action='store_true', help='apply the profile after the direct desktop connects')
+    parser.add_argument('--dpr', type=float, choices=(1,1.25,1.5,2), default=1)
     args = parser.parse_args()
     if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
     session_root = args.session_root.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix='remote-microphone-', dir=ROOT/'.local'))
     print(root, flush=True)
-    paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/connection-health.js', 'remote/index.html',
+    paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/connection-health.js',
+             'remote/transport.py', 'remote/index.html',
              'remote/style.css', 'remote/viewer.js', 'remote/microphone.js', 'remote/microphone-processor.js']
     result = dict(passed=False, checks=[], source_sha256={
         name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in paths})
@@ -413,8 +418,13 @@ def main():
                 result['desktop_shaped'] = args.shape_desktop
             browser = BrowserFixture(run, playwright, firefox=bool(firefox), firefox_executable=firefox,
                 firefox_prefs={'media.navigator.permission.disabled': True} if firefox else None,
+                device_scale_factor=args.dpr,
                 environment=dict(source.client_environment(), HOME=str(browser_home), PULSE_SOURCE=MICROPHONE_SOURCE))
             try:
+                if not firefox and args.dpr != 1:
+                    cdp = browser.page.context.new_cdp_session(browser.page)
+                    cdp.send('Emulation.setDeviceMetricsOverride',
+                             {'width':1440, 'height':1040, 'deviceScaleFactor':args.dpr, 'mobile':False})
                 digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
                 assert digest == session['compositor_build']['sha256']
                 result.update(browser=browser.browser.version, running_core_sha256=digest,
@@ -509,7 +519,25 @@ def main():
                         });
                         observer.observe(document, {childList:true, subtree:true});
                     })()''')
-                desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
+                try:
+                    desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
+                except Exception:
+                    result['startup_failure'] = browser.page.evaluate('''() => ({
+                        state: document.body.dataset.state,
+                        status: document.querySelector('#status').textContent,
+                        reason: document.body.dataset.healthReason,
+                        failure: JSON.parse(document.body.dataset.healthDetails ?? 'null'),
+                        wire: window.desktopWire ?? null,
+                    })''')
+                    result['startup_failure']['outputs'] = control.state()['state']['outputs']
+                    if proxy:
+                        result['startup_failure']['relay'] = [
+                            {key: state[key] for key in ('sent_down','queued_down','peak_queued_down')}
+                            for state in proxy.connections if state.get('channel') == '/websocket'
+                        ]
+                    raise
+                result['dpr'] = browser.page.evaluate('devicePixelRatio')
+                assert result['dpr'] == args.dpr
                 browser.focus()
                 with (root/'recording.log').open('wb') as log:
                     if proxy:
@@ -520,7 +548,7 @@ def main():
                                 impaired_link(desk, destination, proxy, log, firefox, result, record,
                                               expect_automatic=args.expect_automatic,
                                               expect_bandwidth=args.expect_bandwidth,
-                                              interact=args.shape_desktop)
+                                              interact=args.shape_desktop, dpr=args.dpr)
                         finally:
                             result['desktop'] = desk.status_snapshot()
                             result['desktop'].update(browser.page.evaluate('''() => ({
@@ -544,6 +572,12 @@ def main():
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox)
             finally:
                 browser.close()
+        if proxy and args.shape_desktop:
+            last = json.loads((run/'remote-transport.json').read_text())
+            result['transport'] = {key: last[key] for key in ('pong_count', 'max_pong_rtt_ms',
+                'browser_probe_count', 'browser_receipt_count', 'peak_unconfirmed_bytes', 'peak_output_bytes')}
+            assert result['transport']['browser_receipt_count'] > 0
+            assert 0 < result['transport']['peak_unconfirmed_bytes'] <= 256 * 1024
         assert [path_identity(path) for path in refs] == before
         result['passed'] = True
     except Exception as error:

@@ -21,7 +21,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import uuid
 
 from PIL import Image, ImageChops
@@ -348,7 +348,10 @@ try:
         page.on('request', output_requested)
 
         def socket_opened(ws):
-            leases.append(ws.url.split('lease=', 1)[1])
+            url = urlsplit(ws.url)
+            if url.path != '/websocket':
+                return
+            leases.append(parse_qs(url.query)['lease'][0])
             def sent(frame):
                 if isinstance(frame, str) and frame.startswith('luma-health:'):
                     health_frames['sent'] += 1
@@ -999,14 +1002,17 @@ try:
                 assert page.locator('#desktop').evaluate('(node) => node.inert')
                 assert held_input() == {'keys': [], 'buttons': 0}
                 stats = json.loads(http('/session', cookie=cookie)[2])['transport']['last']
-                assert stats['reason'] in ('pong_timeout', 'peer_closed', 'socket_error', 'client_disconnect'), stats
+                network_timeouts = ('pong_timeout', 'output_timeout')
+                assert stats['reason'] in (*network_timeouts, 'peer_closed', 'socket_error', 'client_disconnect'), stats
+                if stats['reason'] == 'output_timeout':
+                    assert stats['peak_unconfirmed_bytes'] > 0 and stats['browser_receipt_count'] > 0, stats
                 assert stats['retire_acknowledged'] is True, stats
                 assert stats['pong_count'] >= 2 and stats['max_pong_rtt_ms'] >= 70, stats
                 assert stats['browser_probe_count'] >= 2, stats
                 if http_blackhole:
                     wait(lambda: any(item.get('http_blocked') for item in fault_proxy.connections),
                          'browser control cancellation also blackholed', 2)
-                    assert stats['reason'] == 'pong_timeout', stats
+                    assert stats['reason'] in network_timeouts, stats
                 assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
                 input_diagnostics['frames'].clear()
                 input_diagnostics['active'] = True

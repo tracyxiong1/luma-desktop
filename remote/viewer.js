@@ -50,6 +50,8 @@ class ClearRFB extends RFB {
     if (complete) {
       this.decodedFrames = (this.decodedFrames ?? 0) + 1;
       this.health?.frameDecoded();
+    } else if (this._FBU.rects > 0) {
+      this.health?.frameFragment();
     }
     return complete;
   }
@@ -367,7 +369,9 @@ async function connect(token = null) {
     lease = crypto.randomUUID();
     outputSequence = 0;
     const connectionLease = lease;
-    const socket = new WebSocket(`ws://${location.host}/websocket?lease=${lease}`);
+    const parameters = new URLSearchParams({lease});
+    if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
+    const socket = new WebSocket(`ws://${location.host}/websocket?${parameters}`);
     let client;
     let slowProbes = 0;
     const health = new ConnectionHealth(socket, session.transport.browser,

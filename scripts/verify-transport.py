@@ -14,7 +14,7 @@ from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / '.local/remote/usr/lib/python3/dist-packages')]
-from transport import BoundedWebSocket, LIMITS, proxy
+from transport import BoundedWebSocket, CHUNK, LIMITS, proxy
 
 run = ROOT / '.local/verification' / f"transport-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 run.mkdir(parents=True, mode=0o700)
@@ -52,7 +52,7 @@ def read_frame(connection):
 
 
 @contextmanager
-def connection(frontend_buffer=None):
+def connection(frontend_buffer=None, *, receipts=False):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
     client.settimeout(6)
@@ -63,7 +63,7 @@ def connection(frontend_buffer=None):
     stats = {}
     def work():
         try:
-            stats.update(proxy(websocket, target))
+            stats.update(proxy(websocket, target, receipts=receipts))
         except Exception as error:
             stats['unexpected'] = repr(error)
         finally:
@@ -140,6 +140,61 @@ try:
         assert stats['pong_count'] == 3
         assert stats['browser_probe_count'] == 1
         record('idle heartbeats, browser probe excluded from RFB, exact binary bytes and interleaved control', stats)
+
+    with connection(receipts=True) as (client, backend, _, stats, thread):
+        window = LIMITS['receipt_window_bytes']
+        original = bytes(range(256)) * (2 * window // 256)
+        writer = threading.Thread(target=backend.sendall, args=(original,))
+        writer.start()
+        received = bytearray()
+        probe = b'luma-health:' + b'c' * 32
+        probe_sent = False
+        saw_probe = False
+        acknowledged = 0
+        while not saw_probe or len(received) < len(original):
+            opcode, payload = read_frame(client)
+            if opcode == 9:
+                client.sendall(frame(payload, opcode=10))
+            elif opcode == 1:
+                assert payload == probe and window - CHUNK <= len(received) <= window
+                saw_probe = True
+            else:
+                assert opcode == 2
+                received.extend(payload)
+                assert saw_probe or len(received) <= window
+                if not probe_sent and len(received) >= window - CHUNK:
+                    client.sendall(frame(probe, opcode=1))
+                    probe_sent = True
+            if saw_probe and len(received) > acknowledged:
+                acknowledged = len(received)
+                receipt = f'luma-received:{acknowledged:016x}'.encode()
+                client.sendall(frame(receipt, opcode=1))
+        assert received == original
+        writer.join(2)
+        assert not writer.is_alive()
+        client.sendall(frame(b'fixture input'))
+        assert read_exact(backend, 13) == b'fixture input'
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        assert window - CHUNK <= stats['peak_unconfirmed_bytes'] <= window
+        assert stats['browser_receipt_count'] > 1
+        record('the receipt window keeps control responsive and resumes byte-exact framebuffer delivery', stats)
+
+    with connection(receipts=True) as (client, backend, _, stats, thread):
+        backend.sendall(b'one framebuffer chunk')
+        while True:
+            try:
+                opcode, payload = read_frame(client)
+            except AssertionError:
+                break
+            if opcode == 9:
+                client.sendall(frame(payload, opcode=10))
+            else:
+                assert opcode == 2 and payload == b'one framebuffer chunk'
+        finished(thread, stats, {'output_timeout'})
+        assert stats['pong_count'] >= 1
+        assert stats['browser_receipt_count'] == 0
+        record('missing delivery receipts retire a stream with an otherwise responsive socket', stats)
 
     with connection(frontend_buffer=4096) as (client, backend, _, stats, thread):
         original = bytes(range(256)) * 10000

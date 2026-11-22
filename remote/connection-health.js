@@ -9,6 +9,10 @@ export class ConnectionHealth {
     this.stopped = false;
     this.pending = null;
     this.framePending = null;
+    this.frameProgressAt = null;
+    this.frameProgressBytes = 0;
+    this.receivedBytes = 0;
+    this.acknowledgedBytes = 0;
     this.sentBytes = 0;
     this.sendQueue = [];
     this.nextProbe = 0;
@@ -32,12 +36,19 @@ export class ConnectionHealth {
       if (size) {
         this.sentBytes += size;
         this.sendQueue.push({ end: this.sentBytes, started, size,
-          kind: typeof data === 'string' ? 'probe' : 'rfb' });
+          kind: typeof data !== 'string' ? 'rfb' : data.startsWith('luma-received:') ? 'receipt' : 'probe' });
       }
       this.check();
     };
     socket.addEventListener('message', event => {
-      if (typeof event.data !== 'string') return;
+      if (typeof event.data !== 'string') {
+        this.receivedBytes += event.data.byteLength ?? event.data.size;
+        if (limits.receipt_window_bytes && this.receivedBytes - this.acknowledgedBytes >= 32 * 1024) {
+          // Let noVNC consume this event before another health check.
+          queueMicrotask(() => this.acknowledgeReceived());
+        }
+        return;
+      }
       // noVNC only sees its binary RFB stream.
       event.stopImmediatePropagation();
       if (!this.check()) return;
@@ -58,6 +69,21 @@ export class ConnectionHealth {
   frameDecoded() {
     if (!this.check()) return;
     this.framePending = null;
+    this.frameProgressAt = null;
+  }
+
+  frameFragment() {
+    if (this.framePending !== null && this.receivedBytes > this.frameProgressBytes) {
+      this.frameProgressBytes = this.receivedBytes;
+      this.frameProgressAt = performance.now();
+    }
+  }
+
+  acknowledgeReceived() {
+    if (this.stopped || !this.limits.receipt_window_bytes || this.receivedBytes === this.acknowledgedBytes ||
+        this.socket.readyState !== WebSocket.OPEN) return;
+    this.acknowledgedBytes = this.receivedBytes;
+    this.socket.send(`luma-received:${this.receivedBytes.toString(16).padStart(16, '0')}`);
   }
 
   check() {
@@ -100,15 +126,24 @@ export class ConnectionHealth {
       this.fail('probe_timeout');
       return false;
     }
-    if (this.framePending !== null && now - this.framePending >= this.limits.graphics_timeout_s * 1000) {
-      this.fail('graphics_timeout');
-      return false;
+    if (this.framePending !== null) {
+      const frameAge = now - this.framePending;
+      const timeout = this.limits.graphics_timeout_s * 1000;
+      const lastProgressAge = this.frameProgressAt === null ? null : now - this.frameProgressAt;
+      const progressing = this.limits.receipt_window_bytes && lastProgressAge !== null &&
+        lastProgressAge < timeout && frameAge < this.limits.graphics_progress_limit_s * 1000;
+      if (frameAge >= timeout && !progressing) {
+        this.fail('graphics_timeout', {pendingFrameAgeMs: Math.round(frameAge),
+          lastFrameProgressAgeMs: lastProgressAge === null ? null : Math.round(lastProgressAge)});
+        return false;
+      }
     }
     return true;
   }
 
   tick() {
     if (!this.check()) return;
+    this.acknowledgeReceived();
     if (!this.requestFrame) return;
     const now = performance.now();
     if (this.pending || now < this.nextProbe || this.socket.readyState !== WebSocket.OPEN) return;
@@ -117,6 +152,7 @@ export class ConnectionHealth {
     this.socket.send(this.pending.nonce);
     if (!this.stopped && this.framePending === null) {
       this.framePending = now;
+      this.frameProgressBytes = this.receivedBytes;
       this.requestFrame();
     }
   }

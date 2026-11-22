@@ -16,7 +16,7 @@ import struct
 import subprocess
 import time
 import traceback
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -213,7 +213,10 @@ def main():
             page.on('request', lambda request: requests.append(dict(path=urlsplit(request.url).path, time=time.monotonic()))
                     if request.method == 'POST' else None)
             def connected(ws):
-                leases.append(ws.url.split('lease=', 1)[1])
+                url = urlsplit(ws.url)
+                if url.path != '/websocket':
+                    return
+                leases.append(parse_qs(url.query)['lease'][0])
                 ws.on('framesent', lambda frame: frames.append(dict(hex=frame.hex(), time=time.monotonic()))
                       if isinstance(frame, bytes) else None)
             page.on('websocket', connected)

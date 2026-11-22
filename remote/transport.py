@@ -25,12 +25,16 @@ LIMITS = {
     'message_bytes': 64 * 1024,
     'control_frames': 8,
     'queue_chunks': 128,
+    'receipt_window_bytes': 256 * 1024,
+    'oldest_output_s': 12.0,
 }
 BROWSER_LIMITS = {
     'connect_timeout_s': 8.0,
     'probe_interval_s': 1.0,
     'probe_timeout_s': 3.0,
     'graphics_timeout_s': 3.0,
+    'graphics_progress_limit_s': 12.0,
+    'receipt_window_bytes': LIMITS['receipt_window_bytes'],
     'send_bytes': 64 * 1024,
     'send_age_s': 1.0,
 }
@@ -54,6 +58,11 @@ class BoundedWebSocket(CompatibleWebSocket):
         self.fragmenting = False
         self.health_replies = deque()
         self.health_reply_count = 0
+        self.receipt_window = False
+        self.sent_bytes = 0
+        self.received_bytes = 0
+        self.last_receipt = 0
+        self.receipt_count = 0
         self.peer_close_frame = False
 
     def handle_ping(self, data):
@@ -95,9 +104,8 @@ class BoundedWebSocket(CompatibleWebSocket):
             if size < 65536:
                 raise Expired('frame_protocol')
         if opcode == 1:
-            # The only text message is a fixed, unfragmented browser probe.
-            # It never enters the RFB stream or mutates the desktop clipboard.
-            if not final or self.fragmenting or size != 44:
+            # Both text messages are fixed, unfragmented transport controls.
+            if not final or self.fragmenting or (size != 44 and not (self.receipt_window and size == 30)):
                 raise Expired('health_protocol')
         elif opcode >= 8:
             if not final or size > 125:
@@ -128,7 +136,16 @@ class BoundedWebSocket(CompatibleWebSocket):
             if frame['opcode'] != 1:
                 frames.append(frame)
                 continue
-            if not re.fullmatch(b'luma-health:[0-9a-f]{32}', frame['payload']):
+            payload = frame['payload']
+            if self.receipt_window and re.fullmatch(b'luma-received:[0-9a-f]{16}', payload):
+                received = int(payload[14:], 16)
+                if not self.received_bytes < received <= self.sent_bytes:
+                    raise Expired('receipt_protocol')
+                self.received_bytes = received
+                self.last_receipt = time.monotonic()
+                self.receipt_count += 1
+                continue
+            if not re.fullmatch(b'luma-health:[0-9a-f]{32}', payload):
                 raise Expired('health_protocol')
             if len(self.health_replies) >= LIMITS['control_frames']:
                 raise Expired('health_limit')
@@ -152,7 +169,7 @@ class BoundedWebSocket(CompatibleWebSocket):
             raise
 
 
-def proxy(websocket, target, cancelled=lambda: False):
+def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -160,8 +177,9 @@ def proxy(websocket, target, cancelled=lambda: False):
     pending_ping = None
     started = time.monotonic()
     next_ping = started + LIMITS['heartbeat_interval_s']
+    websocket.receipt_window = receipts
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
-             'peak_input_chunks': 0, 'peak_output_chunks': 0}
+             'peak_input_chunks': 0, 'peak_output_chunks': 0, 'peak_unconfirmed_bytes': 0}
     websocket.setblocking(False)
     target.setblocking(False)
     # Kernel socket buffers are separate from the application queue budgets.
@@ -176,7 +194,13 @@ def proxy(websocket, target, cancelled=lambda: False):
             raise Expired('pong_timeout')
         if incoming and now - incoming[0][1] >= LIMITS['input_age_s']:
             raise Expired('input_timeout')
-        if outgoing and now - outgoing[0][1] >= LIMITS['output_age_s']:
+        if receipts:
+            if ((outgoing or websocket.sent_bytes > websocket.received_bytes)
+                    and now - websocket.last_receipt >= LIMITS['output_age_s']):
+                raise Expired('output_timeout')
+            if outgoing and now - outgoing[0][1] >= LIMITS['oldest_output_s']:
+                raise Expired('output_timeout')
+        elif outgoing and now - outgoing[0][1] >= LIMITS['output_age_s']:
             raise Expired('output_timeout')
         if websocket.message_started is not None and now - websocket.message_started >= LIMITS['input_age_s']:
             raise Expired('message_timeout')
@@ -199,7 +223,8 @@ def proxy(websocket, target, cancelled=lambda: False):
                     pending = ('pong', websocket.pongs[0])
                 elif websocket.health_replies:
                     pending = ('health', websocket.health_replies[0][0])
-                elif outgoing:
+                elif outgoing and (not receipts or websocket.sent_bytes - websocket.received_bytes
+                                   + len(outgoing[0][0]) <= LIMITS['receipt_window_bytes']):
                     pending = ('data', outgoing[0][0])
             reads = [websocket]
             if output_size < LIMITS['output_bytes'] and len(outgoing) < LIMITS['queue_chunks']:
@@ -250,6 +275,10 @@ def proxy(websocket, target, cancelled=lambda: False):
                      'health': websocket.send_health}[kind](data)
                     if kind == 'data':
                         output_size -= len(outgoing.popleft()[0])
+                        if receipts:
+                            websocket.sent_bytes += len(data)
+                            pending_bytes = websocket.sent_bytes - websocket.received_bytes
+                            stats['peak_unconfirmed_bytes'] = max(stats['peak_unconfirmed_bytes'], pending_bytes)
                     elif kind == 'ping':
                         pending_ping = None
                     elif kind == 'health':
@@ -265,7 +294,10 @@ def proxy(websocket, target, cancelled=lambda: False):
                     data = target.recv(min(CHUNK, LIMITS['output_bytes'] - output_size))
                     if not data:
                         raise Expired('target_closed')
-                    outgoing.append((data, time.monotonic()))
+                    now = time.monotonic()
+                    if receipts and not outgoing and websocket.sent_bytes == websocket.received_bytes:
+                        websocket.last_receipt = now
+                    outgoing.append((data, now))
                     output_size += len(data)
                     stats['peak_output_bytes'] = max(stats['peak_output_bytes'], output_size)
                     stats['peak_output_chunks'] = max(stats['peak_output_chunks'], len(outgoing))
@@ -284,6 +316,7 @@ def proxy(websocket, target, cancelled=lambda: False):
         stats.update(lifetime_s=round(time.monotonic() - started, 4),
                      pong_count=websocket.pong_count,
                      browser_probe_count=websocket.health_reply_count,
+                     browser_receipt_count=websocket.receipt_count,
                      max_pong_rtt_ms=round(websocket.max_pong_rtt_ms, 3),
                      discarded_input_bytes=input_size, discarded_output_bytes=output_size)
     return stats
