@@ -178,8 +178,9 @@ def held_input():
         x11.XCloseDisplay(display)
 
 
+clipboard_flag = ['--with-remote-clipboard'] if args.display else []
 process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-ime',
-                            '--with-remote', '--output-dir', str(run)], cwd=ROOT,
+                            '--with-remote', *clipboard_flag, '--output-dir', str(run)], cwd=ROOT,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 try:
     def ready():
@@ -740,6 +741,45 @@ try:
             settled(1)
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
             record('output negotiation failure retires the browser lease and reconnects to the original window')
+
+            for action, selector, caller in (('resize', '#resize', 'updateOutput'),
+                                             ('clipboard', '#clipboard-open', 'release ('),
+                                             ('local text input', '#local-text-open', 'release (')):
+                # Report loss inside the synchronous release, before the initiating handler resumes.
+                page.evaluate('''async caller => {
+                  const { ConnectionHealth } = await import('/connection-health.js');
+                  const check = ConnectionHealth.prototype.check;
+                  ConnectionHealth.prototype.check = function () {
+                    const stack = new Error().stack;
+                    if (stack.includes('releaseInput') && stack.includes(caller)) {
+                      ConnectionHealth.prototype.check = check;
+                      this.fail('send_timeout');
+                    }
+                    return check.call(this);
+                  };
+                }''', caller)
+                failed_lease = leases[-1]
+                button = page.locator(selector)
+                assert button.is_enabled()
+                # Do not move browser focus first, which would release input in a different handler.
+                button.evaluate('button => button.click()')
+                wait(output_lease_retired, f'loss during {action} releases the browser lease', 5)
+                after_loss = page.evaluate('''() => ({state: document.body.dataset.state,
+                    reason: document.body.dataset.healthReason, inert: document.querySelector('#desktop').inert,
+                    reconnect: !document.querySelector('#reconnect').disabled,
+                    modal: Boolean(document.querySelector('dialog[open]'))})''')
+                assert after_loss == {'state':'lost','reason':'send_timeout','inert':True,
+                                      'reconnect':True,'modal':False}, after_loss
+                assert held_input() == {'keys': [], 'buttons': 0}
+                page.locator('#reconnect').click()
+                page.locator('body[data-state="connected"]').wait_for()
+                assert leases[-1] != failed_lease
+                if selector == '#resize':
+                    button.uncheck()
+                    settled(1)
+                assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+                record(f'synchronous loss during {action} leaves reconnect available and preserves the original window',
+                       after_loss=after_loss)
 
         if fault_proxy:
             before = dict(health_frames)

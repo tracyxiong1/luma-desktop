@@ -214,26 +214,40 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     page.keyboard.press('Control+a')
     page.keyboard.press('Control+c')
     wait(lambda: desk.generation() > before, 'ordinary application Ctrl+C')
-    clipboard_routes = []
-    output_routes = []
-    page.route('**/clipboard', lambda route: clipboard_routes.append(route), times=1)
+    # Gate the browser's two fetches without pausing a Playwright route that a
+    # newer output negotiation can cancel. Both endpoints still run normally.
+    page.evaluate('''() => {
+      const fetchNormally = window.fetch;
+      let signalResize, releaseOutput;
+      const resizing = new Promise(resolve => { signalResize = resolve; });
+      const resume = new Promise(resolve => { releaseOutput = resolve; });
+      window.finishClipboardResize = () => {
+        window.fetch = fetchNormally;
+        releaseOutput();
+      };
+      window.fetch = async (path, options) => {
+        if (path === '/clipboard') {
+          const response = await fetchNormally(path, options);
+          await resizing;
+          return response;
+        }
+        if (path === '/output' && options?.method === 'POST') {
+          signalResize();
+          await resume;
+        }
+        return fetchNormally(path, options);
+      };
+    }''')
     desk.button.click()
     desk.panel.locator('#clipboard-receive').click()
     expect(desk.status).to_have_text('正在传输…')
-    page.route('**/output', lambda route: output_routes.append(route), times=1)
     page.set_viewport_size(viewport)
-    expect(page.locator('body')).to_have_attribute('data-state', 'resizing')
-    with page.expect_response(lambda reply: urlsplit(reply.url).path == '/clipboard') as received:
-        assert len(clipboard_routes) == 1
-        clipboard_routes[0].continue_()
-    assert received.value.ok
     expect(desk.field).to_have_value(NATIVE)
+    expect(page.locator('body')).to_have_attribute('data-state', 'resizing')
     expect(desk.panel.locator('#clipboard-send')).to_be_disabled()
     expect(desk.panel.locator('#clipboard-receive')).to_be_disabled()
-    with page.expect_response(output_reply) as pending:
-        assert len(output_routes) == 1
-        output_routes[0].continue_()
-    assert pending.value.ok
+    with page.expect_response(lambda reply: output_reply(reply) and reply.ok):
+        page.evaluate('window.finishClipboardResize()')
     desk.ready()
     expect(desk.field).to_have_value(NATIVE)
     expect(desk.field).to_be_focused()

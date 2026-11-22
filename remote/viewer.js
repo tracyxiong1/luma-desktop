@@ -365,11 +365,12 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     if (!current()) throw new Error('Superseded output request');
     return value;
   }
-  client.releaseInput();
-  client.viewOnly = true;
-  state('resizing', '正在调整桌面…');
-  reconnect.disabled = true;
   try {
+    client.releaseInput();
+    if (!current()) return;
+    client.viewOnly = true;
+    state('resizing', '正在调整桌面…');
+    reconnect.disabled = true;
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
     const target = capabilities.canvas ?? capabilities.output;
@@ -471,9 +472,10 @@ watchPixelRatio();
 new ResizeObserver(() => scheduleOutput()).observe(desktop);
 
 function release() {
-  if (connected && rfb && lease) {
-    rfb.releaseInput();
-  }
+  const client = rfb;
+  if (!connected || !client || !lease) return false;
+  client.releaseInput();
+  return connected && rfb === client;
 }
 
 function updateClipboardButtons() {
@@ -540,8 +542,7 @@ async function transferClipboard(operation) {
 }
 
 clipboardOpen.addEventListener('click', () => {
-  if (!connected || !clipboardMax || clipboardPanel.open) return;
-  release();
+  if (!clipboardMax || clipboardPanel.open || !release()) return;
   clearClipboardPanel();
   clipboardLease = lease;
   updateClipboardButtons();

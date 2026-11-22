@@ -81,8 +81,7 @@ export class TextInputPanel {
   }
 
   async open() {
-    if (!this.ready || this.edit || !this.healthy()) return;
-    this.release();
+    if (!this.ready || this.edit || !this.healthy() || !this.release()) return;
     const edit = { lease: this.lease, controller: new AbortController(), ticket: null, submitting: false };
     this.edit = edit;
     this.result.textContent = '';
