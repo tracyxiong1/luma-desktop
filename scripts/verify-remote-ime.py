@@ -21,6 +21,8 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from validation import path_identity
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,6 +62,7 @@ def source_hashes():
              'scripts/env.sh', 'scripts/launch-ime.py', 'scripts/application_model.py',
              'scripts/application_service.py', 'scripts/application_process.py', 'scripts/desktop_catalog.py',
              'scripts/control_client.py', 'scripts/display_lease.py', 'scripts/qt_runtime.py', 'scripts/capture.py',
+             'scripts/validation.py', 'scripts/validation_dock.py',
              'scripts/remote_exporter.py', 'remote/input_state.py',
              'shell/main.py', 'shell/Probe.qml', 'shell/Shell.qml', 'tests/clients/gtk_probe.py',
              'Cargo.toml', 'Cargo.lock', 'dependencies/ime-host-packages.tsv', 'dependencies/smithay/source.json']
@@ -90,13 +93,15 @@ def main():
         raise FileExistsError(run)
     script_bytes = Path(__file__).read_bytes()
     source = os.urandom(16).hex()
+    reference_display = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    reference_identities = [path_identity(path) for path in reference_display]
     result = {'scope': __doc__, 'command': ['.local/venv/bin/python', *os.sys.argv],
               'source_sha256': source_hashes(), 'source_epoch': source, 'checks': [], 'stages': [],
               'gpu_validation': False, 'gateway_validation': False, 'inflight_cases': [],
               'limitations': ['Private native Qt/GTK and pinned real Fcitx, US layout, one software output',
                               'No exporter, gateway, browser, or performance acceptance',
                               'Only a shifted Latin key pair and a queued Pinyin commit are exercised'],
-              'reference_processes': {str(pid): identity(pid) for pid in (4011, 4870)}}
+              'reference_display': dict(zip(map(str, reference_display), reference_identities))}
     process = session = observer = owner = injection = None
     paused = False
     owned, pidfds, display_paths = {}, {}, {}
@@ -134,6 +139,8 @@ def main():
     try:
         environment = dict(os.environ)
         for name in list(environment):
+            if name == 'LUMA_QT_RUNTIME_PREFIX':
+                continue
             if name.startswith(('LUMA_', 'DBUS_', 'AT_SPI_')) or name in ('DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'SESSION_MANAGER'):
                 environment.pop(name, None)
         environment.update(WAYLAND_DEBUG='server', LUMA_IME_WAYLAND_DEBUG='client')
@@ -152,8 +159,9 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'private Fcitx session manifest', 40)
         session = read_json(run / 'session.json')
-        assert session['display'] != ':1' and session['ime_pid'] not in (4011, 4870)
+        assert session['display'] != ':1'
         gather(process.pid)
+        assert session['ime_pid'] in pidfds, 'Only the private, supervisor-owned Fcitx is eligible for suspension'
         result['session'] = {name: session[name] for name in ('session_pid', 'display', 'runtime', 'compositor_pid',
                              'shell_pid', 'demo_pid', 'gtk_pid', 'ime_pid', 'ime_versions', 'qt_build')}
         result['running_core_sha256'] = digest(f"/proc/{session['compositor_pid']}/exe")
@@ -231,10 +239,15 @@ def main():
                 assert character.isascii() and character.isalpha()
                 injection.key(character)
 
+        def dock_input(*values):
+            subprocess.run(['xdotool', *map(str, values)], env=host_environment,
+                           check=True, capture_output=True, timeout=5)
+
         def activate(kind):
             target = window(kind)
-            assert request(observer, 'activate', window=target['id'])['status'] == 'accepted'
-            wait(lambda: window(kind)['active'], kind + ' core activation')
+            if not target['active']:
+                event('dock_activation', **activate_window(observer, run, target['id'], dock_input))
+                target = window(kind)
             if kind == 'gtk':
                 box = read_json(run / 'gtk-geometry.json')['entry']
                 x = target['x'] - target['geometry_offset']['x'] + box[0] + box[2] // 2
@@ -478,12 +491,15 @@ def main():
                              'display_paths_removed': all(not path.exists() for path in display_paths)}
         result['source_sha256_end'] = source_hashes()
         result['sources_unchanged'] = result['source_sha256'] == result['source_sha256_end']
-        result['reference_processes_unchanged'] = all(identity(int(pid)) and identity(int(pid))['start_ticks'] == original['start_ticks']
-                                                     for pid, original in result['reference_processes'].items())
+        result['reference_display_unchanged'] = reference_identities == [
+            path_identity(path) for path in reference_display]
         if session:
-            result['core_artifact_unchanged'] = digest(ROOT / 'target/debug/luma-compositor') == result['running_core_sha256']
-            result['qt_library_unchanged'] = digest(ROOT / '.local/qt-wayland/lib/libQt6WaylandClient.so.6.11.3') == session['qt_build']['library_sha256']
-        result['passed'] = (result.get('passed', False) and result['sources_unchanged'] and result['reference_processes_unchanged']
+            result['core_artifact_unchanged'] = digest(ROOT / 'target/debug/luma-compositor') == result.get('running_core_sha256')
+            mappings = result.get('qt_mappings', [])
+            result['qt_library_unchanged'] = bool(mappings) and all(
+                digest(path) == expected for mapping in mappings
+                for path, expected in mapping['library_sha256'].items())
+        result['passed'] = (result.get('passed', False) and result['sources_unchanged'] and result['reference_display_unchanged']
                             and result.get('core_artifact_unchanged', False) and result.get('qt_library_unchanged', False)
                             and not remaining and result['cleanup']['runtime_removed'] and result['cleanup']['display_paths_removed'])
         save()
