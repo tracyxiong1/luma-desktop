@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
+    parser.add_argument('--orca-runtime', type=Path, help='verify spoken file task feedback')
     parser.add_argument('--batch-tasks', action='store_true')
     parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
@@ -47,6 +48,8 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='verify the installed product and its sealed runtime')
     args = parser.parse_args()
+    if args.orca_runtime and not (args.tasks and args.task_recovery):
+        parser.error('--orca-runtime requires --tasks and --task-recovery')
     args.recovery = args.recovery or args.contrast or args.accent
     product_root = ROOT
     bundle = None
@@ -81,7 +84,7 @@ def main():
     if bundle:
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = digest(Path(__file__))
-    process = session = remote = fixture = app_pid = None
+    process = session = remote = fixture = app_pid = actor = speech = None
     readers = {};preview_workers = {}
     def read(name):
         path=run/name
@@ -91,7 +94,8 @@ def main():
         print(name, flush=True)
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
-        process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)],
+        environment = dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1') if args.orca_runtime else None
+        process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())
@@ -315,7 +319,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             def choose(name, open_folder=True):
                 rows=files()['rows'];index=next(i for i,r in enumerate(rows)if r['name']==name)
                 list_focus();ev('key','Home')
-                for _ in range(index):ev('key','Down')
+                if speech:
+                    wait(lambda: files()['selected'] == 0, 'Home reaches the first file before the next key')
+                for step in range(1, index + 1):
+                    ev('key', 'Down')
+                    if speech:
+                        wait(lambda: files()['selected'] == step, 'the previous row selection reached Files')
                 wait(lambda:0<=files()['selected']<len(files()['rows']) and files()['rows'][files()['selected']]['name']==name,'actual row selection '+name)
                 if open_folder:ev('key','Return')
             choose('<b>literal.txt',False)
@@ -478,7 +487,31 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:files()['ui']['scale']==1.5 and window()['width']<=640 and window()['height']<=state()['outputs'][0]['work_area']['height'] and not window()['layout_pending'],'actual narrow task work area')
                     loaded(fixture)
                 wait(lambda:not files().get('task_busy',True),'initial task history worker settles')
+                if args.orca_runtime:
+                    from validation_orca import OrcaSpeech
+
+                    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                    actor = accessibility(session, run)
+                    wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
+                    speech = OrcaSpeech(args.orca_runtime, session, run)
+                    record('Orca and the private synthesizer are running', speech=speech.start())
+                    focus_mark = speech.checkpoint()
+                    ev('key', 'ctrl+l')
+                    actor.node('Folder path', 'text', focused=True)
+                    record('Orca reads focus in the real Files window',
+                           speech=speech.hear(focus_mark, 'Folder path', timeout=20))
+                    ev('key', 'Escape')
                 earlier_tasks={task['id'] for task in files().get('task_history',[])}
+                def fill_task_destination(destination_path):
+                    if speech:
+                        field = actor.node('Task destination', 'text', focused=True)
+                        assert actor.request('set_text', path=field['path'], text=str(destination_path))
+                        wait(lambda: files()['ui']['destinationText'] == str(destination_path),
+                             'the accessible edit reaches the actual task destination field')
+                    else:
+                        click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path))
+                    ev('key','Return')
+
                 def task_start(operation,name,destination_path=None):
                     loaded(fixture)
                     choose(name,False)
@@ -486,7 +519,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     click(operation+'Task')
                     wait(lambda:files()['ui'].get('operationVisible') and files()['ui'].get('operationKind')==operation and files()['ui'].get('operationOpening',0)>opening,'actual new file task dialog')
                     if destination_path is not None:
-                        click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path));ev('key','Return')
+                        fill_task_destination(destination_path)
                     else:
                         wait(lambda:files()['ui'].get('operationAccept',{}).get('width',0)>0,'actual task confirmation button')
                         click('operationAccept')
@@ -502,9 +535,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:not files().get('task_busy',True) and any(t['id']==task_id and t['state']=='undone'for t in files().get('task_history',[])),'actual Undo completes')
                     loaded(fixture)
                 copied=fixture/'task-copy.txt'
+                if speech:
+                    completion_mark = speech.checkpoint()
                 task_start('copy','a.txt',copied);copy_result=task_done(copied,'copy')
                 assert copied.read_bytes()==(fixture/'a.txt').read_bytes()
                 record('actual Copy dialog publishes original selected bytes through independent task worker')
+                if speech:
+                    notice = actor.node('Copy completed.', 'notification')
+                    assert 'focusable' not in notice['states']
+                    record('Orca speaks actual copy completion', speech=speech.hear(completion_mark, 'Copy completed'))
                 wait(lambda:any(r['name']=='task-copy.txt'for r in files()['rows']),'copied item appears in actual listing')
                 task_start('rename','task-copy.txt','task-renamed.txt');renamed=fixture/'task-renamed.txt';task_done(renamed,'rename')
                 assert renamed.exists() and not copied.exists()
@@ -545,7 +584,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda:files()['ui'].get('operationVisible'),'original selection captured in actual dialog')
                 (fixture/'a.txt').write_text('later edit')
                 refused=fixture/'stale-selection.txt'
-                click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(refused));ev('key','Return')
+                fill_task_destination(refused)
                 wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='failed' and 'selected item changed' in files().get('task_message',''),'actual stale selection failure')
                 assert not refused.exists() and (fixture/'a.txt').read_text()=='later edit'
                 record('actual dialog refuses a changed original selection and preserves later file edits')
@@ -562,6 +601,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     source = fixture/'a.txt'
                     source_inode = source.stat().st_ino
                     arm_copy.touch()
+                    if speech:
+                        progress_mark = speech.checkpoint()
                     task_start('copy', source.name, cancelled_target)
                     held = wait(lambda: read('task-gate-control/held.json'), 'actual worker held before copying payload')
                     assert held['parent'] == app_pid
@@ -579,6 +620,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             'actual footer shows an available Cancel for the staged copy')
                         stage = Path(held['stage'])
                         assert stage.is_dir() and not cancelled_target.exists()
+                        if speech:
+                            actor.node('File task progress', 'progress bar')
+                            notice = actor.node('Copy in progress.', 'notification')
+                            assert 'focusable' not in notice['states']
+                            record('Orca speaks active copy progress from a non-focusable notification',
+                                   speech=speech.hear(progress_mark, 'Copy in progress'))
                         button, listing = (active['ui'][name] for name in ('cancelTask', 'listing'))
                         assert button['y'] >= listing['y'] + listing['height']
                         if args.tasks_narrow:
@@ -646,7 +693,13 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                 fcntl.ioctl(command_pipe, termios.FIONREAD, count, True)
                                 return count[0]
                             assert pending_command_bytes() == 0
-                            click('cancelTask')
+                            if speech:
+                                cancel_mark = speech.checkpoint()
+                                actor.node('Cancel file task', 'push button')
+                            if actor and not args.remote_input:
+                                actor.press('Cancel file task', 'push button')
+                            else:
+                                click('cancelTask')
                             wait(pending_command_bytes, 'the footer sends a command to the stopped copy worker')
                     finally:
                         arm_copy.unlink(missing_ok=True)
@@ -661,6 +714,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     (task_gate/'held.json').unlink()
                     record('actual footer Cancel preserves the source, removes staging and publishes no copy',
                            task_id=active_id, footer_button=button, listing=listing)
+                    if speech:
+                        actor.node('Copy cancelled.', 'notification')
+                        record('Orca speaks cancellation of the exact task after its worker settles',
+                               speech=speech.hear(cancel_mark, 'Copy cancelled'))
+                        assert not actor.find('File task progress', 'progress bar')
+                        assert not actor.find('Cancel file task', 'push button')
+                        result['orca_cleanup'] = speech.close()
+                        speech = None
+                        actor.close()
+                        actor = None
                     # The real conflict prompt has an explicit close entry.
                     task_start('copy','a.txt',conflict)
                     wait(lambda:files()['ui'].get('conflictVisible'),'original task awaits real conflict choice')
@@ -1146,6 +1209,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as error:result['capture_error']=str(error)
     finally:
+        if speech:
+            result['orca_cleanup'] = speech.close()
+        if actor:
+            actor.close()
         if fixture:
             for name in ('Locked','Readonly'):
                 if(fixture/name).exists():(fixture/name).chmod(0o755)
@@ -1170,6 +1237,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
         result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==before['start_ticks']for pid,before in result['references'].items())
         result['sources_unchanged']=all(digest(p)==result['sources'][str(p.relative_to(product_root))]for p in sources)
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['readers_retired']and result['references_unchanged']and result['sources_unchanged']and result['preview_workers_retired']
+        if args.orca_runtime:
+            result['passed'] = result['passed'] and result.get('orca_cleanup', False)
         if bundle:
             try:
                 sealed = releases.validate(bundle_name) == (product_root, bundle)

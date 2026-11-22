@@ -68,6 +68,25 @@ class FileTasks(QObject):
         count=f" · {task.get('bytes_done',0)} / {total} bytes" if total else ''
         return task.get('operation','').title()+' · '+task.get('state','').replace('_',' ')+count
 
+    @Property(str, notify=changed)
+    def taskAnnouncement(self):
+        if self.closing:
+            return ''
+        if self.process is not None and self._request_operation == 'run_batch':
+            operation = self._task.get('operation', '').capitalize()
+            return f'{operation} in progress.' if operation else ''
+        if self.mutating:
+            return ''
+        if self._request_operation == 'run_batch':
+            batch = next((batch for batch in self._batches if batch['id'] == self._request_target), None)
+            if batch:
+                operation = batch['operation'].capitalize()
+                if batch['state'] == 'cancelled' and self.message in ('', 'Cancelled'):
+                    return f'{operation} cancelled.'
+                if batch['state'] == 'completed' and not self.message:
+                    return f'{operation} completed.'
+        return self.message
+
     @Property(float,notify=changed)
     def fraction(self):return min(1,self._task.get('bytes_done',0)/max(1,self._task.get('bytes_total',0)))
 

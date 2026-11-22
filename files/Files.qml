@@ -281,7 +281,7 @@ ApplicationWindow {
             id: historyList
             clip: true
             spacing: 8
-            model: fileTasks.history
+            model: historyDialog.visible ? fileTasks.history : []
             delegate: ColumnLayout {
                 id: historyRow
                 required property var modelData
@@ -337,7 +337,7 @@ ApplicationWindow {
             id: queueList
             clip: true
             spacing: 10
-            model: fileTasks.batches
+            model: queueDialog.visible ? fileTasks.batches : []
             delegate: ColumnLayout {
                 required property var modelData
                 width: ListView.view.width
@@ -916,6 +916,7 @@ ApplicationWindow {
                 visible: fileTasks.busy
                 indeterminate: fileTasks.indeterminate
                 value: fileTasks.fraction
+                Accessible.name: "File task progress"
             }
             Button {
                 id: cancelTask
@@ -923,8 +924,38 @@ ApplicationWindow {
                 Layout.column: 2
                 visible: fileTasks.busy
                 text: "Cancel"
+                Accessible.name: "Cancel file task"
                 enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"
                 onClicked: fileTasks.cancel()
+            }
+        }
+    }
+    Item {
+        id: taskNotice
+        anchors.fill: parent
+        visible: false
+        readonly property string status: fileTasks.taskAnnouncement
+        Accessible.role: Accessible.Notification
+        Accessible.name: status
+        Accessible.focusable: false
+        onStatusChanged: {
+            visible = false
+            if (root.active && status.length) taskNoticeDelay.restart()
+            else taskNoticeDelay.stop()
+        }
+        Timer {
+            id: taskNoticeDelay
+            interval: 350
+            // Let the dialog close and the refreshed list publish its accessibility events first.
+            onTriggered: taskNotice.visible = root.active && taskNotice.status.length > 0
+        }
+        Connections {
+            target: root
+            function onActiveChanged() {
+                if (!root.active) {
+                    taskNoticeDelay.stop()
+                    taskNotice.visible = false
+                }
             }
         }
     }
