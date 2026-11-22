@@ -608,6 +608,7 @@ Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` �
 /usr/bin/python3 scripts/verify-supervision.py
 /usr/bin/python3 scripts/verify-scaling.py
 python3 scripts/measure-idle-resources.py --seconds 35
+.local/venv/bin/python scripts/measure-idle-resources.py --profile release --remote --seconds 25
 .local/venv/bin/python scripts/verify-ime-focus.py --cycles 40
 .local/venv/bin/python scripts/verify-ime-gate.py
 source scripts/env.sh
