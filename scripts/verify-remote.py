@@ -2,12 +2,14 @@
 """Real isolated Chromium -> authenticated RFB -> Smithay -> native Qt."""
 import argparse
 import base64
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import secrets
 import socket
@@ -22,7 +24,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from PIL import Image, ImageChops
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from capture import capture
 from control_client import ControlClient
@@ -375,6 +377,60 @@ try:
             scale = control.state()['state']['outputs'][0]['scale']
             click((w['x'] + 100) * scale, (w['y'] + 180) * scale)
 
+        @contextmanager
+        def trace_pinyin(name):
+            result['stage'] = name
+            ime_log = run / 'ime.log'
+            offset = ime_log.stat().st_size
+            input_diagnostics['frames'].clear()
+            input_diagnostics['requests'].clear()
+            page.evaluate("""() => {
+              const controller = new AbortController();
+              const events = [];
+              const record = event => events.push({
+                type:event.type, code:event.code, repeat:event.repeat, time:performance.now()
+              });
+              for (const type of ['keydown', 'keyup'])
+                window.addEventListener(type, record, {capture:true, signal:controller.signal});
+              window.finishPinyinTrace = () => {
+                controller.abort();
+                delete window.finishPinyinTrace;
+                return events;
+              };
+            }""")
+            input_diagnostics['active'] = True
+            trace = result.setdefault('pinyin_traces', {})[name] = {}
+            try:
+                yield trace
+            finally:
+                application = client_state()
+                trace['application'] = {name: application.get(name) for name in ('text', 'preedit', 'focused')}
+                try:
+                    trace['browser_keys'] = page.evaluate('window.finishPinyinTrace?.() ?? []')
+                except PlaywrightError:
+                    trace['browser_keys'] = None
+                input_diagnostics['active'] = False
+                trace['rfb_frames'] = input_diagnostics['frames'].copy()
+                input_diagnostics['frames'].clear()
+                input_diagnostics['requests'].clear()
+                with ime_log.open('rb') as stream:
+                    stream.seek(offset)
+                    protocol = stream.read().decode(errors='replace')
+                trace['fcitx_keys'] = [
+                    dict(time_ms=int(time_ms), key=int(key), pressed=state == '1')
+                    for time_ms, key, state in re.findall(
+                        r'zwp_input_method_keyboard_grab_v2@\d+\.key\(\d+, (\d+), (\d+), ([01])\)', protocol)
+                ]
+                trace['fcitx_debug'] = os.environ.get('LUMA_IME_WAYLAND_DEBUG') in ('1', 'client')
+
+        def type_pinyin():
+            # Playwright type(delay=...) waits with each key held. Separate
+            # inter-key pacing from dwell on the key delivered to Fcitx.
+            for index, key in enumerate('nihao'):
+                if index:
+                    page.wait_for_timeout(100)
+                page.keyboard.press(key)
+
         w = wait(window, 'Qt window')
         editor()
         # No added pause between first click and first key.
@@ -383,14 +439,33 @@ try:
         record('first click followed immediately by complete ASCII input', text=client_state()['text'])
         page.keyboard.press('Control+a')
         page.keyboard.press('Backspace')
-        page.locator('#ime').click()
-        page.keyboard.type('nihao', delay=100)
-        wait(lambda: client_state().get('preedit', '').replace(' ', '') == 'nihao', 'remote Pinyin preedit')
+        with trace_pinyin('pinyin-tapped'):
+            page.locator('#ime').click()
+            type_pinyin()
+            wait(lambda: client_state().get('preedit', '').replace(' ', '') == 'nihao', 'remote Pinyin preedit')
         popup = wait(lambda: window()['input_popups'], 'actual candidate buffer')[0]
         page.wait_for_timeout(350)
         page.screenshot(path=str(run / '01-browser-preedit.png'))
         page.keyboard.press('Space')
         wait(lambda: client_state().get('text') == '你好' and not client_state().get('preedit'), 'remote Chinese commit')
+        if args.network:
+            with trace_pinyin('pinyin-held') as held:
+                page.keyboard.down('n')
+                try:
+                    held['repeated'] = wait(
+                        lambda: (value if len(value := client_state().get('preedit', '').replace(' ', '')) > 1 else None),
+                        'remote Fcitx repeats one held Pinyin key', timeout=4)
+                finally:
+                    page.keyboard.up('n')
+                wait(lambda: not held_input()['keys'], 'held Pinyin key released on the private host')
+                page.keyboard.press('Escape')
+                wait(lambda: client_state().get('text') == '你好' and not client_state().get('preedit'),
+                     'repeated preedit can be discarded without writing into Notes')
+            assert held['browser_keys'] is not None
+            assert [event['type'] for event in held['browser_keys'] if event['code'] == 'KeyN'] == ['keydown', 'keyup']
+            pair = [_transport.key(ord('n'), pressed).hex() for pressed in (True, False)]
+            assert [frame['hex'] for frame in held['rfb_frames'] if frame['hex'] in pair] == pair
+            record('remote Fcitx repeats a held key with one browser and RFB press and release')
         page.locator('#ime').click()
         page.keyboard.type('-browser', delay=30)
         wait(lambda: client_state().get('text') == '你好-browser', 'remote mixed input')
@@ -574,7 +649,7 @@ try:
             editor()
             page.keyboard.press('Control+End')
             page.locator('#ime').click()
-            page.keyboard.type('nihao', delay=100)
+            type_pinyin()
             try:
                 wait(lambda: client_state().get('preedit', '').replace(' ', '') == 'nihao', 'DPR 2 Pinyin')
             except AssertionError:
