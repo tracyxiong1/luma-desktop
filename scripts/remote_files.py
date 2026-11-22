@@ -1,11 +1,14 @@
 """Read and publish only the two directories owned by this remote session."""
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+import ctypes
+import errno
 import hashlib
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import stat
 from tempfile import TemporaryFile
 import threading
@@ -25,12 +28,17 @@ MAX_ARCHIVE_BYTES = MAX_BATCH_BYTES + 1024 * 1024
 MAX_DIRECTORY_ENTRIES = 256
 MAX_DIRECTORY_DEPTH = 8
 MAX_ARCHIVE_PATH_BYTES = 1024
+MAX_DIRECTORY_MANIFEST_BYTES = 384 * 1024
 UPLOAD_RESUME_SECONDS = 600
 CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
-                  batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES, archive_bytes=MAX_ARCHIVE_BYTES)
+                  batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES, archive_bytes=MAX_ARCHIVE_BYTES,
+                  directory_entries=MAX_DIRECTORY_ENTRIES, directory_depth=MAX_DIRECTORY_DEPTH,
+                  directory_path_bytes=MAX_ARCHIVE_PATH_BYTES, directory_manifest_bytes=MAX_DIRECTORY_MANIFEST_BYTES)
 DIRECTORIES = ('Inbox', 'Outbox', '.staging')
 PART_NAME = re.compile(r'upload-[a-f0-9]{32}\Z')
+DIRECTORY_PART_NAME = re.compile(r'directory-[a-f0-9]{32}\Z')
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+RENAME_NOREPLACE = 1
 
 
 class FileError(Exception):
@@ -144,6 +152,55 @@ def blocks(source, size, authorize):
         yield block
 
 
+def read_upload(read, remaining, authorize):
+    while remaining:
+        authorize()
+        part = read(min(remaining, BLOCK_BYTES))
+        if not part:
+            raise FileError('file_incomplete', 400)
+        remaining -= len(part)
+        yield part
+
+
+def directory_upload_manifest(manifest):
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('entries'), list):
+        raise FileError('file_request', 400)
+    name = check_name(manifest.get('name'))
+    archive_key(name)
+    rows = manifest['entries']
+    if len(rows) >= MAX_DIRECTORY_ENTRIES:
+        raise FileError('archive_limits', 413)
+    directories = {()}
+    files = []
+    keys = set()
+    total = 0
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('path'), list) or not row['path']:
+            raise FileError('directory_structure', 400)
+        path = tuple(check_name(part) for part in row['path'])
+        size = row.get('size')
+        depth = len(path) + (size is None)
+        if depth > MAX_DIRECTORY_DEPTH or len('/'.join((name,*path)).encode('utf-8')) > MAX_ARCHIVE_PATH_BYTES:
+            raise FileError('archive_limits', 413)
+        key = tuple(archive_key(part) for part in path)
+        if key in keys:
+            raise FileError('archive_names', 400)
+        keys.add(key)
+        if size is None:
+            directories.add(path)
+        else:
+            if type(size) is not int or size < 0:
+                raise FileError('file_request', 400)
+            total += size
+            if size > MAX_FILE_BYTES or total > MAX_BATCH_BYTES:
+                raise FileError('archive_limits', 413)
+            files.append((path,size))
+    if any(path[:-1] not in directories for path in directories if path) or any(
+            path[:-1] not in directories for path, _ in files):
+        raise FileError('directory_structure', 400)
+    return name, sorted(directories), files, total
+
+
 class FileTransfer:
     def __init__(self, path):
         self.path = Path(path)
@@ -172,6 +229,8 @@ class FileTransfer:
             for row in rows:
                 if PART_NAME.fullmatch(row.name) and row.is_file(follow_symlinks=False):
                     os.unlink(row.name, dir_fd=directory)
+                if DIRECTORY_PART_NAME.fullmatch(row.name) and row.is_dir(follow_symlinks=False):
+                    shutil.rmtree(row.name, dir_fd=directory)
 
     def list_outbox(self):
         available = []
@@ -208,18 +267,32 @@ class FileTransfer:
         else:
             raise FileError('file_exists')
         used = size
-        with os.scandir(directory) as entries:
-            for index, entry in enumerate(entries, 1):
-                if index >= MAX_ITEMS:
-                    raise FileError('inbox_full')
-                try:
-                    info = entry.stat(follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISREG(info.st_mode):
-                    used += info.st_size
-                    if used > MAX_INBOX_BYTES:
+        scanned = 0
+
+        def count(folder, depth):
+            nonlocal used, scanned
+            if depth > MAX_DIRECTORY_DEPTH:
+                raise FileError('inbox_full')
+            with os.scandir(folder) as entries:
+                for index, entry in enumerate(entries, 1):
+                    scanned += 1
+                    if (depth == 0 and index >= MAX_ITEMS) or scanned > MAX_ITEMS*MAX_DIRECTORY_ENTRIES:
                         raise FileError('inbox_full')
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode):
+                            used += info.st_size
+                            if used > MAX_INBOX_BYTES:
+                                raise FileError('inbox_full')
+                        elif stat.S_ISDIR(info.st_mode):
+                            fd = os.open(entry.name, DIRECTORY_FLAGS, dir_fd=folder)
+                            try:
+                                count(fd, depth+1)
+                            finally:
+                                os.close(fd)
+                    except FileNotFoundError:
+                        continue
+        count(directory, 0)
 
     def publish_upload(self, inbox, staging, temporary, name, size, authorize):
         self.check_inbox(inbox, name, size)
@@ -237,19 +310,53 @@ class FileTransfer:
                          dir_fd=staging)
             try:
                 with os.fdopen(fd, 'wb') as output:
-                    remaining = size
-                    while remaining:
-                        authorize()
-                        part = read(min(remaining, BLOCK_BYTES))
-                        if not part:
-                            raise FileError('file_incomplete', 400)
+                    for part in read_upload(read, size, authorize):
                         output.write(part)
-                        remaining -= len(part)
                     output.flush()
                     os.fsync(output.fileno())
                 self.publish_upload(inbox, staging, temporary, name, size, authorize)
             finally:
                 os.unlink(temporary, dir_fd=staging)
+
+    def upload_directory(self, manifest, length, read, authorize):
+        name, directories, files, total = directory_upload_manifest(manifest)
+        if length != total:
+            raise FileError('file_request', 400)
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        with self.directories('Inbox', '.staging') as (inbox, staging):
+            self.check_inbox(inbox, name, total)
+            temporary = 'directory-' + secrets.token_hex(16)
+            staged_root = Path(f'/proc/self/fd/{staging}')/temporary
+            staged_root.mkdir(mode=0o700)
+            published = False
+            try:
+                for path in directories:
+                    if path:
+                        authorize()
+                        staged_root.joinpath(*path).mkdir(mode=0o700)
+                for path, size in files:
+                    authorize()
+                    temporary_file = staged_root.joinpath(*path)
+                    fd = os.open(temporary_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                    with os.fdopen(fd, 'wb') as output:
+                        for part in read_upload(read, size, authorize):
+                            output.write(part)
+                        output.flush()
+                        os.fsync(output.fileno())
+                self.check_inbox(inbox, name, total)
+                authorize(force=True)
+                if rename(staging, os.fsencode(temporary), inbox, os.fsencode(name), RENAME_NOREPLACE):
+                    error = ctypes.get_errno()
+                    if error == errno.EEXIST:
+                        raise FileError('file_exists')
+                    raise OSError(error, os.strerror(error), name)
+                published = True
+            finally:
+                if not published:
+                    shutil.rmtree(temporary, dir_fd=staging)
+        return name
 
     def discard_pending_upload(self):
         pending = self.pending_upload

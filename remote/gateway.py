@@ -26,11 +26,12 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
-from remote_files import (CAPABILITY, MAX_FILE_BYTES, MAX_NAME_BYTES, FileError, FileTransfer,
-                          blocks, check_name, check_offer, check_upload_offer)
+from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
+                          MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
+                          check_upload_offer, read_upload)
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 
-FILE_UPLOADS = ('/files/upload', '/files/upload/resume')
+FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
 FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download')
 
@@ -274,6 +275,21 @@ class Handler(ProxyRequestHandler):
                 name, size = self.file_upload_header()
                 store.upload(name, size, self.rfile.read1, authorize)
                 return self.json_response(201, {'name': name}, close=True)
+            if self.path == '/files/upload-directory':
+                length = self.file_upload_length(MAX_BATCH_BYTES + MAX_DIRECTORY_MANIFEST_BYTES)
+                encoded = self.headers.get('X-Luma-Manifest-Bytes', '')
+                if not re.fullmatch(r'[0-9]{1,6}', encoded):
+                    raise FileError('file_request', 400)
+                size = int(encoded)
+                if not 0 < size <= min(length, MAX_DIRECTORY_MANIFEST_BYTES):
+                    raise FileError('file_request', 400)
+                raw = b''.join(read_upload(self.rfile.read1, size, authorize))
+                try:
+                    manifest = json.loads(raw)
+                except (ValueError, RecursionError):
+                    raise FileError('file_request', 400) from None
+                name = store.upload_directory(manifest, length-size, self.rfile.read1, authorize)
+                return self.json_response(201, {'name':name}, close=True)
             if self.path == '/files/upload/progress':
                 offer = check_upload_offer(data.get('ticket'), data.get('name'), data.get('size'))
                 progress = store.upload_progress(offer)
@@ -370,15 +386,18 @@ class Handler(ProxyRequestHandler):
             name = check_name(unquote(encoded, errors='strict'))
         except UnicodeError:
             raise FileError('file_name', 400) from None
+        return name, self.file_upload_length(MAX_FILE_BYTES)
+
+    def file_upload_length(self, maximum):
         length = self.headers.get('Content-Length', '')
         if (self.headers.get('Transfer-Encoding') or self.headers.get('Content-Encoding')
                 or self.headers.get('Content-Type') != 'application/octet-stream'
                 or not re.fullmatch(r'[0-9]{1,10}', length)):
             raise FileError('file_request', 400)
         size = int(length)
-        if size > MAX_FILE_BYTES:
+        if size > maximum:
             raise FileError('file_size', 413)
-        return name, size
+        return size
 
     def stream_audio(self, browser_lease):
         owner = self.server.input_owner

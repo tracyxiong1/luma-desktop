@@ -34,7 +34,10 @@ footer { padding: 7px 24px; color: #657087; font-size: 12px; }
 .text-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .files-upload-row, .files-section, .files-download-actions, #files-outbox li { display: flex; align-items: center; gap: 8px; }
 .files-upload-row { margin-top: 6px; flex-wrap: wrap; }
-#files-input { max-width: 100%; }
+#files-input, #files-folder-input { max-width: 100%; }
+.files-folder-drop { margin: 8px 0; padding: 7px 9px; border: 1px dashed #aab6c8; border-radius: 6px;
+  color: #526079; font-size: 13px; }
+.files-folder-drop[aria-disabled="true"] { opacity: .6; }
 .files-section { justify-content: space-between; margin-top: 18px; }
 .files-section h3 { margin: 0; font-size: 14px; }
 #files-limit, #files-status, #files-outbox span { color: #526079; font-size: 13px; }

@@ -680,6 +680,120 @@ def exercise_folder_download(desk, outbox, downloads, record, *, download_event=
         saved.unlink(missing_ok=True)
 
 
+def exercise_folder_upload(desk, inbox, staging, record, *, native_drop=True):
+    page = desk.page
+    panel = desk.panel
+    picker = page.locator('#files-folder-input')
+    send = page.locator('#files-folder-upload')
+    source = desk.run/'待上传资料'
+    (source/'子目录').mkdir(parents=True)
+    (source/'子目录'/'字节.bin').write_bytes(PAYLOAD)
+    (source/'empty.txt').touch()
+    target = inbox/source.name
+
+    desk.button.click()
+    expect(picker).to_be_enabled()
+    picker.set_input_files(str(source))
+    expect(send).to_be_enabled()
+    send.click()
+    expect(desk.status).to_contain_text('文件夹已存入')
+    assert (target/'子目录'/'字节.bin').read_bytes()==PAYLOAD
+    assert (target/'empty.txt').is_file() and (target/'empty.txt').stat().st_size==0
+    assert not list(staging.iterdir())
+    picker.set_input_files(str(source))
+    send.click()
+    expect(desk.status).to_contain_text('已有同名')
+    assert (target/'子目录'/'字节.bin').read_bytes()==PAYLOAD
+    record('the native browser folder picker preserves UTF-8 paths and refuses to overwrite an existing folder')
+
+    dropped = desk.run/'拖放目录'
+    (dropped/'空目录').mkdir(parents=True)
+    (dropped/'内容.txt').write_text('dragged content')
+    zone = page.locator('#files-folder-drop')
+    if native_drop:
+        box = zone.bounding_box()
+        assert box
+        cdp = page.context.new_cdp_session(page)
+        try:
+            for step in ('dragEnter','dragOver','drop'):
+                cdp.send('Input.dispatchDragEvent',dict(type=step,x=box['x']+10,y=box['y']+10,
+                    data=dict(items=[],files=[str(dropped)],dragOperationsMask=1)))
+        finally:
+            cdp.detach()
+    else:
+        zone.evaluate("""zone => {
+            const directory = (name, entries) => ({name, isDirectory: true, createReader() {
+                let children = entries;
+                return {readEntries(ready) { const batch = children; children = []; ready(batch); }};
+            }});
+            const leaf = {name: '内容.txt', isFile: true,
+                file(ready) { ready(new File(['dragged content'], '内容.txt')); }};
+            const root = directory('拖放目录', [directory('空目录', []), leaf]);
+            const transfer = new DataTransfer();
+            const item = transfer.items.add(new File([''], 'fixture'));
+            item.webkitGetAsEntry = () => root;
+            zone.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:transfer}));
+        }""")
+    expect(send).to_have_text('上传文件夹「拖放目录」')
+    send.click()
+    expect(desk.status).to_contain_text('文件夹已存入')
+    assert list((inbox/dropped.name/'空目录').iterdir())==[]
+    assert (inbox/dropped.name/'内容.txt').read_text()=='dragged content'
+    record('folder drop preserves the empty directory through atomic publication')
+    desk.close_panel()
+
+    def manifest(rows, name='atomic-folder'):
+        return json.dumps(dict(name=name,entries=rows)).encode()
+
+    def params(original, length):
+        return {'Content-Type':'application/octet-stream','X-Luma-Manifest-Bytes':str(len(original)),
+                'Content-Length':str(len(original)+length)}
+
+    def request(rows, expected, name='atomic-folder', body=b''):
+        spec = manifest(rows,name)
+        with desk.raw() as (connection, headers):
+            connection.request('POST','/files/upload-directory',body=spec+body,headers=dict(headers, **params(spec,len(body))))
+            assert desk.response(connection)==expected
+        assert not list(staging.iterdir())
+
+    request([dict(path=['..'],size=0)],(400,{'error':'file_name'}))
+    request([dict(path=['nested','missing.txt'],size=0)],(400,{'error':'directory_structure'}))
+    request([dict(path=['A'],size=None),dict(path=['a'],size=0)],(400,{'error':'archive_names'}))
+    request([dict(path=['truncated.txt'],size=1)],(400,{'error':'file_request'}))
+    assert not (inbox/'atomic-folder').exists()
+    with (target/'子目录'/'quota.bin').open('wb') as capacity:
+        capacity.truncate(MAX_INBOX_BYTES)
+    request([dict(path=['new.txt'],size=1)],(409,{'error':'inbox_full'}),body=b'x')
+    (target/'子目录'/'quota.bin').unlink()
+    record('directory upload validates the complete manifest and counts nested files against the Inbox quota')
+
+    spec = manifest([dict(path=['pending.bin'],size=len(PAYLOAD))])
+    prefix = 16 * 1024
+    with desk.raw() as (connection,headers):
+        connection.putrequest('POST','/files/upload-directory')
+        for key,value in dict(headers, **params(spec,len(PAYLOAD))).items():
+            connection.putheader(key,value)
+        connection.endheaders(spec + PAYLOAD[:prefix])
+        observed = wait(lambda:next((size for p in staging.glob('directory-*/pending.bin')
+                                     if (size := p.stat().st_size) > 0),None),
+                        'first bytes have reached the private stage')
+        assert observed <= prefix
+        assert not (inbox/'atomic-folder').exists() and not panel.is_visible()
+        page.locator('#disconnect').click()
+        wait(lambda:desk.owner()['phase']=='fenced','the incomplete directory upload owner is retired')
+        connection.send(PAYLOAD[prefix:])
+        assert desk.response(connection)==(409,{'error':'stale_connection'})
+    assert not (inbox/'atomic-folder').exists() and not list(staging.iterdir())
+    page.locator('#reconnect').click()
+    desk.ready()
+    request([dict(path=['pending.bin'],size=len(PAYLOAD))],(201,{'name':'atomic-folder'}),body=PAYLOAD)
+    assert (inbox/'atomic-folder'/'pending.bin').read_bytes()==PAYLOAD
+    record('a dropped upload lease discards private directory bytes and a fresh request publishes the whole tree')
+    raw = dict(native_picker=True, drop='native Chromium event' if native_drop else 'directory-entry fixture',
+               file_sha256=hashlib.sha256(PAYLOAD).hexdigest(), interrupted_private_bytes=observed)
+    (desk.run/'directory-upload.json').write_text(json.dumps(raw,indent=2)+'\n')
+
+
 def exercise_resumable_upload(desk, inbox, staging, record):
     page = desk.page
     target = inbox/'续传 数据.bin'
@@ -848,6 +962,7 @@ def exercise(desk, commands, downloads, playwright, record):
     exercise_batch(desk,inbox,outbox,downloads,record)
     exercise_resumable_download(desk,outbox,downloads,record)
     exercise_resumable_upload(desk,inbox,staging,record)
+    exercise_folder_upload(desk,inbox,staging,record)
 
     _,listing = desk.post('/files/list')
     offer = listing['files'][0]

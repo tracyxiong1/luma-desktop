@@ -71,6 +71,12 @@
     <input id="files-input" type="file" multiple>
     <button id="files-upload" type="button">上传</button>
   </div>
+  <div class="files-upload-row">
+    <label for="files-folder-input">选择文件夹</label>
+    <input id="files-folder-input" type="file" webkitdirectory>
+    <button id="files-folder-upload" type="button">上传文件夹</button>
+  </div>
+  <p id="files-folder-drop" class="files-folder-drop">拖入一个文件夹，可保留空目录。</p>
   <p id="files-limit"></p>
   <ul id="files-results" aria-label="上传结果"></ul>
   <div class="files-section">

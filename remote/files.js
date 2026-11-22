@@ -14,6 +14,7 @@ const messages = {
   archive_changed: '归档内容已变化，请重新选择文件。',
   archive_names: 'ZIP 中的文件名冲突或包含不兼容字符，请在远端重命名。',
   archive_mount: '文件夹包含其他挂载位置，请将所需文件复制到发件箱后重试。',
+  directory_structure: '文件夹层级无效，请重新选择一个文件夹。',
 };
 const DEFAULT_ERROR = '文件暂时无法传输，可以重试。';
 const CONTINUE_UPLOAD = new Set(['file_name', 'file_size', 'file_exists']);
@@ -28,6 +29,10 @@ export class RemoteFiles {
     this.panel = document.querySelector('#files-panel');
     this.input = document.querySelector('#files-input');
     this.upload = document.querySelector('#files-upload');
+    this.folderInput = document.querySelector('#files-folder-input');
+    this.folderUpload = document.querySelector('#files-folder-upload');
+    this.folderDrop = document.querySelector('#files-folder-drop');
+    this.folderDrop.hidden = typeof window.DataTransferItem?.prototype.webkitGetAsEntry !== 'function';
     this.refresh = document.querySelector('#files-refresh');
     this.archive = document.querySelector('#files-archive');
     this.list = document.querySelector('#files-outbox');
@@ -39,6 +44,7 @@ export class RemoteFiles {
     this.source = null;
     this.partial = null;
     this.uploadAttempt = null;
+    this.folder = null;
     this.request = null;
     this.queue = [];
     this.selected = new Map();
@@ -65,6 +71,20 @@ export class RemoteFiles {
       this.render();
     });
     this.upload.addEventListener('click', () => void this.send());
+    this.folderInput.addEventListener('change', () => this.pickFolder());
+    this.folderUpload.addEventListener('click', () => void this.sendFolder());
+    this.folderDrop.addEventListener('dragover', event => { event.preventDefault(); });
+    this.folderDrop.addEventListener('drop', event => {
+      event.preventDefault();
+      if (this.folderDrop.getAttribute('aria-disabled') === 'true') return;
+      const items = Array.from(event.dataTransfer.items).filter(item => item.kind === 'file');
+      const root = items.length === 1 ? items[0].webkitGetAsEntry() : null;
+      if (!root?.isDirectory) {
+        this.status.textContent = messages.directory_structure;
+        return;
+      }
+      void this.readFolder(root);
+    });
     this.refresh.addEventListener('click', () => void this.load());
     this.archive.addEventListener('click', () => void this.receiveArchive());
     this.render();
@@ -74,6 +94,7 @@ export class RemoteFiles {
     if (!capability || this.source !== source || (!source && this.lease !== lease)) {
       this.partial = null;
       this.uploadAttempt = null;
+      this.folder = null;
     }
     if (this.lease !== lease || !capability) {
       if (this.panel.open) this.panel.close();
@@ -90,6 +111,7 @@ export class RemoteFiles {
     this.request = null;
     if (!this.partial?.received || this.partial.received === this.partial.buffer.byteLength) this.partial = null;
     this.input.value = '';
+    this.folderInput.value = '';
     this.status.textContent = '';
     this.list.replaceChildren();
     this.results.replaceChildren();
@@ -110,6 +132,11 @@ export class RemoteFiles {
     this.button.disabled = !enabled;
     this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
     this.input.disabled = !enabled || busy;
+    const allowFolder = enabled && Boolean(this.capability.directory_entries);
+    this.folderInput.disabled = !allowFolder || busy || !('webkitdirectory' in this.folderInput);
+    this.folderUpload.disabled = !allowFolder || busy || !this.folder || Boolean(this.folderError(this.folder));
+    this.folderUpload.textContent = this.folder ? `上传文件夹「${this.folder.name}」` : '上传文件夹';
+    this.folderDrop.setAttribute('aria-disabled', String(!allowFolder || busy));
     const uploadError = this.capability && this.limitError(this.queue, 'size');
     const selected = Array.from(this.selected.values());
     const downloadError = this.capability && this.limitError(selected, 'bytes');
@@ -172,6 +199,113 @@ export class RemoteFiles {
   errorText(error) {
     if (error.name === 'TimeoutError') return messages.file_timeout;
     return error instanceof TypeError ? '连接中断或文件已变化，可以重试。' : error.message;
+  }
+
+  folderError({name, entries}) {
+    const limits = this.capability;
+    if (entries.length >= limits.directory_entries) return messages.archive_limits;
+    const encoding = new TextEncoder();
+    let total = 0;
+    for (const {path, file} of entries) {
+      if (path.length + (file ? 0 : 1) > limits.directory_depth ||
+          encoding.encode([name, ...path].join('/')).length > limits.directory_path_bytes) return messages.archive_limits;
+      if (file) {
+        if (file.size > limits.max_bytes) return messages.file_size;
+        total += file.size;
+        if (total > limits.batch_bytes) return messages.archive_limits;
+      }
+    }
+    return '';
+  }
+
+  pickFolder() {
+    if (!this.panel.open || !this.lease || !this.capability?.directory_entries || this.request) return;
+    this.folder = null;
+    const files = Array.from(this.folderInput.files);
+    if (files.length) {
+      const entries = [];
+      const visited = new Set();
+      const name = files[0].webkitRelativePath.split('/')[0];
+      for (const file of files) {
+        const [root, ...path] = file.webkitRelativePath.split('/');
+        if (!name || root !== name || !path.length) {
+          this.status.textContent = messages.directory_structure;
+          this.render();
+          return;
+        }
+        for (let depth = 1; depth < path.length; depth++) {
+          const parent = path.slice(0, depth);
+          const key = parent.join('/');
+          if (!visited.has(key)) {
+            visited.add(key);
+            entries.push({path: parent, file: null});
+          }
+        }
+        entries.push({path, file});
+        if (entries.length >= this.capability.directory_entries) {
+          this.status.textContent = messages.archive_limits;
+          this.render();
+          return;
+        }
+      }
+      this.folder = {name, entries};
+    }
+    this.status.textContent = this.folder ? this.folderError(this.folder) : '';
+    this.render();
+  }
+
+  async readFolder(root) {
+    await this.perform('正在读取文件夹…', async ({current}) => {
+      this.folder = null;
+      const entries = [];
+      const limits = this.capability;
+      async function visit(entry, path) {
+        if (!current()) return;
+        if ((path.length && entries.length >= limits.directory_entries - 1) ||
+            path.length + Number(entry.isDirectory) > limits.directory_depth) {
+          throw new Error(messages.archive_limits);
+        }
+        if (entry.isFile) {
+          const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+          if (current()) entries.push({path, file});
+        } else if (entry.isDirectory) {
+          if (path.length) entries.push({path, file: null});
+          const reader = entry.createReader();
+          while (current()) {
+            const children = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+            if (!children.length) break;
+            for (const child of children) await visit(child, [...path, child.name]);
+          }
+        }
+      }
+      await visit(root, []);
+      if (!current()) return;
+      this.folder = {name: root.name, entries};
+      this.folderInput.value = '';
+      this.status.textContent = this.folderError(this.folder);
+    });
+  }
+
+  async sendFolder() {
+    const folder = this.folder;
+    if (!folder || !this.capability?.directory_entries || this.folderError(folder)) return;
+    await this.perform('正在上传文件夹…', async ({post, lease, current}) => {
+      const entries = folder.entries.map(({path, file}) => ({path, size: file?.size ?? null}));
+      const manifest = new TextEncoder().encode(JSON.stringify({name: folder.name, entries}));
+      if (manifest.byteLength > this.capability.directory_manifest_bytes) throw new Error(messages.archive_limits);
+      const files = folder.entries.flatMap(({file}) => file ? [file] : []);
+      const response = await post('/files/upload-directory', {
+        headers: {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
+          'X-Luma-Manifest-Bytes': String(manifest.byteLength)},
+        body: new Blob([manifest, ...files]),
+      });
+      const result = await response.json();
+      if (!current()) return;
+      if (result.name !== folder.name) throw new Error('无法确认文件夹已发布，请检查远端收件箱。');
+      this.folder = null;
+      this.folderInput.value = '';
+      this.status.textContent = '文件夹已存入远端 Remote Inbox。';
+    });
   }
 
   async send() {
