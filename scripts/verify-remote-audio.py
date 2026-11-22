@@ -134,11 +134,11 @@ def playing_tone(source, tone, log):
 
 
 class Viewer:
-    def __init__(self, page, run, session, control):
+    def __init__(self, page, run, session, control, *, link=None):
         self.page = page
         self.control = control
         self.run = run
-        self.base = session['remote']['url'].rstrip('/')
+        self.base = (link.partition('#')[0] if link else session['remote']['url']).rstrip('/')
         self.leases = []
         self.errors = []
         self.connection_events = deque(maxlen=32)
@@ -147,7 +147,7 @@ class Viewer:
         page.on('websocket', self.socket_opened)
         page.on('console', self.console_message)
         page.on('pageerror', lambda error: self.errors.append(str(error)))
-        page.goto((run/'remote-url').read_text().strip())
+        page.goto(link or (run/'remote-url').read_text().strip())
         self.ready()
 
     def socket_opened(self, socket):

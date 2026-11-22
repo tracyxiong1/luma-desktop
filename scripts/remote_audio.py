@@ -12,7 +12,7 @@ import time
 
 AUDIO_FORMAT = dict(rate=48000, channels=2, frame_samples=960)
 FRAME_BYTES = AUDIO_FORMAT['frame_samples'] * AUDIO_FORMAT['channels'] * 2
-MICROPHONE_FORMAT = dict(rate=48000, frame_samples=1920)
+MICROPHONE_FORMAT = dict(rate=48000, frame_samples=1920, window_frames=6)
 MICROPHONE_FRAME_BYTES = MICROPHONE_FORMAT['frame_samples'] * 2
 SINK = 'luma_remote'
 MICROPHONE_SINK = 'luma_remote_mic_input'

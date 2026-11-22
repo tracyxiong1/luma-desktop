@@ -7,10 +7,11 @@ import time
 
 
 class FaultProxy:
-    def __init__(self, target_port, *, delay=0, bits_per_second=None):
+    def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None):
         self.target_port = target_port
         self.delay = delay
         self.bits_per_second = bits_per_second
+        self.path = path.encode('ascii') if path else None
         self.block_http = False
         self.listener = socket.socket()
         self.listener.bind(('127.0.0.1', 0))
@@ -59,6 +60,10 @@ class FaultProxy:
                     return
                 request.extend(chunk)
             state['websocket'] = b'upgrade: websocket' in request.lower()
+            if self.path:
+                request_line = request.split(b'\r\n', 1)[0].split()
+                if len(request_line) != 3 or request_line[1].split(b'?', 1)[0] != self.path:
+                    state['delay'], state['bits_per_second'] = 0, None
             # Tests can also blackhole new HTTP control requests while the
             # existing WebSocket is stalled. Keep bytes on the client side;
             # forwarding the request header first could already revoke a lease.

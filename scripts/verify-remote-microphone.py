@@ -2,7 +2,7 @@
 """Record a browser microphone through the remote desktop's private PulseAudio source."""
 import argparse
 from array import array
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import math
@@ -11,14 +11,17 @@ from pathlib import Path
 import runpy
 import select
 import shlex
+from statistics import median
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from network_fault import FaultProxy
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
 from validation import path_identity, wait
 
@@ -200,12 +203,73 @@ def upgrade(page, lease):
     })''', lease)
 
 
+def impaired_link(desk, destination, proxy, log, firefox, result, record):
+    page = desk.page
+    if not firefox:
+        page.context.grant_permissions(['microphone'], origin=desk.base)
+    button = page.locator('#microphone')
+    button.click()
+    expect(button).to_have_attribute('aria-pressed', 'true')
+    pcm_peak = record_level(destination, log, True)
+    channel = proxy.latest()
+    before = channel['sent_up']
+    previous = page.evaluate('micMeasure()')
+    begin = time.monotonic()
+    wait(lambda: page.evaluate('micMeasure().captured') >= previous['captured'] + 60,
+         'isolated browser produces sixty audio frames', 10)
+    duration = time.monotonic() - begin
+    wire_bytes = channel['sent_up'] - before
+    measured = page.evaluate('micMeasure()')
+    frame_bytes = MICROPHONE_FORMAT['frame_samples'] * 2
+    # Client WebSocket frames add eight bytes of length and mask to PCM.
+    frames_per_second = wire_bytes / (frame_bytes + 8) / duration
+    rounds = page.evaluate('micAckRounds')
+    captured = measured['captured']-previous['captured']
+    sent = measured['sent']-previous['sent']
+    window = page.request.get(desk.base+'/session').json()['microphone'].get('window_frames', 1)
+    result['impaired_link'] = dict(one_way_delay_ms=round(proxy.delay*1000),
+                                   bits_per_second=proxy.bits_per_second,
+                                   span_s=round(duration, 3), wire_bytes=wire_bytes,
+                                   frame_rate=round(frames_per_second, 2), tone_peak=pcm_peak,
+                                   captured=captured, browser_sent=sent, window=window,
+                                   peak_in_flight=measured['peak'],
+                                   audio_clock=round(measured['time']-previous['time'], 3),
+                                   median_ack_ms=round(median(rounds), 2), max_ack_ms=round(max(rounds), 2))
+    print(result['impaired_link'], flush=True)
+    assert sent >= .95 * captured and wire_bytes >= .9 * captured * (frame_bytes + 8), 'microphone drops too many captured frames'
+    assert measured['peak'] <= window, 'microphone send window exceeded its limit'
+    expect(button).to_have_attribute('aria-pressed', 'true')
+    record('remote PulseAudio receives the known tone and the shaped link delivers at least 90% of captured frames')
+
+    channel['blocked'] = {'up'}
+    page.wait_for_timeout(270)
+    acknowledgements = page.evaluate('micAckRounds.length')
+    channel['blocked'] = set()
+    wait(lambda: page.evaluate('micAckRounds.length') > acknowledgements, 'media ACK after the brief upstream pause')
+    expect(button).to_have_attribute('aria-pressed', 'true')
+    record_level(destination, log, True)
+    record('a brief microphone-only upstream pause recovers on the same capture and lease')
+
+    channel['blocked'] = {'up'}
+    expect(button).to_have_attribute('aria-pressed', 'false', timeout=5500)
+    wait(lambda: page.evaluate('micStreams.every(s => s.getTracks().every(t => t.readyState === "ended"))'),
+         'browser microphone stops after upstream loss')
+    expect(page.locator('body')).to_have_attribute('data-state', 'connected')
+    assert record_level(destination, log, False) == 0
+    record('a microphone-only upstream stall releases the real capture while the desktop remains connected')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--firefox-executable', type=Path)
+    parser.add_argument('--one-way-delay-ms', type=int, default=0)
+    parser.add_argument('--bits-per-second', type=int)
+    parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
     args = parser.parse_args()
+    if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
+        parser.error('link delay must be nonnegative and the bit rate must be positive')
     session_root = args.session_root.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix='remote-microphone-', dir=ROOT/'.local'))
     print(root, flush=True)
@@ -232,12 +296,22 @@ def main():
     try:
         with sync_playwright() as playwright, AUDIO['LAUNCH'](
             run, home, None, remote=True, extra_args=flags, session_root=session_root
-        ) as (_, session), ControlClient(session['runtime']) as control, browser_input(root) as source:
+        ) as (_, session), ControlClient(session['runtime']) as control, browser_input(root) as source, ExitStack() as cleanup:
             destination = AudioRuntime(session['runtime'])
             assert source.socket != destination.socket
             info = AUDIO['audio_call'](destination, 'info')
             assert info['default_sink_name'] == SINK and info['default_source_name'] == MICROPHONE_SOURCE
             firefox = args.firefox_executable
+            proxy = None
+            link = None
+            if args.one_way_delay_ms or args.bits_per_second:
+                port = urlsplit(session['remote']['url']).port
+                proxy = FaultProxy(port, delay=args.one_way_delay_ms/1000, bits_per_second=args.bits_per_second,
+                                   path=None if args.shape_desktop else '/microphone')
+                cleanup.callback(proxy.close)
+                link = proxy.url((run/'remote-url').read_text().strip())
+                result['relay_sha256'] = hashlib.sha256((ROOT/'scripts/network_fault.py').read_bytes()).hexdigest()
+                result['desktop_shaped'] = args.shape_desktop
             browser = BrowserFixture(run, playwright, firefox=bool(firefox), firefox_executable=firefox,
                 firefox_prefs={'media.navigator.permission.disabled': True} if firefox else None,
                 environment=dict(source.client_environment(), HOME=str(browser_home), PULSE_SOURCE=MICROPHONE_SOURCE))
@@ -254,15 +328,69 @@ def main():
                     const request = devices.getUserMedia.bind(devices);
                     devices.getUserMedia = async (...args) => {
                         window.micRequests++;
+                        if (RAW_MEASUREMENT) {
+                            // Keep the real private PulseAudio input. Disable voice
+                            // DSP in the measurement so it does not suppress the tone.
+                            args[0] = {audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}};
+                        }
                         const stream = await request(...args);
                         window.micStreams.push(stream);
                         return stream;
                     };
-                })()''')
-                desk = AUDIO['Viewer'](browser.page, run, session, control)
+                })()'''.replace('RAW_MEASUREMENT', 'true' if proxy else 'false'))
+                if proxy:
+                    browser.page.add_init_script('''(() => {
+                        window.micAckRounds = [];
+                        let captured = 0, written = 0, peak = 0, context;
+                        window.micMeasure = () => ({captured, sent: written, peak, time: context?.currentTime ?? 0});
+                        window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, {
+                            construct(target, args) {
+                                const node = new target(...args);
+                                if (args[1] === 'luma-microphone') {
+                                    context = args[0];
+                                    node.port.addEventListener('message', () => { captured++; });
+                                }
+                                return node;
+                            }
+                        });
+                        const BrowserSocket = window.WebSocket;
+                        window.WebSocket = new Proxy(BrowserSocket, {
+                            construct(target, [url, ...options]) {
+                                const socket = new target(url, ...options);
+                                if (new URL(url).pathname !== '/microphone') return socket;
+                                const sent = [];
+                                socket.addEventListener('message', () => {
+                                    const since = sent.shift();
+                                    if (since !== undefined) micAckRounds.push(performance.now() - since);
+                                });
+                                socket.addEventListener('close', event => {
+                                    window.micClose = {code: event.code, reason: event.reason};
+                                });
+                                const send = socket.send.bind(socket);
+                                socket.send = frame => {
+                                    written++;
+                                    sent.push(performance.now());
+                                    peak = Math.max(peak, sent.length);
+                                    send(frame);
+                                };
+                                return socket;
+                            }
+                        });
+                    })()''')
+                desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
                 browser.focus()
                 with (root/'recording.log').open('wb') as log:
-                    exercise(root, desk, browser, source, destination, commands, log, record, firefox)
+                    if proxy:
+                        try:
+                            impaired_link(desk, destination, proxy, log, firefox, result, record)
+                        finally:
+                            result['desktop'] = desk.status_snapshot()
+                            result['microphone'] = dict(
+                                status=browser.page.locator('#microphone-status').text_content(),
+                                pressed=browser.page.locator('#microphone').get_attribute('aria-pressed'),
+                                close=browser.page.evaluate('window.micClose ?? null'))
+                    else:
+                        exercise(root, desk, browser, source, destination, commands, log, record, firefox)
             finally:
                 browser.close()
         assert [path_identity(path) for path in refs] == before

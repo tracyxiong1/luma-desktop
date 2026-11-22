@@ -642,6 +642,7 @@ class Handler(ProxyRequestHandler):
         ws.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
         ws.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         reason = 'microphone_closed'
+        frames = dropped = 0
         try:
             generation = owner.transfer_generation(connection.lease, 'audio')
             with self.server.microphone.microphone() as process:
@@ -651,6 +652,7 @@ class Handler(ProxyRequestHandler):
                 ws.sendmsg(b'\x01')
                 last_frame = next_frame = time.monotonic()
                 frame_seconds = MICROPHONE_FORMAT['frame_samples'] / MICROPHONE_FORMAT['rate']
+                burst = MICROPHONE_FORMAT['window_frames'] * frame_seconds
                 while (not connection.stop.is_set() and not self.server.stopping.is_set()
                        and owner.pump_allowed(connection.lease)):
                     if process.poll() is not None:
@@ -671,7 +673,7 @@ class Handler(ProxyRequestHandler):
                             raise Expired('microphone_format')
                         continue
                     if frame is None:
-                        return
+                        break
                     if len(frame) != MICROPHONE_FRAME_BYTES or ws.health_replies:
                         raise Expired('microphone_format')
                     if owner.transfer_generation(connection.lease, 'audio') != generation:
@@ -679,15 +681,16 @@ class Handler(ProxyRequestHandler):
                     if connection.stop.is_set() or self.server.stopping.is_set():
                         break
                     last_frame = time.monotonic()
-                    next_frame = max(last_frame - 2*frame_seconds, next_frame) + .95*frame_seconds
-                    if next_frame > last_frame + 3*frame_seconds:
+                    next_frame = max(last_frame, next_frame) + .95*frame_seconds
+                    if next_frame > last_frame + burst:
                         raise Expired('microphone_rate')
+                    frames += 1
                     try:
                         # One 40 ms frame fits atomically. Skip it if PulseAudio
                         # is stalled instead of backlogging older speech.
                         os.write(fd, frame)
                     except BlockingIOError:
-                        pass
+                        dropped += 1
                     ws.sendmsg(b'\x01')
         except OwnerError as error:
             reason = 'microphone_locked' if error.reason == 'audio_locked' else 'microphone_closed'
@@ -695,6 +698,9 @@ class Handler(ProxyRequestHandler):
             reason = str(error)
         except (AudioUnavailable, OSError, WebSocketWantWriteError):
             reason = 'microphone_unavailable'
+        self.server.record_event('microphone_stopped', reason=reason, frames=frames, dropped=dropped)
+        if ws.socket is None:
+            return
         try:
             ws.close(4001, reason)
         except (OSError, WebSocketWantWriteError):

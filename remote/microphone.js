@@ -51,7 +51,7 @@ export class RemoteMicrophone {
     const capture = {};
     this.capture = capture;
     const lease = this.lease;
-    const {rate, frame_samples: frameSamples} = this.format;
+    const {rate, frame_samples: frameSamples, window_frames: windowFrames = 1} = this.format;
     const failed = '麦克风共享中断，请重试。';
     this.button.textContent = '取消麦克风';
     this.setStatus('等待浏览器麦克风授权…');
@@ -91,15 +91,17 @@ export class RemoteMicrophone {
       const socket = new WebSocket(url);
       capture.socket = socket;
       socket.binaryType = 'arraybuffer';
-      let writable = false;
+      let inFlight = 0;
       let ready = false;
       socket.addEventListener('message', event => {
         if (this.capture !== capture) return;
         const data = new Uint8Array(event.data);
         if (data.length !== 1 || data[0] !== 1) return this.stop(failed);
-        writable = true;
         timeout();
-        if (!ready) {
+        if (ready) {
+          if (inFlight === 0) return this.stop(failed);
+          inFlight--;
+        } else {
           ready = true;
           // The worklet consumes the source and leaves its output silent.
           node.connect(capture.context.destination);
@@ -119,8 +121,10 @@ export class RemoteMicrophone {
       });
       node.port.onmessage = ({data}) => {
         if (this.capture !== capture) return;
-        if (writable && socket.readyState === WebSocket.OPEN) {
-          writable = false;
+        // Keep a bounded window across the round trip. A full window
+        // drops new capture instead of queueing speech for later playback.
+        if (inFlight < windowFrames && socket.readyState === WebSocket.OPEN) {
+          inFlight++;
           try {
             socket.send(data);
           } catch {
