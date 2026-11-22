@@ -28,6 +28,7 @@ TITLES = {'gtk': 'Luma GTK Probe', 'qt': 'Luma Notes',
 CLIENTS = {'gtk': 'gtk_pid', 'qt': 'demo_pid', 'chrome': 'chromium_pid', 'x11': 'x11_pid'}
 SERVICE_PIDS = ('session_pid', 'compositor_pid', 'shell_pid', 'dbus_pid', 'xwayland_pid')
 REFERENCE = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+REPLACEMENT_TIMEOUT = 15
 
 
 def log_sample(path, value):
@@ -52,7 +53,53 @@ def chromium_input_tail(path):
         'wayland': [line for line in lines if ('wl_keyboard@' in line or 'wl_keyboard#' in line)
                     and any(event in line for event in keyboard)][-96:],
         'dom': [line for line in lines if 'LUMA_PROBE_INPUT ' in line][-96:],
+        'titles': [line for line in lines if 'xdg_toplevel' in line and '.set_title(' in line][-24:],
     }
+
+
+def trace_time():
+    return dict(monotonic_ns=time.monotonic_ns(), wall_ns=time.time_ns())
+
+
+def scheduler_targets(roots):
+    targets = [(name, roots[name]) for name in ('compositor', 'xvfb', 'exporter', 'gateway', 'chromium')
+               if name in roots]
+    for pid in RESOURCE['measure_tree'](roots['chromium'], set()):
+        try:
+            # Chromium can rewrite the entire command line as one argv entry.
+            command = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ')
+        except OSError:
+            continue
+        if b'--type=renderer' in command.split():
+            targets.append(('chromium_renderer', pid))
+    targets.append(('validation_driver', os.getpid()))
+    identities = []
+    for role, pid in targets:
+        process = RESOURCE['process_stat'](pid)
+        if process is not None:
+            identities.append((role, pid, process[0]))
+    return identities
+
+
+def scheduler_snapshot(targets):
+    rows = []
+    for role, pid, start_ticks in targets:
+        process = Path('/proc') / str(pid)
+        try:
+            fields = (process/'stat').read_text().rsplit(') ', 1)[1].split()
+            if int(fields[19]) != start_ticks:
+                continue
+            running, ready_wait, slices = map(int, (process/'schedstat').read_text().split())
+            if (current := RESOURCE['process_stat'](pid)) and current[0] == start_ticks:
+                rows.append(dict(role=role, pid=pid, start_ticks=start_ticks, state=fields[0],
+                                 running_ns=running, runnable_wait_ns=ready_wait, slices=slices))
+        except (OSError, ValueError, IndexError):
+            continue
+    try:
+        pressure = Path('/proc/pressure/cpu').read_text().splitlines()
+    except OSError:
+        pressure = None
+    return dict(**trace_time(), processes=rows, host_cpu_pressure=pressure)
 
 
 class Workload:
@@ -60,6 +107,7 @@ class Workload:
         self.desktop = desktop
         self.run = desktop.run
         self.control = desktop.control
+        self.trace_targets = None
         windows = wait(self.find_clients, 'Qt, GTK3, Chromium and XWayland are mapped', 30)
         self.originals = {key: (row['id'], row['pid'], row['window_generation'])
                           for key, row in windows.items()}
@@ -116,14 +164,25 @@ class Workload:
         for kind in ('gtk', 'chrome', 'qt', 'x11'):
             result.update(step=f'{previous} clipboard to {kind}', target=kind, action='copy')
             self.copy(send)
+            timing = None
+            if kind == 'chrome' and self.trace_targets is not None:
+                timing = result['chromium_replacement'] = {'before_focus': scheduler_snapshot(self.trace_targets)}
             result['action'] = 'focus_editor'
             self.input_editor(kind, send)
             # Remove earlier text first. The round trip into X11 must be able
             # to fail even when that client's original token is still present.
             result['action'] = 'type_replacement'
+            if timing is not None:
+                timing['dispatch_start'] = trace_time()
             send('key', 'ctrl+a')
             send('type', '--clearmodifiers', '--', 'clear-me')
-            wait(lambda: self.text(kind) == 'clear-me', f'{kind} received the replacement text')
+            if timing is not None:
+                timing['dispatch_end'] = trace_time()
+                timing['verification_timeout_seconds'] = REPLACEMENT_TIMEOUT
+            wait(lambda: self.text(kind) == 'clear-me', f'{kind} received the replacement text',
+                 REPLACEMENT_TIMEOUT)
+            if timing is not None:
+                timing['title_observed'] = trace_time()
             result['action'] = 'clear_editor'
             send('key', 'ctrl+a', 'BackSpace')
             wait(lambda: self.text(kind) == '', f'{kind} editor was cleared')
@@ -179,6 +238,8 @@ def exercise(args, run, home, result):
         with ControlClient(session['runtime']) as control, ExitStack() as stack:
             desk = SESSION['Desktop'](run, session, control)
             workload = Workload(desk)
+            if args.chromium_trace:
+                workload.trace_targets = scheduler_targets(roots)
             result['original_windows'] = workload.originals
             poll = select.poll()
             for pid in roots.values():
@@ -207,7 +268,7 @@ def exercise(args, run, home, result):
                         completed = workload.exercise(cycle, send, result['last_attempt'])
                     except Exception:
                         # The RemoteInput context retires the lease and clears input focus.
-                        before_retirement = dict(monotonic_ns=time.monotonic_ns())
+                        before_retirement = trace_time()
                         result['failure_before_input_retirement'] = before_retirement
                         try:
                             target = result['last_attempt']['target']
@@ -216,11 +277,26 @@ def exercise(args, run, home, result):
                             before_retirement['metrics'] = control.request('metrics')
                             if args.chromium_trace:
                                 before_retirement['chromium_input_trace'] = chromium_input_tail(run/'chromium.log')
+                                before_retirement['scheduler'] = scheduler_snapshot(workload.trace_targets)
                         except Exception as error:
                             before_retirement['capture_error'] = repr(error)
+                        attempt = result['last_attempt']
+                        timing = attempt.get('chromium_replacement', {})
+                        if ((attempt['target'], attempt['action']) == ('chrome', 'type_replacement')
+                                and 'dispatch_end' in timing):
+                            try:
+                                wait(lambda: workload.text('chrome') == 'clear-me', 'late Chromium title', 5)
+                                before_retirement['late_chromium_title'] = dict(
+                                    **trace_time(), title='Luma Chromium | clear-me',
+                                    input_trace=chromium_input_tail(run/'chromium.log'))
+                            except Exception as error:
+                                before_retirement['late_chromium_observation'] = repr(error)
                         raise
                 alive()
-                return dict(cycle=cycle, phase=phase, input=args.input, transfers=completed)
+                sample = dict(cycle=cycle, phase=phase, input=args.input, transfers=completed)
+                if args.chromium_trace:
+                    sample['chromium_replacement'] = result['last_attempt']['chromium_replacement']
+                return sample
 
             try:
                 for cycle in range(1, args.warmup + 1):

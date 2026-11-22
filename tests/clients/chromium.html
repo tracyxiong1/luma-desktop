@@ -24,6 +24,8 @@
         code: event.code ?? null,
         repeat: event.repeat ?? null,
         time: performance.now(),
+        wallMs: Date.now(),
+        value: event.type === 'input' ? entry.value : undefined,
       }));
     };
     for (const name of ['focus', 'blur', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'input']) {
