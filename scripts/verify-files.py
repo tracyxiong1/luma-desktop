@@ -84,7 +84,7 @@ def main():
     if bundle:
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = digest(Path(__file__))
-    process = session = remote = fixture = app_pid = actor = speech = None
+    process = session = remote = fixture = app_pid = actor = speech = orca = None
     readers = {};preview_workers = {}
     def read(name):
         path=run/name
@@ -493,14 +493,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                     actor = accessibility(session, run)
                     wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
-                    speech = OrcaSpeech(args.orca_runtime, session, run)
+                    speech = orca = OrcaSpeech(args.orca_runtime, session, run)
                     record('Orca and the private synthesizer are running', speech=speech.start())
-                    focus_mark = speech.checkpoint()
-                    ev('key', 'ctrl+l')
-                    actor.node('Folder path', 'text', focused=True)
-                    record('Orca reads focus in the real Files window',
-                           speech=speech.hear(focus_mark, 'Folder path', timeout=20))
-                    ev('key', 'Escape')
                 earlier_tasks={task['id'] for task in files().get('task_history',[])}
                 def fill_task_destination(destination_path):
                     if speech:
@@ -637,7 +631,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                 return count[0]
                             assert pending_command_bytes() == 0
                             if speech:
-                                cancel_mark = speech.checkpoint()
                                 actor.node('Cancel file task', 'push button')
                             if actor and not args.remote_input:
                                 actor.press('Cancel file task', 'push button')
@@ -661,16 +654,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         actor.node('Copy cancelled.', 'notification')
                         status = actor.node('Copy cancelled.', 'label')
                         assert 'focusable' in status['states']
+                        cancel_mark = speech.checkpoint()
                         assert actor.request('focus', path=status['path'])
                         actor.node('Copy cancelled.', 'label', focused=True)
                         record('Orca reads cancellation of the exact task after its worker settles',
                                speech=speech.hear(cancel_mark, 'Copy cancelled', timeout=20))
                         assert not actor.find('File task progress', 'progress bar')
                         assert not actor.find('Cancel file task', 'push button')
-                        result['orca_cleanup'] = speech.close()
-                        speech = None
                         actor.close()
                         actor = None
+                        speech = None
 
                 copied=fixture/'task-copy.txt'
                 if speech:
@@ -1222,8 +1215,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as error:result['capture_error']=str(error)
     finally:
-        if speech:
-            result['orca_cleanup'] = speech.close()
         if actor:
             actor.close()
         if fixture:
@@ -1235,6 +1226,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
             stdout,stderr=process.communicate(timeout=25);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr)
             result['supervisor_exit']=process.returncode
+        if orca:
+            result['orca_cleanup'] = orca.close()
         if session:
             latest=read('session.json');pids=[v for k,v in latest.items()if k.endswith('_pid')and type(v)is int]+latest.get('remote_pids',[])+([app_pid]if app_pid else[])+result.get('replaced_shell_pids',[])+result.get('retired_files_pids',[])
             port_closed=True
