@@ -1,0 +1,234 @@
+--- a/src/xwayland/xwm/fence.rs
++++ b/src/xwayland/xwm/fence.rs
+@@ -926,7 +926,7 @@
+ #[cfg(test)]
+ mod real_server_tests {
+     use super::*;
+-    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, CreateWindowAux, WindowClass};
++    use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, CreateWindowAux, WindowClass};
+ 
+     pub(super) struct Fixture {
+         connection: Arc<RustConnection>,
+@@ -1218,6 +1218,135 @@
+ 
+     #[test]
+     #[ignore = "requires an explicitly supplied private Xvfb"]
++    fn real_retired_window_metadata_errors_stay_with_the_query() {
++        use x11rb::protocol::xproto::PropMode;
++
++        let fixture = Fixture::new();
++        fixture
++            .connection
++            .change_window_attributes(
++                fixture.root,
++                &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
++            )
++            .unwrap()
++            .check()
++            .unwrap();
++        let (source, mut handle) = fixture.source();
++        let closing = fixture.client_window();
++        let SourceItem::Event { prepared, .. } = next(&source) else {
++            panic!("normal window creation was not observed");
++        };
++        assert!(matches!(prepared.unwrap().event, Event::CreateNotify(e) if e.window == closing));
++
++        // The title change is visible to the reader, but its property reads
++        // cannot run until this client closes the window and releases the grab.
++        fixture.client.grab_server().unwrap().check().unwrap();
++        fixture
++            .client
++            .change_property(
++                PropMode::REPLACE,
++                closing,
++                AtomEnum::WM_NAME,
++                AtomEnum::STRING,
++                8,
++                5,
++                b"close",
++            )
++            .unwrap()
++            .check()
++            .unwrap();
++        fixture
++            .client
++            .destroy_window(closing)
++            .unwrap()
++            .check()
++            .unwrap();
++        fixture.client.ungrab_server().unwrap().check().unwrap();
++
++        let surviving = fixture.client_window();
++        let mut checked_retirement = false;
++        let mut destroyed = false;
++        let mut asynchronous_errors = 0;
++        loop {
++            let SourceItem::Event {
++                identity, prepared, ..
++            } = next(&source)
++            else {
++                panic!("unexpected frontier before verification window");
++            };
++            if matches!(prepared, Ok(ref event) if matches!(&event.event,
++                Event::Error(err) if err.bad_value == closing))
++            {
++                asynchronous_errors += 1;
++            }
++            if identity.kind == "PropertyNotify" && identity.window == Some(closing) {
++                checked_retirement = matches!(prepared,
++                    Err(ReplyOrIdError::X11Error(ref err))
++                        if err.error_kind == ErrorKind::Window && err.bad_value == closing);
++            } else if identity.kind == "DestroyNotify" && identity.window == Some(closing) {
++                destroyed = true;
++            } else if identity.kind == "CreateNotify" && identity.window == Some(surviving) {
++                assert!(prepared.is_ok());
++                break;
++            }
++        }
++        // The getter errors may be queued after the later CreateNotify.
++        // A genuine additional title mutation or its error can never be
++        // mistaken for one of those replies to the closing window.
++        fixture
++            .client
++            .change_property(
++                PropMode::REPLACE,
++                surviving,
++                AtomEnum::WM_NAME,
++                AtomEnum::STRING,
++                8,
++                4,
++                b"live",
++            )
++            .unwrap()
++            .check()
++            .unwrap();
++        loop {
++            let SourceItem::Event {
++                identity, prepared, ..
++            } = next(&source)
++            else {
++                panic!("unexpected frontier before surviving window title");
++            };
++            if matches!(prepared, Ok(ref event) if matches!(&event.event,
++                Event::Error(err) if err.bad_value == closing))
++            {
++                asynchronous_errors += 1;
++            }
++            if identity.kind == "PropertyNotify" && identity.window == Some(surviving) {
++                let prepared = prepared.unwrap();
++                assert_eq!(
++                    prepared.properties.get(AtomEnum::WM_NAME).unwrap().value,
++                    b"live"
++                );
++                break;
++            }
++        }
++        println!(
++            "RETIRED_METADATA checked={checked_retirement} destroy={destroyed} asynchronous={asynchronous_errors} trustworthy={}",
++            handle.tracking_trusted()
++        );
++        assert!(checked_retirement && destroyed && handle.tracking_trusted());
++        assert_eq!(asynchronous_errors, 0);
++        let _cancel = handle
++            .try_enqueue(83, Instant::now() + Duration::from_secs(3))
++            .unwrap();
++        loop {
++            if let SourceItem::Fence { ticket, result, .. } = next(&source) {
++                assert_eq!(ticket.outcome(result, Instant::now()), Ok(()));
++                break;
++            }
++        }
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly supplied private Xvfb"]
+     fn real_shutdown_full_fifo_keeps_external_handle_without_leaking_workers() {
+         let fixture = Fixture::new();
+         let (source, mut handle) = fixture.source();
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -6,14 +6,14 @@
+ };
+ use x11rb::{
+     connection::Connection as _,
+-    errors::ReplyOrIdError,
++    errors::{ReplyError, ReplyOrIdError},
+     protocol::{
+         randr::{ConnectionExt as _, Notify},
+         xproto::{
+             Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, GetGeometryReply,
+             GetPropertyReply, Property, Window,
+         },
+-        Event,
++        ErrorKind, Event,
+     },
+     rust_connection::RustConnection,
+ };
+@@ -36,13 +36,28 @@
+             })
+             .collect::<Result<Vec<_>, _>>()?;
+         let mut properties = Self::default();
++        let mut failure = None;
+         for (atom, cookie) in cookies {
+-            if let Some(reply) = cookie.reply_unchecked()? {
+-                properties.0.insert(atom, reply);
+-            }
+-        }
+-        Ok(properties)
+-    }
++            // Consume every reply. A dropped or unchecked cookie routes its error
++            // to the event queue and loses the birth identity of this read.
++            match cookie.reply() {
++                Ok(reply) => {
++                    properties.0.insert(atom, reply);
++                }
++                Err(error) => {
++                    if failure.as_ref().is_none_or(|prior| window_gone(prior, window)) {
++                        failure = Some(error);
++                    }
++                }
++            }
++        }
++        failure.map_or(Ok(properties), |error| Err(error.into()))
++    }
++}
++
++fn window_gone(error: &ReplyError, window: Window) -> bool {
++    matches!(error, ReplyError::X11Error(error)
++        if error.error_kind == ErrorKind::Window && error.bad_value == window)
+ }
+ 
+ pub(super) fn gtk_menu_atoms(atoms: &Atoms) -> [Atom; 5] {
+@@ -311,10 +326,11 @@
+     atom: Atom,
+     length: u32,
+ ) -> Result<Option<GetPropertyReply>, ReplyOrIdError> {
+-    let reply = conn
+-        .get_property(false, window, atom, AtomEnum::ANY, 0, length)?
+-        .reply_unchecked()?;
+-    Ok(reply.filter(|r| r.bytes_after == 0))
++    match conn.get_property(false, window, atom, AtomEnum::ANY, 0, length)?.reply() {
++        Ok(reply) => Ok((reply.bytes_after == 0).then_some(reply)),
++        Err(error) if window_gone(&error, window) => Ok(None),
++        Err(error) => Err(error.into()),
++    }
+ }
+ 
+ fn mime_name(conn: &RustConnection, atoms: &Atoms, atom: Atom) -> Result<Option<String>, ReplyOrIdError> {
+@@ -327,8 +343,14 @@
+     if [atoms.TARGETS, atoms.TIMESTAMP, atoms.DELETE].contains(&atom) {
+         return Ok(None);
+     }
+-    let Some(reply) = conn.get_atom_name(atom)?.reply_unchecked()? else {
+-        return Ok(None);
++    let reply = match conn.get_atom_name(atom)?.reply() {
++        Ok(reply) => reply,
++        Err(ReplyError::X11Error(error))
++            if error.error_kind == ErrorKind::Atom && error.bad_value == atom =>
++        {
++            return Ok(None);
++        }
++        Err(error) => return Err(error.into()),
+     };
+     if reply.name.len() > MAX_MIME_BYTES {
+         return Ok(None);

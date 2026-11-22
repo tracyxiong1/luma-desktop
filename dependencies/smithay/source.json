@@ -131,6 +131,10 @@
     {
       "path": "dependencies/smithay/0032-winit-wayland-scroll.patch",
       "sha256": "71b0d990a1bd5e40bc76de73b241cc7100dabc9215d678728a970f85cb09d4a6"
+    },
+    {
+      "path": "dependencies/smithay/0033-keep-property-errors-with-queries.patch",
+      "sha256": "0221a67723de01940a037e1e0aa3707eb47540dd354404c453cfb6790b5e1587"
     }
   ]
 }

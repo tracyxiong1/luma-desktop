@@ -16,19 +16,25 @@ TESTS = {
     'initial-create-map': 'real_initial_create_map_same_xid_replacement',
     'late-serial': 'real_delayed_serial_payload_cannot_admit_replacement_birth',
 }
+RETIRED_METADATA = 'real_retired_window_metadata_errors_stay_with_the_query'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--case', choices=(*TESTS, 'retired-metadata'))
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     listing = subprocess.run([str(binary), '--list'], capture_output=True, text=True,
                              check=True).stdout
+    cases = TESTS
+    if args.case:
+        available = {**TESTS, 'retired-metadata': RETIRED_METADATA}
+        cases = {args.case: available[args.case]}
     tests = {name: 'xwayland::xwm::fence::real_server_tests::' + test
-             for name, test in TESTS.items()}
+             for name, test in cases.items()}
     for test in tests.values():
         if test + ': test' not in listing:
             raise RuntimeError('selected ELF is missing required test: ' + test)
