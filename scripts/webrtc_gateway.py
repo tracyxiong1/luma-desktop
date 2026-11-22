@@ -206,8 +206,13 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             if turn_transport in ('tcp', 'tls'):
                 port = TURN_TLS_PORT if turn_transport == 'tls' else TURN_LISTENER_PORT
                 relay_hex = socket.inet_aton(TURN_DESKTOP)[::-1].hex().upper()
+                tcp = process_sockets(worker, 'tcp', 'tcp6')
                 assert any(row[1].startswith(local_hex + ':') and row[2] == f'{relay_hex}:{port:04X}'
-                           and row[3] == '01' for row in process_sockets(worker, 'tcp'))
+                           and row[3] == '01' for row in tcp)
+                if turn_transport == 'tls':
+                    loopback = socket.inet_aton('127.0.0.1')[::-1].hex().upper()
+                    assert {row[1].split(':', 1)[0] for row in tcp if row[3] == '0A'} == {loopback}
+                    network_report['desktop_tls_bridge_loopback_only'] = True
             else:
                 assert addresses == {local_hex}, addresses
             verify_media_runtime(worker, runtime, run / 'remote-video-registry.bin')
