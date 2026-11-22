@@ -55,9 +55,8 @@ class ClearRFB extends RFB {
         this.unpaintedFrame = null;
       }
       this.health?.frameDecoded();
-      if (this.outputBoundaryReceived) {
-        this.outputBoundaryReceived = false;
-        this.waitingForOutputBoundary = false;
+      if (this.waitingForOutputBoundary && this.outputRefresh.boundaryReceived) {
+        this.outputRefresh.startedAt = performance.now();
         if (this.encodingsDeferred) {
           this.encodingsDeferred = false;
           this._sendEncodings();
@@ -72,14 +71,14 @@ class ClearRFB extends RFB {
   }
   _handleRect() {
     if (this._FBU.encoding !== SUPPORTED_MESSAGES) return super._handleRect();
-    if (!this.waitingForOutputBoundary || this.outputBoundaryReceived ||
+    if (!this.waitingForOutputBoundary || this.outputRefresh.boundaryReceived ||
         this._FBU.width !== 64 || this._FBU.height !== 0) {
       return this._fail('Unexpected SupportedMessages rectangle');
     }
     if (this._sock.rQwait('SupportedMessages', 64)) return false;
     this._sock.rQskipBytes(64);
     // Finish this entire update before requesting and counting fresh pixels.
-    this.outputBoundaryReceived = true;
+    this.outputRefresh.boundaryReceived = true;
     return true;
   }
   _handleDataRect() {
@@ -115,14 +114,17 @@ class ClearRFB extends RFB {
   requestHealthFrame() {
     RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, 1, 1);
   }
+  get waitingForOutputBoundary() {
+    return this.outputRefresh?.startedAt === null;
+  }
   requestOutputFrame() {
-    if (this.waitingForOutputBoundary) return false;
-    this.waitingForOutputBoundary = true;
+    if (this.waitingForOutputBoundary) return null;
+    this.outputRefresh = { boundaryReceived: false, startedAt: null };
     this.fullFrameReady = false;
     this.unpaintedFrame = null;
     this._sendEncodings(true);
     this.requestHealthFrame();
-    return true;
+    return this.outputRefresh;
   }
   invalidateFrameCoverage(width, height) {
     this.fullFrameReady = false;
@@ -549,8 +551,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
     });
     const geometryDeadline = performance.now() + 6000;
+    const frameBudget = 1000 * (client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s);
     let frameDeadline = null;
-    let refreshRequested = false;
+    let refresh = null;
     while (current()) {
       const { canvas, output: primary, outputs, secondary_connected: secondary } = await request(path);
       const output = canvas ?? primary;
@@ -562,13 +565,12 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         (rotating ? right?.rotation === secondaryChange.rotation : secondary === secondaryChange.connected);
       const hasPresentation = !refreshNeeded || output.presented_configuration_id === applied.configuration_id;
       if (hasExpectedGeometry && secondaryReady && hasPresentation) {
-        const frameBudget = client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s;
-        frameDeadline ??= performance.now() + 1000 * frameBudget;
-        if (refreshNeeded && !refreshRequested) {
-          refreshRequested = client.requestOutputFrame();
+        frameDeadline ??= performance.now() + frameBudget;
+        if (refreshNeeded && !refresh) {
+          refresh = client.requestOutputFrame();
         }
       }
-      if (hasExpectedGeometry && secondaryReady && hasPresentation && (!refreshNeeded || refreshRequested) &&
+      if (hasExpectedGeometry && secondaryReady && hasPresentation && (!refreshNeeded || refresh) &&
           client.fullFrameReady &&
           !client._display.pending()) {
         client.framebufferScale = scale;
@@ -588,7 +590,12 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
         return;
       }
-      if (performance.now() >= (frameDeadline ?? geometryDeadline)) throw new Error('Output did not settle');
+      // Draining through the marker and receiving the requested full refresh
+      // are separate phases. A late marker cannot renew an expired wait.
+      const startedAt = refresh?.startedAt;
+      const deadline = startedAt != null && startedAt < frameDeadline
+        ? startedAt + frameBudget : frameDeadline ?? geometryDeadline;
+      if (performance.now() >= deadline) throw new Error('Output did not settle');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   } catch {

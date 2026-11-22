@@ -38,9 +38,13 @@ parser = argparse.ArgumentParser()
 scope = parser.add_mutually_exclusive_group()
 scope.add_argument('--network', action='store_true', help='also inject delay and directional blackholes')
 scope.add_argument('--display', action='store_true', help='also negotiate DPR and dynamic output geometry')
+parser.add_argument('--max-layout', action='store_true',
+                    help='with --display, exercise a 3200x2400 same-size layout change on a narrow link')
 parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
 parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and results')
 args = parser.parse_args()
+if args.max_layout and not args.display:
+    parser.error('--max-layout requires --display')
 kind = 'remote-network' if args.network else 'remote-display' if args.display else 'remote'
 run = args.report_dir.resolve() if args.report_dir else (
     ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
@@ -652,6 +656,63 @@ try:
                     return {'output': output, 'browser': view, 'qt_buffer': app['buffer'],
                             'shell_position': [shell['x'], shell['y']]}
                 return wait(check, 'negotiated native output and browser pixels', 15)
+
+            if args.max_layout:
+                result['stage'] = 'paced-max-same-extent'
+                device(3204, 2600, 1)
+                page.locator('#resize').check()
+                before = settled(1, dynamic=True)
+                assert before['browser']['pixels'] == [3200, 2400], before
+                blur_editor()
+                wait(same_pixels, 'original full-size canvas matches the source', 15)
+                connection = fault_proxy.latest()
+                connection.update(delay=.075, bits_per_second=2_000_000)
+                trace = result['max_same_extent'] = {}
+                bytes_before = connection['sent_down']
+                previous_lease = leases[-1]
+                full_refresh = struct.pack('>BBHHHH', 3, 0, 0, 0, 3200, 2400).hex()
+                page.evaluate('''() => {
+                  window.maxLayoutTrace = [];
+                  new MutationObserver(() => maxLayoutTrace.push({at: performance.now(),
+                      state: document.body.dataset.state, reason: document.body.dataset.healthReason ?? null}))
+                    .observe(document.body, {attributes: true, attributeFilter: ['data-state']});
+                }''')
+                input_diagnostics['frames'].clear()
+                input_diagnostics['active'] = True
+                begin = time.monotonic()
+                device(1604, 1400, 2)
+                try:
+                    def layout_finished():
+                        states = page.evaluate('maxLayoutTrace')
+                        if states and states[-1]['state'] in ('connected', 'failed', 'lost', 'disconnected'):
+                            return states
+                    transitions = wait(layout_finished, 'maximum same-size layout restores input or reports loss', 30)
+                    assert transitions[-1]['state'] == 'connected', transitions
+                    after = settled(2, dynamic=True)
+                    assert after['browser']['pixels'] == [3200, 2400], after
+                    assert after['output']['presented_configuration_id'] == after['output']['configuration_id']
+                    assert leases[-1] == previous_lease
+                finally:
+                    trace['browser_states'] = page.evaluate('maxLayoutTrace')
+                    trace['relayed_bytes'] = connection['sent_down'] - bytes_before
+                    trace['queued_bytes'] = connection['queued_down']
+                    trace['requests'] = [
+                        {'since_resize_s': round(frame['time'] - begin, 3),
+                         'kind': 'full_refresh' if frame['hex'] == full_refresh else 'marker_offer'}
+                        for frame in input_diagnostics['frames']
+                        if frame['hex'] == full_refresh or
+                            (frame['hex'].startswith('0200') and frame['hex'].endswith('fffe0001'))
+                    ]
+                    input_diagnostics['active'] = False
+                    connection.update(delay=0, bits_per_second=None)
+                assert [entry['kind'] for entry in trace['requests']] == ['marker_offer', 'full_refresh'], trace
+                blur_editor()
+                wait(same_pixels, 'final maximum-size frame is pixel-identical', 15)
+                record('3200x2400 same-size layout restores input over the narrow link',
+                       **trace, differing_pixels=0)
+                page.locator('#resize').uncheck()
+                device(1440, 1040, 1)
+                settled(1)
 
             result['stage'] = 'queued-old-layout-frame'
             def toolbar_height():
