@@ -90,6 +90,11 @@
       "path": "dependencies/qt-wayland/0015-accessible-popup-without-cached-input.patch",
       "sha256": "aee9d7f3b9baa3d6ff10aa8f7bc1dd02242c48ab6adc58e3f79b51231c4e404e",
       "bytes": 2590
+    },
+    {
+      "path": "dependencies/qt-wayland/0016-preserve-pointer-drag-serial.patch",
+      "sha256": "dd3c163e37e8a5b292e56bc015c3539fbdcadfad984167589a74d772993fdb47",
+      "bytes": 2720
     }
   ],
   "protocol": {
@@ -107,12 +112,12 @@
       "bytes": 45225
     },
     "src/plugins/platforms/wayland/qwaylandinputdevice.cpp": {
-      "sha256": "1fab6e8373b573b6fca6a201e52be0bbff92d4c6dbb304183df7ebfe10be8bfb",
-      "bytes": 59490
+      "sha256": "7f3289382fec353a215dc50d2eff12e0839c86eaebcaaf081ae21e3d4ae2840a",
+      "bytes": 59640
     },
     "src/plugins/platforms/wayland/qwaylandinputdevice_p.h": {
-      "sha256": "71b61eed7001b7951e6433fa685743a4eb17725b3aef9949219998989f6e4cb0",
-      "bytes": 17551
+      "sha256": "107c3332da2b17b944728973b28d2229bc3a823ba6de66c0f40031834d98ddb6",
+      "bytes": 17598
     },
     "src/plugins/platforms/wayland/qwaylandwindow.cpp": {
       "sha256": "1b5aaf3224c11426cc1c77c03db1d18f5ebfd4510959f2ade4179c6405e7ea04",
@@ -157,6 +162,10 @@
     "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshellintegration.cpp": {
       "sha256": "cc2dfff8cd30ffc1c99a5f258e1c47954494f66302936895c89eb294769e654d",
       "bytes": 3078
+    },
+    "src/plugins/platforms/wayland/qwaylanddatadevice.cpp": {
+      "sha256": "1292f9f6d21d36882738ffb20fb7c3846349c4f8059b19a09d29fccd10eefcf8",
+      "bytes": 13935
     }
   },
   "vulkan_headers": {

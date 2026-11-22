@@ -106,7 +106,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                        f'visible Files row {name}')
             return point(window_id, row['geometry'], .4)
 
-        def move_drag(target, ready, keep_selection=False, release_shift=False):
+        def move_drag(target, ready, keep_selection=False, release_shift=False, shift_after_press=False):
             if not keep_selection:
                 desk.send('mousemove', *row_point(folder.name), 'click', 1, 'key', 'End', 'key', 'Up')
                 wait(lambda: len(files()['selected_rows']) == 1, 'only the drag source row is selected')
@@ -114,7 +114,10 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             desk.send('mousemove', x, y)
             wait(lambda: control.request('metrics')['pointer_window'] == files_id,
                  'pointer reaches the Files source window before pressing')
-            desk.send('keydown', 'Shift_L', 'mousedown', 1)
+            if shift_after_press:
+                desk.send('mousedown', 1, 'keydown', 'Shift_L')
+            else:
+                desk.send('keydown', 'Shift_L', 'mousedown', 1)
             desk.send('sleep', .07, 'mousemove', x + 25, y)
             desk.send('sleep', .12, 'mousemove', x + 48, y)
             if release_shift:
@@ -155,13 +158,14 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         occupied = folder/first.name
         occupied.write_bytes(b'existing destination')
-        move_drag(row_point(folder.name), lambda: files()['ui'].get('fileDropMode') == 'move')
+        move_drag(row_point(folder.name), lambda: files()['ui'].get('fileDropMode') == 'move',
+                  shift_after_press=True)
         end_move()
         wait(lambda: files()['ui']['conflictVisible'], 'the move opens the existing conflict dialog')
         click_button('cancelConflict')
         wait(lambda: layout_ready() and not files()['ui']['conflictVisible'], 'the move is cancelled')
         assert first.read_bytes() == originals[first.name][1] and occupied.read_bytes() == b'existing destination'
-        record('the normal conflict dialog cancels a directory-row move without changing either file')
+        record('Shift after the mouse press starts a move and the conflict dialog cancels it without changing either file')
         occupied.unlink()
 
         if desk.remote:
@@ -195,6 +199,26 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         activate_window_menu(control, run, second['id'], desk.send, operation='tile_right')
         wait(lambda: window(second['id']).get('tile') == 'right' and not window(second['id'])['layout_pending'],
              'second Files window has settled')
+        activate(files_id)
+        original_batches = {b['id'] for b in files(2)['batches']}
+        move_drag(row_point('Shortcut', second['id'], 2), lambda: files(2)['ui'].get('fileDropMode') == 'move')
+        prior_generation = files(2)['generation']
+        changed = source.parent/'changed-directory'
+        changed.mkdir()
+        replacement = other/'.replacement'
+        replacement.symlink_to(changed, target_is_directory=True)
+        replacement.replace(other/'Shortcut')
+        wait(lambda: files(2)['generation'] > prior_generation and layout_ready(2), 'Files rescans the changed link')
+        end_move()
+        wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the rejected move clears the pointer grab')
+        assert first.exists() and not list(folder.iterdir()) and not list(changed.iterdir())
+        assert {b['id'] for b in files(2)['batches']} == original_batches
+        record('retargeting a highlighted directory link refuses the pending move before admitting a batch')
+
+        prior_generation = files(2)['generation']
+        replacement.symlink_to(folder, target_is_directory=True)
+        replacement.replace(other/'Shortcut')
+        wait(lambda: files(2)['generation'] > prior_generation and layout_ready(2), 'Files rescans the original link')
         activate(files_id)
         move_drag(row_point('Shortcut', second['id'], 2), lambda: files(2)['ui'].get('fileDropMode') == 'move')
         end_move()

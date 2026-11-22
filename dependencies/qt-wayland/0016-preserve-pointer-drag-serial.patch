@@ -1,0 +1,73 @@
+diff --git a/src/plugins/platforms/wayland/qwaylandinputdevice_p.h b/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
+@@ -405,6 +405,9 @@
+     void flushFrameEvent();
+ private: //TODO: should other methods be private as well?
+     bool isDefinitelyTerminated(axis_source source) const;
++
++public:
++    uint32_t mImplicitGrabSerial = 0;
+ };
+ 
+ class Q_WAYLANDCLIENT_EXPORT QWaylandInputDevice::Touch : public QtWayland::wl_touch
+diff --git a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -858,10 +858,13 @@
+ 
+     mLastButton = qt_button;
+ 
+-    if (state)
++    if (state) {
++        if (mButtons == Qt::NoButton)
++            mImplicitGrabSerial = serial;
+         mButtons |= qt_button;
+-    else
++    } else {
+         mButtons &= ~qt_button;
++    }
+ 
+     mParent->mTime = time;
+     mParent->mSerial = serial;
+@@ -895,10 +898,12 @@
+         mFocus = nullptr;
+     }
+     mEnterSerial = 0;
++    mImplicitGrabSerial = 0;
+ }
+ 
+ void QWaylandInputDevice::Pointer::releaseButtons()
+ {
++    mImplicitGrabSerial = 0;
+     setFrameEvent(new ReleaseEvent(nullptr, mParent->mTime, mSurfacePos, mGlobalPos, Qt::NoButton, Qt::NoButton, mParent->modifiers()));
+     flushFrameEvent();
+ }
+diff --git a/src/plugins/platforms/wayland/qwaylanddatadevice.cpp b/src/plugins/platforms/wayland/qwaylanddatadevice.cpp
+--- a/src/plugins/platforms/wayland/qwaylanddatadevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylanddatadevice.cpp
+@@ -91,6 +91,15 @@
+     if (!origin) {
+         qCDebug(lcQpaWayland) << "Couldn't start a drag because the origin window could not be found.";
+         return false;
++    }
++
++    auto serial = m_display->lastInputSerial();
++    auto *pointer = m_inputDevice->pointer();
++    // A modifier pressed after the pointer button updates the display's last
++    // input serial. The active pointer grab still belongs to its first press.
++    if (pointer && pointer->focusWindow() == origin && pointer->mButtons != Qt::NoButton
++        && pointer->mImplicitGrabSerial && !m_inputDevice->touchFocus()) {
++        serial = pointer->mImplicitGrabSerial;
+     }
+ 
+     // dragging data without mimetypes is a legal operation in Qt terms
+@@ -165,7 +174,7 @@
+         }
+     }
+ 
+-    start_drag(m_dragSource->object(), origin->wlSurface(), icon->wlSurface(), m_display->lastInputSerial());
++    start_drag(m_dragSource->object(), origin->wlSurface(), icon->wlSurface(), serial);
+     return true;
+ }
+ 

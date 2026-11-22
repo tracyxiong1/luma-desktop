@@ -662,10 +662,10 @@ ApplicationWindow {
                                 activationHandle = fileOpener.beginDefault(index,fileOpener.inputReceipt())
                             }
                             onPositionChanged: mouse => {
-                                const moving = pressModifiers === Qt.ShiftModifier
+                                const moving = mouse.modifiers === Qt.ShiftModifier
                                 if (!pressed || dragAttempted || pressGeneration !== browser.generation
-                                        || (!moving && pressModifiers !== Qt.NoModifier)
-                                        || mouse.modifiers !== pressModifiers) return
+                                        || (pressModifiers !== Qt.NoModifier && pressModifiers !== Qt.ShiftModifier)
+                                        || (!moving && mouse.modifiers !== Qt.NoModifier)) return
                                 if (Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y)
                                         < fileTasks.dragDistance) return
                                 dragAttempted = true
