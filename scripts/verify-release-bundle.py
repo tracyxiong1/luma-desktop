@@ -32,10 +32,13 @@ def cli(store, *args, failure=''):
 
 
 @contextmanager
-def launch(store, run, home, profile, *, with_registrar=False, bundle=None, remote=False, launcher=None):
+def launch(store, run, home, profile, *, with_registrar=False, bundle=None, remote=False,
+           with_audio=False, launcher=None):
     flags = ['--with-x11', '--with-qt-appmenu'] if with_registrar else []
     if remote:
         flags.append('--with-remote')
+    if with_audio:
+        flags.append('--with-remote-audio')
     environment = dict(os.environ, HOME=str(home), LUMA_QT_RUNTIME_PREFIX=str(run/'foreign-qt-runtime'))
     command = [str(launcher)] if launcher else ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py')]
     command += ['--store', str(store), 'launch']

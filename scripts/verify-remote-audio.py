@@ -21,6 +21,7 @@ from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from releasectl import version_name
 from remote_audio import AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
 from validation import path_identity, wait
 from validation_orca import OrcaSpeech
@@ -106,6 +107,29 @@ def wait_for_stereo(browser_audio, check):
             power = tone_powers(data)
             return power if check(power) else None
         return wait(capture, 'audio emitted by the real Chromium PulseAudio sink', 6)
+
+
+def stereo_present(power):
+    left, right = power
+    return left[0] > 1500 and right[1] > 1500 and left[1] < left[0]/8 and right[0] < right[1]/8
+
+
+def verified_daemon(source):
+    daemon = int(subprocess.check_output(['/usr/bin/fuser', str(source.socket)],
+                                        stderr=subprocess.DEVNULL, timeout=3).split()[0])
+    assert Path('/proc', str(daemon), 'exe').resolve() == source.daemon.resolve()
+    return daemon
+
+
+@contextmanager
+def playing_tone(source, tone, log):
+    with tone.open('rb') as signal_source, owned_process(
+        [str(source.recorder.with_name('pacat')), '--playback', '--raw',
+         '--channels=2', '--format=s16le', '--rate=48000'],
+        env=source.child_environment(**source.client_environment()),
+        stdin=signal_source, stdout=subprocess.DEVNULL, stderr=log,
+    ):
+        yield
 
 
 class Viewer:
@@ -203,8 +227,7 @@ def exercise(desk, source, browser_audio, commands, daemon, playwright, record):
     record('audio requires the authenticated same-origin active browser lease and a separate playback gesture')
 
     def audible():
-        powers = wait_for_stereo(browser_audio, lambda p: p[0][0]>1500 and p[1][1]>1500
-                                 and p[0][1]<p[0][0]/8 and p[1][0]<p[1][1]/8)
+        powers = wait_for_stereo(browser_audio, stereo_present)
         return dict(browser_monitor_stereo_amplitudes=powers)
 
     def silent():
@@ -340,25 +363,60 @@ def enabled_session(root, playwright, record):
         assert [entry['name'] for entry in sinks] == [SINK]
         assert [entry['name'] for entry in audio_call(source, 'list', 'sources')] == [SINK+'.monitor']
 
-        daemon = int(subprocess.check_output(['/usr/bin/fuser',str(source.socket)],
-                                           stderr=subprocess.DEVNULL, timeout=3).split()[0])
-        assert Path('/proc',str(daemon),'exe').resolve() == source.daemon.resolve()
+        daemon = verified_daemon(source)
         with ControlClient(session['runtime']) as control, audio_browser(root, run, playwright) as (
             browser, browser_audio, log
         ):
             assert source.socket != browser_audio.socket
             desk = Viewer(browser.page, run, session, control)
             browser.focus()
-            with tone.open('rb') as signal_source, owned_process(
-                [str(source.recorder.with_name('pacat')), '--playback', '--raw',
-                 '--channels=2', '--format=s16le', '--rate=48000'],
-                env=source.child_environment(**source.client_environment()),
-                stdin=signal_source, stdout=subprocess.DEVNULL, stderr=log,
-            ):
+            with playing_tone(source, tone, log):
                 exercise(desk, source, browser_audio, commands, daemon, playwright, record)
         digest = hashlib.sha256(Path('/proc',str(session['compositor_pid']),'exe').read_bytes()).hexdigest()
         assert digest == session['compositor_build']['sha256']
         return digest
+
+
+def bundle_session(root, playwright, store, name, record):
+    release = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))
+    support = release['BUNDLE']
+    bundle = store/'versions'/name
+    selection = support['cli'](store, 'status')
+    manifest = json.loads((bundle/'bundle.json').read_bytes())
+    home, run, tone = root/'home', root/'session', root/'tone.raw'
+    home.mkdir(mode=0o700)
+    generate_tone(tone)
+    with support['launch'](store, run, home, root/'profile', bundle=name, remote=True, with_audio=True) as session:
+        release['check_release'](session, bundle, manifest)
+        bundled_audio = runpy.run_path(str(bundle/'scripts/remote_audio.py'))
+        source = bundled_audio['AudioRuntime'](session['runtime'])
+        assert source.daemon.is_relative_to(bundle) and source.socket.is_socket()
+        assert audio_call(source, 'info')['default_sink_name'] == SINK
+        verified_daemon(source)
+        record('the sealed release loads its own Qt, exporter and PulseAudio daemon')
+
+        with ControlClient(session['runtime']) as control, audio_browser(root, run, playwright) as (
+            browser, browser_audio, log
+        ):
+            assert source.socket != browser_audio.socket
+            desk = Viewer(browser.page, run, session, control)
+            assert desk.capability() == AUDIO_FORMAT
+            browser.focus()
+            with playing_tone(source, tone, log):
+                desk.start()
+                stream = wait(lambda: remote_capture(source), 'real audio capture from the release')
+                recorder = Path('/proc', stream['properties']['application.process.id'], 'exe')
+                assert recorder.resolve() == source.recorder.resolve()
+                levels = wait_for_stereo(browser_audio, stereo_present)
+                record('authenticated Chromium receives both real channels from the sealed release',
+                       browser_monitor_stereo_amplitudes=levels)
+                desk.button.click()
+                desk.stopped()
+                wait(lambda: not remote_capture(source) and not recorder.exists(), 'the bundled recorder exits')
+                record('stopping playback releases the bundled recorder')
+
+    assert support['cli'](store, 'status') == selection
+    return dict(bundle=manifest, running_core_sha256=session['compositor_build']['sha256'])
 
 
 @contextmanager
@@ -578,12 +636,17 @@ def orca_session(root, playwright, bundle, record, firefox, result, graphics_fau
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
+    modes.add_argument('--bundle-store', type=Path, help='check Chromium stereo playback from a sealed release')
+    parser.add_argument('--bundle', type=version_name, help='name in --bundle-store (default: after)')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
     args = parser.parse_args()
     if (args.firefox_executable or args.graphics_fault) and not args.orca_runtime:
         parser.error('--firefox-executable and --graphics-fault require --orca-runtime')
+    if args.bundle and not args.bundle_store:
+        parser.error('--bundle requires --bundle-store')
     prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local'))
     print(base, flush=True)
@@ -594,6 +657,10 @@ def main():
         'remote/connection-health.js',
         'settings/SettingsFinder.qml',
     )))
+    if args.bundle_store:
+        sources += tuple(ROOT/'scripts'/path for path in (
+            'releasectl.py', 'verify-release-bundle.py', 'verify-remote-release-bundle.py',
+        ))
     result = dict(checks=[], passed=False, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
@@ -609,6 +676,9 @@ def main():
                 firefox = args.firefox_executable.resolve() if args.firefox_executable else None
                 result.update(orca_session(base, playwright, args.orca_runtime, record, firefox, result,
                                            args.graphics_fault))
+            elif args.bundle_store:
+                result.update(bundle_session(base, playwright, args.bundle_store.resolve(strict=True),
+                                             args.bundle or 'after', record))
             else:
                 default_session(base/'default', playwright, record)
                 result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record)
