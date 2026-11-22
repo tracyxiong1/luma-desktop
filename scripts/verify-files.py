@@ -459,6 +459,90 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert {name: object_path(name, 7 if name == 'm.txt' else 3)
                         for name in original_paths} == original_paths
                 record('watcher removes a row and preserves the original accessible objects')
+
+                accessible_names = {name: f'{name}, File, {7 if name == "m.txt" else 3} B'
+                                    for name in original_paths}
+                initial_nodes = {name: actor.node(label) for name, label in accessible_names.items()}
+                assert {node['role'] for node in initial_nodes.values()} == {'list item'}
+                initial_states = {name: node['states'] for name, node in initial_nodes.items()}
+                assert {name for name, states in initial_states.items() if 'selected' in states} == {'m.txt'}, initial_states
+                actor.node('Files in this folder', 'list')
+
+                def accessible_selection(selected, focused):
+                    def settled():
+                        found = {node['path']: node for node in actor.snapshot() if not node.get('error')}
+                        if not all(path in found for path in original_paths.values()):
+                            return None
+                        states = {name: found[path]['states'] for name, path in original_paths.items()}
+                        if ({name for name, value in states.items() if 'selected' in value} != selected
+                                or {name for name, value in states.items() if 'focused' in value} != {focused}):
+                            return None
+                        assert all('selectable' in value for value in states.values())
+                        return states
+
+                    states = wait(settled, 'AT-SPI exposes the exact selected rows and keyboard focus')
+                    value = files()
+                    assert {value['rows'][i]['name'] for i in value['selected_rows']} == selected
+                    assert value['rows'][value['selected']]['name'] == focused
+                    return states
+
+                def event_mark():
+                    events = actor.request('events')
+                    return events[-1]['sequence'] if events else 0
+
+                names_by_path = {path: name for name, path in original_paths.items()}
+
+                def selection_events(after):
+                    return [(names_by_path[event['path']], event['args'][1])
+                            for event in actor.request('events', after=after)
+                            if event['path'] in names_by_path and event['member'] == 'StateChanged'
+                            and event['args'][0] == 'selected']
+
+                def expect_selection_events(after, expected):
+                    actual = wait(lambda: events if len(events := selection_events(after)) >= len(expected) else None,
+                                  'AT-SPI reports the changed selection states')
+                    assert sorted(actual) == sorted(expected), (actual, expected)
+                    return actual
+
+                accessible_selection({'m.txt'}, 'm.txt')
+                mark = event_mark()
+                ev('key', 'ctrl+Down')
+                accessible_selection({'m.txt'}, 'y.txt')
+                assert not selection_events(mark)
+                ev('key', 'shift+Home')
+                accessible_selection({'b.txt', 'm.txt'}, 'b.txt')
+                events = expect_selection_events(mark, [('b.txt', 1)])
+                record('AT-SPI distinguishes focus-only navigation and the anchored keyboard selection', events=events)
+
+                mark = event_mark()
+                ev('key', 'ctrl+a')
+                accessible_selection(set(original_paths), 'b.txt')
+                chosen = expect_selection_events(mark, [('y.txt', 1)])
+                mark = event_mark()
+                ev('key', 'Escape')
+                accessible_selection(set(), 'b.txt')
+                removed = expect_selection_events(mark, [(name, 0) for name in original_paths])
+                mark = event_mark()
+                actor.press(accessible_names['y.txt'], 'list item')
+                accessible_selection({'y.txt'}, 'y.txt')
+                pressed = expect_selection_events(mark, [('y.txt', 1)])
+                assert files()['path'] == str(scan) and window()['id'] == original['id']
+                record('AT-SPI reflects Select All, Escape and single-item Press on the original rows',
+                       select_all=chosen, clear=removed, press=pressed)
+
+                click('copyTask')
+                wait(lambda: files()['ui']['operationVisible'], 'the real Copy dialog opens')
+                mark = event_mark()
+                actor.press(accessible_names['b.txt'], 'list item')
+                active_selection = {names_by_path[node['path']] for node in actor.snapshot()
+                                    if node['path'] in names_by_path and 'selected' in node.get('states', [])}
+                assert active_selection == {'y.txt'}
+                assert files()['ui']['operationVisible']
+                assert files()['selected_rows'] == [2]
+                assert not selection_events(mark)
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['operationVisible'], 'the original Copy dialog closes')
+                record('Press on an underlying file row keeps the modal Copy selection intact')
                 actor.close()
                 actor = None
                 ev('key', 'alt+Left')

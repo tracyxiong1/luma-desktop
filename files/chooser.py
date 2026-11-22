@@ -117,8 +117,8 @@ class Chooser(QObject):
     @Slot()
     def selectAll(self):
         if not self.multiple:return
-        self.browser.current.selection={row['_name']for row in self.browser.current.rows if row['readable']and row['directory']==(self.mode=='directory')}
-        self.browser.selection_changed()
+        self.browser.set_selection({row['_name'] for row in self.browser.current.rows
+                                    if row['readable'] and row['directory'] == (self.mode == 'directory')})
 
     @Slot(bool)
     def accept(self,current_folder=False):

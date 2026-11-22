@@ -13,7 +13,7 @@ from qt_runtime import preload_python_gui
 preload_python_gui()
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
-from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from appearance import Appearance
@@ -320,16 +320,20 @@ class Browser(QAbstractListModel):
 
         selection_changes = previous_selection ^ tab.selection
         previous_rows, tab.rows = tab.rows, rows
-        first = None
-        for index, (previous, current) in enumerate(zip(previous_rows, rows)):
-            if previous != current or current['_name'] in selection_changes:
-                if first is None:
-                    first = index
-            elif first is not None:
-                self.dataChanged.emit(self.index(first, 0), self.index(index - 1, 0), [self.EntryRole])
-                first = None
+        self.emit_entry_changes(index for index, (previous, current) in enumerate(zip(previous_rows, rows))
+                                if previous != current or current['_name'] in selection_changes)
+
+    def emit_entry_changes(self, indices):
+        first = last = None
+        for index in indices:
+            if first is None:
+                first = index
+            elif index != last + 1:
+                self.dataChanged.emit(self.index(first, 0), self.index(last, 0), [self.EntryRole])
+                first = index
+            last = index
         if first is not None:
-            self.dataChanged.emit(self.index(first, 0), self.index(len(rows) - 1, 0), [self.EntryRole])
+            self.dataChanged.emit(self.index(first, 0), self.index(last, 0), [self.EntryRole])
 
     def cancel(self):
         self._refresh.stop()
@@ -595,11 +599,21 @@ class Browser(QAbstractListModel):
         if item := self.place_by_index(index):
             self.go(item['path'])
 
-    def selection_changed(self):
-        self.current.selection_pending = False
-        if self.current.rows:self.dataChanged.emit(self.index(0,0),self.index(len(self.current.rows)-1,0),[self.EntryRole])
-        self.checkpoint_selection(self.current)
+    def set_selection(self, selection):
+        tab = self.current
+        tab.selection_pending = False
+        changed = tab.selection ^ selection
+        tab.selection = selection
+        if changed:
+            self.emit_entry_changes(index for index, row in enumerate(tab.rows) if row['_name'] in changed)
+        self.checkpoint_selection(tab)
         self.publish()
+
+    @Slot(QObject, bool)
+    def notify_accessible_selection(self, row, selected):
+        if QAccessible.isActive():
+            event = QAccessible.Event.SelectionAdd if selected else QAccessible.Event.SelectionRemove
+            QAccessible.updateAccessibility(QAccessibleEvent(row, event))
 
     @Slot(int)
     def select(self,index):self.pick(index,0)
@@ -613,14 +627,15 @@ class Browser(QAbstractListModel):
         if shift:
             anchor=next((i for i,row in enumerate(tab.rows)if row['_name']==tab.anchor),tab.selected_row)
             names={row['_name'] for row in tab.rows[max(0,min(anchor,index)):max(anchor,index)+1]}
-            tab.selection=tab.selection|names if control else names
+            selection = tab.selection | names if control else names
         elif control:
-            if name in tab.selection:tab.selection.remove(name)
-            else:tab.selection.add(name)
+            selection = tab.selection ^ {name}
             tab.anchor=name
-        else:tab.selection={name};tab.anchor=name
+        else:
+            selection = {name}
+            tab.anchor = name
         tab.selected,tab.selected_row=name,index
-        self.selection_changed()
+        self.set_selection(selection)
 
     @Slot(int,int)
     def stepModified(self,distance,modifiers):
@@ -637,11 +652,11 @@ class Browser(QAbstractListModel):
 
     @Slot()
     def selectAll(self):
-        self.current.selection={row['_name']for row in self.current.rows};self.selection_changed()
+        self.set_selection({row['_name'] for row in self.current.rows})
 
     @Slot()
     def clearSelection(self):
-        self.current.selection.clear();self.selection_changed()
+        self.set_selection(set())
 
     @Slot(int)
     def activate(self, index):

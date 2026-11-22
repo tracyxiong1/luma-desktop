@@ -653,6 +653,8 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
+                    Accessible.role: Accessible.List
+                    Accessible.name: "Files in this folder"
                     // Qt rejects a DropArea below the drag source in the item tree.
                     Drag.source: fileDragSource
                     Drag.dragType: Drag.Automatic
@@ -760,12 +762,24 @@ ApplicationWindow {
                         required property var entryInfo
                         objectName: "file-row-" + index
                         property alias nameLabel: fileName
+                        property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         width: ListView.view.width
                         height: 48
                         highlighted: entryInfo.selected
+                        Accessible.role: Accessible.ListItem
+                        Accessible.selectable: true
+                        Accessible.selected: highlighted
+                        Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
+                            browser.notify_accessible_selection(row, highlighted)
                         Accessible.name: entryInfo.name + ", " + entryInfo.kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
-                        onClicked: { browser.select(index); listing.forceActiveFocus(); }
+                        Accessible.onPressAction: if (root.active && !root.chromeBlocked && !previewDialog.visible) selectRow()
+                        Component.onCompleted: selectionEventsReady = true
+                        onClicked: selectRow()
+                        function selectRow() {
+                            browser.select(index)
+                            listing.forceActiveFocus()
+                        }
                         MouseArea {
                             anchors.fill: parent
                             acceptedButtons: Qt.LeftButton
