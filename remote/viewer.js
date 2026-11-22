@@ -4,6 +4,7 @@ import { releaseCapture } from '/novnc/core/util/events.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteFiles } from '/files.js';
+import { TextInputPanel } from '/text-input.js';
 
 const modifierFlags = new Map([
   ['ControlLeft', 'ctrlKey'], ['ControlRight', 'ctrlKey'],
@@ -170,6 +171,8 @@ let connectAbort = null;
 let clipboardMax = 0;
 let clipboardSequence = 0;
 let clipboardAbort = null;
+let textInputCapability = null;
+const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
 
 function state(name, text) {
   document.body.dataset.state = name;
@@ -182,6 +185,7 @@ function state(name, text) {
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
+  textInput.update(connected ? lease : null, textInputCapability);
   if (!connected) clearClipboardPanel();
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
@@ -286,6 +290,7 @@ async function connect(token = null) {
       return;
     }
     imeEnabled = session.ime;
+    textInputCapability = session.text_input;
     clipboardMax = session.clipboard?.max_bytes || 0;
     audioFormat = session.audio;
     fileCapability = session.files;

@@ -21,16 +21,17 @@ footer { padding: 7px 24px; color: #657087; font-size: 12px; }
   footer { padding: 7px 10px; }
 }
 
-#clipboard-panel, #files-panel { width: min(480px, calc(100% - 32px)); padding: 20px; border: 1px solid #cdd4e0;
+#clipboard-panel, #files-panel, #local-text-panel { width: min(480px, calc(100% - 32px)); padding: 20px; border: 1px solid #cdd4e0;
   border-radius: 14px; background: #fafbfe; color: #263047; }
-#clipboard-panel::backdrop, #files-panel::backdrop { background: rgb(24 29 44 / 55%); }
+#clipboard-panel::backdrop, #files-panel::backdrop, #local-text-panel::backdrop { background: rgb(24 29 44 / 55%); }
 .dialog-heading, .clipboard-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dialog-heading { justify-content: space-between; margin-bottom: 14px; }
 .dialog-heading h2 { margin: 0; font-size: 18px; }
-#clipboard-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
+#clipboard-text, #local-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
   font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; resize: vertical; }
-#clipboard-limit, #clipboard-status { color: #526079; font-size: 13px; }
-#clipboard-status { min-height: 1.25em; margin-bottom: 0; }
+#clipboard-limit, #clipboard-status, #local-text-count, #local-text-status { color: #526079; font-size: 13px; }
+#clipboard-status, #local-text-status { min-height: 1.25em; margin-bottom: 0; }
+.text-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .files-upload-row, .files-section, .files-download-actions, #files-outbox li { display: flex; align-items: center; gap: 8px; }
 .files-upload-row { margin-top: 6px; flex-wrap: wrap; }
 #files-input { max-width: 100%; }

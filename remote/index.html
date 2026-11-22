@@ -22,6 +22,7 @@
       </select>
     </label>
     <button id="ime" disabled>中 / 英</button>
+    <button id="local-text-open" aria-haspopup="dialog" hidden disabled>本机输入</button>
     <button id="audio" disabled aria-pressed="false" aria-describedby="audio-status">播放声音</button>
     <button id="clipboard-open" disabled title="此会话未启用剪贴板传输">剪贴板</button>
     <button id="files-open" disabled title="此会话未启用文件传输">文件</button>
@@ -30,7 +31,21 @@
   </div>
 </header>
 <span id="audio-status" role="status" class="visually-hidden"></span>
+<span id="local-text-result" role="status" class="visually-hidden"></span>
 <main id="desktop" aria-label="Luma 桌面"></main>
+<dialog id="local-text-panel" aria-labelledby="local-text-title">
+  <div class="dialog-heading">
+    <h2 id="local-text-title">本机输入</h2>
+    <button id="local-text-close" type="button">关闭</button>
+  </div>
+  <label for="local-text">要插入到远端输入框的文本</label>
+  <textarea id="local-text" rows="4" spellcheck="false" autocomplete="off" disabled></textarea>
+  <div class="text-actions">
+    <span id="local-text-count"></span>
+    <button id="local-text-submit" type="button" disabled>插入</button>
+  </div>
+  <p id="local-text-status" role="status"></p>
+</dialog>
 <dialog id="clipboard-panel" aria-labelledby="clipboard-title">
   <div class="dialog-heading">
     <h2 id="clipboard-title">剪贴板</h2>

@@ -33,6 +33,7 @@ mod qt_appmenu;
 mod remote_clipboard;
 mod remote_input;
 mod remote_seat;
+mod remote_text_input;
 mod screen_keyboard;
 mod screenshot;
 mod scrolling;

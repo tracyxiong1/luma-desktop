@@ -248,9 +248,32 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
         } else {
             false
         };
+        let observe = state.remote_input.enabled()
+            && state.input_method_connected
+            && state
+                .seat
+                .user_data()
+                .get::<TextInputHandle>()
+                .and_then(TextInputHandle::focus)
+                .is_some_and(|surface| surface.id().same_client_as(&resource.id()));
+        let committed = observe && matches!(request, zwp_text_input_v3::Request::Commit);
+        if observe {
+            state
+                .remote_text_input
+                .observe_context(resource.id(), &request);
+        }
         <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::request(
             state, client, resource, request, data, display, init,
         );
+        if committed {
+            let mut active = false;
+            if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
+                handle.with_active_text_input(|input, _| active = input == resource);
+            }
+            state
+                .remote_text_input
+                .finish_context(resource.id(), active);
+        }
         if enabling {
             let mut accepted = false;
             if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
@@ -273,6 +296,7 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
         data: &TextInputUserData,
     ) {
         state.ime_gate.pending_text_input.remove(&resource.id());
+        state.remote_text_input.destroyed(&resource.id());
         <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::destroyed(
             state, client, resource, data,
         );
@@ -301,6 +325,7 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for Luma {
             state, client, resource, request, data, display, init,
         );
         if connected {
+            state.remote_text_input.reset();
             state.ime_gate.ime_epoch += 1;
             state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
             state.ime_gate.pending_text_input.clear();
@@ -334,6 +359,21 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
             if !state.allow_ime_text_input(current_ime) {
                 return;
             }
+            if state.remote_input.enabled() {
+                match &request {
+                    zwp_input_method_v2::Request::SetPreeditString { text, .. } => {
+                        state.remote_text_input.native_edit(Some(!text.is_empty()));
+                    }
+                    zwp_input_method_v2::Request::CommitString { .. }
+                    | zwp_input_method_v2::Request::DeleteSurroundingText { .. } => {
+                        state.remote_text_input.native_edit(None);
+                    }
+                    zwp_input_method_v2::Request::Commit { .. } => {
+                        state.remote_text_input.native_done()
+                    }
+                    _ => {}
+                }
+            }
         }
         <InputMethodManagerState as Dispatch<ZwpInputMethodV2, InputMethodUserData<Self>, Self>>::request(
             state, client, resource, request, data, display, init);
@@ -352,6 +392,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         data: &InputMethodUserData<Self>,
     ) {
         state.input_method_connected = false;
+        state.remote_text_input.reset();
         state.ime_gate.ime_epoch += 1;
         state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
         state.ime_gate.pending_text_input.clear();

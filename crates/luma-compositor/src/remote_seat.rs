@@ -39,6 +39,7 @@ impl Luma {
         self.cancel_touch_sequence();
         self.clear_clipboard_history();
         self.revoke_remote_clipboard();
+        self.remote_text_input.reset();
         let time = self.start_time.elapsed().as_millis() as u32;
         let xwayland_drag = self.retire_xwayland_file_drag_input(time);
         if let Some(xwm) = self.xwm.as_mut() {

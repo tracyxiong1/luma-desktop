@@ -23,7 +23,7 @@ if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.
 sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
-from input_owner import CLIPBOARD_MAX_BYTES, InputOwner, OwnerError
+from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
 from remote_files import (CAPABILITY, MAX_FILE_BYTES, MAX_NAME_BYTES, FileError, FileTransfer,
                           blocks, check_name, check_offer)
@@ -130,10 +130,11 @@ class Handler(ProxyRequestHandler):
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES} if self.server.clipboard else None
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     state['files'] = CAPABILITY if self.server.files else None
+                    state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/files.js',
+        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/files.js', '/text-input.js',
                         '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)
         super().do_GET()
@@ -144,7 +145,8 @@ class Handler(ProxyRequestHandler):
         files = self.path in FILE_ROUTES
         clipboard = self.path == '/clipboard'
         audio = self.path == '/audio'
-        if (files or clipboard or audio) and not self.authenticated():
+        text_input = self.path == '/text-input'
+        if (files or clipboard or audio or text_input) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
         if files and self.server.files is None:
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
@@ -152,13 +154,15 @@ class Handler(ProxyRequestHandler):
             return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
         if audio and self.server.audio is None:
             return self.json_response(403, {'error': 'audio_disabled'}, close=True)
+        if text_input and not self.server.ime:
+            return self.json_response(403, {'error': 'text_input_disabled'}, close=True)
         if self.path == '/files/upload':
             return self.file_operation(self.headers.get('X-Luma-Lease'), {})
         try:
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
             return self.json_response(400, {'error': 'request'}, close=True)
-        limit = 20480 if clipboard or self.path == '/files/archive' else 2048
+        limit = 20480 if clipboard or text_input or self.path == '/files/archive' else 2048
         if self.headers.get('Transfer-Encoding') or not 0 < size <= limit:
             return self.json_response(413, {'error': 'size'}, close=True)
         try:
@@ -197,6 +201,14 @@ class Handler(ProxyRequestHandler):
             return self.json_response(200, result)
         if audio:
             return self.stream_audio(data.get('lease'))
+        if text_input:
+            try:
+                connection = self.lease_connection(data.get('lease'))
+                result = self.server.input_owner.text_input(
+                    connection.lease, data.get('operation'), data.get('ticket'), data.get('text'))
+            except OwnerError as error:
+                return self.json_response(error.status, {'error': error.reason})
+            return self.json_response(200, result)
         if files:
             return self.file_operation(data.get('lease'), data)
         if self.path in ('/output', '/output/secondary', '/output/secondary/rotation') and self.authenticated():

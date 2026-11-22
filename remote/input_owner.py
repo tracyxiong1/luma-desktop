@@ -20,6 +20,7 @@ CONTROL_TIMEOUT = 3.0
 TERMINAL_WAIT = 3.0
 MAX_REPLY = 65536
 CLIPBOARD_MAX_BYTES = 3072
+TEXT_INPUT_MAX_BYTES = 2048
 CLIPBOARD_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
@@ -416,6 +417,35 @@ class InputOwner:
         if not isinstance(result, dict):
             raise OwnerError('clipboard_unavailable', 409)
         return result
+
+    def text_input(self, lease, operation, ticket, text):
+        if operation not in ('prepare', 'commit', 'cancel'):
+            raise OwnerError('text_input_invalid', 400)
+        if operation != 'prepare' and (
+            not isinstance(ticket, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', ticket)
+        ):
+            raise OwnerError('text_input_invalid', 400)
+        arguments = {}
+        if operation == 'commit':
+            try:
+                valid = (isinstance(text, str) and 0 < len(text.encode()) <= TEXT_INPUT_MAX_BYTES
+                         and not CLIPBOARD_INVALID.search(text))
+            except UnicodeEncodeError:
+                valid = False
+            if not valid:
+                raise OwnerError('text_input_invalid', 400)
+            arguments['text'] = text
+        with self._serial() as deadline:
+            self._active(lease)
+            reply = self._rpc('remote_text_input', deadline, **lease.command_fields(),
+                              operation=operation, ticket=ticket, **arguments)
+            self._active(lease)
+            if reply.get('status') != 'accepted':
+                raise OwnerError(reply.get('reason', 'text_input_unavailable'), 409)
+            result = reply.get('text_input')
+            if not isinstance(result, dict):
+                raise OwnerError('text_input_unavailable')
+            return result
 
     def transfer_generation(self, lease, kind):
         with self._serial() as deadline:

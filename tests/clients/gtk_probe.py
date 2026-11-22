@@ -65,8 +65,14 @@ class Probe(Gtk.Application):
         self.entry.connect("changed", self.record)
         self.entry.connect('preedit-changed', self.preedit_changed)
         box.pack_start(self.entry, False, False, 0)
-        if os.environ.get('LUMA_GTK_SECOND_ENTRY') == '1':
+        second_entry = os.environ.get('LUMA_GTK_SECOND_ENTRY')
+        if second_entry in ('1', 'password'):
             self.second_entry = Gtk.Entry(placeholder_text='Second input')
+            if second_entry == 'password':
+                self.second_entry.set_visibility(False)
+                self.second_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+                self.entry.connect('notify::has-focus', self.record)
+                self.second_entry.connect('notify::has-focus', self.record)
             self.second_entry.connect('changed', self.record)
             box.pack_start(self.second_entry, False, False, 0)
         self.dialog_button = Gtk.Button(label="Open dialog")
@@ -206,6 +212,9 @@ class Probe(Gtk.Application):
                 "dialog_text": self.dialog_entry.get_text() if self.dialog else ""}
         if hasattr(self, 'second_entry'):
             data['second_text'] = self.second_entry.get_text()
+            if not self.second_entry.get_visibility():
+                data['focused_entry'] = ('entry' if self.entry.has_focus() else
+                                         'second_entry' if self.second_entry.has_focus() else None)
         if hasattr(self, 'image'):
             data['image_pastes'] = self.image_pastes
         if hasattr(self, 'file_drop_target'):

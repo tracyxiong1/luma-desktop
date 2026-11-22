@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Verify browser-side composition through the active remote Wayland text input."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_fixture import BrowserFixture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
+SUPPORT = CLIPBOARD['LOCK']['HELPERS']
+QT_NOTE = 'org.luma.Probe'
+GTK_EDITOR = 'Luma GTK Probe'
+X11_EDITOR = 'Luma X11 Probe'
+CHROMIUM_EDITOR = 'Luma Chromium Probe'
+
+
+class Viewer(CLIPBOARD['Viewer']):
+    def focus_window(self, name):
+        window = self.window(name)
+        canvas = self.page.locator('canvas')
+        canvas.focus()
+        if window['active']:
+            return
+
+        def dock_input(*args):
+            actions = iter(args)
+            for action in actions:
+                if action == 'mousemove':
+                    x, y = next(actions), next(actions)
+                    box = canvas.bounding_box()
+                    width, height = canvas.evaluate('c => [c.width, c.height]')
+                    position = box['x'] + x*box['width']/width, box['y'] + y*box['height']/height
+                    self.page.mouse.move(*position)
+                else:
+                    assert next(actions)==1
+                    if action == 'click':
+                        self.page.mouse.click(*position)
+                    else:
+                        {'mousedown': self.page.mouse.down, 'mouseup': self.page.mouse.up}[action]()
+
+        activate_window(self.control, self.run, window['id'], dock_input)
+
+    def text_input(self, operation, *, ticket=None, text=None, lease=None):
+        response = self.page.request.post(self.base+'/text-input',
+            data=dict(lease=lease or self.leases[-1], operation=operation, ticket=ticket, text=text),
+            headers={'Origin': self.base})
+        return response.status, response.json()
+
+    def open_editor(self):
+        self.page.locator('#local-text-open').click()
+        field = self.page.locator('#local-text')
+        expect(field).to_be_focused()
+        return field
+
+    def submit(self):
+        self.page.locator('#local-text-submit').click()
+        expect(self.page.locator('#local-text-panel')).to_be_hidden()
+        expect(self.page.locator('#local-text-result')).to_have_text('已插入远端输入框。')
+
+
+def desktop_process(stack, command, environment, log):
+    with log.open('wb') as stream:
+        process = subprocess.Popen(command, env=environment, stdout=stream, stderr=stream)
+
+    def stop():
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    stack.callback(stop)
+    return process
+
+
+def browser_with_ime(stack, browser_run, driver, profile, firefox):
+    runtime = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='luma-browser-ime-')))
+    home, config = browser_run/'home', browser_run/'config'
+    home.mkdir()
+    (config/'fcitx5').mkdir(parents=True)
+    (config/'fcitx5/profile').write_bytes(profile.read_bytes())
+    bus = 'unix:path='+str(runtime/'bus')
+    environment = dict(HOME=str(home), XDG_CONFIG_HOME=str(config), XDG_RUNTIME_DIR=str(runtime),
+                       XDG_DATA_HOME=str(browser_run/'data'), XDG_CACHE_HOME=str(browser_run/'cache'),
+                       GTK_IM_MODULE='fcitx', XMODIFIERS='@im=fcitx', DBUS_SESSION_BUS_ADDRESS=bus)
+    process_environment = dict(os.environ, **environment)
+    desktop_process(stack, ['/usr/bin/dbus-daemon','--session','--nofork', '--address='+bus],
+                    process_environment, browser_run/'bus.log')
+    wait((runtime/'bus').is_socket, 'private Chromium input-method bus')
+    browser = BrowserFixture(browser_run, driver, environment=environment, firefox=firefox is not None,
+                             firefox_executable=firefox)
+    stack.callback(browser.close)
+    ime_env = browser.env.copy()
+    ime_env.pop('WAYLAND_DISPLAY', None)
+    ime_env.pop('WAYLAND_SOCKET', None)
+    ime = desktop_process(stack, ['/usr/bin/fcitx5', '-D', '--ui=classicui',
+                                  '--disable=wayland,waylandim,notifications,notificationitem'],
+                          ime_env, browser_run/'fcitx.log')
+
+    def registered():
+        assert ime.poll() is None
+        info = subprocess.run(['xprop','-root','XIM_SERVERS'], env=browser.env,
+                              capture_output=True, text=True, timeout=3, check=True)
+        return '@server=fcitx' in info.stdout
+    wait(registered, 'Fcitx XIM on the private browser display')
+    return browser
+
+
+def exercise(view, browser, record, use_system_ime):
+    page = view.page
+    submit = page.locator('#local-text-submit')
+    qt_log = view.run/'qt-ime.json'
+    gtk_log = view.run/'gtk-state.json'
+
+    def read(path, expected, field='text'):
+        return wait(lambda: SUPPORT['read'](path).get(field) == expected, 'actual application text')
+
+    def focus(name, geometry):
+        view.focus_window(name)
+        if geometry is None:
+            view.click_window(name, 95, 170)
+            return
+        data = wait(lambda: SUPPORT['read'](view.run/geometry[0]).get(geometry[1]), 'GTK field position')
+        x, y, width, height = data
+        view.click_window(name, x+width/2, y+height/2)
+        if name == GTK_EDITOR:
+            read(gtk_log, geometry[1], 'focused_entry')
+
+    def physical(*values):
+        subprocess.run(['xdotool',*values], env=browser.env, check=True, timeout=5)
+
+    focus(QT_NOTE, None)
+    clipboard_generation = view.generation()
+    field = view.open_editor()
+    page.evaluate("""() => {
+        window.compositionEvents = [];
+        const input = document.querySelector('#local-text');
+        for (const type of ['compositionstart', 'compositionupdate', 'compositionend']) {
+            input.addEventListener(type, e => window.compositionEvents.push([type, e.data, e.isTrusted]));
+        }
+    }""")
+    if use_system_ime:
+        physical('key','ctrl+space')
+        physical('type','--clearmodifiers','--delay','75','--','nihao')
+    else:
+        devtools = page.context.new_cdp_session(page)
+        devtools.send('Input.imeSetComposition', dict(text='nihao', selectionStart=5, selectionEnd=5))
+    wait(lambda: page.evaluate("""compositionEvents.some(
+        ([type, text, trusted]) => type === 'compositionupdate' && text && trusted)"""),
+         'trusted browser composition update')
+    expect(submit).to_be_disabled()
+    read(qt_log, '')
+    if use_system_ime:
+        physical('key','space')
+    else:
+        devtools.send('Input.insertText', {'text':'你好'})
+        devtools.detach()
+    expect(field).to_have_value('你好')
+    read(qt_log, '')
+    view.submit()
+    read(qt_log, '你好')
+    assert view.generation() == clipboard_generation
+    record('trusted browser composition commits only after Insert, with no clipboard mutation',
+           system_ime=use_system_ime, browser_events=page.evaluate('window.compositionEvents'))
+
+    field = view.open_editor()
+    field.fill('只在浏览器')
+    page.locator('#local-text-close').click()
+    expect(field).to_have_value('')
+    read(qt_log, '你好')
+    record('closing the browser dialog discards unsent text')
+
+    focus(GTK_EDITOR, ('gtk-geometry.json','entry'))
+    field = view.open_editor()
+    field.fill('文字🙂')
+    view.submit()
+    read(gtk_log, '文字🙂')
+    assert view.generation()==clipboard_generation
+    record('the actual GTK editor receives the exact Unicode commit')
+
+    status, match = view.text_input('prepare')
+    assert status==200
+    ticket = match['ticket']
+    assert view.text_input('commit',ticket=ticket,text='x'*2049)[0]==400
+    committed = view.text_input('commit',ticket=ticket,text='好')
+    assert committed == (200,{}), committed
+    read(gtk_log,'文字🙂好')
+    assert view.text_input('commit',ticket=ticket,text='好') == (409,{'error':'text_input_changed'})
+    read(gtk_log,'文字🙂好')
+    record('commit is bounded, and a ticket inserts its text only once')
+
+    _, original = view.text_input('prepare')
+    focus(GTK_EDITOR, ('gtk-geometry.json','second_entry'))
+    wait(lambda: view.text_input('prepare') == (409,{'error':'text_input_unavailable'}),
+         'the compositor sees the password input context')
+    assert view.text_input('commit', ticket=original['ticket'], text='旧输入')[0] == 409
+    read(gtk_log,'',field='second_text')
+    focus(GTK_EDITOR, ('gtk-geometry.json','entry'))
+    assert view.text_input('commit', ticket=original['ticket'], text='旧输入') == (
+        409, {'error':'text_input_changed'})
+    read(gtk_log,'文字🙂好')
+    record('changing fields on the same surface revokes the old ticket and protects the password field')
+
+    _, earlier_window = view.text_input('prepare')
+    focus(QT_NOTE, None)
+    focus(GTK_EDITOR, ('gtk-geometry.json','entry'))
+    assert view.text_input('commit', ticket=earlier_window['ticket'], text='旧输入') == (
+        409, {'error':'text_input_changed'})
+    read(gtk_log,'文字🙂好')
+    record('switching away and back does not reactivate an old text ticket')
+
+    focus(X11_EDITOR, ('x11-geometry.json','entry'))
+    assert view.text_input('prepare') == (409,{'error':'text_input_unavailable'})
+    record('an XWayland editor leaves local composition on the browser side')
+
+    view.focus_window(CHROMIUM_EDITOR)
+    view.click_window(CHROMIUM_EDITOR, 120, 150)
+    field = view.open_editor()
+    field.fill('浏览器输入🙂')
+    view.submit()
+    committed_window = view.window('Luma Chromium | 浏览器输入🙂')
+    assert committed_window['pid']==view.session['chromium_pid']
+    record('a Wayland Chromium application receives its exact document input')
+
+    focus(QT_NOTE, None)
+    page.keyboard.press('Control+Space')
+    page.keyboard.type('ceshi', delay=60)
+    wait(lambda: SUPPORT['read'](qt_log).get('preedit'), 'native remote composition is in progress')
+    assert view.text_input('prepare') == (409,{'error':'text_input_busy'})
+    page.keyboard.press('Escape')
+    read(qt_log, '', field='preedit')
+    read(qt_log,'你好')
+    record('browser text input leaves the remote input method in control of its own preedit')
+
+    field = view.open_editor()
+    field.fill('断开前的草稿')
+    old_lease = view.leases[-1]
+    # The viewer reconnect action is outside the modal. Use its normal lease
+    # retirement endpoint to model transport loss while the dialog is open.
+    reply = page.request.post(view.base+'/disconnect', data={'lease':old_lease},
+                              headers={'Origin':view.base})
+    assert reply.status==202
+    expect(page.locator('#local-text-panel')).to_be_hidden(timeout=10000)
+    expect(field).to_have_value('')
+    page.locator('#reconnect').click()
+    view.ready()
+    assert view.leases[-1]!=old_lease
+    assert view.text_input('prepare',lease=old_lease)==(409,{'error':'stale_connection'})
+    read(qt_log,'你好')
+    assert view.generation()==clipboard_generation and not view.errors, view.errors
+    record('retirement clears the browser draft and the new lease preserves the original editor')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--cdp', action='store_true', help='exercise Chromium composition without local Fcitx')
+    mode.add_argument('--firefox-executable', type=Path, help='exercise system IME in Playwright Firefox')
+    parser.add_argument('--profile', choices=('debug','release'), default='debug')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='browser-local-ime-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run, browser_run = (base/name for name in ('home','session','chromium'))
+    home.mkdir(mode=0o700)
+    browser_run.mkdir(mode=0o700)
+    ref = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
+    identities = [path_identity(path) for path in ref]
+    sources = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py','remote/text-input.js',
+               'remote/index.html','remote/style.css','remote/viewer.js','remote/gateway.py','remote/input_owner.py',
+               'crates/luma-compositor/src/remote_text_input.rs','crates/luma-compositor/src/handlers/text_input.rs')
+    result = dict(passed=False, checks=[], sources={
+        file: hashlib.sha256((ROOT/file).read_bytes()).hexdigest() for file in sources})
+
+    def record(name, **more):
+        result['checks'].append(dict(name=name, **more))
+        print(name, flush=True)
+
+    try:
+        with SUPPORT['launch'](run, home, None, remote=True, extra_env={'LUMA_GTK_SECOND_ENTRY':'password'},
+                               extra_args=('--with-gtk','--with-x11','--with-chromium','--with-ime',
+                                           '--profile',args.profile)) as (
+            process, session
+        ):
+            result['core_sha256'] = session['compositor_build']['sha256']
+            with sync_playwright() as driver, ControlClient(session['runtime']) as control, ExitStack() as stack:
+                if args.cdp:
+                    browser = BrowserFixture(browser_run, driver)
+                    stack.callback(browser.close)
+                else:
+                    browser = browser_with_ime(stack, browser_run, driver, run/'config/fcitx5/profile',
+                                               args.firefox_executable and args.firefox_executable.resolve())
+                result['browser_family'] = 'Firefox' if args.firefox_executable else 'Chromium'
+                result['browser'] = browser.browser.version
+                viewer = Viewer(browser.page, run, session, control)
+                browser.page.goto((run/'remote-url').read_text().strip())
+                viewer.ready()
+                browser.focus()
+                try:
+                    exercise(viewer, browser, record, not args.cdp)
+                except Exception:
+                    result['live_failure'] = browser.page.evaluate("""() => ({
+                        connection: document.body.dataset.state,
+                        health: document.body.dataset.healthReason ?? null
+                    })""")
+                    result['live_failure']['phase'] = viewer.owner()['phase']
+                    raise
+        assert process.returncode==0 and [path_identity(path) for path in ref]==identities
+        record('owned browser, input method and session clean up and preserve the reference display')
+        result['passed']=True
+    except Exception as error:
+        result['error']=repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

@@ -246,7 +246,7 @@ impl Control {
                 let remote_authorization = if output_command
                     || matches!(
                         command,
-                        "remote_clipboard" | "remote_audio" | "remote_files"
+                        "remote_clipboard" | "remote_audio" | "remote_files" | "remote_text_input"
                     ) {
                     state
                         .remote_input
@@ -359,6 +359,13 @@ impl Control {
                             Ok(value) => {
                                 reply["status"] = json!("accepted");
                                 reply["clipboard"] = value;
+                            }
+                            Err(reason) => reply["reason"] = json!(reason),
+                        },
+                        "remote_text_input" => match state.remote_text_input_command(&request) {
+                            Ok(value) => {
+                                reply["status"] = json!("accepted");
+                                reply["text_input"] = value;
                             }
                             Err(reason) => reply["reason"] = json!(reason),
                         },
