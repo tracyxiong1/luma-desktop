@@ -101,7 +101,14 @@ def main():
                 wait(lambda: state()['text'] == expected, 'exact English text restored')
                 result['cycles'].append({'cycle': cycle, 'dpr': dpr, 'passed': True, 'text_length': len(expected)})
                 print('cycle', cycle, flush=True)
-            result['metrics'] = control.request('metrics')
+            def released_keys():
+                metrics = control.request('metrics')
+                result['metrics'] = metrics
+                # Text is committed on key press. The final release arrives
+                # separately from the authenticated RFB stream.
+                return metrics['keyboard_pressed_count'] == 0 and not metrics['keyboard_ctrl']
+
+            wait(released_keys, 'Core receives the final RFB key release', 2)
             gate = result['metrics']['ime_gate']
             assert gate['pending_keys'] == gate['suppressed_keys'] == result['metrics']['keyboard_pressed_count'] == 0
             assert not result['metrics']['keyboard_ctrl']
