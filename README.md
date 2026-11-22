@@ -430,7 +430,7 @@ scripts/run-session.sh --profile release --with-remote \
   --remote-video-address "$luma_desktop_ipv4" --remote-video-client-address "$luma_browser_ipv4"
 ```
 
-当桌面和浏览器都能访问私网 TURN 服务时，可用 `--remote-video-turn-config` 启用 UDP 中继。认证页面在开启实时画面时取得短期凭据。中继中断后保留无损 RFB 画面和输入。配置字段和隔离网络的实测结果见[私网 TURN 验证](docs/verification/2026-11-23-m0-webrtc-turn.md)。
+当桌面和浏览器都能访问私网 TURN 服务时，可用 `--remote-video-turn-config` 启用中继。配置可选 UDP、TCP 或 TLS，默认使用 UDP。认证页面在开启实时画面时取得短期凭据。中继中断后保留无损 RFB 画面和输入。配置字段和隔离网络的实测结果见[私网 TURN 验证](docs/verification/2026-11-23-m0-webrtc-turn.md)及[TCP 与 TLS 验证](docs/verification/2026-11-23-m0-webrtc-turn-transports.md)。
 
 离线编码实验使用同一原生 Qt 场景比较 H.264 4:2:0、VP9 4:2:0 与 VP9 4:4:4，
 通过 Chromium WebCodecs 解码并检查帧序和像素。它不改变上述远程入口，也不提供实时视频连接。
