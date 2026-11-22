@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Record a browser microphone through the remote desktop's private PulseAudio source."""
+import argparse
+from array import array
+from contextlib import contextmanager
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import runpy
+import select
+import shlex
+import subprocess
+import tempfile
+import time
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_fixture import BrowserFixture
+from control_client import ControlClient
+from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
+from validation import path_identity, wait
+
+ROOT = Path(__file__).resolve().parents[1]
+AUDIO = runpy.run_path(str(ROOT/'scripts/verify-remote-audio.py'))
+RATE = MICROPHONE_FORMAT['rate']
+FREQUENCY = 617
+
+
+@contextmanager
+def browser_input(root):
+    with tempfile.TemporaryDirectory(prefix='luma-browser-mic-') as runtime, (root/'browser-pulse.log').open('wb') as log:
+        audio = AudioRuntime(runtime)
+
+        def launch(args, _name, env):
+            return subprocess.Popen(args, env=env, stdout=log, stderr=log)
+
+        server = audio.start(launch, microphone=True)
+        try:
+            wait(audio.socket.is_socket, 'browser private PulseAudio input', 5)
+            tone = root/'microphone.raw'
+            signal = array('h', (round(13000*math.sin(math.tau*FREQUENCY*i/RATE)) for i in range(RATE)))
+            tone.write_bytes(signal.tobytes()*90)
+            with tone.open('rb') as raw, AUDIO['owned_process'](
+                [str(audio.player), '--playback', '--raw', '--format=s16le', '--channels=1',
+                 f'--device={MICROPHONE_SINK}', f'--rate={RATE}'],
+                env=audio.child_environment(**audio.client_environment()), stdin=raw, stderr=log
+            ):
+                yield audio
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+
+
+def record_level(audio, log, audible, *, device='@DEFAULT_SOURCE@'):
+    with AUDIO['owned_process'](
+        [str(audio.recorder), '--raw', '--format=s16le', '--channels=1', f'--rate={RATE}',
+         f'--device={device}', '--latency-msec=40'],
+        env=audio.child_environment(**audio.client_environment()), stdout=subprocess.PIPE, stderr=log
+    ) as process:
+        deadline = time.monotonic() + 7
+        raw = bytearray()
+        while time.monotonic() < deadline:
+            if not select.select([process.stdout], [], [], .25)[0]:
+                continue
+            block = os.read(process.stdout.fileno(), RATE//5 - len(raw))
+            assert block, 'private recorder unexpectedly closed'
+            raw.extend(block)
+            if len(raw) == RATE//5:
+                samples = array('h')
+                samples.frombytes(raw)
+                phase = math.tau*FREQUENCY/RATE
+                sine = sum(value*math.sin(phase*i) for i, value in enumerate(samples))
+                cosine = sum(value*math.cos(phase*i) for i, value in enumerate(samples))
+                level = round(2*math.hypot(sine, cosine)/len(samples))
+                if (audible and level > 1500) or (not audible and max(map(abs, samples)) < 20):
+                    return level
+                raw.clear()
+        raise AssertionError(f'Expected {device} to be {"audible" if audible else "silent"}')
+
+
+def exercise(root, desk, browser, source, destination, commands, log, record, firefox):
+    page = browser.page
+    button = page.locator('#microphone')
+    status = page.locator('#microphone-status')
+    assert page.request.get(desk.base+'/session').json()['microphone'] == MICROPHONE_FORMAT
+    expect(button).to_be_enabled()
+    expect(button).to_have_attribute('aria-pressed', 'false')
+
+    def sink_input():
+        return next((entry for entry in AUDIO['audio_call'](destination, 'list', 'sink-inputs')
+                     if entry['properties'].get('application.name') == 'Luma Remote Microphone'), None)
+
+    def stopped():
+        expect(button).to_have_attribute('aria-pressed', 'false')
+        wait(lambda: page.evaluate('micStreams.every(s => s.getTracks().every(t => t.readyState === "ended"))'),
+             'browser microphone tracks stopped')
+        wait(lambda: not sink_input(), 'remote microphone playback client has exited')
+
+    def start():
+        button.click()
+        expect(button).to_have_attribute('aria-pressed', 'true', timeout=7000)
+        return record_level(destination, log, True)
+
+    assert page.evaluate('micRequests') == 0
+    assert not sink_input()
+    record_level(destination, log, False)
+
+    if not firefox:
+        cdp = browser.browser.new_browser_cdp_session()
+        permission = dict(origin=desk.base, permission={'name': 'microphone'})
+        cdp.send('Browser.setPermission', dict(permission, setting='denied'))
+        button.click()
+        expect(status).to_have_text('浏览器未授权麦克风。')
+        stopped()
+        cdp.send('Browser.setPermission', dict(permission, setting='granted'))
+        record('denying the real Chromium microphone permission leaves the remote source silent')
+
+    peak = start()
+    assert page.evaluate('micStreams.at(-1).getAudioTracks()[0].readyState') == 'live'
+    sink = next(item for item in AUDIO['audio_call'](destination, 'list', 'sinks')
+                if item['name'] == MICROPHONE_SINK)
+    assert wait(sink_input, 'microphone writer connected to PulseAudio')['sink'] == sink['index']
+    assert record_level(destination, log, False, device=SINK+'.monitor') == 0
+    record('browser permission and explicit start deliver the 617 Hz tone to the default remote source only',
+           sample_rate=RATE, tone_peak=peak)
+    page.screenshot(path=str(root/'microphone-toolbar.png'))
+
+    tone = root/'desktop-output.raw'
+    AUDIO['generate_tone'](tone)
+    with AUDIO['playing_tone'](destination, tone, log):
+        desk.start()
+        stereo = AUDIO['wait_for_stereo'](source, AUDIO['stereo_present'])
+        peak = record_level(destination, log, True)
+        desk.button.click()
+        desk.stopped()
+    record('desktop stereo playback and the mono browser microphone work at the same time',
+           desktop_stereo=stereo, microphone_peak=peak)
+
+    # An authenticated second socket for this lease must not replace the active writer.
+    assert not upgrade(page, desk.leases[-1])
+    button.click()
+    stopped()
+    record_level(destination, log, False)
+    record('explicit stop ends the browser track, closes the PulseAudio writer and returns the source to silence')
+
+    start()
+    page.locator('canvas').focus()
+    page.keyboard.press('Meta+l')
+    wait(lambda: (commands/'locked').exists(), 'real lock')
+    (commands/'draw').touch()
+    wait(lambda: (commands/'keyboard').exists(), 'locker focused')
+    stopped()
+    expect(status).to_contain_text('桌面已锁定')
+    button.click()
+    expect(status).to_contain_text('桌面已锁定')
+    stopped()
+    page.locator('canvas').focus()
+    page.keyboard.press('a')
+    page.keyboard.press('Enter')
+    wait(lambda: (commands/'unlocked').exists(), 'real unlock')
+    assert not sink_input()
+    start()
+    record('lock retires input and rejects a new stream until unlock and another click')
+
+    former = desk.leases[-1]
+    desk.reconnect()
+    stopped()
+    assert desk.leases[-1] != former
+    assert not upgrade(page, former)
+    start()
+    record('disconnect retires input, the old lease is rejected and reconnect needs another click')
+
+    if not firefox:
+        other = page.context.new_page()
+        other.bring_to_front()
+        wait(lambda: page.evaluate('document.hidden'), 'remote tab is hidden', 5)
+        stopped()
+        other.close()
+        page.bring_to_front()
+        wait(lambda: page.evaluate('!document.hidden'), 'remote tab is visible', 5)
+        expect(button).to_have_attribute('aria-pressed', 'false')
+        assert not sink_input()
+        start()
+        record('leaving the tab stops the stream and returning to it requires another click')
+
+    page.goto('about:blank')
+    wait(lambda: not sink_input(), 'page exit retires the microphone writer')
+    wait(lambda: desk.owner()['phase'] == 'fenced', 'page exit fences the desktop lease')
+    record('leaving the page closes capture and fences the old browser lease')
+    assert not desk.errors, desk.errors
+
+
+def upgrade(page, lease):
+    return page.evaluate('''lease => new Promise(resolve => {
+        const socket = new WebSocket('ws://' + location.host + '/microphone?lease=' + lease);
+        socket.onopen = () => { socket.close(); resolve(true); };
+        socket.onclose = () => resolve(false);
+    })''', lease)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
+    parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
+    parser.add_argument('--firefox-executable', type=Path)
+    args = parser.parse_args()
+    session_root = args.session_root.resolve(strict=True)
+    root = Path(tempfile.mkdtemp(prefix='remote-microphone-', dir=ROOT/'.local'))
+    print(root, flush=True)
+    paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/index.html',
+             'remote/style.css', 'remote/viewer.js', 'remote/microphone.js', 'remote/microphone-processor.js']
+    result = dict(passed=False, checks=[], source_sha256={
+        name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in paths})
+
+    def record(name, **values):
+        result['checks'].append(dict(name=name, **values))
+        print(name, flush=True)
+
+    home, browser_home, run, commands = [root/name for name in ('home', 'browser-home', 'session', 'commands')]
+    for directory in (home, browser_home, commands):
+        directory.mkdir(mode=0o700)
+    fixture, _ = AUDIO['LOCK']['build_fixture'](root)
+    locker = root/'locker'
+    locker.write_text('#!/bin/sh\nexec '+shlex.join([str(fixture), str(commands)])+'\n')
+    locker.chmod(0o700)
+    flags = ['--profile', args.profile, '--with-remote-audio', '--with-remote-microphone',
+             '--session-locker', str(locker)]
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
+    try:
+        with sync_playwright() as playwright, AUDIO['LAUNCH'](
+            run, home, None, remote=True, extra_args=flags, session_root=session_root
+        ) as (_, session), ControlClient(session['runtime']) as control, browser_input(root) as source:
+            destination = AudioRuntime(session['runtime'])
+            assert source.socket != destination.socket
+            info = AUDIO['audio_call'](destination, 'info')
+            assert info['default_sink_name'] == SINK and info['default_source_name'] == MICROPHONE_SOURCE
+            firefox = args.firefox_executable
+            browser = BrowserFixture(run, playwright, firefox=bool(firefox), firefox_executable=firefox,
+                firefox_prefs={'media.navigator.permission.disabled': True} if firefox else None,
+                environment=dict(source.client_environment(), HOME=str(browser_home), PULSE_SOURCE=MICROPHONE_SOURCE))
+            try:
+                digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
+                assert digest == session['compositor_build']['sha256']
+                result.update(browser=browser.browser.version, running_core_sha256=digest,
+                              verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+                browser.page.add_init_script('''(() => {
+                    const devices = navigator.mediaDevices;
+                    if (!devices) return;
+                    window.micRequests = 0;
+                    window.micStreams = [];
+                    const request = devices.getUserMedia.bind(devices);
+                    devices.getUserMedia = async (...args) => {
+                        window.micRequests++;
+                        const stream = await request(...args);
+                        window.micStreams.push(stream);
+                        return stream;
+                    };
+                })()''')
+                desk = AUDIO['Viewer'](browser.page, run, session, control)
+                browser.focus()
+                with (root/'recording.log').open('wb') as log:
+                    exercise(root, desk, browser, source, destination, commands, log, record, firefox)
+            finally:
+                browser.close()
+        assert [path_identity(path) for path in refs] == before
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error) or repr(error)
+        raise
+    finally:
+        (root/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

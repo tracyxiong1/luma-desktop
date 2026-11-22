@@ -2,6 +2,7 @@
 """Loopback-only authenticated access to one private Luma output."""
 import argparse
 from dataclasses import dataclass, field
+import fcntl
 import hashlib
 import hmac
 from http.cookies import CookieError, SimpleCookie
@@ -24,12 +25,14 @@ if not (ROOT / '.local/remote/usr/lib/python3/dist-packages/websockify/__init__.
 sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
+from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
-from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
+from remote_audio import (AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
+                          AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
                           MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
                           check_upload_offer, read_directory_manifest)
-from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
+from transport import BoundedWebSocket, BROWSER_LIMITS, Expired, LIMITS, proxy
 
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
@@ -133,12 +136,14 @@ class Handler(ProxyRequestHandler):
                     state.update(input_state)
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES} if self.server.clipboard else None
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
+                    state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
                     state['files'] = CAPABILITY if self.server.files else None
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
         if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/files.js', '/text-input.js',
+                        '/microphone.js', '/microphone-processor.js',
                         '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)
         super().do_GET()
@@ -473,6 +478,8 @@ class Handler(ProxyRequestHandler):
         self.send_error(405)
 
     def new_websocket_client(self):
+        if self.microphone_connection:
+            return self.receive_microphone(self.connection_context)
         connection = self.connection_context
         target = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         raw_socket = self.request.socket
@@ -530,14 +537,93 @@ class Handler(ProxyRequestHandler):
         temporary.write_text(json.dumps(stats, indent=2) + '\n')
         temporary.replace(self.server.run / 'remote-transport.json')
 
+    def receive_microphone(self, connection):
+        owner = self.server.input_owner
+        ws = self.request
+        ws.settimeout(.15)
+        ws.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
+        ws.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        reason = 'microphone_closed'
+        try:
+            generation = owner.transfer_generation(connection.lease, 'audio')
+            with self.server.microphone.microphone() as process:
+                fd = process.stdin.fileno()
+                fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, MICROPHONE_FRAME_BYTES)
+                os.set_blocking(fd, False)
+                ws.sendmsg(b'\x01')
+                last_frame = next_frame = time.monotonic()
+                frame_seconds = MICROPHONE_FORMAT['frame_samples'] / MICROPHONE_FORMAT['rate']
+                while (not connection.stop.is_set() and not self.server.stopping.is_set()
+                       and owner.pump_allowed(connection.lease)):
+                    if process.poll() is not None:
+                        raise AudioUnavailable('microphone_player_exited')
+                    now = time.monotonic()
+                    if now - last_frame >= 1.5:
+                        raise Expired('microphone_idle')
+                    if not ws.pending() and not select.select((ws,), (), (), .1)[0]:
+                        if owner.transfer_generation(connection.lease, 'audio') != generation:
+                            raise Expired('microphone_locked')
+                        continue
+                    try:
+                        frame = ws.recvmsg()
+                    except WebSocketWantReadError:
+                        while ws.pongs:
+                            ws.pong(ws.pongs.popleft())
+                        if ws.health_replies:
+                            raise Expired('microphone_format')
+                        continue
+                    if frame is None:
+                        return
+                    if len(frame) != MICROPHONE_FRAME_BYTES or ws.health_replies:
+                        raise Expired('microphone_format')
+                    if owner.transfer_generation(connection.lease, 'audio') != generation:
+                        raise Expired('microphone_locked')
+                    if connection.stop.is_set() or self.server.stopping.is_set():
+                        break
+                    last_frame = time.monotonic()
+                    next_frame = max(last_frame - 2*frame_seconds, next_frame) + .95*frame_seconds
+                    if next_frame > last_frame + 3*frame_seconds:
+                        raise Expired('microphone_rate')
+                    try:
+                        # One 40 ms frame fits atomically. Skip it if PulseAudio
+                        # is stalled instead of backlogging older speech.
+                        os.write(fd, frame)
+                    except BlockingIOError:
+                        pass
+                    ws.sendmsg(b'\x01')
+        except OwnerError as error:
+            reason = 'microphone_locked' if error.reason == 'audio_locked' else 'microphone_closed'
+        except Expired as error:
+            reason = str(error)
+        except (AudioUnavailable, OSError, WebSocketWantWriteError):
+            reason = 'microphone_unavailable'
+        try:
+            ws.close(4001, reason)
+        except (OSError, WebSocketWantWriteError):
+            pass
+
     def handle_upgrade(self):
         url = urlsplit(self.path)
-        if url.path != '/websocket' or not self.allowed_origin() or not self.authenticated():
+        self.microphone_connection = url.path == '/microphone'
+        if url.path not in ('/websocket', '/microphone') or not self.allowed_origin() or not self.authenticated():
             return self.send_error(403)
         params = parse_qs(url.query)
         lease = params.get('lease', [''])[0]
         if not re.fullmatch(r'[0-9a-f-]{36}', lease):
             return self.send_error(400)
+        if self.microphone_connection:
+            if self.server.microphone is None:
+                return self.send_error(403)
+            if not self.server.microphone_lock.acquire(blocking=False):
+                return self.send_error(409)
+            try:
+                try:
+                    self.connection_context = self.lease_connection(lease)
+                except OwnerError as error:
+                    return self.json_response(error.status, {'error': error.reason}, close=True)
+                return super().handle_upgrade()
+            finally:
+                self.server.microphone_lock.release()
         if not self.server.connection_lock.acquire(blocking=False):
             return self.send_error(409)
         connection = None
@@ -570,6 +656,7 @@ def main():
     parser.add_argument('--ime', action='store_true')
     parser.add_argument('--clipboard', action='store_true')
     parser.add_argument('--audio', action='store_true')
+    parser.add_argument('--microphone', action='store_true')
     parser.add_argument('--files', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
@@ -590,6 +677,8 @@ def main():
     server.clipboard = args.clipboard
     server.audio = AudioRuntime(server.runtime) if args.audio else None
     server.audio_lock = threading.Lock()
+    server.microphone = AudioRuntime(server.runtime) if args.microphone else None
+    server.microphone_lock = threading.Lock()
     server.files = FileTransfer(args.run / 'remote-files') if args.files else None
     if server.files:
         try:

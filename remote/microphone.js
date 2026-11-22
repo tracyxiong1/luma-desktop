@@ -1,0 +1,139 @@
+export class RemoteMicrophone {
+  constructor(button, status) {
+    this.button = button;
+    this.status = status;
+    this.lease = null;
+    this.format = null;
+    this.capture = null;
+    button.addEventListener('click', () => {
+      if (this.capture) this.stop();
+      else void this.start();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.capture) this.stop();
+    });
+    window.addEventListener('pagehide', () => this.stop());
+  }
+
+  update(lease, format) {
+    if (lease !== this.lease && this.capture) this.stop();
+    this.lease = lease;
+    this.format = format;
+    this.button.hidden = !format;
+    const supported = !!(navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode);
+    this.button.disabled = !lease || !format || !supported;
+    this.button.title = supported ? '' : '此浏览器无法共享麦克风';
+    if (!lease) this.setStatus('');
+  }
+
+  setStatus(message) {
+    this.status.textContent = message;
+    this.status.hidden = !message;
+  }
+
+  stop(message = '') {
+    const capture = this.capture;
+    this.capture = null;
+    if (capture) {
+      clearTimeout(capture.timer);
+      capture.node?.port.close();
+      capture.stream?.getTracks().forEach(track => track.stop());
+      capture.socket?.close(1000);
+      if (capture.context) void capture.context.close().catch(() => {});
+    }
+    this.button.textContent = '开启麦克风';
+    this.button.setAttribute('aria-pressed', 'false');
+    this.setStatus(message);
+  }
+
+  async start() {
+    if (this.button.disabled || document.hidden || this.capture) return;
+    const capture = {};
+    this.capture = capture;
+    const lease = this.lease;
+    const {rate, frame_samples: frameSamples} = this.format;
+    const failed = '麦克风共享中断，请重试。';
+    this.button.textContent = '取消麦克风';
+    this.setStatus('等待浏览器麦克风授权…');
+    try {
+      capture.context = new AudioContext({sampleRate: rate});
+      const resumed = capture.context.resume().then(() => true, () => false);
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      if (this.capture !== capture) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      capture.stream = stream;
+      for (const track of stream.getAudioTracks()) {
+        track.addEventListener('ended', () => {
+          if (this.capture === capture) this.stop('浏览器已停止共享麦克风。');
+        }, {once: true});
+      }
+      this.setStatus('正在连接远端麦克风…');
+      const timeout = () => {
+        clearTimeout(capture.timer);
+        capture.timer = setTimeout(() => { if (this.capture === capture) this.stop(failed); }, 2500);
+      };
+      timeout();
+      if (!await resumed || capture.context.sampleRate !== rate) throw new Error('microphone_context');
+      if (this.capture !== capture) return;
+      await capture.context.audioWorklet.addModule('/microphone-processor.js');
+      if (this.capture !== capture) return;
+      const source = capture.context.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(capture.context, 'luma-microphone', {
+        channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
+        processorOptions: { frameSamples },
+      });
+      capture.node = node;
+      const url = new URL('/microphone', location.href);
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      url.searchParams.set('lease', lease);
+      const socket = new WebSocket(url);
+      capture.socket = socket;
+      socket.binaryType = 'arraybuffer';
+      let writable = false;
+      let ready = false;
+      socket.addEventListener('message', event => {
+        if (this.capture !== capture) return;
+        const data = new Uint8Array(event.data);
+        if (data.length !== 1 || data[0] !== 1) return this.stop(failed);
+        writable = true;
+        timeout();
+        if (!ready) {
+          ready = true;
+          // The worklet consumes the source and leaves its output silent.
+          node.connect(capture.context.destination);
+          source.connect(node);
+          this.button.textContent = '关闭麦克风';
+          this.button.setAttribute('aria-pressed', 'true');
+          this.setStatus('正在共享麦克风');
+        }
+      });
+      socket.addEventListener('close', event => {
+        if (this.capture === capture) {
+          this.stop(event.reason === 'microphone_locked' ? '桌面已锁定，请解锁后重新开启麦克风。' : failed);
+        }
+      });
+      node.addEventListener('processorerror', () => {
+        if (this.capture === capture) this.stop(failed);
+      });
+      node.port.onmessage = ({data}) => {
+        if (this.capture !== capture) return;
+        if (writable && socket.readyState === WebSocket.OPEN) {
+          writable = false;
+          try {
+            socket.send(data);
+          } catch {
+            this.stop(failed);
+            return;
+          }
+        }
+        node.port.postMessage(1);
+      };
+    } catch (error) {
+      if (this.capture === capture) {
+        this.stop(error.name === 'NotAllowedError' ? '浏览器未授权麦克风。' : failed);
+      }
+    }
+  }
+}

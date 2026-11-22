@@ -29,7 +29,7 @@ from fcitx_gtk4_runtime import load as load_fcitx_gtk_modules, use_gtk3_module
 from gtk3_runtime import apply as apply_gtk3, load as load_gtk3
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
-from remote_audio import AudioRuntime, AudioUnavailable
+from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
 from remote_files import FileTransfer
 from session_profile import SessionProfile
@@ -274,6 +274,8 @@ def main():
                         help="allow manual text clipboard transfer with the active browser")
     parser.add_argument("--with-remote-audio", action="store_true",
                         help="route desktop sound to the active browser from a private audio server")
+    parser.add_argument("--with-remote-microphone", action="store_true",
+                        help="expose a private microphone source for opt-in browser capture")
     parser.add_argument("--with-remote-files", action="store_true",
                         help="enable browser exchange with the session's Remote Inbox and Outbox")
     remote_mode.add_argument("--host-wayland", type=Path,
@@ -308,8 +310,8 @@ def main():
             parser.error(f'Prepare the pinned widget sandbox with scripts/portal_sandbox.py ({error})')
     if args.with_remote_clipboard and not args.with_remote:
         parser.error("--with-remote-clipboard requires --with-remote")
-    if args.with_remote_audio and (not args.with_remote or args.audio_socket):
-        parser.error("--with-remote-audio requires --with-remote and owns its audio server")
+    if (args.with_remote_audio or args.with_remote_microphone) and (not args.with_remote or args.audio_socket):
+        parser.error("remote audio and microphone require --with-remote and own their audio server")
     if args.with_remote_files and not args.with_remote:
         parser.error("--with-remote-files requires --with-remote")
     if args.host_wayland is not None:
@@ -589,14 +591,16 @@ def main():
             widget_config = Path(env['XDG_CONFIG_HOME'])
             widget_config.mkdir(mode=0o700, exist_ok=True)
             widget_host = ManagedWidgetHost(runtime, widget_config, widget_sandbox)
-        if args.with_remote_audio:
+        if args.with_remote_audio or args.with_remote_microphone:
             try:
                 audio = AudioRuntime(runtime)
+                daemon = audio.start(launch, microphone=args.with_remote_microphone)
             except AudioUnavailable as error:
                 parser.error(str(error))
-            daemon = audio.start(launch)
             wait_until(audio.socket.is_socket, [daemon], timeout=5)
             env.update(audio.client_environment())
+            if args.with_remote_microphone:
+                env['PULSE_SOURCE'] = MICROPHONE_SOURCE
             audio_server = env['PULSE_SERVER']
         token = secrets.token_urlsafe(32)
         token_path = runtime / "control.token"
@@ -1105,6 +1109,7 @@ def main():
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
                               *(['--ime'] if args.with_ime else []),
                               *(['--audio'] if args.with_remote_audio else []),
+                              *(['--microphone'] if args.with_remote_microphone else []),
                               *(['--files'] if args.with_remote_files else []),
                               *(['--clipboard'] if args.with_remote_clipboard else [])],
                              f'remote-gateway-{remote_generation}', remote_environment)

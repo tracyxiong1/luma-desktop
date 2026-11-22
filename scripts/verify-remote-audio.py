@@ -151,7 +151,10 @@ class Viewer:
         self.ready()
 
     def socket_opened(self, socket):
-        lease = parse_qs(urlsplit(socket.url).query).get('lease')
+        url = urlsplit(socket.url)
+        if url.path != '/websocket':
+            return
+        lease = parse_qs(url.query).get('lease')
         if lease:
             self.leases.append(lease[0])
             connection = len(self.leases)
@@ -211,15 +214,18 @@ class Viewer:
         self.ready()
 
 
-def default_session(root, playwright, record):
+def default_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
-    with LAUNCH(run, home, None, remote=True) as (_, session), ControlClient(session['runtime']) as control:
+    with LAUNCH(run, home, None, remote=True, extra_args=['--profile', profile],
+                session_root=session_root) as (_, session), ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run, playwright)
         try:
             desk = Viewer(browser.page, run, session, control)
             expect(desk.button).to_be_disabled()
             assert desk.capability() is None
+            assert desk.page.request.get(desk.base+'/session').json()['microphone'] is None
+            expect(desk.page.locator('#microphone')).to_be_hidden()
             assert desk.post() == (403, {'error':'audio_disabled'})
             assert not AudioRuntime(session['runtime']).socket.exists()
             record('default remote sessions launch no audio server and visibly disable playback')
@@ -360,7 +366,7 @@ def audio_browser(root, run, playwright, firefox=None):
                 server.wait(timeout=5)
 
 
-def enabled_session(root, playwright, record):
+def enabled_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
     home, run, commands = root/'home', root/'session', root/'commands'
     home.mkdir(parents=True)
     commands.mkdir()
@@ -370,9 +376,10 @@ def enabled_session(root, playwright, record):
     launcher.chmod(0o700)
     tone = root/'tone.raw'
     generate_tone(tone)
-    flags = ['--with-remote-audio', '--session-locker', str(launcher)]
-    with LAUNCH(run, home, None, remote=True, extra_args=flags) as (_, session):
-        source = AudioRuntime(session['runtime'])
+    flags = ['--profile', profile, '--with-remote-audio', '--session-locker', str(launcher)]
+    with LAUNCH(run, home, None, remote=True, extra_args=flags, session_root=session_root) as (_, session):
+        runtime = runpy.run_path(str(session_root/'scripts/remote_audio.py'))
+        source = runtime['AudioRuntime'](session['runtime'])
         source_info = audio_call(source, 'info')
         assert source_info['default_sink_name'] == SINK and source.socket.is_socket()
         sinks = audio_call(source, 'list', 'sinks')
@@ -659,6 +666,8 @@ def main():
     parser.add_argument('--bundle', type=version_name, help='name in --bundle-store (default: after)')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
+    parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
+    parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     args = parser.parse_args()
     if (args.firefox_executable or args.graphics_fault) and not args.orca_runtime:
         parser.error('--firefox-executable and --graphics-fault require --orca-runtime')
@@ -697,8 +706,10 @@ def main():
                 result.update(bundle_session(base, playwright, args.bundle_store.resolve(strict=True),
                                              args.bundle or 'after', record))
             else:
-                default_session(base/'default', playwright, record)
-                result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record)
+                default_session(base/'default', playwright, record, session_root=args.session_root,
+                                profile=args.profile)
+                result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record,
+                                                               session_root=args.session_root, profile=args.profile)
         assert [path_identity(path) for path in refs] == before
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
