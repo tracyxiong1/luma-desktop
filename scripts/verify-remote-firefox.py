@@ -263,8 +263,36 @@ def exercise_firefox(desk, browser, run, browser_home, record):
            resized=[width,height,resized['physical_width'],resized['physical_height']])
 
     transferred = 'Firefox 手动剪贴板\nsecond line'
-    desk.send_text(transferred)
+    active_lease = desk.leases[-1]
+    viewport = page.viewport_size
+    resize = page.locator('#resize')
+
+    def applied_output(reply):
+        return reply.request.method == 'POST' and urlsplit(reply.url).path == '/output'
+
+    with page.expect_response(applied_output) as output:
+        resize.check()
+    assert output.value.ok
+    desk.ready()
+    before_width = control.state()['state']['outputs'][0]['physical_width']
+    desk.button.click()
+    desk.field.fill(transferred)
+    with page.expect_response(applied_output) as output:
+        page.set_viewport_size({'width':960, 'height':730})
+    assert output.value.ok
+    desk.ready()
+    after_width = control.state()['state']['outputs'][0]['physical_width']
+    assert after_width < before_width and desk.leases[-1] == active_lease
+    expect(desk.field).to_be_focused()
+    expect(desk.field).to_have_value(transferred)
+    desk.panel.locator('#clipboard-send').click()
+    expect(desk.status).to_contain_text('已发送')
     desk.close_panel()
+    with page.expect_response(applied_output) as output:
+        resize.uncheck()
+    assert output.value.ok
+    display_state(desk,1280,800,DPR)
+    page.set_viewport_size(viewport)
     editor()
     page.keyboard.press('Control+a')
     page.keyboard.press('Control+v')
@@ -281,7 +309,8 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     received = subprocess.check_output(['xclip','-selection','clipboard','-o'],env=browser.env,timeout=3)
     assert received.decode()==transferred
     desk.close_panel()
-    record('Firefox explicitly transfers text through native Qt and its own X11 system clipboard')
+    record('Firefox keeps its clipboard draft across resize and transfers text through Qt and X11',
+           physical_widths=[before_width,after_width])
 
     binary = bytes(range(256))*64
     root = run/'remote-files'

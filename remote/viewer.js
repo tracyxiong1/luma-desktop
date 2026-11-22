@@ -170,6 +170,7 @@ let outputAbort = null;
 let connectAbort = null;
 let clipboardMax = 0;
 let clipboardSequence = 0;
+let clipboardLease = null;
 let clipboardAbort = null;
 let textInputCapability = null;
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
@@ -187,7 +188,8 @@ function state(name, text) {
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
-  if (!connected) clearClipboardPanel();
+  if (clipboardLease !== null && clipboardLease !== activeLease) clearClipboardPanel();
+  else if (clipboardPanel.open) updateClipboardButtons();
   desktop.inert = !connected;
   desktop.setAttribute('aria-disabled', String(!connected));
 }
@@ -418,7 +420,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         if (right) secondaryRotation.value = String(right.rotation);
         state('connected', '已连接');
         reconnect.disabled = false;
-        if (!textInput.isOpen) client.focus();
+        if (!textInput.isOpen && !clipboardPanel.open) client.focus();
         document.querySelector('footer').textContent =
           (devicePixelRatio > scale ? `此会话最高支持 ${scale} 倍清晰度。` : '清晰模式。') +
           (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
@@ -473,13 +475,15 @@ function release() {
 function updateClipboardButtons() {
   const bytes = new TextEncoder().encode(clipboardText.value).byteLength;
   clipboardLimit.textContent = `${bytes} / ${clipboardMax} 字节`;
-  clipboardText.readOnly = clipboardAbort !== null;
-  clipboardSend.disabled = clipboardAbort !== null || !bytes || bytes > clipboardMax;
-  clipboardReceive.disabled = clipboardAbort !== null;
-  clipboardCopy.disabled = clipboardAbort !== null || !bytes;
+  const transferring = clipboardAbort !== null;
+  clipboardText.readOnly = transferring;
+  clipboardSend.disabled = !connected || transferring || !bytes || bytes > clipboardMax;
+  clipboardReceive.disabled = !connected || transferring;
+  clipboardCopy.disabled = transferring || !bytes;
 }
 
 function clearClipboardPanel() {
+  clipboardLease = null;
   clipboardAbort?.abort();
   clipboardAbort = null;
   clipboardText.value = '';
@@ -488,15 +492,16 @@ function clearClipboardPanel() {
 }
 
 async function transferClipboard(operation) {
-  if (!connected || !clipboardPanel.open || !clipboardMax || clipboardAbort || !rfb?.health.check()) return;
-  const connection = lease;
+  if (!connected || !clipboardLease || !clipboardPanel.open || !clipboardMax || clipboardAbort || !rfb?.health.check()) return;
+  const connection = clipboardLease;
   const controller = new AbortController();
   clipboardAbort = controller;
-  const current = () => connected && lease === connection && clipboardPanel.open && clipboardAbort === controller;
+  const current = () => clipboardLease === connection && clipboardPanel.open && clipboardAbort === controller;
   const body = { lease: connection, sequence: ++clipboardSequence, operation };
   if (operation === 'send') body.text = clipboardText.value;
   clipboardStatus.textContent = '正在传输…';
   updateClipboardButtons();
+  clipboardText.focus();
   try {
     const response = await fetch('/clipboard', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -533,11 +538,13 @@ async function transferClipboard(operation) {
 clipboardOpen.addEventListener('click', () => {
   if (!connected || !clipboardMax || clipboardPanel.open) return;
   release();
+  clearClipboardPanel();
+  clipboardLease = lease;
   updateClipboardButtons();
   clipboardPanel.showModal();
   clipboardText.focus();
 });
-clipboardPanel.addEventListener('close', clearClipboardPanel);
+clipboardPanel.addEventListener('close', () => { if (!clipboardPanel.open) clearClipboardPanel(); });
 clipboardText.addEventListener('input', updateClipboardButtons);
 clipboardSend.addEventListener('click', () => transferClipboard('send'));
 clipboardReceive.addEventListener('click', () => transferClipboard('receive'));

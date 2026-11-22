@@ -163,7 +163,34 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
         desk.click_window('org.luma.Probe', 100, 180)
         wait(lambda: READ(run/'qt-ime.json').get('focused'), 'Notes text editor focus')
 
-    desk.send_text(UPLOADED)
+    def output_reply(response):
+        return response.request.method == 'POST' and urlsplit(response.url).path == '/output'
+
+    resize = page.locator('#resize')
+    viewport = page.viewport_size
+    with page.expect_response(output_reply) as pending:
+        resize.check()
+    assert pending.value.ok
+    desk.ready()
+    old_lease = desk.leases[-1]
+    initial_width = control.state()['state']['outputs'][0]['physical_width']
+    generation = desk.generation()
+    desk.button.click()
+    desk.field.fill(UPLOADED)
+    with page.expect_response(output_reply) as pending:
+        page.set_viewport_size({'width':1120, 'height':850})
+    assert pending.value.ok
+    desk.ready()
+    assert control.state()['state']['outputs'][0]['physical_width'] < initial_width
+    assert desk.leases[-1] == old_lease
+    expect(desk.panel).to_be_visible()
+    expect(desk.field).to_be_focused()
+    expect(desk.field).to_have_value(UPLOADED)
+    assert desk.generation() == generation
+    desk.panel.locator('#clipboard-send').click()
+    expect(desk.status).to_contain_text('已发送')
+    assert desk.generation() > generation
+    record('a clipboard draft survives actual output resizing and sends only on explicit confirmation')
     expect(desk.field).to_have_value('')
     desk.close_panel()
     assert not notes()
@@ -187,7 +214,32 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     page.keyboard.press('Control+a')
     page.keyboard.press('Control+c')
     wait(lambda: desk.generation() > before, 'ordinary application Ctrl+C')
-    assert desk.receive_text() == NATIVE
+    clipboard_routes = []
+    output_routes = []
+    page.route('**/clipboard', lambda route: clipboard_routes.append(route), times=1)
+    desk.button.click()
+    desk.panel.locator('#clipboard-receive').click()
+    expect(desk.status).to_have_text('正在传输…')
+    page.route('**/output', lambda route: output_routes.append(route), times=1)
+    page.set_viewport_size(viewport)
+    expect(page.locator('body')).to_have_attribute('data-state', 'resizing')
+    with page.expect_response(lambda reply: urlsplit(reply.url).path == '/clipboard') as received:
+        assert len(clipboard_routes) == 1
+        clipboard_routes[0].continue_()
+    assert received.value.ok
+    expect(desk.field).to_have_value(NATIVE)
+    expect(desk.panel.locator('#clipboard-send')).to_be_disabled()
+    expect(desk.panel.locator('#clipboard-receive')).to_be_disabled()
+    with page.expect_response(output_reply) as pending:
+        assert len(output_routes) == 1
+        output_routes[0].continue_()
+    assert pending.value.ok
+    desk.ready()
+    expect(desk.field).to_have_value(NATIVE)
+    expect(desk.field).to_be_focused()
+    expect(desk.panel.locator('#clipboard-receive')).to_be_enabled()
+    assert desk.leases[-1] == old_lease
+    record('a real downstream clipboard reply arriving during a resize stays in the same open panel')
     page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=desk.base)
     assert page.evaluate('navigator.clipboard.readText()') == ''
     desk.panel.locator('#clipboard-copy').click()
@@ -195,6 +247,10 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     assert page.evaluate('navigator.clipboard.readText()') == NATIVE
     page.screenshot(path=str(run/'clipboard-panel.png'))
     desk.close_panel()
+    with page.expect_response(output_reply) as pending:
+        resize.uncheck()
+    assert pending.value.ok
+    desk.ready()
     assert NATIVE not in json.dumps(control.state())
     record('ordinary native copy is read on request and only an explicit Copy writes the browser system clipboard')
 
