@@ -669,11 +669,24 @@ try:
             record('second tab remains busy and closing it preserves the existing control lease')
 
             old_lease = leases[-1]
-            page.goto('about:blank')
-            wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'navigation retires old lease')
-            page.go_back()
-            page.wait_for_function("() => ['connected', 'disconnected'].includes(document.body.dataset.state)")
-            restored = page.evaluate('window.__lumaPageShows.includes(true)')
+            cache_reasons = set()
+
+            def cache_miss(event):
+                cache_reasons.update(row['reason'] for row in event.get('notRestoredExplanations', []))
+
+            tab = context.new_cdp_session(page)
+            try:
+                tab.send('Page.enable')
+                tab.on('Page.backForwardCacheNotUsed', cache_miss)
+                page.goto('about:blank')
+                wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'],
+                     'navigation retires old lease')
+                page.go_back()
+                page.wait_for_function("""() => window.__lumaPageShows.length > 0
+                    && ['connected', 'disconnected'].includes(document.body.dataset.state)""")
+                restored = page.evaluate('window.__lumaPageShows.includes(true)')
+            finally:
+                tab.detach()
             if restored:
                 assert page.evaluate('document.body.dataset.state') == 'disconnected'
                 assert page.locator('#reconnect').is_enabled()
@@ -684,7 +697,7 @@ try:
             assert http('/disconnect', cookie=cookie, origin=True, data={'lease': old_lease})[0] == 409
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
             record('real navigation retires the old lease and browser back reconnects to the same application',
-                   bfcache_restored=restored)
+                   bfcache_restored=restored, bfcache_miss_reasons=sorted(cache_reasons))
 
             input_diagnostics['frames'].clear()
             input_diagnostics['active'] = True
