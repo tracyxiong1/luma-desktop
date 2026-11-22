@@ -31,7 +31,8 @@ from remote_files import (CAPABILITY, MAX_FILE_BYTES, MAX_NAME_BYTES, FileError,
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume')
-FILE_ROUTES = (*FILE_UPLOADS, '/files/upload/progress', '/files/list', '/files/download', '/files/archive')
+FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
+FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download')
 
 
 @dataclass
@@ -248,7 +249,7 @@ class Handler(ProxyRequestHandler):
             store.expire_pending_upload(generation)
             deadline = time.monotonic() + 90
             next_check = 0
-            archive = self.path == '/files/archive'
+            archive = self.path in FILE_ARCHIVES
             self.connection.settimeout(2)
 
             def authorize(force=False):
@@ -292,13 +293,18 @@ class Handler(ProxyRequestHandler):
             if type(offset) is not int or offset < 0:
                 raise FileError('file_offset', 400)
             if archive:
-                name = 'Luma Outbox.zip'
                 content_type = 'application/zip'
                 archive_revision = data.get('archive_revision')
                 if (offset or archive_revision is not None) and (
                         not isinstance(archive_revision, str) or not re.fullmatch(r'[a-f0-9]{64}', archive_revision)):
                     raise FileError('archive_changed')
-                download = store.archive(data.get('files'), authorize)
+                if self.path == '/files/archive-directory':
+                    folder, expected = check_offer(data)
+                    name = folder+'.zip'
+                    download = store.directory_archive(folder, expected, authorize)
+                else:
+                    name = 'Luma Outbox.zip'
+                    download = store.archive(data.get('files'), authorize)
             else:
                 name, expected = check_offer(data)
                 content_type = 'application/octet-stream'

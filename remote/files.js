@@ -13,11 +13,12 @@ const messages = {
   archive_limits: '请选择限额内的文件。',
   archive_changed: '归档内容已变化，请重新选择文件。',
   archive_names: 'ZIP 中的文件名冲突或包含不兼容字符，请在远端重命名。',
+  archive_mount: '文件夹包含其他挂载位置，请将所需文件复制到发件箱后重试。',
 };
 const DEFAULT_ERROR = '文件暂时无法传输，可以重试。';
 const CONTINUE_UPLOAD = new Set(['file_name', 'file_size', 'file_exists']);
 
-function sameFile(file, previous) {
+function sameEntry(file, previous) {
   return previous && file.name === previous.name && file.revision === previous.revision && file.bytes === previous.bytes;
 }
 
@@ -241,22 +242,27 @@ export class RemoteFiles {
   async load() {
     await this.perform('正在读取远端发件箱…', async ({json, current}) => {
       const response = await json('/files/list');
-      const {files, truncated} = await response.json();
+      const {files, directories = [], truncated} = await response.json();
       if (!current()) return;
       this.selected.clear();
       let archiveChanged = false;
       if (this.partial?.archive) {
-        const available = this.partial.archive.map(previous => files.find(file => sameFile(file, previous)));
+        const available = this.partial.archive.map(previous => files.find(file => sameEntry(file, previous)));
         if (available.every(Boolean)) {
           for (const file of available) this.selected.set(file.name, file);
         } else {
           this.partial = null;
           archiveChanged = true;
         }
-      } else if (this.partial && !files.some(file => sameFile(file, this.partial.file))) {
+      } else if (this.partial?.directory) {
+        if (!directories.some(folder => sameEntry(folder, this.partial.directory))) {
+          this.partial = null;
+          archiveChanged = true;
+        }
+      } else if (this.partial && !files.some(file => sameEntry(file, this.partial.file))) {
         this.partial = null;
       }
-      this.list.replaceChildren(...files.map(file => {
+      const fileRows = files.map(file => {
         const item = document.createElement('li');
         const choice = document.createElement('input');
         choice.type = 'checkbox';
@@ -279,9 +285,22 @@ export class RemoteFiles {
         size.textContent = `${file.bytes.toLocaleString()} B`;
         item.append(choice, button, size);
         return item;
-      }));
+      });
+      const folderRows = directories.map(folder => {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = folder.name;
+        button.setAttribute('aria-label', `下载文件夹 ${folder.name}`);
+        button.addEventListener('click', () => void this.receiveFolder(folder));
+        const kind = document.createElement('span');
+        kind.textContent = '文件夹 · ZIP';
+        item.append(button, kind);
+        return item;
+      });
+      this.list.replaceChildren(...folderRows, ...fileRows);
       const listing = truncated ? '仅显示部分文件，请整理远端发件箱。' :
-        files.length ? '' : '远端发件箱没有可下载的文件。';
+        files.length || directories.length ? '' : '远端发件箱没有可下载的文件。';
       this.status.textContent = [listing, archiveChanged ? messages.archive_changed : this.resumeMessage()]
         .filter(Boolean).join(' ');
     });
@@ -290,14 +309,14 @@ export class RemoteFiles {
   resumeMessage() {
     const partial = this.partial;
     if (!partial?.received) return '';
-    const action = partial.archive ? '下载 ZIP' : partial.name;
+    const action = partial.archive ? '下载 ZIP' : partial.directory?.name ?? partial.name;
     return `已保留 ${partial.received.toLocaleString()} 字节。点「${action}」继续下载。`;
   }
 
   async receive(file) {
     if (!this.capability || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
         file.bytes > this.capability.max_bytes) return;
-    const resume = sameFile(file, this.partial?.file) && this.partial.received > 0;
+    const resume = sameEntry(file, this.partial?.file) && this.partial.received > 0;
     await this.perform(resume ? '正在续传…' : '正在下载…', async ({json, current}) => {
       if (!resume) this.partial = null;
       await this.download({file, name: file.name, type: 'application/octet-stream'},
@@ -309,13 +328,23 @@ export class RemoteFiles {
     const files = Array.from(this.selected.values());
     if (files.length < 2 || !this.capability || this.limitError(files, 'bytes')) return;
     const previous = this.partial?.archive;
-    const resume = previous?.length === files.length && files.every((file, i) => sameFile(file, previous[i]));
+    const resume = previous?.length === files.length && files.every((file, i) => sameEntry(file, previous[i]));
     const offers = files.map(({name, revision}) => ({name, revision}));
+    await this.receiveZip({archive: files, name: 'Luma Outbox.zip'}, '/files/archive', {files: offers}, resume);
+  }
+
+  async receiveFolder(folder) {
+    const resume = sameEntry(folder, this.partial?.directory);
+    await this.receiveZip({directory: folder, name: folder.name+'.zip'}, '/files/archive-directory',
+      {name: folder.name, revision: folder.revision}, resume);
+  }
+
+  async receiveZip(plan, path, offer, resume) {
     await this.perform(resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current}) => {
       if (!resume) this.partial = null;
       const revision = this.partial?.revision;
-      await this.download({archive: files, name: 'Luma Outbox.zip', type: 'application/zip'},
-        offset => json('/files/archive', {files: offers, offset, archive_revision: revision}), current);
+      await this.download({...plan, type: 'application/zip'},
+        offset => json(path, {...offer, offset, archive_revision: revision}), current);
     });
   }
 
@@ -328,10 +357,11 @@ export class RemoteFiles {
       const length = Number(lengthHeader);
       const size = length + offset;
       const revision = response.headers.get('X-Luma-Archive-Revision');
-      const limit = plan.archive ? this.capability.archive_bytes : plan.file.bytes;
+      const archive = plan.type === 'application/zip';
+      const limit = archive ? this.capability.archive_bytes : plan.file.bytes;
       if (!Number.isSafeInteger(length) || length < 0 || String(length) !== lengthHeader ||
-          !Number.isSafeInteger(limit) || size > limit || (!plan.archive && size !== limit) ||
-          (plan.archive && !/^[a-f0-9]{64}$/.test(revision)) ||
+          !Number.isSafeInteger(limit) || size > limit || (!archive && size !== limit) ||
+          (archive && !/^[a-f0-9]{64}$/.test(revision)) ||
           (this.partial && (size !== this.partial.buffer.byteLength || revision !== this.partial.revision)) ||
           response.headers.get('Content-Type') !== plan.type ||
           response.headers.get('X-Luma-Download-Offset') !== String(offset)) {

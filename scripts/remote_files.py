@@ -21,7 +21,10 @@ BLOCK_BYTES = 64 * 1024
 MAX_NAME_BYTES = 240
 MAX_BATCH_FILES = 16
 MAX_BATCH_BYTES = 128 * 1024 * 1024
-MAX_ARCHIVE_BYTES = MAX_BATCH_BYTES + 64 * 1024
+MAX_ARCHIVE_BYTES = MAX_BATCH_BYTES + 1024 * 1024
+MAX_DIRECTORY_ENTRIES = 256
+MAX_DIRECTORY_DEPTH = 8
+MAX_ARCHIVE_PATH_BYTES = 1024
 UPLOAD_RESUME_SECONDS = 600
 CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
                   batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES, archive_bytes=MAX_ARCHIVE_BYTES)
@@ -71,6 +74,43 @@ def readable_file(info):
 def revision(info):
     fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
     return hashlib.sha256(':'.join(map(str, fields)).encode('ascii')).hexdigest()
+
+
+def archive_key(name):
+    if name.endswith('.') or any(char in '<>:"|?*' for char in name):
+        raise FileError('archive_names', 400)
+    return unicodedata.normalize('NFC', name).casefold()
+
+
+def mount_id(fd):
+    with open(f'/proc/self/fdinfo/{fd}') as info:
+        for line in info:
+            if line.startswith('mnt_id:'):
+                return int(line.split()[1])
+    raise FileError('file_unavailable', 503)
+
+
+def zip_info(name, info):
+    # ZIP timestamps cover 1980 through 2107.
+    stamp = time.gmtime(min(max(info.st_mtime, 315532800), 4354819198))[:6]
+    return ZipInfo(name, stamp)
+
+
+def write_zip_file(archive, name, source, size, authorize):
+    entry = zip_info(name, os.fstat(source.fileno()))
+    entry.file_size = size
+    with archive.open(entry, mode='w') as target:
+        for block in blocks(source, size, authorize):
+            target.write(block)
+
+
+def completed_archive(bundle, authorize):
+    authorize(force=True)
+    size = bundle.tell()
+    if size > MAX_ARCHIVE_BYTES:
+        raise FileError('archive_limits', 413)
+    bundle.seek(0)
+    return bundle, size
 
 
 def check_offer(data):
@@ -135,6 +175,7 @@ class FileTransfer:
 
     def list_outbox(self):
         available = []
+        folders = []
         truncated = False
         with self.directories('Outbox') as (directory,), os.scandir(directory) as entries:
             for index, entry in enumerate(entries):
@@ -146,13 +187,17 @@ class FileTransfer:
                     info = entry.stat(follow_symlinks=False)
                 except (FileError, OSError):
                     continue
-                if readable_file(info):
-                    if len(available) >= MAX_ITEMS:
+                if readable_file(info) or stat.S_ISDIR(info.st_mode):
+                    if len(available) + len(folders) >= MAX_ITEMS:
                         truncated = True
                         break
-                    available.append(dict(name=name, bytes=info.st_size, revision=revision(info)))
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(dict(name=name, revision=revision(info)))
+                    else:
+                        available.append(dict(name=name, bytes=info.st_size, revision=revision(info)))
         available.sort(key=lambda row: row['name'].casefold())
-        return dict(files=available, truncated=truncated)
+        folders.sort(key=lambda row: row['name'].casefold())
+        return dict(files=available, directories=folders, truncated=truncated)
 
     @staticmethod
     def check_inbox(directory, name, size):
@@ -301,12 +346,8 @@ class FileTransfer:
         if not isinstance(selection, list) or not 2 <= len(selection) <= MAX_BATCH_FILES:
             raise FileError('archive_limits', 400)
         offers = [check_offer(item) for item in selection]
-        names = set()
-        for name, _ in offers:
-            key = unicodedata.normalize('NFC', name).casefold()
-            if key in names or name.endswith('.') or any(char in '<>:"|?*' for char in name):
-                raise FileError('archive_names', 400)
-            names.add(key)
+        if len({archive_key(name) for name, _ in offers}) != len(offers):
+            raise FileError('archive_names', 400)
 
         with ExitStack() as close:
             files = []
@@ -322,23 +363,97 @@ class FileTransfer:
             bundle = close.enter_context(TemporaryFile(dir=f'/proc/self/fd/{staging}'))
             with ZipFile(bundle, mode='w') as zip_file:
                 for name, expected, source, size in files:
-                    modified = os.fstat(source.fileno()).st_mtime
-                    # ZIP timestamps cover 1980 through 2107.
-                    stamp = time.gmtime(min(max(modified, 315532800), 4354819198))[:6]
-                    entry = ZipInfo(name, stamp)
-                    entry.file_size = size
-                    with zip_file.open(entry, mode='w') as target:
-                        for block in blocks(source, size, authorize):
-                            target.write(block)
+                    write_zip_file(zip_file, name, source, size, authorize)
                     self.check_download(source, expected)
             for _, expected, source, _ in files:
                 self.check_download(source, expected)
-            authorize(force=True)
-            size = bundle.tell()
-            if size > MAX_ARCHIVE_BYTES:
-                raise FileError('archive_limits', 413)
-            bundle.seek(0)
-            yield bundle, size
+            yield completed_archive(bundle, authorize)
+
+    @contextmanager
+    def directory_archive(self, name, expected, authorize):
+        archive_key(check_name(name))
+        with ExitStack() as close:
+            outbox, staging = close.enter_context(self.directories('Outbox', '.staging'))
+            filesystem = mount_id(outbox)
+            tracked = []
+            scan_count = 0
+            entry_count = 0
+            total = 0
+
+            def pin(parent, leaf, info):
+                is_directory = stat.S_ISDIR(info.st_mode)
+                flags = DIRECTORY_FLAGS if is_directory else os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+                try:
+                    fd = os.open(leaf, flags, dir_fd=parent)
+                except (FileNotFoundError, NotADirectoryError):
+                    raise FileError('file_changed') from None
+                close.callback(os.close, fd)
+                current = os.fstat(fd)
+                if revision(current) != revision(info) or (not is_directory and not readable_file(current)):
+                    raise FileError('file_changed')
+                if mount_id(fd) != filesystem:
+                    raise FileError('archive_mount')
+                tracked.append((fd, revision(current)))
+                return fd
+
+            def write_folder(archive, folder, name, info, depth):
+                nonlocal scan_count, entry_count, total
+                entry_count += 1
+                if entry_count > MAX_DIRECTORY_ENTRIES or depth > MAX_DIRECTORY_DEPTH:
+                    raise FileError('archive_limits', 413)
+                entry = zip_info(name+'/', info)
+                entry.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+                archive.writestr(entry, b'')
+                entries = {}
+                with os.scandir(folder) as children:
+                    for child in children:
+                        authorize()
+                        scan_count += 1
+                        if scan_count > MAX_LIST_SCAN:
+                            raise FileError('archive_limits', 413)
+                        if child.name.startswith('.'):
+                            continue
+                        state = child.stat(follow_symlinks=False)
+                        if not (stat.S_ISDIR(state.st_mode) or (stat.S_ISREG(state.st_mode) and state.st_nlink == 1)):
+                            continue
+                        leaf = check_name(child.name)
+                        key = archive_key(leaf)
+                        if key in entries:
+                            raise FileError('archive_names', 400)
+                        entries[key] = leaf, state
+                for leaf, state in sorted(entries.values(), key=lambda item: item[0]):
+                    authorize()
+                    relative = name+'/'+leaf
+                    if len(relative.encode('utf-8')) > MAX_ARCHIVE_PATH_BYTES:
+                        raise FileError('archive_limits', 413)
+                    if stat.S_ISDIR(state.st_mode):
+                        write_folder(archive, pin(folder, leaf, state), relative, state, depth+1)
+                    else:
+                        entry_count += 1
+                        total += state.st_size
+                        if (entry_count > MAX_DIRECTORY_ENTRIES or total > MAX_BATCH_BYTES
+                                or state.st_size > MAX_FILE_BYTES):
+                            raise FileError('archive_limits', 413)
+                        fd = pin(folder, leaf, state)
+                        with os.fdopen(fd, 'rb', closefd=False) as source:
+                            write_zip_file(archive, relative, source, state.st_size, authorize)
+                            self.check_download(source, revision(state))
+
+            try:
+                info = os.stat(name, dir_fd=outbox, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode) or revision(info) != expected:
+                    raise FileError('file_changed')
+                folder = pin(outbox, name, info)
+                bundle = close.enter_context(TemporaryFile(dir=f'/proc/self/fd/{staging}'))
+                with ZipFile(bundle, mode='w') as archive:
+                    write_folder(archive, folder, name, info, 1)
+                for fd, recorded in tracked:
+                    authorize()
+                    if revision(os.fstat(fd)) != recorded:
+                        raise FileError('file_changed')
+            except FileNotFoundError:
+                raise FileError('file_changed') from None
+            yield completed_archive(bundle, authorize)
 
     @staticmethod
     def check_download(source, expected):

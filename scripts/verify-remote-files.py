@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import runpy
 import shlex
+import shutil
 import signal
 import socket
 import tempfile
@@ -20,7 +21,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
-from remote_files import CAPABILITY, MAX_BATCH_FILES, MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS
+from remote_files import (CAPABILITY, MAX_BATCH_FILES, MAX_DIRECTORY_DEPTH, MAX_DIRECTORY_ENTRIES,
+                          MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS)
 from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -550,6 +552,134 @@ def exercise_resumable_archive(desk, outbox, downloads, record, *, download_even
         saved.unlink(missing_ok=True)
 
 
+def exercise_folder_download(desk, outbox, downloads, record, *, download_event=False):
+    page = desk.page
+    endpoint = '/files/archive-directory'
+    folder = outbox/'项目资料'
+    nested = folder/'子目录'
+    nested.mkdir(parents=True)
+    (folder/'空文件夹').mkdir()
+    (folder/'readme.txt').write_bytes(b'root file')
+    payload = hashlib.shake_256(b'folder member').digest(1024*1024)
+    revised = hashlib.shake_256(b'updated folder member').digest(len(payload))
+    member = nested/'附件.bin'
+    member.write_bytes(payload)
+    (nested/'.hidden').write_bytes(b'hidden marker')
+    outside = desk.run/'outside-folder.txt'
+    outside.write_bytes(b'outside marker')
+    (nested/'link').symlink_to(outside)
+    (nested/'hardlink').hardlink_to(outside)
+    os.mkfifo(nested/'pipe')
+
+    def folder_offer(path):
+        _, listing = desk.post('/files/list')
+        return next(row for row in listing['directories'] if row['name']==path.name)
+
+    offer = folder_offer(folder)
+    assert desk.post('/files/download',offer) == (409, {'error':'file_changed'})
+    assert desk.post(endpoint,dict(offer,name='../项目资料')) == (400, {'error':'file_name'})
+    formats = outbox/'folder-collision'
+    formats.mkdir()
+    for name in ('item','ITEM'):
+        (formats/name).touch()
+    assert desk.post(endpoint,folder_offer(formats)) == (400, {'error':'archive_names'})
+    too_many = outbox/'folder-entry-cap'
+    too_many.mkdir()
+    for index in range(MAX_DIRECTORY_ENTRIES):
+        (too_many/str(index)).touch()
+    assert desk.post(endpoint,folder_offer(too_many)) == (413, {'error':'archive_limits'})
+    too_deep = outbox/'folder-depth-cap'
+    too_deep.joinpath(*(['child']*MAX_DIRECTORY_DEPTH)).mkdir(parents=True)
+    assert desk.post(endpoint,folder_offer(too_deep)) == (413, {'error':'archive_limits'})
+    for fixture in (formats,too_many,too_deep):
+        shutil.rmtree(fixture)
+    record('directory ZIP rejects invalid paths, naming collisions, entry overflow and excessive depth')
+
+    original_lease = desk.leases[-1]
+    baseline = page.request.post(desk.base+endpoint,data=dict(offer,lease=original_lease),
+                                 headers={'Origin':desk.base})
+    expected = baseline.body()
+    digest = hashlib.sha256(expected).hexdigest()
+    assert baseline.status==200 and baseline.headers['x-luma-archive-revision']==digest
+    saved = downloads/(folder.name+'.zip')
+    button = page.locator('#files-outbox').get_by_role('button',name='下载文件夹 '+folder.name,exact=True)
+    hold_download_prefix(page,endpoint,65536)
+
+    def interrupt():
+        page.evaluate('() => { window.downloadProbe.interrupt = true; window.downloadProbe.waiting = false; }')
+        button.click()
+        wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'viewer saves the first directory bytes')
+        prefix = page.evaluate('() => window.downloadProbe.prefix')
+        assert 0 < prefix < len(expected) and not saved.exists()
+        return prefix
+
+    def save():
+        if download_event:
+            with page.expect_download() as pending:
+                button.click()
+            assert pending.value.suggested_filename==saved.name
+            pending.value.save_as(saved)
+        else:
+            button.click()
+        wait(saved.is_file,'browser saves the named directory ZIP')
+
+    def contents(expected_member):
+        with ZipFile(saved) as archive:
+            names = {folder.name+'/', folder.name+'/readme.txt', folder.name+'/'+nested.name+'/',
+                     folder.name+'/'+nested.name+'/'+member.name, folder.name+'/空文件夹/'}
+            assert set(archive.namelist())==names
+            assert archive.testzip() is None and archive.read(folder.name+'/readme.txt')==b'root file'
+            assert archive.read(folder.name+'/'+nested.name+'/'+member.name)==expected_member
+
+    try:
+        desk.button.click()
+        offset = interrupt()
+        status = page.evaluate("""async lease => (await fetch('/disconnect', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease})
+        })).status""",original_lease)
+        assert status==202
+        expect(desk.panel).to_be_hidden()
+        wait(lambda: desk.owner()['phase']=='fenced','old directory download lease reaches its fence')
+        page.locator('#reconnect').click()
+        desk.ready()
+        resume = dict(offer,offset=offset,archive_revision=digest)
+        assert desk.post(endpoint,resume,lease=original_lease) == (409, {'error':'stale_connection'})
+        desk.button.click()
+        expect(desk.status).to_contain_text('继续下载')
+        save()
+        assert saved.read_bytes()==expected
+        contents(payload)
+        assert page.evaluate('() => window.downloadProbe.requests')==[
+            dict(offer, offset=0, lease=original_lease), dict(resume, lease=desk.leases[-1])]
+        record('the browser resumes a directory archive and preserves nested UTF-8 names and empty folders')
+
+        saved.unlink()
+        interrupt()
+        member.write_bytes(revised)
+        page.evaluate('() => window.downloadProbe.breakRead()')
+        expect(desk.status).to_contain_text('继续下载')
+        assert folder_offer(folder)==offer
+        button.click()
+        expect(desk.status).to_contain_text('归档内容已变化')
+        assert not saved.exists()
+        save()
+        latest = page.evaluate('() => window.downloadProbe.requests.at(-1)')
+        assert latest==dict(offer,offset=0,lease=desk.leases[-1])
+        contents(revised)
+        assert outside.read_bytes()==b'outside marker'
+        record('nested content changes invalidate the archive even when the root folder revision stays the same')
+        (desk.run/'directory-zip-resume.json').write_text(json.dumps(dict(
+            data_bytes=len(expected), resumed_offset=offset, original_sha256=digest,
+            replacement_sha256=hashlib.sha256(saved.read_bytes()).hexdigest(), replacement_offset=latest['offset']),
+            indent=2)+'\n')
+        desk.close_panel()
+    finally:
+        page.evaluate('() => window.downloadProbe.restore()')
+        shutil.rmtree(folder)
+        outside.unlink(missing_ok=True)
+        saved.unlink(missing_ok=True)
+
+
 def exercise_resumable_upload(desk, inbox, staging, record):
     page = desk.page
     target = inbox/'续传 数据.bin'
@@ -703,7 +833,8 @@ def exercise(desk, commands, downloads, playwright, record):
     page.locator('#files-open').click()
     download = page.locator('#files-outbox').get_by_role('button',name=FILENAME)
     expect(download).to_be_enabled()
-    assert page.locator('#files-outbox button').all_text_contents()==[FILENAME]
+    assert page.locator('#files-outbox button').all_text_contents()==['directory',FILENAME]
+    expect(page.locator('#files-outbox').get_by_role('button',name='下载文件夹 directory')).to_be_enabled()
     page.screenshot(path=str(run/'remote-files.png'))
     download.click()
     actual = downloads/FILENAME
@@ -711,7 +842,8 @@ def exercise(desk, commands, downloads, playwright, record):
          'real Chromium saves the named binary file in its isolated download directory')
     desk.close_panel()
     assert external.read_bytes()==b'private outside marker'
-    record('an actual browser download preserves UTF-8 name and bytes, and Outbox omits directories, links, FIFOs and oversized files')
+    record('a single-file download preserves UTF-8 bytes, and Outbox exposes the folder separately while omitting links, FIFOs and oversized files')
+    exercise_folder_download(desk,outbox,downloads,record)
     exercise_resumable_archive(desk,outbox,downloads,record)
     exercise_batch(desk,inbox,outbox,downloads,record)
     exercise_resumable_download(desk,outbox,downloads,record)
