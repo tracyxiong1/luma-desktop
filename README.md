@@ -416,8 +416,10 @@ python3 scripts/verify-remote-owner.py
 
 浏览器根据页面资源下载速度和 RFB 往返耗时选择 Hextile 或无损 Tight。工具栏的 **无损省流量** 显示当前模式，也可手动勾选用 Tight、取消用 Hextile。同一页面重连会继续使用手动选择。[编码与流量验证](docs/verification/2026-11-06-m1-remote-health.md#慢链路自动使用无损-tight)
 每条浏览器连接的待确认画面数据限制在 256 KiB 内，减少窄带下的探测与画面排队。Chromium 和 Firefox 已在每向 2 Mbit/s 的隔离链路实测 2560×1600 无损画面与键入回显。[高像素密度窄带验证](docs/verification/2026-11-06-m1-remote-health.md#高像素密度窄带传输)
-双向/单向网络黑洞及 80 ms 注入往返延迟已有功能证据；WebRTC、实时视频链路、完整网络故障矩阵、
-端到端延迟和 GPU 验收仍未完成。
+双向和单向网络黑洞及 80 ms 注入往返延迟已有功能证据。完整网络故障矩阵、端到端延迟和 GPU 仍待验收。
+
+实时视频原型在私有网络命名空间中捕获独立 Luma 会话的合成器输出。Chromium 已通过 WebRTC 解码
+1280×800 VP8 画面。生产会话接入、丢包与带宽对照、视频和无损模式切换仍待验证。[实时视频原型](docs/verification/2026-11-22-m0-webrtc-live.md)
 
 离线编码实验使用同一原生 Qt 场景比较 H.264 4:2:0、VP9 4:2:0 与 VP9 4:4:4，
 通过 Chromium WebCodecs 解码并检查帧序和像素。它不改变上述远程入口，也不提供实时视频连接。
