@@ -49,6 +49,7 @@ class FaultProxy:
         state = {'websocket': False, 'closed': False, 'blocked': set(), 'delay': self.delay,
                  'bits_per_second': self.bits_per_second,
                  'queued_up': 0, 'queued_down': 0, 'sent_up': 0, 'sent_down': 0,
+                 'peak_queued_up': 0, 'peak_queued_down': 0,
                  'late_write_attempted': 0, 'server_eof': False}
         try:
             client.settimeout(3)
@@ -60,10 +61,12 @@ class FaultProxy:
                     return
                 request.extend(chunk)
             state['websocket'] = b'upgrade: websocket' in request.lower()
-            if self.path:
-                request_line = request.split(b'\r\n', 1)[0].split()
-                if len(request_line) != 3 or request_line[1].split(b'?', 1)[0] != self.path:
-                    state['delay'], state['bits_per_second'] = 0, None
+            request_line = request.split(b'\r\n', 1)[0].split()
+            path = request_line[1].split(b'?', 1)[0] if len(request_line) == 3 else b''
+            if path in (b'/websocket', b'/microphone'):
+                state['channel'] = path.decode('ascii')
+            if self.path and path != self.path:
+                state['delay'], state['bits_per_second'] = 0, None
             # Tests can also blackhole new HTTP control requests while the
             # existing WebSocket is stalled. Keep bytes on the client side;
             # forwarding the request header first could already revoke a lease.
@@ -115,6 +118,8 @@ class FaultProxy:
                             continue
                         return
                     state['queued_' + direction] += len(data)
+                    key = 'peak_queued_' + direction
+                    state[key] = max(state[key], state['queued_' + direction])
                     if state['queued_' + direction] > 4 * 1024 * 1024:
                         raise RuntimeError('test relay buffer limit')
                     # Serialize at a declared per-direction bit rate before

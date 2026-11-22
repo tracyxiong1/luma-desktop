@@ -2,7 +2,7 @@
 // Its nonce proves a JS-visible round trip. A forced 1-pixel framebuffer
 // update separately checks that the exporter and decoder still make progress.
 export class ConnectionHealth {
-  constructor(socket, limits, lost) {
+  constructor(socket, limits, lost, measuredRoundTrip = () => {}) {
     this.socket = socket;
     this.limits = limits;
     this.lost = lost;
@@ -41,7 +41,11 @@ export class ConnectionHealth {
       // noVNC only sees its binary RFB stream.
       event.stopImmediatePropagation();
       if (!this.check()) return;
-      if (this.pending && event.data === this.pending.nonce) this.pending = null;
+      if (this.pending && event.data === this.pending.nonce) {
+        const roundTripMs = performance.now() - this.pending.started;
+        this.pending = null;
+        measuredRoundTrip(roundTripMs);
+      }
     });
   }
 

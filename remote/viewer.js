@@ -15,10 +15,22 @@ const modifierFlags = new Map([
 ]);
 // DOM orders right before middle in buttons. RFB orders them by button number.
 const mouseButtonBits = [1, 4, 2];
+const SLOW_RFB_ROUND_TRIP_MS = 120;
 
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
 // Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
+  _initMsg() {
+    if (this._rfbInitState === 'ClientInitialisation') this.clientInitSentAt = performance.now();
+    return super._initMsg();
+  }
+
+  preferBandwidthSaving(roundTripMs) {
+    if (this.bandwidthPreference !== null || this.bandwidthSaving || roundTripMs < SLOW_RFB_ROUND_TRIP_MS) return false;
+    this.bandwidthSaving = true;
+    return true;
+  }
+
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
     if (complete) {
@@ -123,6 +135,11 @@ class ClearRFB extends RFB {
     releaseCapture();
   }
   _sendEncodings() {
+    if (this.clientInitSentAt !== undefined) {
+      this.initRoundTripMs = Math.round(performance.now() - this.clientInitSentAt);
+      this.clientInitSentAt = undefined;
+      this.preferBandwidthSaving(this.initRoundTripMs);
+    }
     const available = [encodings.encodingCopyRect];
     if (this.bandwidthSaving && this._fbDepth === 24) {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + 1);
@@ -146,6 +163,7 @@ const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
+let bandwidthPreference = bandwidthSaving.checked ? true : null;
 const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
@@ -214,6 +232,14 @@ function stopClient(client) {
   client.releaseInput();
   if (rfb === client) rfb = null;
   client.disconnect();
+}
+
+function showBandwidthSelection(client) {
+  bandwidthSaving.checked = client.bandwidthSaving;
+  bandwidthSaving.dataset.mode = client.bandwidthPreference === null ? 'automatic' : 'manual';
+  bandwidthSaving.dataset.handshakeMs = String(client.initRoundTripMs ?? '');
+  bandwidthSaving.title = client.bandwidthPreference === null && client.bandwidthSaving
+    ? '已根据连接延迟启用无损省流量' : '';
 }
 
 async function retireLease(connectionLease) {
@@ -327,10 +353,19 @@ async function connect(token = null) {
     const connectionLease = lease;
     const socket = new WebSocket(`ws://${location.host}/websocket?lease=${lease}`);
     let client;
+    let slowProbes = 0;
     const health = new ConnectionHealth(socket, session.transport.browser,
-      (reason, details) => connectionLost(client, connectionLease, reason, details));
+      (reason, details) => connectionLost(client, connectionLease, reason, details),
+      roundTripMs => {
+        slowProbes = roundTripMs < SLOW_RFB_ROUND_TRIP_MS ? 0 : slowProbes + 1;
+        if (rfb === client && slowProbes >= 2 && client.preferBandwidthSaving(roundTripMs)) {
+          client._sendEncodings();
+          showBandwidthSelection(client);
+        }
+      });
     client = new ClearRFB(desktop, socket, { shared: false });
-    client.bandwidthSaving = bandwidthSaving.checked;
+    client.bandwidthPreference = bandwidthPreference;
+    client.bandwidthSaving = bandwidthPreference === true;
     client.health = health;
     rfb = client;
     client.viewOnly = true;
@@ -339,6 +374,7 @@ async function connect(token = null) {
     client.addEventListener('connect', () => {
       if (rfb !== client) return;
       client.transportConnected = true;
+      showBandwidthSelection(client);
       health.start(() => client.requestHealthFrame());
       updateOutput(client, connectionLease);
     });
@@ -718,9 +754,14 @@ disconnect.addEventListener('click', () => {
 fit.addEventListener('change', () => { if (rfb) rfb.scaleViewport = fit.checked; });
 resizeDesktop.addEventListener('change', () => scheduleOutput(true));
 bandwidthSaving.addEventListener('change', () => {
+  bandwidthPreference = bandwidthSaving.checked;
   if (!rfb) return;
-  rfb.bandwidthSaving = bandwidthSaving.checked;
-  if (rfb.transportConnected) rfb._sendEncodings();
+  rfb.bandwidthPreference = bandwidthPreference;
+  rfb.bandwidthSaving = bandwidthPreference;
+  if (rfb.transportConnected) {
+    rfb._sendEncodings();
+    showBandwidthSelection(rfb);
+  }
 });
 secondaryDisplay.addEventListener('click', () => {
   const client = rfb;

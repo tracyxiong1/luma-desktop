@@ -24,6 +24,7 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
 from validation import path_identity, wait
+from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIO = runpy.run_path(str(ROOT/'scripts/verify-remote-audio.py'))
@@ -203,19 +204,88 @@ def upgrade(page, lease):
     })''', lease)
 
 
-def impaired_link(desk, destination, proxy, log, firefox, result, record):
+def check_desktop_input(desk, record):
+    page, control = desk.page, desk.control
+    canvas = page.locator('canvas')
+    state = control.state()['state']
+    window = next(window for window in state['windows'] if window['app_id'] == 'org.luma.Probe')
+    scale = state['outputs'][0]['scale']
+    x, y = round((window['x']+20)*scale), round((window['y']+120)*scale)
+    box = canvas.bounding_box()
+    dimensions = canvas.evaluate('canvas => [canvas.width, canvas.height]')
+    # Compare the text area only. The desktop clock and the caret can change
+    # independently of this input.
+    canvas.evaluate('''(canvas, [x, y]) => {
+        window.notesBefore = canvas.getContext('2d').getImageData(x, y, 360, 72).data;
+    }''', [x,y])
+    page.mouse.click(box['x']+box['width']/dimensions[0]*(window['x']+100)*scale,
+                     box['y']+box['height']/dimensions[1]*(window['y']+180)*scale)
+    value = 'Luma shaped link'
+    page.keyboard.type(value, delay=40)
+    notes = desk.run/'input.txt'
+    wait(lambda: notes.exists() and value in notes.read_text(), 'isolated Notes receives shaped-link input')
+    wait(lambda: canvas.evaluate('''(canvas, [x, y]) => {
+        const later = canvas.getContext('2d').getImageData(x, y, 360, 72).data;
+        return later.reduce((count, byte, index) => count + Number(byte !== window.notesBefore[index]), 0) > 120;
+    }''', [x,y]), 'Notes text changes decoded framebuffer pixels')
+    record('keyboard input reaches Notes and the shaped desktop displays the updated pixels')
+
+
+def degraded_desktop(desk, proxy, record):
+    page = desk.page
+    bandwidth = page.locator('#bandwidth-saving')
+    expect(bandwidth).not_to_be_checked()
+    desktop = next(state for state in proxy.connections if state.get('channel') == '/websocket')
+    exporter = desk.run/'remote-exporter-1.log'
+    offset = exporter.stat().st_size
+    lease = desk.leases[-1]
+    desktop['delay'], desktop['bits_per_second'] = proxy.delay, proxy.bits_per_second
+    expect(bandwidth).to_be_checked(timeout=8000)
+    expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+    wait_for_frame_encoding(exporter, 'tight', offset)
+    assert desk.leases[-1] == lease and desk.owner()['phase'] == 'active'
+    record('two slower probes switch the active desktop to Tight on the original lease')
+
+    desktop['bits_per_second'] = 5_000_000
+    offset = exporter.stat().st_size
+    bandwidth.uncheck()
+    wait_for_frame_encoding(exporter, 'hextile', offset)
+    expect(bandwidth).to_have_attribute('data-mode', 'manual')
+    # Keep the propagation delay. Two additional slow probes would select
+    # Tight here if the explicit choice had been lost.
+    page.wait_for_timeout(2600)
+    expect(bandwidth).not_to_be_checked()
+    expect(page.locator('body')).to_have_attribute('data-state', 'connected')
+    assert desk.leases[-1] == lease
+    record('manual Hextile remains selected while the same probes are still delayed')
+
+
+def impaired_link(desk, destination, proxy, log, firefox, result, record, *, expect_automatic=False,
+                  interact=False):
     page = desk.page
     if not firefox:
         page.context.grant_permissions(['microphone'], origin=desk.base)
     button = page.locator('#microphone')
     button.click()
     expect(button).to_have_attribute('aria-pressed', 'true')
+    if expect_automatic:
+        bandwidth = page.locator('#bandwidth-saving')
+        expect(bandwidth).to_be_checked()
+        expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+        assert int(bandwidth.get_attribute('data-handshake-ms')) >= 120
+        assert 7 in page.evaluate('desktopWire.encodings[0]')
+        wait_for_frame_encoding(desk.run/'remote-exporter-1.log', 'tight')
+        record('the delayed RFB handshake selects lossless Tight before the first framebuffer request')
     pcm_peak = record_level(destination, log, True)
     channel = proxy.latest()
     before = channel['sent_up']
     previous = page.evaluate('micMeasure()')
     begin = time.monotonic()
-    wait(lambda: page.evaluate('micMeasure().captured') >= previous['captured'] + 60,
+    def sampled():
+        state = page.evaluate('({desktop: document.body.dataset.state, captured: micMeasure().captured})')
+        assert state['desktop'] == 'connected', 'desktop stopped while sampling microphone frames'
+        return state['captured'] >= previous['captured'] + 60
+    wait(sampled,
          'isolated browser produces sixty audio frames', 10)
     duration = time.monotonic() - begin
     wire_bytes = channel['sent_up'] - before
@@ -240,6 +310,8 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record):
     assert measured['peak'] <= window, 'microphone send window exceeded its limit'
     expect(button).to_have_attribute('aria-pressed', 'true')
     record('remote PulseAudio receives the known tone and the shaped link delivers at least 90% of captured frames')
+    if interact:
+        check_desktop_input(desk, record)
 
     channel['blocked'] = {'up'}
     page.wait_for_timeout(270)
@@ -267,13 +339,16 @@ def main():
     parser.add_argument('--one-way-delay-ms', type=int, default=0)
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
+    parser.add_argument('--bandwidth-saving', action='store_true', help='select lossless compression before connecting')
+    parser.add_argument('--expect-automatic', action='store_true', help='require automatic Tight negotiation')
+    parser.add_argument('--degrade-desktop', action='store_true', help='apply the profile after the direct desktop connects')
     args = parser.parse_args()
     if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
     session_root = args.session_root.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix='remote-microphone-', dir=ROOT/'.local'))
     print(root, flush=True)
-    paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/index.html',
+    paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/connection-health.js', 'remote/index.html',
              'remote/style.css', 'remote/viewer.js', 'remote/microphone.js', 'remote/microphone-processor.js']
     result = dict(passed=False, checks=[], source_sha256={
         name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in paths})
@@ -341,6 +416,7 @@ def main():
                 if proxy:
                     browser.page.add_init_script('''(() => {
                         window.micAckRounds = [];
+                        const desktopWire = window.desktopWire = {bytes: 0, frames: 0, lastAt: null, encodings: []};
                         let captured = 0, written = 0, peak = 0, context;
                         window.micMeasure = () => ({captured, sent: written, peak, time: context?.currentTime ?? 0});
                         window.AudioWorkletNode = new Proxy(window.AudioWorkletNode, {
@@ -357,7 +433,29 @@ def main():
                         window.WebSocket = new Proxy(BrowserSocket, {
                             construct(target, [url, ...options]) {
                                 const socket = new target(url, ...options);
-                                if (new URL(url).pathname !== '/microphone') return socket;
+                                const path = new URL(url).pathname;
+                                if (path === '/websocket') {
+                                    const send = socket.send.bind(socket);
+                                    socket.send = data => {
+                                        if (ArrayBuffer.isView(data) && data.byteLength >= 4 && data[0] === 2 &&
+                                            desktopWire.encodings.length < 12) {
+                                            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+                                            const count = view.getUint16(2);
+                                            if (data.byteLength === 4 + count*4) {
+                                                desktopWire.encodings.push(Array.from({length: count},
+                                                    (_, index) => view.getInt32(4+index*4)));
+                                            }
+                                        }
+                                        send(data);
+                                    };
+                                    socket.addEventListener('message', ({data}) => {
+                                        if (typeof data === 'string') return;
+                                        desktopWire.bytes += data.byteLength ?? data.size;
+                                        desktopWire.frames++;
+                                        desktopWire.lastAt = performance.now();
+                                    });
+                                }
+                                if (path !== '/microphone') return socket;
                                 const sent = [];
                                 socket.addEventListener('message', () => {
                                     const since = sent.shift();
@@ -377,14 +475,41 @@ def main():
                             }
                         });
                     })()''')
+                if args.bandwidth_saving:
+                    browser.page.add_init_script('''(() => {
+                        const observer = new MutationObserver(() => {
+                            const checkbox = document.querySelector('#bandwidth-saving');
+                            if (!checkbox) return;
+                            checkbox.checked = true;
+                            observer.disconnect();
+                        });
+                        observer.observe(document, {childList:true, subtree:true});
+                    })()''')
                 desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
                 browser.focus()
                 with (root/'recording.log').open('wb') as log:
                     if proxy:
                         try:
-                            impaired_link(desk, destination, proxy, log, firefox, result, record)
+                            if args.degrade_desktop:
+                                degraded_desktop(desk, proxy, record)
+                            else:
+                                impaired_link(desk, destination, proxy, log, firefox, result, record,
+                                              expect_automatic=args.expect_automatic,
+                                              interact=args.shape_desktop)
                         finally:
                             result['desktop'] = desk.status_snapshot()
+                            result['desktop'].update(browser.page.evaluate('''() => ({
+                                wire: window.desktopWire,
+                                clock: performance.now(),
+                                healthDetails: JSON.parse(document.body.dataset.healthDetails ?? 'null'),
+                                bandwidthSaving: document.querySelector('#bandwidth-saving').checked,
+                                encodingMode: document.querySelector('#bandwidth-saving').dataset.mode,
+                                handshakeMs: document.querySelector('#bandwidth-saving').dataset.handshakeMs,
+                            })'''))
+                            result['desktop']['relay'] = [
+                                {key: state[key] for key in ('sent_down','queued_down','peak_queued_down')}
+                                for state in proxy.connections if state.get('channel') == '/websocket'
+                            ]
                             result['microphone'] = dict(
                                 status=browser.page.locator('#microphone-status').text_content(),
                                 pressed=browser.page.locator('#microphone').get_attribute('aria-pressed'),
