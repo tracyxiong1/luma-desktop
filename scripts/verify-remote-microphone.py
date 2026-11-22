@@ -204,18 +204,20 @@ def upgrade(page, lease):
     })''', lease)
 
 
-def check_desktop_input(desk, value, dpr):
+def check_desktop_input(desk, value, dpr, logical_size=(1280, 800)):
     page, control = desk.page, desk.control
     canvas = page.locator('canvas')
     state = control.state()['state']
     window = next(window for window in state['windows'] if window['app_id'] == 'org.luma.Probe')
-    scale = state['outputs'][0]['scale']
+    output = state['outputs'][0]
+    scale = output['scale']
     assert scale == dpr
+    assert (output['width'], output['height']) == logical_size
     x, y = round((window['x']+20)*scale), round((window['y']+120)*scale)
     width, height = round(360*scale), round(72*scale)
     box = canvas.bounding_box()
     dimensions = canvas.evaluate('canvas => [canvas.width, canvas.height]')
-    assert dimensions == [round(1280*dpr), round(800*dpr)]
+    assert dimensions == [round(size*dpr) for size in logical_size]
     wait(lambda: canvas.evaluate('''(canvas, [x, y]) => {
         const pixel = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
         return pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180 && pixel[3] === 255;
@@ -234,6 +236,40 @@ def check_desktop_input(desk, value, dpr):
         const later = canvas.getContext('2d').getImageData(x, y, width, height).data;
         return later.reduce((count, byte, index) => count + Number(byte !== window.notesBefore[index]), 0) > 120;
     }''', [x,y,width,height]), 'Notes text changes decoded framebuffer pixels')
+
+
+def check_firefox_resize(desk, result, record, dpr):
+    page = desk.page
+    page.evaluate('''() => {
+      const trace = window.narrowResize = {};
+      const original = document.querySelector('canvas');
+      const [oldWidth, oldHeight] = [original.width, original.height];
+      const observer = new MutationObserver(() => {
+        const canvas = document.querySelector('canvas');
+        const state = document.body.dataset.state;
+        if (state === 'resizing') trace.started = performance.now();
+        if (state !== 'connected' || !trace.started || !canvas ||
+            canvas.width <= oldWidth || canvas.height <= oldHeight) return;
+        const {width, height} = canvas;
+        const context = canvas.getContext('2d');
+        const samples = [[width - 1, 0], [0, height - 1], [width - 1, height - 1]]
+          .map(([x, y]) => [...context.getImageData(x, y, 1, 1).data]);
+        Object.assign(trace, {restored: performance.now(), width, height, samples,
+                              inert: document.querySelector('#desktop').inert});
+        observer.disconnect();
+      });
+      observer.observe(document.body, {attributes: true, attributeFilter: ['data-state']});
+    }''')
+    page.locator('#resize').check()
+    try:
+        trace = wait(lambda: page.evaluate('narrowResize.samples ? narrowResize : null'),
+                     'Firefox presents the resized 2x framebuffer', 18)
+        assert not trace['inert'] and all(pixel[3] == 255 for pixel in trace['samples']), trace
+        logical_size = tuple(round(trace[key] / dpr) for key in ('width', 'height'))
+        check_desktop_input(desk, 'After Firefox resize', dpr, logical_size)
+        record('Firefox restores editing after the enlarged 2x framebuffer is painted', **trace)
+    finally:
+        result['firefox_resize'] = page.evaluate('window.narrowResize')
 
 
 def degraded_desktop(desk, proxy, record):
@@ -354,6 +390,8 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
         assert 'Luma shaped link' in (desk.run/'input.txt').read_text()
         check_desktop_input(desk, 'Reconnected input', dpr)
         record('a later reconnect selects Tight again and displays new input in the original Notes window')
+        if interact and firefox and dpr == 2:
+            check_firefox_resize(desk, result, record, dpr)
 
 
 def main():
