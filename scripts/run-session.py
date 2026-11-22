@@ -926,8 +926,9 @@ def main():
                                LUMA_GTK_STATE_LOG=str(run / "x11-state.json"),
                                LUMA_GTK_GEOMETRY_LOG=str(run / "x11-geometry.json"))
                 x11_env.pop("WAYLAND_DISPLAY", None)
-                if not args.with_x11_ime:
-                    x11_env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
+                # Keep the built-in X11 probe on XIM so it exercises the
+                # service even when installed apps have a GTK D-Bus module.
+                x11_env['GTK_IM_MODULE'] = 'xim' if args.with_x11_ime else 'gtk-im-context-simple'
                 apply_gtk3(x11_env, gtk3_runtime)
                 x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env,
                              hold_application=True)

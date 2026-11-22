@@ -82,8 +82,10 @@ pub fn start(
             } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
                 Ok(mut wm) => {
                     if xim {
-                        // GTK 3 can use XIM. GTK 4 skips it and loads the Fcitx client.
-                        let settings = std::iter::once(("Gtk/IMModule".into(), String::from("xim:fcitx").into()));
+                        // Chromium's GTK XIM context can deliver forwarded
+                        // Latin events out of order. GTK can use XIM when
+                        // the Fcitx D-Bus module is absent from its registry.
+                        let settings = std::iter::once(("Gtk/IMModule".into(), String::from("fcitx:xim").into()));
                         if let Err(error) = wm.set_xsettings(settings) {
                             tracing::error!(%error, "Could not publish XWayland input method setting");
                             state.loop_signal.stop();

@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Launch an actual Electron window through the desktop on both Linux backends."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from application_model import install_fixture_entry
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SUPPORT = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+PROBE = ROOT/'tests/clients/electron_probe.cjs'
+
+
+class Desktop(SUPPORT['Desktop']):
+    def window(self, title):
+        return next((w for w in self.state()['windows']
+                     if w['title'] == title and w['mapped'] and w['visible'] and w['buffer']), None)
+
+
+def exercise(desk, electron, backend, record):
+    title = 'org.luma.ElectronProbe.' + backend
+    desktop_id = title + '.desktop'
+    state_path = desk.run / (title + '.json')
+
+    def state():
+        return SUPPORT['read'](state_path)
+
+    flags = ['--disable-gpu', '--disable-setuid-sandbox', '--ozone-platform='+backend]
+    if backend == 'wayland':
+        flags += ['--enable-wayland-ime', '--wayland-text-input-version=3']
+    entry = install_fixture_entry(desk.run/'data', desktop_id, title,
+        ['/usr/bin/env', 'LUMA_ELECTRON_PROBE_TITLE='+title, 'LUMA_ELECTRON_PROBE_STATE='+str(state_path),
+         str(electron), *flags, str(PROBE)], visible=True, app_ids=[title])
+    if backend == 'x11':
+        with entry.open('a') as stream:
+            stream.write('StartupWMClass=' + title + '\n')
+
+    window = desk.open_app(title, title, desktop_id=desktop_id)
+    editor = wait(lambda: (s if (s := state()).get('box') else None), 'Electron DOM geometry')
+    assert editor['pid'] == window['pid']
+    assert Path(f"/proc/{window['pid']}/exe").resolve() == electron
+    assert window['backend'] == backend
+    (desk.run/(title+'-mapped.json')).write_text(json.dumps(window, indent=2)+'\n')
+    application = wait(lambda: next((row for row in desk.state()['applications']
+                                     if row.get('desktop_id') == desktop_id and window['id'] in row['window_ids']),
+                                    None), 'Electron grouped with the original Launcher entry')
+    wait(lambda: any(row.get('application_id') == application['id'] and row.get('name') == title
+                     for row in SUPPORT['read'](desk.run/'shell-state.json').get('dock_applications', ())),
+         'Electron gets the expected Dock item')
+    record('Launcher manages a real Electron window and keeps the desktop entry identity',
+           backend=backend, app_id=window['app_id'], desktop_id=application['desktop_id'],
+           versions={name: editor['versions'][name] for name in ('electron', 'chrome', 'node')})
+
+    # Electron's DOM rectangles are relative to its WebContents. Core's
+    # logical rectangle starts at the visible frame, inside the Wayland shadow.
+    window = desk.window(title)
+    if not window['active']:
+        activate_window(desk.control, desk.run, window['id'], desk.send, overflow='keyboard')
+        window = desk.window(title)
+    box, frame, content = (editor[key] for key in ('box', 'frame', 'content'))
+    scale = desk.state()['outputs'][0]['scale']
+    x = window['x'] + content['x'] - frame['x'] + box['x'] + box['width']/2
+    y = window['y'] + content['y'] - frame['y'] + box['y'] + box['height']/2
+    desk.send('mousemove', round(x*scale), round(y*scale), 'click', 1)
+    try:
+        wait(lambda: state().get('focused'), 'real Electron editor focus')
+    except AssertionError:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/(title+'-focus.png'),
+                desk.session['host_window'])
+        raise
+    trials = 16
+    for trial in range(1, trials+1):
+        desk.send('key', 'a', 's', 'c', 'i', 'i')
+        wait(lambda: state().get('text') == 'ascii', f'Electron receives ordered Latin input in trial {trial}')
+        desk.send('key', 'ctrl+a', 'BackSpace')
+        wait(lambda: state().get('text') == '', 'Electron clears the initial text')
+    record('the real editor can be focused and receives ordered Latin input', backend=backend, trials=trials)
+
+    desk.send('key', 'ctrl+space')
+    for key in 'nihao':
+        if desk.remote:
+            desk.send('key', key)
+        else:
+            desk.send('key', '--delay', '0', key)
+    preedit = wait(lambda: (s if (s := state()) and any(event['type'] == 'compositionupdate' and event['trusted']
+                                     and (event['data'] or '').replace(' ', '') == 'nihao'
+                                     for event in s['events']) else None),
+                   backend + ' Electron observes real Fcitx preedit')
+    if backend == 'wayland':
+        wait(lambda: desk.window(title)['input_popups'] and desk.state()['input_method_keyboard_grabbed'],
+             'Wayland Electron has a real Fcitx candidate popup and grab')
+    else:
+        maps = Path(f"/proc/{window['pid']}/maps").read_text()
+        assert '/3.0.0/immodules/im-fcitx5.so' in maps
+        library = ROOT/'.local/compat/usr/lib/x86_64-linux-gnu/libFcitx5GClient.so.2'
+        assert str(library.resolve(strict=True)) in maps
+    desk.send('key', 'space')
+    accepted = wait(lambda: (s if (s := state()).get('text') == '你好'
+                            and any(event['type'] == 'input' and event['data'] == '你好' and event['trusted']
+                                    for event in s['events'])
+                            and any(event['type'] == 'compositionend' and event['data'] == '你好'
+                                    for event in s['events']) else None),
+                    'Electron receives a confirmed Chinese commit')
+    desk.send('key', 'ctrl+space', 'x')
+    wait(lambda: state().get('text') == '你好x', 'Electron returns to Latin')
+    assert desk.window(title)['id'] == window['id']
+    record('Fcitx preedit and confirmed Chinese reach the application before returning to Latin',
+           backend=backend, frontend='Fcitx D-Bus' if backend == 'x11' else 'text-input-v3',
+           preedit_events=preedit['events'], final_events=accepted['events'])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('electron', type=Path, help='path to the Linux Electron executable')
+    parser.add_argument('--remote', action='store_true', help='send actions through authenticated RFB')
+    parser.add_argument('--backend', choices=('wayland', 'x11', 'both'), default='both')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='release')
+    args = parser.parse_args()
+    electron = args.electron.resolve(strict=True)
+    base = Path(tempfile.mkdtemp(prefix='electron-ime-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    run, home = base/'session', base/'home'
+    home.mkdir(mode=0o700)
+    references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    identities = [path_identity(path) for path in references]
+    with electron.open('rb') as stream:
+        binary_sha256 = hashlib.file_digest(stream, 'sha256').hexdigest()
+    result = dict(passed=False, checks=[], remote=args.remote, electron_sha256=binary_sha256,
+                  profile=args.profile, source_sha256={
+        str(file.relative_to(ROOT)): hashlib.sha256(file.read_bytes()).hexdigest()
+        for file in (PROBE, Path(__file__).resolve(), ROOT/'scripts/run-session.py',
+                     ROOT/'crates/luma-compositor/src/xwayland.rs',
+                     ROOT/'scripts/validation_dock.py')
+    })
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, **details))
+        print(name, details.get('backend', ''), flush=True)
+
+    try:
+        args_session = ('--with-ime', '--with-x11', '--with-x11-ime', '--profile', args.profile)
+        with SUPPORT['launch'](run, home, None, remote=args.remote, extra_args=args_session,
+                               extra_env={'LUMA_IME_WAYLAND_DEBUG': 'client'}) as (process, session):
+            result['core_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                peer = RemoteInput(session, run, control) if args.remote else None
+                try:
+                    desktop = Desktop(run, session, control, peer)
+                    for backend in ('wayland', 'x11') if args.backend == 'both' else (args.backend,):
+                        exercise(desktop, electron, backend, record)
+                finally:
+                    if peer is not None:
+                        assert peer.close(control)['phase'] == 'fenced'
+        assert process.returncode == 0 and identities == [path_identity(path) for path in references]
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

@@ -313,7 +313,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 当前依赖宿主已安装的 Fcitx/Pinyin 包，启动时按 `dependencies/ime-host-packages.tsv`
 核对版本。Fcitx 使用该会话的配置、词库数据和 D-Bus。
 
-运行 `scripts/bootstrap-compat.sh` 准备 GTK4 输入法模块。启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland GTK3 使用 XIM，GTK4 通过私有 D-Bus 连接本会话的 Fcitx。桌面条目的 `Exec` 和 D-Bus 激活均使用这组设置。XWayland GTK4 在断线或窗口失焦时清除未确认的拼音。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。[GTK4 启动与输入验证](docs/verification/2026-11-22-m0-gtk4-ime-launchers.md) · [GTK3 启动与输入验证](docs/verification/2026-11-22-m0-gtk-ime-launchers.md)
+运行 `scripts/bootstrap-compat.sh` 准备 GTK4 输入法模块。启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland 上的 GTK 应用优先通过兼容的 Fcitx 模块连接本会话的私有 D-Bus。GTK3 找不到 Fcitx 模块时可回退到 XIM，内置的 X11 验证样例也使用 XIM。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。[Electron 与 GTK3 验证](docs/verification/2026-11-22-m0-electron-ime.md) · [GTK4 启动与输入验证](docs/verification/2026-11-22-m0-gtk4-ime-launchers.md)
 
 在文本框按 **Ctrl+Space**，键入拼音，用空格或候选序号提交。XIM 候选也支持点击提交。
 输入法意外退出会自动恢复，连续失败后停止重试，可用 `sessionctl.py <会话目录> restart-ime` 恢复。

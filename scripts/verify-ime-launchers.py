@@ -162,16 +162,18 @@ def exercise(desk, record, toolkit):
             assert candidate['x11_owner']['pid'] == desk.session['ime_pid']
             assert not candidate['active'] and desk.window(app)['active']
             assert not desk.state()['input_method_keyboard_grabbed']
-            assert state['module'] == 'xim:fcitx' and state['xmodifiers'] == '@im=fcitx'
+            assert state['module'] == 'fcitx:xim' and state['xmodifiers'] == '@im=fcitx'
             maps = Path(f"/proc/{window['pid']}/maps").read_text()
-            if toolkit == '3.0':
-                assert '/immodules/im-xim.so' in maps
+            if toolkit == '3.0' and '/immodules/im-xim.so' in maps:
                 implementation = 'XIM'
             else:
                 libraries = GTK_COMPAT/'lib/x86_64-linux-gnu'
-                plugin = load_fcitx_gtk4()/MODULE
-                assert str(plugin) in maps
                 assert str((libraries/'libFcitx5GClient.so.2').resolve(strict=True)) in maps
+                if toolkit == '3.0':
+                    assert '/3.0.0/immodules/im-fcitx5.so' in maps
+                else:
+                    plugin = load_fcitx_gtk4()/MODULE
+                    assert str(plugin) in maps
                 owner = bus_call(bus, time.monotonic()+3, DAEMON, 'GetConnectionUnixProcessID',
                                  's', 'org.fcitx.Fcitx5')
                 assert owner == ['u', str(desk.session['ime_pid'])]
