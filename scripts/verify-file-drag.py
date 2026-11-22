@@ -25,7 +25,7 @@ helpers = application.helpers
 
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
-             location_drop=False):
+             location_drop=False, breadcrumb_drop=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -41,7 +41,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         files_id = wait(lambda: desk.window(application.FILES), 'the profile reopens Files')['id']
     else:
         files_id = desk.open_app('Files', application.FILES)['id']
-        application.expect_tabs(run, [source.parent], 0)
+        application.expect_tabs(run, [source.parent.parent if breadcrumb_drop else source.parent], 0)
     title = 'Luma X11 Probe' if xwayland else 'Luma GTK Probe'
     gtk_id = wait(lambda: next((w['id'] for w in desk.state()['windows']
                                if w['title'] == title and w['buffer']), None), 'GTK mapped')
@@ -88,6 +88,129 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('sleep', .08, 'mousemove', dest[0]+2, dest[1])
         if ready:
             wait(ready, 'actual destination accepts the file drag')
+
+    if breadcrumb_drop:
+        parent = source.parent
+        physical = parent.resolve()
+        activate(files_id)
+        application.navigate(desk, source)
+        application.expect_tabs(run, [source], 0)
+        first = source/'a #%.txt'
+        second = next(path for path in source.iterdir() if path != first)
+        original_inode = second.stat().st_ino
+        clipboard = control.request('metrics')['clipboard_generation']
+
+        def settled(after=-1):
+            state = files()
+            return (state['generation'] > after and state['generation'] == state['ui']['generation']
+                    and not state['busy'] and not state['task_busy'] and not state['ui']['breadcrumbsMoving'])
+
+        def crumb(path):
+            depth = len(path.parts) - 1
+            return next((item for item in files()['ui']['crumbs'] if item['depth'] == depth), None)
+
+        def target(path):
+            item = wait(lambda: crumb(path), 'the matching breadcrumb is drawn')
+            return point(files_id, item['geometry'])
+
+        def start_local(path, mode):
+            wait(settled, 'the source list and breadcrumb geometry are current')
+            name = os.fsencode(path.name).decode('utf-8', 'replace')
+            row = wait(lambda: next((item for item in files()['ui']['visibleRows'] if item['name'] == name), None),
+                       'the selected file is drawn')
+            origin = point(files_id, row['geometry'], .4)
+            desk.send('mousemove', *origin)
+            wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches the source Files window')
+            if mode == 'move':
+                desk.send('keydown', 'Shift_L')
+            drag(origin, target(parent), None)
+            wait(lambda: (item := crumb(parent)) and item.get('mode') == mode, 'breadcrumb highlights the drop mode')
+
+        def finish(moving=False):
+            desk.send('mouseup', 1)
+            if moving:
+                desk.send('keyup', 'Shift_L')
+            wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the drag releases the pointer')
+
+        start_local(first, 'copy')
+        finish()
+        wait(lambda: settled() and (physical/first.name).exists(), 'the actual copy reaches the parent')
+        assert (physical/first.name).read_bytes() == first.read_bytes()
+        application.expect_tabs(run, [source], 0)
+        record('a Files drag copies onto the parent breadcrumb and remains in the current folder')
+
+        start_local(second, 'move')
+        finish(moving=True)
+        wait(lambda: settled() and not second.exists() and (physical/second.name).exists(), 'the Shift drag moves into the parent')
+        undo = wait(lambda: (value := files()['ui']['undoTask'])['enabled'] and value, 'Undo is enabled')
+        desk.send('mousemove', *point(files_id, undo), 'click', 1)
+        wait(lambda: settled() and second.exists() and not (physical/second.name).exists(), 'Undo restores the source path')
+        assert second.stat().st_ino == original_inode
+        record('Shift moves into the linked parent and Undo restores the original inode')
+
+        def incoming(path, ready=None):
+            started = gtk_state()['file_drags_started']
+            x, y = gtk_point('file_drag_source')
+            origin = (x + (8 if started % 2 else -8), y)
+            desk.send('mousemove', *origin)
+            wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches the GTK offer')
+            drag(origin, target(path), ready, lambda: gtk_state()['file_drags_started'] > started)
+
+        incoming(parent.parent, lambda: crumb(parent.parent).get('mode') == 'copy')
+        finish()
+        wait(lambda: settled() and all((parent.parent/path.name).exists() for path in external.iterdir()),
+             'external URI list reaches the grandparent')
+        assert all((parent.parent/path.name).read_bytes() == path.read_bytes() for path in external.iterdir())
+        assert control.request('metrics')['clipboard_generation'] == clipboard
+        record('a GTK drag copies both pathname byte sequences onto the grandparent breadcrumb')
+
+        activate(files_id)
+        physical.chmod(0o555)
+        generation = files()['generation']
+        desk.send('key', 'ctrl+r')
+        wait(lambda: settled(generation), 'the read-only ancestor is rescanned')
+        batches = {batch['id'] for batch in files()['batches']}
+        finished = gtk_state()['file_drags_finished']
+        incoming(parent)
+        assert not crumb(parent).get('mode')
+        finish()
+        wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK finishes the refused drop')
+        assert {batch['id'] for batch in files()['batches']} == batches
+        assert not any((physical/path.name).exists() for path in external.iterdir())
+        physical.chmod(0o755)
+        record('a read-only breadcrumb refuses the drop without creating a task')
+
+        activate(files_id)
+        generation = files()['generation']
+        desk.send('key', 'ctrl+r')
+        wait(lambda: settled(generation), 'the restored ancestor is writable')
+        start_local(second, 'move')
+        if desk.remote:
+            desk.remote.close(control)
+        else:
+            desk.send('key', 'Escape')
+            finish(moving=True)
+        wait(lambda: not crumb(parent).get('mode') and not control.request('metrics')['pointer_grabbed'],
+             'cancel clears the breadcrumb and pointer grab')
+        assert second.exists() and not (physical/second.name).exists()
+        assert {batch['id'] for batch in files()['batches']} == batches
+        if desk.remote:
+            desk.remote = RemoteInput(desk.session, run, control)
+        record('cancellation retains the original breadcrumb move source and queue')
+
+        activate(files_id)
+        start_local(second, 'move')
+        replacement = parent.with_name('Replacement')
+        (replacement/source.name).mkdir(parents=True)
+        parent.unlink()
+        parent.symlink_to(replacement)
+        finish(moving=True)
+        wait(lambda: settled() and 'drop destination folder changed' in files()['task_message'].lower(),
+             'queue refuses the retargeted breadcrumb')
+        assert (physical/source.name/second.name).stat().st_ino == original_inode
+        assert not (physical/second.name).exists() and list(replacement.iterdir()) == [replacement/source.name]
+        record('retargeting the parent link while dragging preserves the original source and both targets')
+        return
 
     if location_drop:
         downloads = source.parent/'Downloads'
@@ -1000,6 +1123,7 @@ def main():
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
     parser.add_argument('--tab-drop', action='store_true', help='copy and move into an inactive Files tab')
     parser.add_argument('--location-drop', action='store_true', help='drop into the Files Locations sidebar')
+    parser.add_argument('--breadcrumb-drop', action='store_true', help='drop onto the Files path bar')
     parser.add_argument('--restored-tab-drop', action='store_true', help='exercise directory tabs restored from a profile')
     parser.add_argument('--hold-tab-probe', action='store_true', help='hold the actual restored-tab metadata reader')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -1022,6 +1146,9 @@ def main():
         parser.error('--tab-drop runs separately, with an optional --xwayland-source')
     if args.location_drop and (tab_drop or args.folder_row or args.move or args.xwayland or args.xwayland_incremental):
         parser.error('--location-drop runs separately, with an optional --xwayland-source')
+    if args.breadcrumb_drop and (args.location_drop or tab_drop or args.folder_row or args.move
+                                 or args.xwayland or args.xwayland_incremental):
+        parser.error('--breadcrumb-drop runs separately, with an optional --xwayland-source')
     xwayland_source = args.xwayland_source or args.xwayland_incremental
     xwayland = args.xwayland or xwayland_source
     session_root = ROOT
@@ -1041,6 +1168,12 @@ def main():
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     source, external = home/'selection', home/'external'
+    if args.breadcrumb_drop:
+        project = home/'Project'
+        actual = home/'Project data'
+        actual.mkdir()
+        project.symlink_to(actual)
+        source = project/'Items'
     source.mkdir()
     external.mkdir()
     if args.location_drop:
@@ -1117,7 +1250,7 @@ if sys.argv[0].endswith('/files/scan.py'):
     reference_before = [path_identity(path) for path in references]
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
                   xwayland_source=xwayland_source, incremental=args.xwayland_incremental,
-                  folder_row=args.folder_row, location_drop=args.location_drop,
+                  folder_row=args.folder_row, location_drop=args.location_drop, breadcrumb_drop=args.breadcrumb_drop,
                   move=args.move, tab_drop=tab_drop, restored_tabs=args.restored_tab_drop,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     if bundle:
@@ -1143,7 +1276,7 @@ if sys.argv[0].endswith('/files/scan.py'):
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
-                             args.location_drop)
+                             args.location_drop, args.breadcrumb_drop)
                     if bundle:
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')

@@ -51,6 +51,7 @@ class Tab:
     loading: bool = False
     read_only: bool = False
     directory_identity: dict | None = None
+    breadcrumb_targets: tuple | None = None
     watching: bool = False
     saved_selection: SelectionState | None = None
     selection_pending: bool = False
@@ -200,6 +201,14 @@ class Browser(QAbstractListModel):
 
     def place_by_index(self, index):
         return self._places[index] if 0 <= index < len(self._places) else None
+
+    def breadcrumb_target(self, tab, depth):
+        if tab.breadcrumb_targets is None:
+            return None
+        path, targets = tab.breadcrumb_targets
+        if path == tab.path and 0 <= depth < len(targets):
+            return dict(targets[depth], path=str(Path(*Path(path).parts[:depth+1])))
+        return None
 
     @Property(int, notify=changed)
     def selectedRow(self):
@@ -385,6 +394,7 @@ class Browser(QAbstractListModel):
             tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
             tab.directory_identity = None
+            tab.breadcrumb_targets = None
             self.endResetModel()
             process.kill()
             self.publish()
@@ -411,6 +421,7 @@ class Browser(QAbstractListModel):
                         self.beginResetModel()
                         tab.rows, tab.read_only, tab.loading = pending, message['read_only'], False
                         tab.directory_identity = message['directory_identity']
+                        tab.breadcrumb_targets = (request['path'], message.get('breadcrumb_targets', []))
                         by_name = {row['_name']: row for row in pending}
                         if tab.selection_pending:
                             self.restore_selection(tab, by_name)
@@ -464,7 +475,8 @@ class Browser(QAbstractListModel):
         process.finished.connect(finished)
         process.errorOccurred.connect(error)
         request = dict(path=tab.path, initial=self.initial, hidden=tab.hidden,
-                       sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending, parent_pid=os.getpid())
+                       sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending,
+                       parent_pid=os.getpid(), breadcrumb_targets=self.tasks is not None)
         request.update(self.scanOptions())
         def started():
             if not live():
@@ -492,6 +504,7 @@ class Browser(QAbstractListModel):
         self.current.rows, self.current.selected, self.current.error = [], None, ''
         self.current.selected_row, self.current.read_only = -1, False
         self.current.directory_identity = None
+        self.current.breadcrumb_targets = None
         self.current.selection.clear();self.current.anchor=None
         self.current.saved_selection, self.current.selection_pending = None, False
         self.current.selection_dirty = False

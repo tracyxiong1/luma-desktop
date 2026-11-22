@@ -30,6 +30,23 @@ def stat_identity(entry):
                 mtime=entry.st_mtime_ns, ctime=entry.st_ctime_ns)
 
 
+def directory_target(path, read_only=False):
+    target = dict(available=False, read_only=read_only)
+    try:
+        entry = os.lstat(path)
+        linked = stat.S_ISLNK(entry.st_mode)
+        directory = os.stat(path) if linked else entry
+        target['available'] = stat.S_ISDIR(directory.st_mode) and access(path, os.R_OK | os.X_OK)
+        target['read_only'] = read_only or not access(path, os.W_OK)
+        if target['available'] and not target['read_only']:
+            target['_directory_identity'] = dict(dev=directory.st_dev, ino=directory.st_ino)
+            if linked:
+                target['_link_identity'] = stat_identity(entry)
+    except OSError:
+        pass
+    return target
+
+
 def size_label(size):
     for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
         if size < 1024 or unit == 'TiB':
@@ -77,20 +94,7 @@ def places(initial):
     except (OSError, ValueError, IndexError):
         pass
     for item in result:
-        path = item['path']
-        item['available'] = False
-        try:
-            entry = os.lstat(path)
-            linked = stat.S_ISLNK(entry.st_mode)
-            directory = os.stat(path) if linked else entry
-            item['available'] = stat.S_ISDIR(directory.st_mode) and access(path, os.R_OK | os.X_OK)
-            item['read_only'] = item.get('read_only', False) or not access(path, os.W_OK)
-            if item['available'] and not item['read_only']:
-                item['_directory_identity'] = dict(dev=directory.st_dev, ino=directory.st_ino)
-                if linked:
-                    item['_link_identity'] = stat_identity(entry)
-        except OSError:
-            pass
+        item.update(directory_target(item['path'], item.get('read_only', False)))
         item['label'] = display(item['label'])
     return result
 
@@ -202,13 +206,20 @@ def main():
             return 0
         watched, watch_error = watch(path)
         entries, read_only = checked_scan(request, folder)
+        breadcrumbs = []
+        if request.get('breadcrumb_targets'):
+            current = Path(path)
+            breadcrumbs = [directory_target(parent) for parent in reversed(current.parents)]
+            breadcrumbs.append(directory_target(current))
+            if not os.path.samestat(folder, os.stat(path)):
+                raise OSError(errno.ESTALE, 'The folder changed while its path was being read.')
         emit(dict(event='begin', count=len(entries)))
         for index in range(0, len(entries), 256):
             emit(dict(event='rows', rows=entries[index:index+256]))
         emit(dict(event='done', read_only=read_only,
                   directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
                   watching=True, watch_mode='poll' if watched is None else 'inotify',
-                  watch_errno=watch_error, places=places(request['initial'])))
+                  watch_errno=watch_error, places=places(request['initial']), breadcrumb_targets=breadcrumbs))
         while watched is None:
             # Per-user inotify limits can be exhausted by unrelated processes.
             # Install the replacement watch before the final check to cover the gap.

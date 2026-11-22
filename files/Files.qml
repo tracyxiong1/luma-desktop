@@ -37,8 +37,8 @@ ApplicationWindow {
     function locate() { address.forceActiveFocus(); address.selectAll(); }
     component FileDropArea: DropArea {
         id: area
-        property int tabId: 0
-        property int placeIndex: -1
+        property string destinationKind: "row"
+        property int destinationIndex: -1
         property int row: -1
         property int generation: -1
         property string mode: ""
@@ -46,8 +46,11 @@ ApplicationWindow {
         property bool checkingTab: false
         property var probeSource: null
         property var rowAt: function(event) { return -1; }
-        readonly property bool showingTarget: containsDrag &&
-            (placeIndex >= 0 ? mode.length > 0 : generation === browser.generation)
+        readonly property bool showingTarget: containsDrag && mode.length > 0
+            && (destinationKind === "place" || destinationKind === "breadcrumb" || generation === browser.generation)
+        function indexAt(event) {
+            return destinationKind === "row" ? rowAt(event) : destinationIndex
+        }
         function offersCopy(drag) {
             return !root.chromeBlocked && !previewDialog.visible
                 && drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
@@ -71,19 +74,19 @@ ApplicationWindow {
             mode = action
         }
         function updateTarget(drag, entering) {
-            const index = rowAt(drag)
+            const index = indexAt(drag)
             const supported = offersCopy(drag)
-            const action = supported ? fileTasks.hoverFileDrop(area, tabId, index, placeIndex, drag.source || null) : ""
+            const action = supported ? fileTasks.hoverFileDrop(area, destinationKind, index, drag.source || null) : ""
             if (action.length) {
                 showTarget(index, action)
                 drag.accept(Qt.CopyAction)
             } else {
                 clearTarget()
-                if (supported && tabId && !probeAttempted) {
+                if (supported && destinationKind === "tab" && !probeAttempted) {
                     probeAttempted = true
                     probeSource = drag.source || null
                     checkingTab = true
-                    if (!browser.probeDropTab(area, tabId)) checkingTab = false
+                    if (!browser.probeDropTab(area, destinationIndex)) checkingTab = false
                 }
                 // Keep receiving events during a probe or across an invalid row.
                 if (supported && (entering || checkingTab)) drag.accept(Qt.CopyAction)
@@ -94,10 +97,10 @@ ApplicationWindow {
             target: browser
             enabled: area.checkingTab
             function onTabDropProbeFinished(identity) {
-                if (identity !== area.tabId) return
+                if (identity !== area.destinationIndex) return
                 area.checkingTab = false
                 if (area.containsDrag && !root.chromeBlocked && !previewDialog.visible) {
-                    const action = fileTasks.hoverFileDrop(area, area.tabId, -1, -1, area.probeSource)
+                    const action = fileTasks.hoverFileDrop(area, "tab", area.destinationIndex, area.probeSource)
                     if (action.length) area.showTarget(-1, action)
                 }
                 area.probeSource = null
@@ -107,7 +110,7 @@ ApplicationWindow {
         onPositionChanged: drag => updateTarget(drag, false)
         onExited: resetDrag()
         onDropped: drop => {
-            if (offersCopy(drop) && fileTasks.dropFiles(area, tabId, rowAt(drop), placeIndex, drop.source || null,
+            if (offersCopy(drop) && fileTasks.dropFiles(area, destinationKind, indexAt(drop), drop.source || null,
                                                        drop.getDataAsArrayBuffer("text/uri-list")))
                 drop.accept(Qt.CopyAction)
             else drop.accepted = false
@@ -468,7 +471,12 @@ ApplicationWindow {
                             border.width: 2
                             radius: 3
                         }
-                        FileDropArea { id: tabDrop; anchors.fill: parent; tabId: tabButton.modelData.id }
+                        FileDropArea {
+                            id: tabDrop
+                            anchors.fill: parent
+                            destinationKind: "tab"
+                            destinationIndex: tabButton.modelData.id
+                        }
                         ToolTip {
                             id: tabTip
                             visible: tabButton.hovered
@@ -560,7 +568,12 @@ ApplicationWindow {
                                 color: theme.tokens.colors.text
                                 background: Rectangle { color: theme.tokens.colors.surface }
                             }
-                            FileDropArea { id: placeDrop; anchors.fill: parent; placeIndex: placeRow.index }
+                            FileDropArea {
+                                id: placeDrop
+                                anchors.fill: parent
+                                destinationKind: "place"
+                                destinationIndex: placeRow.index
+                            }
                         }
                     }
                 }
@@ -587,10 +600,35 @@ ApplicationWindow {
                                 id: crumbButton
                                 objectName: "crumb-" + modelData.depth
                                 required property var modelData
+                                readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
                                 text: modelData.label === "/" ? "Filesystem" : modelData.label
                                 Accessible.name: "Go to " + text
                                 onClicked: { Qt.callLater(root.focusFiles); browser.crumb(modelData.depth); }
                                 contentItem: Label { text: crumbButton.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; horizontalAlignment: Text.AlignHCenter }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: "transparent"
+                                    border.color: theme.tokens.colors.focus
+                                    border.width: 2
+                                    radius: 3
+                                    visible: crumbButton.dropMode.length > 0
+                                }
+                                Label {
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 3
+                                    visible: crumbButton.dropMode === "move"
+                                    text: "Move"
+                                    font.pixelSize: theme.tokens.font.caption
+                                    color: theme.tokens.colors.text
+                                    background: Rectangle { color: theme.tokens.colors.surface }
+                                }
+                                FileDropArea {
+                                    id: crumbDrop
+                                    anchors.fill: parent
+                                    destinationKind: "breadcrumb"
+                                    destinationIndex: crumbButton.modelData.depth
+                                }
                             }
                         }
                     }
@@ -872,7 +910,7 @@ ApplicationWindow {
             }
             for (let item of trail.children) {
                 if (item.objectName && item.objectName.indexOf("crumb-") === 0)
-                    crumbs.push({depth: item.modelData.depth, label: item.modelData.label, geometry: box(item)});
+                    crumbs.push({depth: item.modelData.depth, label: item.modelData.label, mode: item.dropMode, geometry: box(item)});
             }
             let recoveryButtons = [];
             for (let row of historyList.contentItem.children) {
