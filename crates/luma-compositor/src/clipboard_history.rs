@@ -243,13 +243,29 @@ impl Luma {
     }
 
     pub(crate) fn request_clipboard_text(
-        &self,
+        &mut self,
         mime: &str,
         limit: usize,
     ) -> Result<TextCapture, &'static str> {
         let (read, write) = TextCapture::open(limit).map_err(|_| "clipboard_unavailable")?;
-        data_device::request_data_device_client_selection(&self.seat, mime.into(), write)
+        let owner = data_device::current_data_device_selection_userdata(&self.seat);
+        if let Some(SelectionOwner::Xwayland(id)) = owner.as_deref() {
+            let xwm = self
+                .xwm
+                .as_mut()
+                .filter(|xwm| xwm.id() == *id)
+                .ok_or("clipboard_unavailable")?;
+            xwm.send_selection(
+                SelectionTarget::Clipboard,
+                mime.into(),
+                write,
+                self.loop_handle.clone(),
+            )
             .map_err(|_| "clipboard_unavailable")?;
+        } else {
+            data_device::request_data_device_client_selection(&self.seat, mime.into(), write)
+                .map_err(|_| "clipboard_unavailable")?;
+        }
         Ok(read)
     }
 

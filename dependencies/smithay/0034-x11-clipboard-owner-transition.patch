@@ -1,0 +1,15 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -2147,6 +2147,12 @@
+                 xwm.atoms._WL_SELECTION,
+                 n.timestamp,
+             )?;
++            // The previous external selection has ended even if the new owner
++            // has not replied with TARGETS. Retire its offer and pending reads
++            // before dispatching further events for the new owner.
++            let selection = selection.type_;
++            drop(_guard);
++            state.cleared_selection(xwm_id, selection);
+         }
+         Event::SelectionNotify(n) => {
+             let selection = match n.selection {

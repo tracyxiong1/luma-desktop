@@ -174,7 +174,8 @@ impl Luma {
                     .as_ref()
                     .filter(|(owner, _)| *owner == lease)
                     .ok_or("clipboard_unavailable")?;
-                let capture = self.request_clipboard_text(mime, MAX_BYTES)?;
+                let mime = mime.clone();
+                let capture = self.request_clipboard_text(&mime, MAX_BYTES)?;
                 self.remote_clipboard.export = Some(Export {
                     ticket,
                     lease,

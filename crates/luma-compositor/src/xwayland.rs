@@ -478,7 +478,7 @@ impl XwmHandler for Luma {
                 SelectionTarget::Clipboard => {
                     self.clipboard_generation += 1;
                     self.observe_history_selection(None);
-                    self.observe_remote_clipboard_selection(None);
+                    self.observe_remote_clipboard_selection(Some(&mime_types));
                     data_device::set_data_device_selection(
                         &self.display_handle,
                         &self.seat,
@@ -504,6 +504,8 @@ impl XwmHandler for Luma {
                 if data_device::current_data_device_selection_userdata(&self.seat).is_some_and(
                     |owner| matches!(&*owner, SelectionOwner::Xwayland(id) if *id == xwm),
                 ) {
+                    self.clipboard_generation += 1;
+                    self.observe_remote_clipboard_selection(None);
                     data_device::clear_data_device_selection(&self.display_handle, &self.seat);
                 }
             }

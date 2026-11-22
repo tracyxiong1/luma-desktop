@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify manual text transfer in an isolated authenticated Chromium session."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -116,10 +117,11 @@ class Viewer:
         return self.field.input_value()
 
 
-def default_session(root, playwright, record):
+def default_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
-    with LAUNCH(run, home, None, remote=True) as (_, session), ControlClient(session['runtime']) as control:
+    with LAUNCH(run, home, None, remote=True, extra_args=['--profile', profile],
+                session_root=session_root) as (_, session), ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run, playwright)
         try:
             desk = Viewer(browser.page, run, session, control)
@@ -407,7 +409,7 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     assert not desk.errors, desk.errors
 
 
-def enabled_session(root, playwright, record):
+def enabled_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
     home, run, commands = root/'home', root/'session', root/'commands'
     home.mkdir(parents=True)
     commands.mkdir()
@@ -416,8 +418,9 @@ def enabled_session(root, playwright, record):
     launcher.write_text('#!/bin/sh\nexec '+shlex.join([str(locker),str(commands)])+'\n')
     launcher.chmod(0o700)
     fixture = build_client(root/'fixture')
-    flags = ['--with-remote-clipboard', '--session-locker', str(launcher)]
-    with LAUNCH(run, home, None, remote=True, extra_args=flags) as (_, session), ControlClient(session['runtime']) as control:
+    flags = ['--profile', profile, '--with-remote-clipboard', '--session-locker', str(launcher)]
+    with LAUNCH(run, home, None, remote=True, extra_args=flags,
+                session_root=session_root) as (_, session), ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run, playwright)
         try:
             desk = Viewer(browser.page, run, session, control)
@@ -428,13 +431,96 @@ def enabled_session(root, playwright, record):
             browser.close()
 
 
-def xwayland_session(root, playwright, record):
+def read_xwayland(desk, client, record):
+    source_text = 'XWayland → 浏览器\n文本方向验证'
+
+    def start_offer():
+        owner = client.create('Remote clipboard source')
+        client.own(owner)
+        targets = wait(lambda: client.take(30, lambda event: event.owner == owner and
+                                          event.target == client.atom('TARGETS')), 'XWayland source TARGETS')
+        return owner, targets
+
+    def finish_offer(targets, mimes):
+        generation = desk.generation()
+        client.targets(targets, mimes)
+        wait(lambda: desk.generation() > generation, 'XWayland selection reaches compositor')
+
+    def offer(mimes=('UTF8_STRING',)):
+        owner, targets = start_offer()
+        finish_offer(targets, mimes)
+        return owner
+
+    def begin_read(owner):
+        desk.button.click()
+        desk.panel.locator('#clipboard-receive').click()
+        return wait(lambda: client.take(30, lambda event: event.owner == owner and
+                                        event.target == client.atom('UTF8_STRING')), 'browser requests X11 text')
+
+    owner = offer()
+    client.data(begin_read(owner), source_text.encode())
+    expect(desk.status).to_contain_text('已读取')
+    assert desk.field.input_value() == source_text
+    desk.close_panel()
+    record('the browser reads UTF-8 text copied by an actual XWayland selection owner')
+
+    generation = desk.generation()
+    owner, targets = start_offer()
+    wait(lambda: desk.generation() > generation, 'old XWayland offer retired at owner change')
+    assert desk.receive_text('没有可传输') == ''
+    desk.close_panel()
+    finish_offer(targets, ('UTF8_STRING',))
+    client.data(begin_read(owner), source_text.encode())
+    expect(desk.status).to_contain_text('已读取')
+    desk.close_panel()
+    record('replacing an XWayland owner suspends browser reads while the new owner advertises formats')
+
+    for rejected in (b'x'*3073, b'\xff\x00'):
+        client.data(begin_read(owner), rejected)
+        expect(desk.status).to_contain_text('没有可传输')
+        expect(desk.field).to_have_value('')
+        desk.close_panel()
+    offer(('UTF8_STRING', 'application/x-luma-sensitive'))
+    assert desk.receive_text('没有可传输') == ''
+    desk.close_panel()
+    record('XWayland text enforces UTF-8, byte limits and the sensitive MIME filter')
+
+    owner = offer()
+    begin_read(owner)
+    generation = desk.generation()
+    client.own(0)
+    wait(lambda: desk.generation() > generation, 'XWayland selection cleared')
+    expect(desk.status).to_contain_text('读取未完成')
+    expect(desk.field).to_have_value('')
+    desk.close_panel()
+    assert desk.receive_text('没有可传输') == ''
+    desk.close_panel()
+    record('clearing an XWayland selection invalidates a pending browser read')
+
+    owner = offer()
+    desk.page.locator('#disconnect').click()
+    wait(lambda: desk.owner()['phase'] == 'fenced', 'XWayland source lease fenced')
+    desk.page.locator('#reconnect').click()
+    desk.ready()
+    assert client.owner() == owner
+    assert desk.receive_text('没有可传输') == ''
+    desk.close_panel()
+    desk.focus_window('Luma X11 Probe')
+    owner = offer()
+    client.data(begin_read(owner), source_text.encode())
+    expect(desk.status).to_contain_text('已读取')
+    assert desk.field.input_value() == source_text
+    desk.close_panel()
+    record('XWayland selection survives reconnect locally and requires a fresh copy for the new browser lease')
+
+
+def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='debug', firefox=None):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
-    flags = ['--with-remote-clipboard', '--with-x11']
-    with LAUNCH(run, home, None, remote=True, demo=False, extra_args=flags) as (_, session):
+    flags = ['--profile', profile, '--with-remote-clipboard', '--with-x11']
+    with LAUNCH(run, home, None, remote=True, demo=False, extra_args=flags, session_root=session_root) as (_, session):
         with ControlClient(session['runtime']) as control:
-            browser = BrowserFixture(run, playwright)
+            browser = BrowserFixture(run, playwright, firefox=firefox is not None, firefox_executable=firefox)
             try:
                 desk = Viewer(browser.page, run, session, control)
                 desk.page.goto((run/'remote-url').read_text().strip())
@@ -451,26 +537,49 @@ def xwayland_session(root, playwright, record):
                                          and e.target == client.atom('UTF8_STRING')), 'real X11 selection conversion')
                     assert reply.property
                     assert client.property_value(requestor, reply.property)[2] == UPLOADED.encode()
+                    record('a real XWayland client receives browser text through the X11 selection bridge')
+                    read_xwayland(desk, client, record)
                 finally:
                     client.close()
                 assert not desk.errors, desk.errors
-                record('a real XWayland client receives browser text through the X11 selection bridge')
+                digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
+                assert digest == session['compositor_build']['sha256']
+                return digest, browser.browser.version
             finally:
                 browser.close()
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--session-root', type=Path, default=ROOT)
+    parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
+    parser.add_argument('--firefox-executable', type=Path, help='run the XWayland checks in Firefox')
+    args = parser.parse_args()
+    options = dict(session_root=args.session_root.resolve(strict=True), profile=args.profile)
     base = Path(tempfile.mkdtemp(prefix='remote-clipboard-', dir=ROOT/'.local'))
     print(base, flush=True)
-    result = {'checks':[], 'passed':False}
+    source_paths = (
+        'crates/luma-compositor/src/clipboard_history.rs',
+        'crates/luma-compositor/src/remote_clipboard.rs',
+        'crates/luma-compositor/src/xwayland.rs',
+        'dependencies/smithay/0034-x11-clipboard-owner-transition.patch',
+        'dependencies/smithay/source.json',
+    )
+    result = dict(checks=[], passed=False, source_sha256={
+        name: hashlib.sha256((options['session_root']/name).read_bytes()).hexdigest()
+        for name in source_paths
+    })
     def record(message):
         result['checks'].append(message)
         print(message, flush=True)
     try:
         with sync_playwright() as playwright:
-            default_session(base/'default', playwright, record)
-            result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record)
-            xwayland_session(base/'xwayland', playwright, record)
+            if args.firefox_executable is None:
+                default_session(base/'default', playwright, record, **options)
+                result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record, **options)
+            digest, version = xwayland_session(base/'xwayland', playwright, record,
+                                              firefox=args.firefox_executable, **options)
+            result.update(xwayland_core_sha256=digest, xwayland_browser=version)
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
     finally:

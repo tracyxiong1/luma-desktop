@@ -135,6 +135,10 @@
     {
       "path": "dependencies/smithay/0033-keep-property-errors-with-queries.patch",
       "sha256": "0221a67723de01940a037e1e0aa3707eb47540dd354404c453cfb6790b5e1587"
+    },
+    {
+      "path": "dependencies/smithay/0034-x11-clipboard-owner-transition.patch",
+      "sha256": "3cacc4c95e7052c60173d52b9a00d3bfcecdaf0fd5c7b28885924e3636109896"
     }
   ]
 }
