@@ -104,6 +104,27 @@ def prepare_runtime(candidate):
         (local/name).symlink_to((runtime/name).resolve(strict=True), target_is_directory=True)
 
 
+def relocate_remote_audio(remote):
+    # The private daemon and its clients use session-specific configuration.
+    # Keep the ALSA file inside the bundle and leave host service wiring out.
+    alsa = remote/'etc/alsa/conf.d/99-pulse.conf'
+    alsa_target = Path('/usr/share/alsa/alsa.conf.d/pulse.conf')
+    if alsa.is_symlink() and alsa.readlink() == alsa_target:
+        bundled = remote/alsa_target.relative_to('/')
+        if not bundled.is_file():
+            raise ValueError('Bundled PulseAudio ALSA configuration is missing')
+        alsa.unlink()
+        alsa.symlink_to(os.path.relpath(bundled, alsa.parent))
+
+    for path, host in (
+        ('lib/systemd/system/pulseaudio-enable-autospawn.service', '/dev/null'),
+        ('etc/pulse/client.conf.d/01-enable-autospawn.conf', '/run/pulseaudio-enable-autospawn'),
+    ):
+        link = remote/path
+        if link.is_symlink() and link.readlink() == Path(host):
+            link.unlink()
+
+
 def prepare_remote(candidate):
     from remote_exporter import ExporterBuild, default_exporter_build
 
@@ -133,6 +154,7 @@ def prepare_remote(candidate):
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != checksum:
                     raise ValueError(f'Remote package differs from the selected revision lock: {name}')
             subprocess.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
+    relocate_remote_audio(remote)
     return dict(exporter_sha256=checked['binary_sha256'], build_manifest_sha256=checked['build_manifest_sha256'])
 
 

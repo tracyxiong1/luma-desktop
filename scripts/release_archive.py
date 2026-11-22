@@ -12,7 +12,10 @@ import tempfile
 def pack(directory, stream):
     with tarfile.open(fileobj=stream, mode='w:gz', compresslevel=1, dereference=False) as archive:
         for path in sorted(directory.rglob('*')):
-            member = archive.gettarinfo(str(path), arcname=str(path.relative_to(directory)))
+            relative = path.relative_to(directory)
+            member = archive.gettarinfo(str(path), arcname=str(relative))
+            if member.issym():
+                check_link(directory, relative, Path(member.linkname))
             if member.islnk():
                 # Archive each file independently even when the producer
                 # filesystem deduplicated it with a hard link.
