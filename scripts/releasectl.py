@@ -24,7 +24,7 @@ SELECTION_SCHEMA = 'luma.desktop-selection.v1'
 REQUIRED_RUNTIME = ('venv', 'sysroot', 'qt-wayland', 'preview-runtimes',
                     'portal-runtimes', 'portal-builds', 'portal-sandboxes')
 OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'terminal-ime',
-                    'document-ocr', 'document-ocr-runtimes', 'fcitx-gtk4')
+                    'document-ocr', 'document-ocr-runtimes')
 BUILD_CACHE = ('cargo', 'rustup', 'downloads')
 QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 MANIFEST = 'bundle.json'
@@ -81,6 +81,20 @@ def bundle_environment():
     return env
 
 
+def prepare_fcitx_gtk4(candidate, runtime):
+    checker = candidate/'scripts/fcitx_gtk4_runtime.py'
+    builds = runtime/'fcitx-gtk4'
+    if not checker.is_file() or not builds.is_dir():
+        return
+    command = ['/usr/bin/python3', '-EBs', str(checker)]
+    env = bundle_environment()
+    directory = Path(subprocess.check_output(command, cwd=candidate, env=env, text=True).strip())
+    if directory.parent != candidate/'.local/fcitx-gtk4' or not re.fullmatch(r'[0-9a-f]{64}', directory.name):
+        raise ValueError('Invalid Fcitx GTK4 build directory in the selected revision')
+    shutil.copytree(builds/directory.name, directory)
+    subprocess.run([*command, '--check'], cwd=candidate, env=env, check=True, stdout=subprocess.DEVNULL)
+
+
 def prepare_runtime(candidate):
     local = candidate/'.local'
     local.mkdir()
@@ -98,6 +112,7 @@ def prepare_runtime(candidate):
     # Use the archived revision's own Qt lock and wheel before building Rust.
     subprocess.run(['/usr/bin/python3', '-EBs', 'scripts/qt_runtime.py'], cwd=candidate,
                    env=bundle_environment(), check=True, stdout=subprocess.DEVNULL)
+    prepare_fcitx_gtk4(candidate, runtime)
     font = (runtime/'fonts-current').resolve(strict=True)
     shutil.copytree(font, local/'font-builds'/font.name)
     for name in BUILD_CACHE:
