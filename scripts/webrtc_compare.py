@@ -38,8 +38,14 @@ COUNT_RFB = """() => {
   });
 }"""
 
-VIDEO_BYTES = """async () => [...(await peer.getStats()).values()]
-  .find(row => row.type === 'inbound-rtp' && row.kind === 'video').bytesReceived"""
+VIDEO_STATS = """async () => {
+  const row = [...(await peer.getStats()).values()]
+    .find(entry => entry.type === 'inbound-rtp' && entry.kind === 'video');
+  const fields = ['bytesReceived', 'framesDecoded', 'keyFramesDecoded', 'packetsReceived',
+    'packetsLost', 'nackCount', 'pliCount', 'retransmittedPacketsReceived'];
+  return Object.fromEntries(fields.filter(key => typeof row[key] === 'number')
+    .map(key => [key, row[key]]));
+}"""
 
 WATCH_MARKER = """({video, x, y, deadline}) => {
   const source = document.querySelector(video ? 'video' : '#desktop canvas');
@@ -74,7 +80,7 @@ WATCH_MARKER = """({video, x, y, deadline}) => {
       if (video) source.requestVideoFrameCallback(sample);
       else requestAnimationFrame(sample);
     }
-    next();
+    sample();
   });
 }"""
 
@@ -135,7 +141,7 @@ def compare_paths(rfb, video, session, output, get_geometry, size):
 
     count = 60
     rfb_before = rfb.evaluate('window.comparisonRfbBytes')
-    video_before = video.evaluate(VIDEO_BYTES)
+    video_before = video.evaluate(VIDEO_STATS)
     start = time.time_ns() // 1_000_000
     settings = {'x': x + 30, 'y': y + 28, 'deadline': start + 4500}
     rfb.evaluate(WATCH_MARKER, {**settings, 'video': False})
@@ -150,16 +156,19 @@ def compare_paths(rfb, video, session, output, get_geometry, size):
     wait(lambda: read_marker(source_frame('motion-final-source.png'), terminal), 'native terminal motion marker')
     rfb_observed = rfb.evaluate('window.finishMarkerWatch')
     video_observed = video.evaluate('window.finishMarkerWatch')
+    video_after = video.evaluate(VIDEO_STATS)
+    rtp = {key: value - video_before[key] for key, value in video_after.items() if key in video_before}
     motion = {
         'rfb': motion_stats(rfb_observed, 1, terminal, rfb.evaluate('window.comparisonRfbBytes') - rfb_before),
-        'webrtc': motion_stats(video_observed, 1, terminal, video.evaluate(VIDEO_BYTES) - video_before),
+        'webrtc': motion_stats(video_observed, 1, terminal, rtp['bytesReceived']),
     }
     assert not rfb.evaluate('document.hidden') and not video.evaluate('document.hidden')
     assert rfb.evaluate("document.body.dataset.state === 'connected'")
     assert video.evaluate("peer.connectionState === 'connected'")
     return {'size': list(size), 'window_origin': [x, y], 'rfb_encoding': 'hextile',
             'webrtc_codec': 'VP8', 'static_regions': static,
-            'motion_input_interval_ms': 33, 'sample_window_ms': 4500, 'motion': motion}
+            'motion_input_interval_ms': 33, 'sample_window_ms': 4500, 'motion': motion,
+            'webrtc_rtp_statistics': rtp}
 
 
 def compare_live(playwright, video, browser_env, session, run, output, get_geometry, size):

@@ -30,11 +30,12 @@ from gi.repository import Gst, GstSdp, GstWebRTC
 
 ROOT = Path(__file__).resolve().parents[1]
 
-OFFER = """async () => {
+OFFER = """async (retransmission) => {
   const pc = window.peer = new RTCPeerConnection({iceServers: []});
   const inbound = pc.addTransceiver('video', {direction: 'recvonly'});
-  const vp8 = RTCRtpReceiver.getCapabilities('video').codecs.find(codec => codec.mimeType === 'video/VP8');
-  inbound.setCodecPreferences([vp8]);
+  const codecs = RTCRtpReceiver.getCapabilities('video').codecs;
+  inbound.setCodecPreferences(codecs.filter(codec => codec.mimeType === 'video/VP8'
+    || (retransmission && codec.mimeType.toLowerCase() === 'video/rtx')));
   pc.ontrack = event => {
     const video = document.querySelector('video');
     video.srcObject = new MediaStream([event.track]);
@@ -150,7 +151,7 @@ def launch(command, env, logfile):
 
 
 @contextmanager
-def video_receiver(session, size, browser_env):
+def video_receiver(session, size, browser_env, retransmission):
     display, window = session['display'], session['host_window']
     width, height = size
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page) as server, sync_playwright() as playwright:
@@ -162,7 +163,7 @@ def video_receiver(session, size, browser_env):
             try:
                 page = browser.new_page()
                 page.goto(f'http://127.0.0.1:{server.server_port}')
-                offer = page.evaluate(OFFER)
+                offer = page.evaluate(OFFER, retransmission)
                 assert 'a=candidate:' in offer, 'Chromium did not gather an ICE candidate'
                 payload = int(re.search(r'a=rtpmap:(\d+) VP8/90000', offer)[1])
                 pipeline = Gst.parse_launch(
@@ -173,8 +174,14 @@ def video_receiver(session, size, browser_env):
                     f'application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload={payload} ! '
                     'webrtcbin name=peer bundle-policy=max-bundle')
                 try:
+                    peer = pipeline.get_by_name('peer')
+                    transceiver = peer.get_static_pad('sink_0').get_property('transceiver')
+                    transceiver.set_property('do-nack', retransmission)
                     assert pipeline.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE
-                    answer = signal_answer(pipeline.get_by_name('peer'), offer)
+                    answer = signal_answer(peer, offer)
+                    rtx_payloads = re.findall(r'a=rtpmap:(\d+) rtx/90000', answer, flags=re.IGNORECASE)
+                    has_rtx = any(re.search(rf'a=fmtp:{pt} apt={payload}\b', answer) for pt in rtx_payloads)
+                    assert has_rtx == retransmission, f'requested RTX={retransmission}, negotiated RTX={has_rtx}'
                     assert 'a=candidate:' in answer, 'GStreamer did not gather an ICE candidate'
                     page.evaluate("(sdp) => peer.setRemoteDescription({type:'answer', sdp})", answer)
                     page.wait_for_function(
@@ -189,7 +196,7 @@ def video_receiver(session, size, browser_env):
             web.join()
 
 
-def measure(output, compare_rfb):
+def measure(output, compare_rfb, retransmission):
     run = output / 'session'
     session_env = dict(os.environ)
     for name in ('LD_LIBRARY_PATH', 'GI_TYPELIB_PATH', 'PYTHONPATH', 'GST_PLUGIN_PATH',
@@ -229,8 +236,9 @@ def measure(output, compare_rfb):
             source_path = output / 'source.png'
             source = capture(session['display'], session['xauthority'], source_path, session['host_window'])
             os.environ['XAUTHORITY'] = session['xauthority']
-            with video_receiver(session, source.size, session_env) as (page, playwright):
-                outcome = {'browser': page.context.browser.version, 'gstreamer': Gst.version_string()}
+            with video_receiver(session, source.size, session_env, retransmission) as (page, playwright):
+                outcome = {'browser': page.context.browser.version, 'gstreamer': Gst.version_string(),
+                           'negotiated_rtx': retransmission}
                 if compare_rfb:
                     def geometry():
                         window = next((w for w in control.state()['state']['windows']
@@ -261,6 +269,8 @@ def main():
     parser.add_argument('--report-dir', type=Path, required=True)
     parser.add_argument('--compare-rfb', action='store_true',
                         help='compare VP8 with the real authenticated lossless RFB viewer on the same desktop')
+    parser.add_argument('--without-rtx', action='store_true',
+                        help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
@@ -274,11 +284,18 @@ def main():
               if args.compare_rfb else 'owned Luma host window with native Qt motion',
               'private_network_namespace': True}
     try:
-        result.update(measure(output, args.compare_rfb), passed=True)
+        result.update(measure(output, args.compare_rfb, not args.without_rtx), passed=True)
     except Exception as error:
         result['error'] = repr(error)
         raise
     finally:
+        rate = os.environ.get('LUMA_WEBRTC_TEST_RATE_KBIT')
+        if rate:
+            qdisc = subprocess.run(['tc', '-s', '-j', 'qdisc', 'show', 'dev', 'lo'],
+                                   capture_output=True, text=True, check=False)
+            result['test_link'] = {'one_way_delay_ms': 20, 'random_loss_percent': 1,
+                                   'rate_kbit': int(rate), 'qdisc': json.loads(qdisc.stdout)
+                                   if qdisc.returncode == 0 else None}
         (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
 
 
