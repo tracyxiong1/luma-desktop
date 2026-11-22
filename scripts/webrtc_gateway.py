@@ -134,9 +134,13 @@ def stop_control_traffic(page, proxy, request, worker, events, old_lease, freeze
         wait(lambda: held_controls(request) == (False, False), 'core releases old lease inputs', 4)
         wait(lambda: not process_live(worker), 'media worker reaped after control loss', 4)
         wait(lambda: not video.count(), 'browser withdraws media plane')
-        pump = next(item for item in events('pump_stopped') if item['browser_lease'] == old_lease)
-        quarantine = next(item for item in events('core_quarantined') if item['monotonic_ns'] >= pump['monotonic_ns'])
-        reaped = next(item for item in events('video_stopped') if item['pid'] == worker)
+        pump = wait(lambda: next((item for item in events('pump_stopped') if item['browser_lease'] == old_lease), None),
+                    'gateway records the expired control pump', 4)
+        quarantine = wait(lambda: next((item for item in events('core_quarantined')
+                                        if item['monotonic_ns'] >= pump['monotonic_ns']), None),
+                          'gateway records compositor retirement acknowledgement', 4)
+        reaped = wait(lambda: next((item for item in events('video_stopped') if item['pid'] == worker), None),
+                      'gateway records media worker cleanup', 4)
         assert pump['reason'] in ('pong_timeout', 'output_timeout'), pump['reason']
         observation = {
             'frozen_media_worker': freeze, 'frames_while_control_blocked': live_frames,
