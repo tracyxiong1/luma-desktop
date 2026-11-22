@@ -254,8 +254,8 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         network_report = None
         turn_transport = json.loads(turn_config.read_text())['transport'] if turn_config else None
         if split_network:
-            executable, namespace, network_report = stack.enter_context(
-                browser_network(link, output, turn_fixture, turn_config))
+            executable, browser_pid_file, namespace, network_report = stack.enter_context(
+                browser_network(link, output, executable, turn_fixture, turn_config))
             if turn_fixture:
                 expected_video = {'address': TURN_DESKTOP, 'turn': True}
                 network_report['turn_transport'] = turn_transport
@@ -274,8 +274,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         stack.callback(browser.close)
         page = browser.new_page(viewport={'width': 1440, 'height': 920})
         if split_network:
-            processes = browser.new_browser_cdp_session().send('SystemInfo.getProcessInfo')['processInfo']
-            browser_pid = next(process['id'] for process in processes if process['type'] == 'browser')
+            browser_pid = int(browser_pid_file.read_text())
             assert os.readlink(f'/proc/{browser_pid}/ns/net') == namespace
         if split_network or hold_seconds or presentation_stall:
             page.add_init_script("""globalThis.RTCPeerConnection = new Proxy(RTCPeerConnection, {
@@ -343,7 +342,14 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         page.on('response', response_received)
         page.goto(link)
         canvas = page.locator('body[data-state=connected] #desktop canvas')
-        canvas.wait_for()
+        try:
+            canvas.wait_for()
+        except BrowserError as error:
+            viewer = page.evaluate("""() => ({
+                state: document.body.dataset.state, input: document.body.dataset.inputState,
+                status: document.querySelector('#status')?.textContent
+            })""")
+            raise AssertionError(f'Initial RFB canvas unavailable: {viewer}') from error
         button = page.locator('#video-mode')
         assert button.is_visible()
         assert page.request.get(base + '/session').json()['video'] == expected_video

@@ -191,7 +191,7 @@ def turn_network(stack, output, browser, prefix, fixture, test_config):
 
 
 @contextmanager
-def browser_network(link, output, turn_fixture=None, turn_config=None):
+def browser_network(link, output, executable, turn_fixture=None, turn_config=None):
     port = str(urlsplit(link).port)
     rate = os.environ.get('LUMA_WEBRTC_TEST_RATE_KBIT')
     with ExitStack() as stack:
@@ -222,15 +222,18 @@ def browser_network(link, output, turn_fixture=None, turn_config=None):
         peer.stdin.write('listen\n')
         peer.stdin.flush()
         relay_ready(peer, 'listening')
-        chromium = output / 'chromium-peer'
-        chromium.write_text('#!/bin/sh\nexec ' + shlex.join([*prefix, '/usr/bin/chromium']) + ' "$@"\n')
-        chromium.chmod(0o700)
+        launcher = output / 'browser-peer'
+        pid_file = output / 'browser-peer.pid'
+        # nsenter keeps the launcher's PID when entering only a network namespace.
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$$" > ' + shlex.quote(str(pid_file))
+                            + '\nexec ' + shlex.join([*prefix, str(executable)]) + ' "$@"\n')
+        launcher.chmod(0o700)
         report = {'desktop': ADDRESS, 'browser': client_address, 'separate_namespaces': True,
                   'http_forwarded_between_loopbacks': True}
         if turn_fixture:
             report.update(turn_relay=TURN_DESKTOP, direct_route=False, network_namespaces=3)
         try:
-            yield chromium, peer_ns, report
+            yield launcher, pid_file, peer_ns, report
         finally:
             if rate:
                 report['desktop_qdisc'] = queue_stats(DESKTOP_INTERFACE)

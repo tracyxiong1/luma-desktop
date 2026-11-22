@@ -351,7 +351,7 @@ def main():
     parser.add_argument('--owner-timeout', action='store_true',
                         help='withhold compositor replies through gateway timeout and verify supervised recovery')
     parser.add_argument('--firefox-executable', type=Path,
-                        help='use this Playwright-compatible Firefox for the same-host gateway checks')
+                        help='use this Playwright-compatible Firefox for the gateway checks')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
@@ -376,8 +376,8 @@ def main():
         parser.error('--owner-timeout requires --gateway-signaling without --control-blackhole')
     if args.firefox_executable:
         args.firefox_executable = args.firefox_executable.resolve()
-        if not args.gateway_signaling or args.split_network or not args.firefox_executable.is_file():
-            parser.error('--firefox-executable requires a browser binary and same-host --gateway-signaling')
+        if not args.gateway_signaling or not args.firefox_executable.is_file():
+            parser.error('--firefox-executable requires a browser binary and --gateway-signaling')
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:
