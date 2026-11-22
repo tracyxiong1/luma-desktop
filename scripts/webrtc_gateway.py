@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -51,6 +52,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands):
             return page.request.post(base + path, headers={'Origin': origin}, data=payload)
 
         assert post('/video/offer', {}).status == 403
+        assert post('/video/watch', {}).status == 403
         assert post('/video/offer', {}, 'https://example.invalid').status == 403
         assert 'video' not in page.request.get(base + '/session').json()
 
@@ -151,8 +153,12 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands):
         page.screenshot(path=str(output / '02-resized-direct-video.png'))
 
         canvas.focus()
+        locked_at = time.monotonic()
         page.keyboard.press('Meta+l')
         wait(lambda: (commands / 'locked').exists(), 'session locked with the media worker active')
+        wait(lambda: page.locator('#video-status').text_content() == '实时画面已结束，继续显示无损画面。'
+             and not page.locator('video').count(), 'lease notification withdraws the video plane')
+        lock_notice_ms = round((time.monotonic() - locked_at) * 1000, 1)
         (commands / 'draw').touch()
         wait(lambda: (commands / 'keyboard').exists(), 'locker receives the original input focus')
         stopped(workers[-1])
@@ -197,6 +203,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands):
                 'worker_exit_after_stop_resize_and_disconnect': True, 'one_rfb_websocket': True,
                 'trusted_input_markers': [1, 2, 3, 4, 5, 6, 7], 'resized_width': 1120,
                 'lock_reaps_worker_and_blocks_offers': True,
+                'lock_notice_to_rfb_ms': lock_notice_ms,
                 'worker_exits_on_gateway_crash': True, 'udp_bound_only_to_configured_address': True,
                 'authentication_origin_candidate_and_stale_attempt_checks': True}}
     finally:

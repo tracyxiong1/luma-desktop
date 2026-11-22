@@ -61,12 +61,14 @@ def check_offer(offer, address):
 
 
 class VideoJob:
-    def __init__(self, runtime, connection, attempt, stamp, config):
-        self.runtime, self.connection, self.attempt = runtime, connection, attempt
+    def __init__(self, runtime, connection, identity, stamp, config):
+        self.runtime, self.connection, self.identity = runtime, connection, identity
         self.stamp, self.config = stamp, config
         self.cancel = threading.Event()
         self.ready = threading.Event()
+        self.ending = threading.Event()
         self.done = threading.Event()
+        self.watch_lock = threading.Lock()
         self.answer = None
         self.error = OwnerError('video_unavailable', 503)
 
@@ -109,6 +111,7 @@ class VideoJob:
         except (OSError, ValueError, KeyError, TypeError):
             reason = 'worker_error'
         finally:
+            self.ending.set()
             if process is not None:
                 with suppress(OSError):
                     process.stdin.close()
@@ -161,7 +164,7 @@ class RemoteVideo:
                       'size': [output['physical_width'], output['physical_height']],
                       'ice_address': self.address, 'retransmission': True, 'parent_pid': os.getpid()}
             connection.video_sequence = sequence
-            self.job = job = VideoJob(self, connection, attempt, stamp, config)
+            self.job = job = VideoJob(self, connection, (attempt, sequence), stamp, config)
             threading.Thread(target=job.run, name='remote-video', daemon=True).start()
         if not job.ready.wait(11):
             job.cancel.set()
@@ -174,24 +177,40 @@ class RemoteVideo:
                 raise OwnerError('stale_connection', 409)
             return {'answer': job.answer, 'configuration_id': revision}
 
-    def stop(self, connection, attempt=None):
+    def stop(self, connection):
         with self.lock:
-            self._stop_locked(connection, attempt)
+            self._stop_locked(connection, None)
 
     def stop_attempt(self, connection, data):
         attempt, sequence = request_identity(data)
         with self.lock:
             connection.video_sequence = max(sequence, connection.video_sequence)
-            self._stop_locked(connection, attempt)
+            self._stop_locked(connection, (attempt, sequence))
 
-    def _stop_locked(self, connection, attempt):
+    def _stop_locked(self, connection, identity):
         job = self.job
-        if job is None or job.connection is not connection or (attempt is not None and job.attempt != attempt):
+        if job is None or job.connection is not connection or (identity is not None and job.identity != identity):
             return
         job.cancel.set()
+        job.ending.set()
         if not job.done.wait(1.5):
             raise OwnerError('video_stopping', 409)
         self.job = None
+
+    def wait_for_stop(self, connection, data):
+        attempt, sequence = request_identity(data)
+        with self.lock:
+            job = self.job
+            if job is None or job.connection is not connection or job.identity != (attempt, sequence):
+                return
+            if not job.watch_lock.acquire(blocking=False):
+                raise OwnerError('video_watch_busy', 409)
+        try:
+            while not connection.stop.is_set() and not self.stopping.is_set():
+                if job.ending.wait(.2):
+                    break
+        finally:
+            job.watch_lock.release()
 
     @contextmanager
     def output_change(self, connection):

@@ -174,7 +174,7 @@ class Handler(ProxyRequestHandler):
         image = self.path == '/clipboard/png'
         clipboard = image or self.path == '/clipboard'
         audio = self.path == '/audio'
-        video = self.path in ('/video/offer', '/video/stop')
+        video = self.path in ('/video/offer', '/video/stop', '/video/watch')
         text_input = self.path == '/text-input'
         if (files or clipboard or audio or text_input or video) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
@@ -244,7 +244,10 @@ class Handler(ProxyRequestHandler):
                 connection = self.lease_connection(data.get('lease'))
                 if self.path == '/video/offer':
                     return self.json_response(200, self.server.video.start(connection, data), close=True)
-                self.server.video.stop_attempt(connection, data)
+                if self.path == '/video/watch':
+                    self.server.video.wait_for_stop(connection, data)
+                else:
+                    self.server.video.stop_attempt(connection, data)
                 return self.json_response(200, {'stopped': True}, close=True)
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason}, close=True)

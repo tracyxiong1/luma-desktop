@@ -125,6 +125,13 @@ export class RemoteVideo {
       if (reply.configuration_id !== session.revision) throw new Error('Superseded video configuration');
       await peer.setRemoteDescription({ type: 'answer', sdp: reply.answer });
       if (!active()) return;
+      const ended = () => {
+        if (active()) this.stop('实时画面已结束，继续显示无损画面。');
+      };
+      void fetch('/video/watch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(attempt.identity), signal: controller.signal,
+      }).then(ended, ended);
       const started = performance.now();
       attempt.timer = setInterval(() => {
         if (!active()) return;
