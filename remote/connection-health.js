@@ -13,6 +13,7 @@ export class ConnectionHealth {
     this.sendQueue = [];
     this.nextProbe = 0;
     this.connectStarted = performance.now();
+    this.lastCheck = this.connectStarted;
     this.timer = setInterval(() => this.tick(), 100);
     const send = socket.send.bind(socket);
     socket.send = data => {
@@ -30,7 +31,8 @@ export class ConnectionHealth {
       send(data);
       if (size) {
         this.sentBytes += size;
-        this.sendQueue.push({ end: this.sentBytes, started });
+        this.sendQueue.push({ end: this.sentBytes, started, size,
+          kind: typeof data === 'string' ? 'probe' : 'rfb' });
       }
       this.check();
     };
@@ -57,6 +59,8 @@ export class ConnectionHealth {
   check() {
     if (this.stopped) return false;
     const now = performance.now();
+    const sinceLastCheck = now - this.lastCheck;
+    this.lastCheck = now;
     if (!this.requestFrame && now - this.connectStarted >= this.limits.connect_timeout_s * 1000) {
       this.fail('connect_timeout');
       return false;
@@ -69,9 +73,19 @@ export class ConnectionHealth {
       let complete = 0;
       while (complete < this.sendQueue.length && this.sendQueue[complete].end <= drained) complete++;
       if (complete) this.sendQueue.splice(0, complete);
-      const oldest = this.sendQueue[0]?.started ?? this.connectStarted;
-      if (buffered > this.limits.send_bytes || now - oldest >= this.limits.send_age_s * 1000) {
-        this.fail('send_timeout');
+      const oldest = this.sendQueue[0];
+      const oldestAge = now - (oldest?.started ?? this.connectStarted);
+      if (buffered > this.limits.send_bytes || oldestAge >= this.limits.send_age_s * 1000) {
+        this.fail('send_timeout', {
+          bufferedBytes: buffered,
+          pendingWrites: this.sendQueue.length,
+          oldestWrite: oldest ? { kind: oldest.kind, size: oldest.size,
+            remainingBytes: Math.min(oldest.size, oldest.end - drained), ageMs: Math.round(oldestAge) } : null,
+          sinceLastCheckMs: Math.round(sinceLastCheck),
+          socketState: this.socket.readyState,
+          pendingProbeAgeMs: this.pending ? Math.round(now - this.pending.started) : null,
+          pendingFrameAgeMs: this.framePending === null ? null : Math.round(now - this.framePending),
+        });
         return false;
       }
     } else {
@@ -103,10 +117,10 @@ export class ConnectionHealth {
     }
   }
 
-  fail(reason) {
+  fail(reason, details) {
     if (this.stopped) return;
     this.stop();
-    this.lost(reason);
+    this.lost(reason, details);
   }
 
   stop() {

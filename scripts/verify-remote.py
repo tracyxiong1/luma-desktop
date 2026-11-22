@@ -746,18 +746,24 @@ try:
                                              ('clipboard', '#clipboard-open', 'release ('),
                                              ('local text input', '#local-text-open', 'release (')):
                 # Report loss inside the synchronous release, before the initiating handler resumes.
-                page.evaluate('''async caller => {
+                page.evaluate('''async ({caller, expireWrite}) => {
                   const { ConnectionHealth } = await import('/connection-health.js');
                   const check = ConnectionHealth.prototype.check;
                   ConnectionHealth.prototype.check = function () {
                     const stack = new Error().stack;
                     if (stack.includes('releaseInput') && stack.includes(caller)) {
                       ConnectionHealth.prototype.check = check;
-                      this.fail('send_timeout');
+                      if (expireWrite) {
+                        this.sentBytes = 8;
+                        this.sendQueue = [{end: 8, size: 8, kind: 'rfb', started: performance.now() - 1200}];
+                        Object.defineProperty(this.socket, 'bufferedAmount', {value: 4});
+                      } else {
+                        this.fail('send_timeout');
+                      }
                     }
                     return check.call(this);
                   };
-                }''', caller)
+                }''', {'caller': caller, 'expireWrite': selector == '#resize'})
                 failed_lease = leases[-1]
                 button = page.locator(selector)
                 assert button.is_enabled()
@@ -770,16 +776,25 @@ try:
                     modal: Boolean(document.querySelector('dialog[open]'))})''')
                 assert after_loss == {'state':'lost','reason':'send_timeout','inert':True,
                                       'reconnect':True,'modal':False}, after_loss
+                health_details = page.evaluate("JSON.parse(document.body.dataset.healthDetails || 'null')")
+                if selector == '#resize':
+                    assert health_details['bufferedBytes'] == 4 and health_details['pendingWrites'] == 1
+                    oldest = health_details['oldestWrite']
+                    assert oldest['kind'] == 'rfb' and oldest['size'] == 8 and oldest['remainingBytes'] == 4
+                    assert oldest['ageMs'] >= 1200
+                else:
+                    assert health_details is None
                 assert held_input() == {'keys': [], 'buttons': 0}
                 page.locator('#reconnect').click()
                 page.locator('body[data-state="connected"]').wait_for()
                 assert leases[-1] != failed_lease
+                assert page.locator('body').get_attribute('data-health-details') is None
                 if selector == '#resize':
                     button.uncheck()
                     settled(1)
                 assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
                 record(f'synchronous loss during {action} leaves reconnect available and preserves the original window',
-                       after_loss=after_loss)
+                       after_loss=after_loss, health_details=health_details)
 
         if fault_proxy:
             before = dict(health_frames)
@@ -1099,6 +1114,7 @@ except Exception as error:
         try:
             result['browser_failure'] = page.evaluate("""() => ({
               state: document.body.dataset.state, reason: document.body.dataset.healthReason,
+              health_details: JSON.parse(document.body.dataset.healthDetails || 'null'),
               status: document.querySelector('#status')?.textContent,
               focused: document.hasFocus(), hidden: document.hidden,
               sockets: (window.__lumaTestSockets || []).map(socket => ({

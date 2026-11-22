@@ -214,7 +214,7 @@ async function retireLease(connectionLease) {
   } catch { /* The transport's own deadline remains in force when HTTP also fails. */ }
 }
 
-function connectionLost(client, connectionLease, reason) {
+function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
   outputGeneration++;
   outputAbort?.abort();
@@ -222,6 +222,7 @@ function connectionLost(client, connectionLease, reason) {
   outputTimer = null;
   stopClient(client);
   document.body.dataset.healthReason = reason;
+  if (details) document.body.dataset.healthDetails = JSON.stringify(details);
   state('lost', reason === 'graphics_timeout'
     ? '桌面画面停止响应，已暂停操作。请重新连接。'
     : '连接已失去响应，已暂停操作。请重新连接。');
@@ -245,6 +246,7 @@ async function connect(token = null) {
   outputTimer = null;
   reconnect.disabled = true;
   delete document.body.dataset.healthReason;
+  delete document.body.dataset.healthDetails;
   state('connecting', '正在连接…');
   const previous = rfb;
   const previousLease = lease;
@@ -308,7 +310,7 @@ async function connect(token = null) {
     const socket = new WebSocket(`ws://${location.host}/websocket?lease=${lease}`);
     let client;
     const health = new ConnectionHealth(socket, session.transport.browser,
-      reason => connectionLost(client, connectionLease, reason));
+      (reason, details) => connectionLost(client, connectionLease, reason, details));
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthSaving = bandwidthSaving.checked;
     client.health = health;

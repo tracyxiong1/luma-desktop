@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify browser-side composition through the active remote Wayland text input."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import hashlib
 import json
 import os
@@ -10,7 +10,7 @@ import runpy
 import subprocess
 import tempfile
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
@@ -323,7 +323,8 @@ def main():
     ref = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in ref]
     sources = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py','remote/text-input.js',
-               'remote/index.html','remote/style.css','remote/viewer.js','remote/gateway.py','remote/input_owner.py',
+               'remote/index.html','remote/style.css','remote/viewer.js','remote/connection-health.js',
+               'remote/gateway.py','remote/input_owner.py',
                'crates/luma-compositor/src/remote_text_input.rs','crates/luma-compositor/src/handlers/text_input.rs')
     result = dict(passed=False, checks=[], sources={
         file: hashlib.sha256((ROOT/file).read_bytes()).hexdigest() for file in sources})
@@ -349,17 +350,21 @@ def main():
                 result['browser_family'] = 'Firefox' if args.firefox_executable else 'Chromium'
                 result['browser'] = browser.browser.version
                 viewer = Viewer(browser.page, run, session, control)
-                browser.page.goto((run/'remote-url').read_text().strip())
-                viewer.ready()
-                browser.focus()
                 try:
+                    browser.page.goto((run/'remote-url').read_text().strip())
+                    viewer.ready()
+                    browser.focus()
                     exercise(viewer, browser, record, not args.cdp)
                 except Exception:
-                    result['live_failure'] = browser.page.evaluate("""() => ({
-                        connection: document.body.dataset.state,
-                        health: document.body.dataset.healthReason ?? null
-                    })""")
-                    result['live_failure']['phase'] = viewer.owner()['phase']
+                    failure = result['live_failure'] = {}
+                    with suppress(BrowserError):
+                        failure.update(browser.page.evaluate("""() => ({
+                            connection: document.body?.dataset.state ?? null,
+                            health: document.body?.dataset.healthReason ?? null,
+                            health_details: JSON.parse(document.body?.dataset.healthDetails || 'null')
+                        })"""))
+                    with suppress(OSError, RuntimeError, KeyError):
+                        failure['phase'] = viewer.owner()['phase']
                     raise
         assert process.returncode==0 and [path_identity(path) for path in ref]==identities
         record('owned browser, input method and session clean up and preserve the reference display')
