@@ -4,6 +4,7 @@ const messages = {
   file_exists: '远端收件箱已有同名文件，请重命名后重试。',
   inbox_full: '远端收件箱已满，请移出文件后重试。',
   file_changed: '远端文件已变化，请刷新列表后重试。',
+  file_offset: '无法从上次的位置继续，请重新下载。',
   file_timeout: '文件传输超时，可以重试。',
   files_locked: '桌面已锁定，解锁后再传输。',
   files_busy: '上一项传输正在结束，请稍后重试。',
@@ -27,6 +28,8 @@ export class RemoteFiles {
     this.limit = document.querySelector('#files-limit');
     this.lease = null;
     this.capability = null;
+    this.source = null;
+    this.partial = null;
     this.request = null;
     this.queue = [];
     this.selected = new Map();
@@ -57,19 +60,22 @@ export class RemoteFiles {
     this.render();
   }
 
-  update(lease, capability) {
+  update(lease, capability, source) {
+    if (!capability || this.source !== source || (!source && this.lease !== lease)) this.partial = null;
     if (this.lease !== lease || !capability) {
       if (this.panel.open) this.panel.close();
       this.clear();
     }
     this.lease = lease;
     this.capability = capability;
+    this.source = source;
     this.render();
   }
 
   clear() {
     this.request?.abort();
     this.request = null;
+    if (!this.partial?.received) this.partial = null;
     this.input.value = '';
     this.status.textContent = '';
     this.list.replaceChildren();
@@ -202,6 +208,7 @@ export class RemoteFiles {
       const response = await json('/files/list');
       const {files, truncated} = await response.json();
       if (!current()) return;
+      if (this.partial && !files.some(file => this.matchesPartial(file))) this.partial = null;
       this.selected.clear();
       this.list.replaceChildren(...files.map(file => {
         const item = document.createElement('li');
@@ -222,18 +229,68 @@ export class RemoteFiles {
         item.append(choice, button, size);
         return item;
       }));
-      this.status.textContent = truncated ? '仅显示部分文件，请整理远端发件箱。' :
+      const listing = truncated ? '仅显示部分文件，请整理远端发件箱。' :
         files.length ? '' : '远端发件箱没有可下载的文件。';
+      this.status.textContent = [listing, this.resumeMessage()].filter(Boolean).join(' ');
     });
   }
 
+  matchesPartial(file) {
+    const previous = this.partial?.file;
+    return previous && previous.name === file.name && previous.revision === file.revision && previous.bytes === file.bytes;
+  }
+
+  resumeMessage() {
+    const partial = this.partial;
+    if (!partial?.received) return '';
+    return `已保留 ${partial.received.toLocaleString()} 字节。点「${partial.file.name}」继续下载。`;
+  }
+
   async receive(file) {
-    await this.perform('正在下载…', async ({json, current}) => {
-      const response = await json('/files/download', {name: file.name, revision: file.revision});
-      const blob = await response.blob();
-      if (!current()) return;
-      if (blob.size !== file.bytes) throw new Error('下载不完整，请刷新后重试。');
-      this.save(blob, file.name);
+    if (!this.capability || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
+        file.bytes > this.capability.max_bytes) return;
+    const resume = this.matchesPartial(file) && this.partial.received > 0;
+    await this.perform(resume ? '正在续传…' : '正在下载…', async ({json, current}) => {
+      if (!resume) this.partial = {file, buffer: new Uint8Array(file.bytes), received: 0};
+      const download = this.partial;
+      const offset = download.received;
+      try {
+        const response = await json('/files/download', {name: file.name, revision: file.revision, offset});
+        if (!current()) return;
+        if (response.headers.get('X-Luma-Download-Offset') !== String(offset) ||
+            response.headers.get('Content-Length') !== String(file.bytes - offset)) {
+          this.partial = null;
+          throw new Error('下载响应的位置或长度有误，请重新下载。');
+        }
+        const reader = response.body.getReader();
+        try {
+          for (;;) {
+            const {done, value} = await reader.read();
+            if (!current()) return;
+            if (done) break;
+            if (value.byteLength > file.bytes - download.received) {
+              this.partial = null;
+              throw new Error('下载响应超过文件长度，请重新下载。');
+            }
+            download.buffer.set(value, download.received);
+            download.received += value.byteLength;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        if (download.received !== file.bytes) throw new Error('下载未完成。');
+        const blob = new Blob([download.buffer], {type: 'application/octet-stream'});
+        this.partial = null;
+        this.save(blob, file.name);
+      } catch (error) {
+        if (!current()) return;
+        if (error.code === 'file_changed' || error.code === 'file_offset' ||
+            !download.received || download.received === file.bytes) {
+          this.partial = null;
+        }
+        const message = this.resumeMessage();
+        throw message ? new Error(`${this.errorText(error)} ${message}`) : error;
+      }
     });
   }
 

@@ -279,13 +279,21 @@ class Handler(ProxyRequestHandler):
                 name, expected = check_offer(data)
                 content_type = 'application/octet-stream'
                 download = store.download(name, expected)
+                offset = data.get('offset', 0)
             with download as (source, size):
+                if not archive:
+                    if type(offset) is not int or offset < 0 or (offset and offset >= size):
+                        raise FileError('file_offset', 400)
+                    source.seek(offset)
+                    size -= offset
                 authorize(force=True)
                 # Send the last block only after revalidating the file and lease.
                 # A stopped response is rejected by fetch when shorter than Content-Length.
                 self.send_response(200)
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(size))
+                if not archive:
+                    self.send_header('X-Luma-Download-Offset', str(offset))
                 self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(name, safe=''))
                 self.send_header('Connection', 'close')
                 started = True

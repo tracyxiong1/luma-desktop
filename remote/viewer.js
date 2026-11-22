@@ -162,6 +162,7 @@ let connected = false;
 let imeEnabled = false;
 let audioFormat = null;
 let fileCapability = null;
+let fileSource = null;
 let connectGeneration = 0;
 let outputGeneration = 0;
 let outputSequence = 0;
@@ -183,7 +184,7 @@ function state(name, text) {
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
   audio.update(activeLease, audioFormat);
-  files.update(activeLease, fileCapability);
+  files.update(activeLease, fileCapability, fileSource);
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
@@ -301,6 +302,7 @@ async function connect(token = null) {
     clipboardMax = session.clipboard?.max_bytes || 0;
     audioFormat = session.audio;
     fileCapability = session.files;
+    fileSource = session.remote_input?.source_epoch;
     clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
     clipboardSequence = 0;
     document.querySelector('footer').textContent = imeEnabled
