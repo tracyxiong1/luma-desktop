@@ -15,6 +15,7 @@ ApplicationWindow {
     title: (browser.tabs.length ? browser.tabs[browser.activeTab].title + " — " : "") + "Files"
     color: "transparent"
     readonly property bool compactHeight: height < 400
+    readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked }
@@ -862,27 +863,69 @@ ApplicationWindow {
                 }
                 Label {
                     Layout.fillWidth: true
+                    visible: !root.compactHeight
                     padding: 8
-                    topPadding: root.compactHeight ? 4 : 8
-                    bottomPadding: topPadding
-                    text: browser.busy ? "Loading…" : browser.status
+                    text: root.browsingStatus
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: theme.tokens.colors.muted
                 }
             }
         }
-        ColumnLayout {
-            id: taskFeedback
+        GridLayout {
+            id: statusFooter
+            readonly property bool hasTaskFeedback: fileTasks.busy || !!fileTasks.message
             Layout.fillWidth: true
-            visible: fileTasks.busy || !!fileTasks.message
-            spacing: 0
-            RowLayout {
+            Layout.leftMargin: root.compactHeight ? 8 : 0
+            Layout.rightMargin: Layout.leftMargin
+            visible: root.compactHeight || hasTaskFeedback
+            columns: 3
+            rowSpacing: 0
+            columnSpacing: 8
+            Label {
+                id: footerText
+                Layout.row: 0
+                Layout.column: 0
                 Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: fileTasks.message || fileTasks.progress; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
-                Button { id: cancelTask; visible: fileTasks.busy; text: "Cancel"; enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"; onClicked: fileTasks.cancel() }
+                topPadding: root.compactHeight ? 4 : 0
+                bottomPadding: topPadding
+                text: statusFooter.hasTaskFeedback ? (fileTasks.message || fileTasks.progress) : root.browsingStatus
+                textFormat: Text.PlainText
+                wrapMode: root.compactHeight ? Text.NoWrap : Text.WordWrap
+                maximumLineCount: root.compactHeight ? 1 : 2147483647
+                elide: root.compactHeight ? Text.ElideRight : Text.ElideNone
+                color: statusFooter.hasTaskFeedback ? theme.tokens.colors.text : theme.tokens.colors.muted
+                HoverHandler { id: footerHover }
+                ToolTip {
+                    visible: root.compactHeight && footerHover.hovered && footerText.truncated
+                    width: Math.min(480, root.width - 24)
+                    contentItem: Label {
+                        text: footerText.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: theme.tokens.colors.text
+                    }
+                }
             }
-            ProgressBar { Layout.fillWidth: true; visible: fileTasks.busy; indeterminate: fileTasks.indeterminate; value: fileTasks.fraction }
+            ProgressBar {
+                Layout.row: root.compactHeight ? 0 : 1
+                Layout.column: root.compactHeight ? 1 : 0
+                Layout.columnSpan: root.compactHeight ? 1 : 3
+                Layout.fillWidth: !root.compactHeight
+                Layout.preferredWidth: root.compactHeight ? 96 : implicitWidth
+                visible: fileTasks.busy
+                indeterminate: fileTasks.indeterminate
+                value: fileTasks.fraction
+            }
+            Button {
+                id: cancelTask
+                Layout.row: 0
+                Layout.column: 2
+                visible: fileTasks.busy
+                text: "Cancel"
+                enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"
+                onClicked: fileTasks.cancel()
+            }
         }
     }
     Timer {
@@ -959,7 +1002,7 @@ ApplicationWindow {
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
-            taskFeedbackVisible: taskFeedback.visible,
+            taskFeedbackVisible: statusFooter.hasTaskFeedback,
             historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),

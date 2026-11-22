@@ -293,10 +293,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             time.sleep(.12)
             capture(session['display'],session['xauthority'],run/'files-list.png',session['host_window'])
             record('original Files worker lists the real private directory, Unicode, symlinks, hidden filtering and actual mount sidebar')
-            def click_box(box):
+            def box_point(box):
                 w=window();scale=state()['outputs'][0]['scale']
-                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
-                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                return (round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
+                        round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale))
+            def click_box(box):
+                ev('mousemove', *box_point(box), 'click', 1)
             def click(name):
                 def enabled_box():
                     ui = files().get('ui', {})
@@ -579,6 +581,58 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         assert stage.is_dir() and not cancelled_target.exists()
                         button, listing = (active['ui'][name] for name in ('cancelTask', 'listing'))
                         assert button['y'] >= listing['y'] + listing['height']
+                        if args.tasks_narrow:
+                            original_viewport = listing
+                            row_height = active['ui']['rowHeight']
+                            assert listing['height'] >= row_height, (listing, row_height)
+                            frame = active['ui']['resizeFrame']
+                            corner = next(handle for handle in frame['handles'] if handle['name'] == 'bottomRight')
+                            x, y = box_point(dict(x=frame['origin']['x'] + corner['x'],
+                                                  y=frame['origin']['y'] + corner['y'],
+                                                  width=corner['w'], height=corner['h']))
+                            scale = state()['outputs'][0]['scale']
+                            ev('mousemove', x, y, 'mousedown', 1)
+                            try:
+                                wait(lambda: control.request('metrics')['pointer_grabbed'], 'actual Files resize grabs the pointer')
+                                ev('mousemove', x - round((frame['width'] - 540 + 16) * scale),
+                                   y - round((frame['height'] - 300 + 16) * scale))
+                            finally:
+                                ev('mouseup', 1)
+
+                            def minimum_height_layout():
+                                w = window()
+                                value = files()
+                                ui = value['ui']
+                                client = ui['resizeFrame']
+                                if (w['layout_pending'] or (w['width'], w['height']) != (540, 300)
+                                        or (client['width'], client['height']) != (540, 300)
+                                        or value['task']['id'] != active['task']['id']):
+                                    return None
+                                return ui
+
+                            minimum = wait(minimum_height_layout, 'the same copy is active at the real minimum window size')
+                            button, listing = (minimum[name] for name in ('cancelTask', 'listing'))
+                            assert button['enabled'] and button['y'] >= listing['y'] + listing['height']
+                            assert listing['height'] >= row_height, (listing, row_height)
+                            list_focus()
+                            ev('key', 'Home')
+                            wait(lambda: files()['selected'] == 0, 'keyboard reaches the first file during the copy')
+                            ev('key', 'Down')
+
+                            def visible_selected_row():
+                                value = files()
+                                if value['selected'] != 1:
+                                    return None
+                                view = value['ui']['listing']
+                                return next((row for row in value['ui']['visibleRows']
+                                             if row['index'] == 1 and row['geometry']['y'] >= view['y']
+                                             and row['geometry']['y'] + row['geometry']['height']
+                                             <= view['y'] + view['height']), None)
+
+                            visible_row = wait(visible_selected_row, 'keyboard selection remains fully visible during the copy')
+                            record('compact Files shows the full keyboard-selected row while copying',
+                                   selected_row=visible_row['geometry'], listing=listing, window=window(),
+                                   listing_before_resize=original_viewport)
                         capture(session['display'], session['xauthority'], run/'task-footer-cancel.png',
                                 session['host_window'])
                         with (worker_stat.parent/'fd/0').open('rb', buffering=0) as command_pipe:
