@@ -49,11 +49,45 @@ class ClearRFB extends RFB {
     const complete = super._framebufferUpdate();
     if (complete) {
       this.decodedFrames = (this.decodedFrames ?? 0) + 1;
+      if (this.unpaintedFrame?.length === 0) {
+        this.fullFrameReady = true;
+        this.unpaintedFrame = null;
+      }
       this.health?.frameDecoded();
     } else if (this._FBU.rects > 0) {
       this.health?.frameFragment();
     }
     return complete;
+  }
+  _handleDataRect() {
+    const complete = super._handleDataRect();
+    if (complete && this.unpaintedFrame?.length && this._FBU.encoding !== encodings.encodingCopyRect) {
+      // RFB may split the fresh pixels over several updates. Remove only the
+      // pixels written by this rectangle, including when updates overlap.
+      const { x, y, width, height } = this._FBU;
+      this.unpaintedFrame = this.unpaintedFrame.flatMap(rect => {
+        const [left, top, right, bottom] = rect;
+        const x0 = Math.max(left, x);
+        const y0 = Math.max(top, y);
+        const x1 = Math.min(right, x + width);
+        const y1 = Math.min(bottom, y + height);
+        if (x0 >= x1 || y0 >= y1) return [rect];
+        const remaining = [];
+        if (top < y0) remaining.push([left, top, right, y0]);
+        if (y1 < bottom) remaining.push([left, y1, right, bottom]);
+        if (left < x0) remaining.push([left, y0, x0, y1]);
+        if (x1 < right) remaining.push([x1, y0, right, y1]);
+        return remaining;
+      });
+    }
+    return complete;
+  }
+  _resize(width, height) {
+    if (width !== this._fbWidth || height !== this._fbHeight) {
+      this.fullFrameReady = false;
+      this.unpaintedFrame = [[0, 0, width, height]];
+    }
+    super._resize(width, height);
   }
   requestHealthFrame() {
     RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, 1, 1);
@@ -471,7 +505,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
     });
-    const deadline = performance.now() + 6000;
+    const geometryDeadline = performance.now() + 6000;
+    let frameDeadline = null;
     let framesBeforeRefresh = null;
     while (current()) {
       const { canvas, output: primary, outputs, secondary_connected: secondary } = await request(path);
@@ -482,12 +517,16 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           client._fbWidth === output.physical_width && client._fbHeight === output.physical_height;
       const secondaryPresented = secondaryChange && canvas?.presented_configuration_id === applied.configuration_id &&
         (rotating ? right?.rotation === secondaryChange.rotation : secondary === secondaryChange.connected);
+      if (hasExpectedGeometry && (!secondaryChange || secondaryPresented)) {
+        const frameBudget = client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s;
+        frameDeadline ??= performance.now() + 1000 * frameBudget;
+      }
       if (hasExpectedGeometry && secondaryPresented && framesBeforeRefresh === null) {
         framesBeforeRefresh = client.decodedFrames ?? 0;
         client.requestOutputFrame();
       }
-      if (hasExpectedGeometry && (!secondaryChange || (secondaryPresented &&
-          client.decodedFrames > framesBeforeRefresh && !client._display.pending()))) {
+      if (hasExpectedGeometry && client.fullFrameReady && !client._display.pending() &&
+          (!secondaryChange || (secondaryPresented && client.decodedFrames > framesBeforeRefresh))) {
         client.framebufferScale = scale;
         client._updateScale();
         if (!client.health.check()) return;
@@ -505,7 +544,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
         return;
       }
-      if (performance.now() >= deadline) throw new Error('Output did not settle');
+      if (performance.now() >= (frameDeadline ?? geometryDeadline)) throw new Error('Output did not settle');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   } catch {

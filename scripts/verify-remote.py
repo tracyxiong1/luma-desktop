@@ -265,7 +265,7 @@ try:
     assert http('/gateway.py')[0] == 404
     record('HTTP and WebSocket authentication, origin, private token and path boundaries')
 
-    if args.network:
+    if args.network or args.display:
         fault_proxy = FaultProxy(session['remote']['port'])
         link = fault_proxy.url(link)
 
@@ -653,6 +653,45 @@ try:
                             'shell_position': [shell['x'], shell['y']]}
                 return wait(check, 'negotiated native output and browser pixels', 15)
 
+            # Resize through real RFB while delivery is still in progress.
+            # These samples lie outside the previous 1280x800 framebuffer.
+            result['stage'] = 'paced-dpr-resize'
+            page.locator('#bandwidth-saving').check()
+            connection = fault_proxy.latest()
+            connection.update(delay=.075, bits_per_second=2_000_000)
+            try:
+                page.evaluate('''() => {
+                  const trace = window.pacedResize = {};
+                  const observer = new MutationObserver(() => {
+                    const canvas = document.querySelector('canvas');
+                    const root = document.body;
+                    if (root.dataset.state === 'resizing') trace.resizing = performance.now();
+                    if (root.dataset.state !== 'connected' || !trace.resizing ||
+                        canvas?.width !== 2560 || canvas.height !== 1600) return;
+                    const context = canvas.getContext('2d');
+                    trace.restored = performance.now();
+                    trace.inert = document.querySelector('#desktop').inert;
+                    trace.samples = [[2500, 500], [500, 1500], [2500, 1500]]
+                      .map(([x, y]) => [...context.getImageData(x, y, 1, 1).data]);
+                    observer.disconnect();
+                  });
+                  observer.observe(document.body, {attributes: true, attributeFilter: ['data-state']});
+                }''')
+                device(1448, 1040, 2)
+                trace = wait(lambda: page.evaluate('pacedResize.samples ? pacedResize : null'),
+                             '2x framebuffer is interactive', 18)
+                assert not trace['inert'] and all(pixel[3] == 255 for pixel in trace['samples']), trace
+            finally:
+                connection.update(delay=0, bits_per_second=None)
+                result['paced_resize'] = page.evaluate('window.pacedResize')
+            settled(2)
+            blur_editor()
+            wait(same_pixels, 'paced resize displays the full static framebuffer', 15)
+            record('paced 1x to 2x resize presents the new framebuffer before restoring input',
+                   resize_s=round((trace['restored'] - trace['resizing']) / 1000, 4),
+                   samples=trace['samples'], differing_pixels=0)
+            page.locator('#bandwidth-saving').uncheck()
+
             # Chromium CDP updates devicePixelRatio without dispatching MQL
             # changes when only deviceScaleFactor changes. A real viewport
             # change also asks its rendering pipeline to deliver that change.
@@ -855,7 +894,7 @@ try:
             record('replacement connection ignores synchronous loss from the old client',
                    states=transitions, diagnostics=diagnostics)
 
-        if fault_proxy:
+        if args.network:
             before = dict(health_frames)
             # A static desktop must remain connected; forced 1-pixel updates
             # keep the graphics check independent of damage or caret blinking.
