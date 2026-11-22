@@ -55,6 +55,7 @@ pub fn start(
     state: &mut Luma,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let number = std::env::var("LUMA_XWAYLAND_DISPLAY")?.parse()?;
+    let xim = std::env::var("LUMA_XWAYLAND_XIM").as_deref() == Ok("1");
     let environment = ["LUMA_XWAYLAND_AUTH", "LD_LIBRARY_PATH"]
         .into_iter()
         .filter_map(|name| {
@@ -79,7 +80,15 @@ pub fn start(
                 x11_socket,
                 display_number,
             } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
-                Ok(wm) => {
+                Ok(mut wm) => {
+                    if xim {
+                        let settings = std::iter::once(("Gtk/IMModule".into(), String::from("xim").into()));
+                        if let Err(error) = wm.set_xsettings(settings) {
+                            tracing::error!(%error, "Could not publish XWayland input method setting");
+                            state.loop_signal.stop();
+                            return;
+                        }
+                    }
                     state.invalidate_window_owner_source();
                     state.xwayland_generation = state
                         .xwayland_generation

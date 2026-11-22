@@ -407,6 +407,7 @@ def main():
     env.pop("LUMA_NOTIFICATION_FD", None)
     env.pop("LUMA_AUDIO_SERVER", None)
     env.pop("LUMA_POWER_PROFILES_ADDRESS", None)
+    env.pop("LUMA_XWAYLAND_XIM", None)
     audio_server = f'unix:{args.audio_socket.absolute()}' if args.audio_socket else None
     if audio_server:
         env['PULSE_SERVER'] = audio_server
@@ -609,6 +610,8 @@ def main():
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
         compositor_env['LUMA_SCROLL_PREFERENCE_PATH'] = str(Path(env['XDG_CONFIG_HOME']) / 'reverse-scrolling.json')
+        if args.with_x11_ime:
+            compositor_env['LUMA_XWAYLAND_XIM'] = '1'
         if args.with_screen_keyboard:
             compositor_env['LUMA_SCREEN_KEYBOARD'] = '1'
         if args.with_remote_clipboard:
@@ -753,7 +756,8 @@ def main():
                     state = control.state()['state']
                     return state['input_method_pid'] == ime.pid and state['input_method_connected']
             wait_until(ime_ready, children)
-            env['GTK_IM_MODULE'] = 'wayland'
+            if not args.with_x11_ime:
+                env['GTK_IM_MODULE'] = 'wayland'
         qt_env = dict(env)
         qt_env['LD_LIBRARY_PATH'] = qt_base_environment['LD_LIBRARY_PATH']
         for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
@@ -910,7 +914,8 @@ def main():
                                LUMA_GTK_STATE_LOG=str(run / "x11-state.json"),
                                LUMA_GTK_GEOMETRY_LOG=str(run / "x11-geometry.json"))
                 x11_env.pop("WAYLAND_DISPLAY", None)
-                x11_env['GTK_IM_MODULE'] = 'xim' if args.with_x11_ime else 'gtk-im-context-simple'
+                if not args.with_x11_ime:
+                    x11_env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
                 apply_gtk3(x11_env, gtk3_runtime)
                 x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env,
                              hold_application=True)
