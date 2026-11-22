@@ -2,7 +2,7 @@
 """Own only the processes in a new isolated Luma validation session."""
 import argparse
 import ctypes as C
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import hashlib
 import json
 import os
@@ -49,6 +49,20 @@ SHELL_PROBE_TIMEOUT_NS = 5_000_000_000
 SHELL_HEALTH_RESET_NS = 10_000_000_000
 SHELL_RESTART_GRACE_NS = 2_000_000_000
 SHELL_RESTART_LIMIT = 5
+
+
+def stalled_compositor_sample(pid):
+    proc = Path('/proc') / str(pid)
+    sample = {'monotonic_ns': time.monotonic_ns()}
+    with suppress(OSError, IndexError, ValueError):
+        fields = (proc / 'stat').read_text().rsplit(') ', 1)[1].split()
+        sample.update(state=fields[0], start_ticks=int(fields[19]), major_faults=int(fields[9]))
+    with suppress(OSError):
+        sample['wait_channel'] = (proc / 'wchan').read_text().strip()
+    with suppress(OSError, ValueError):
+        running, runnable_wait, slices = map(int, (proc / 'schedstat').read_text().split())
+        sample.update(running_ns=running, runnable_wait_ns=runnable_wait, run_slices=slices)
+    return sample
 
 
 def private_x11_keyboard_profile(environment, lease, server):
@@ -1218,7 +1232,8 @@ def main():
         remote_restarts = []
         remote_circuit_open = initial_remote_status in ('restart_limited', 'source_blocked')
         core_probe_sent_ns = None
-        next_core_probe_ns = time.monotonic_ns()
+        core_probe_written = False
+        next_core_probe_ns = last_core_check_ns = time.monotonic_ns()
         while True:
             if usage_process and manifest['usage_time_pid'] is not None and usage_process.poll() is not None:
                 (runtime/'usage-time.ready').unlink(missing_ok=True)
@@ -1252,6 +1267,8 @@ def main():
                 if manifest['widgets'] != widget_state:
                     manifest['widgets'] = widget_state
                     save_manifest()
+            core_check_gap_ns = now_ns - last_core_check_ns
+            last_core_check_ns = now_ns
             if core_probe_sent_ns is not None:
                 try:
                     response = core_health.recv(2)
@@ -1264,14 +1281,18 @@ def main():
                     core_unresponsive = True
                     manifest['session_failure'] = dict(component='compositor', pid=compositor.pid,
                                                        reason='health_timeout', probe_sent_ns=core_probe_sent_ns,
-                                                       detected_ns=now_ns)
-                    compositor.kill()
+                                                       probe_written=core_probe_written, detected_ns=now_ns,
+                                                       supervisor_check_gap_ns=core_check_gap_ns)
+                    try:
+                        manifest['session_failure']['process_sample'] = stalled_compositor_sample(compositor.pid)
+                    finally:
+                        compositor.kill()
                     raise RuntimeError("Compositor event loop did not answer its watchdog probe")
             elif now_ns >= next_core_probe_ns:
                 try:
-                    core_health.send(b'P')
+                    core_probe_written = core_health.send(b'P') == 1
                 except (BlockingIOError, ConnectionError):
-                    pass
+                    core_probe_written = False
                 core_probe_sent_ns = now_ns
             if logind_monitor and manifest['logind_lock_pid'] is not None and logind_monitor.poll() is not None:
                 manifest['logind_lock_pid'] = None

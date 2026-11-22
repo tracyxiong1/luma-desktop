@@ -137,6 +137,7 @@ def verify_exit(run, fault, previous, remote_input):
                  'live input reaches original Notes')
             core_pidfd = descriptors['compositor_pid']
             core_stat = Path('/proc', str(original['compositor_pid']), 'stat')
+            core_start_ticks = int(core_stat.read_text().rsplit(') ', 1)[1].split()[19])
             def core_stopped():
                 return core_stat.read_text().rsplit(') ', 1)[1].startswith('T ')
             if fault == 'core_stall':
@@ -203,6 +204,10 @@ def verify_exit(run, fault, previous, remote_input):
                 assert failure['component'] == 'compositor' and failure['pid'] == original['compositor_pid']
                 assert failure['reason'] == 'health_timeout'
                 assert 5_000_000_000 <= failure['detected_ns'] - failure['probe_sent_ns'] < 7_000_000_000
+                assert failure['probe_written'] and failure['supervisor_check_gap_ns'] > 0
+                sample = failure['process_sample']
+                assert sample['start_ticks'] == core_start_ticks and sample['state'] == 'T', sample
+                assert failure['detected_ns'] <= sample['monotonic_ns'] <= terminal['session_finished_ns']
                 if remote_input:
                     assert remote['reason'] == 'compositor_unresponsive' and not remote['acknowledged']
             else:
