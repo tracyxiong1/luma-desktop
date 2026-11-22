@@ -233,7 +233,10 @@ async function localOffer(peer, address, turn, signal) {
     return fields.slice(0, 8).join(' ');
   }));
   if (!candidates.size) throw new Error('No local ICE candidate');
-  const sdp = lines.filter(line => !line.startsWith('a=candidate:') && line !== 'a=end-of-candidates')
+  const mediaStart = lines.findIndex(line => line.startsWith('m='));
+  // Firefox can include a session default above its explicit receive-only video section.
+  const sdp = lines.filter((line, index) => !line.startsWith('a=candidate:') && line !== 'a=end-of-candidates'
+      && !(index < mediaStart && line === 'a=sendrecv'))
     .map(line => line.startsWith('c=') ? 'c=IN IP4 0.0.0.0'
       : line.startsWith('a=rtcp:') ? 'a=rtcp:9 IN IP4 0.0.0.0'
       : line.replace(/^m=video [0-9]+ /, 'm=video 9 '));

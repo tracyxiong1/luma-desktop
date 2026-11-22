@@ -241,7 +241,7 @@ def expire_gateway_control(page, run, request, events, worker, link, proxy):
 
 def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False,
                    turn_fixture=None, turn_config=None, hold_seconds=0, control_request=None, presentation_stall=False,
-                   owner_timeout_request=None):
+                   owner_timeout_request=None, firefox_executable=None):
     with ExitStack() as stack:
         link = (run / 'remote-url').read_text().strip()
         fault_proxy = None
@@ -249,7 +249,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             fault_proxy = FaultProxy(urlsplit(link).port)
             stack.callback(fault_proxy.close)
             link = fault_proxy.url(link)
-        executable = '/usr/bin/chromium'
+        executable = firefox_executable or '/usr/bin/chromium'
         expected_video = {'address': ADDRESS}
         network_report = None
         turn_transport = json.loads(turn_config.read_text())['transport'] if turn_config else None
@@ -269,7 +269,8 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             home = turn_browser_home(output)
             browser_env = dict(browser_env, HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'),
                                XDG_CONFIG_HOME=str(home / '.config'), XDG_CACHE_HOME=str(home / '.cache'))
-        browser = playwright.chromium.launch(executable_path=executable, env=browser_env)
+        browser_type = playwright.firefox if firefox_executable else playwright.chromium
+        browser = browser_type.launch(executable_path=executable, env=browser_env)
         stack.callback(browser.close)
         page = browser.new_page(viewport={'width': 1440, 'height': 920})
         if split_network:
@@ -306,6 +307,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             })();""")
         base = link.split('/#', 1)[0]
         offers, replies, leases = [], [], []
+        offer_responses = []
         watched = set()
         gate_events = run / 'remote-input.jsonl'
 
@@ -334,6 +336,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         def response_received(response):
             if urlsplit(response.url).path == '/video/offer':
                 replies.append(response.status)
+                offer_responses.append(response)
 
         page.on('websocket', socket_opened)
         page.on('request', request_sent)
@@ -356,10 +359,20 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         workers = []
 
         def start():
+            response_count = len(offer_responses)
             button.click()
             try:
                 wait(lambda: button.get_attribute('aria-pressed') == 'true', 'visible WebRTC video', 12)
             except AssertionError as error:
+                if len(offer_responses) > response_count and offer_responses[-1].status >= 400:
+                    lines = offers[-1]['offer'].splitlines()
+                    detail = {'response': offer_responses[-1].json(),
+                              'media': [line for line in lines if line.startswith('m=')],
+                              'directions': [line for line in lines if line in
+                                             ('a=recvonly', 'a=sendrecv', 'a=sendonly', 'a=inactive')],
+                              'candidate_foundations': [line.split()[0] for line in lines
+                                                        if line.startswith('a=candidate:')]}
+                    (output / 'rejected-offer.json').write_text(json.dumps(detail) + '\n')
                 raise AssertionError(f'{error}; HTTP statuses={replies}; '
                                      f'status={page.locator("#video-status").text_content()}; '
                                      f'ICE={page.evaluate("globalThis.iceDiagnostics || []")}') from error
@@ -437,6 +450,10 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         key(2, True)
         page.screenshot(path=str(output / '01-direct-video.png'))
         initial = offers[0]
+        sending = initial['offer'].replace('a=recvonly', 'a=sendrecv')
+        assert sending != initial['offer']
+        forbidden = post('/video/offer', {**initial, 'id': str(uuid4()), 'offer': sending})
+        assert forbidden.status == 400 and forbidden.json()['error'] == 'video_offer'
         forbidden_addresses = ('192.0.2.1', ADDRESS) if split_network else ('192.0.2.1',)
         for address in forbidden_addresses:
             replaced = re.sub(r'(a=candidate:[^\r\n]* )' + re.escape(client_address) + r' ',
@@ -667,6 +684,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 'lock_notice_to_rfb_ms': lock_notice_ms,
                 'worker_exits_on_gateway_crash': True, 'udp_bound_only_to_configured_address': True,
                 'worker_uses_selected_media_runtime_and_session_registry': True,
+                'sending_media_rejected': True,
                 'authentication_origin_candidate_and_stale_attempt_checks': True}}
         if network_report is not None:
             outcome['split_network'] = network_report

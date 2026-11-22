@@ -206,7 +206,7 @@ def video_receiver(session, size, browser_env, retransmission):
 
 def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission, installed_bundle,
             split_network, turn_fixture, turn_transport, hold_seconds, control_blackhole, presentation_stall,
-            owner_timeout):
+            owner_timeout, firefox_executable):
     use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
@@ -290,7 +290,8 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
                     outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands,
                                                   media_runtime, split_network, turn_fixture, turn_config,
                                                   hold_seconds, control.request if control_blackhole else None,
-                                                  presentation_stall, control.request if owner_timeout else None))
+                                                  presentation_stall, control.request if owner_timeout else None,
+                                                  firefox_executable))
             elif switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
@@ -349,6 +350,8 @@ def main():
                         help='withhold video frame callbacks while RTP keeps arriving')
     parser.add_argument('--owner-timeout', action='store_true',
                         help='withhold compositor replies through gateway timeout and verify supervised recovery')
+    parser.add_argument('--firefox-executable', type=Path,
+                        help='use this Playwright-compatible Firefox for the same-host gateway checks')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
@@ -371,6 +374,10 @@ def main():
         parser.error('--presentation-stall requires --gateway-signaling')
     if args.owner_timeout and (not args.gateway_signaling or args.control_blackhole):
         parser.error('--owner-timeout requires --gateway-signaling without --control-blackhole')
+    if args.firefox_executable:
+        args.firefox_executable = args.firefox_executable.resolve()
+        if not args.gateway_signaling or args.split_network or not args.firefox_executable.is_file():
+            parser.error('--firefox-executable requires a browser binary and same-host --gateway-signaling')
     origin = os.environ.get('LUMA_ORIGIN_NETNS')
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:
@@ -388,7 +395,7 @@ def main():
         result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
                               not args.without_rtx, args.installed_bundle, args.split_network, args.turn_fixture,
                               args.turn_transport, args.video_hold_seconds, args.control_blackhole,
-                              args.presentation_stall, args.owner_timeout),
+                              args.presentation_stall, args.owner_timeout, args.firefox_executable),
                       passed=True)
     except Exception as error:
         result['error'] = repr(error)
