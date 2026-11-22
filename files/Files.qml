@@ -41,6 +41,9 @@ ApplicationWindow {
         property int row: -1
         property int generation: -1
         property string mode: ""
+        property bool probeAttempted: false
+        property bool checkingTab: false
+        property var probeSource: null
         property var rowAt: function(event) { return -1; }
         readonly property bool showingTarget: containsDrag && generation === browser.generation
         function offersCopy(drag) {
@@ -53,31 +56,60 @@ ApplicationWindow {
             generation = -1
             mode = ""
         }
+        function resetDrag() {
+            if (checkingTab) browser.cancelDropTabProbe(area)
+            checkingTab = false
+            probeAttempted = false
+            probeSource = null
+            clearTarget()
+        }
+        function showTarget(index, action) {
+            row = index
+            generation = browser.generation
+            mode = action
+        }
         function updateTarget(drag, entering) {
             const index = rowAt(drag)
             const supported = offersCopy(drag)
             const action = supported ? fileTasks.hoverFileDrop(area, tabId, index, drag.source || null) : ""
             if (action.length) {
-                row = index
-                generation = browser.generation
-                mode = action
+                showTarget(index, action)
                 drag.accept(Qt.CopyAction)
             } else {
                 clearTarget()
-                // Keep tracking a matching drag across invalid file rows.
-                if (supported && entering) drag.accept(Qt.CopyAction)
+                if (supported && tabId && !probeAttempted) {
+                    probeAttempted = true
+                    probeSource = drag.source || null
+                    checkingTab = true
+                    if (!browser.probeDropTab(area, tabId)) checkingTab = false
+                }
+                // Keep receiving events during a probe or across an invalid row.
+                if (supported && (entering || checkingTab)) drag.accept(Qt.CopyAction)
                 else drag.accepted = false
+            }
+        }
+        Connections {
+            target: browser
+            enabled: area.checkingTab
+            function onTabDropProbeFinished(identity) {
+                if (identity !== area.tabId) return
+                area.checkingTab = false
+                if (area.containsDrag && !root.chromeBlocked && !previewDialog.visible) {
+                    const action = fileTasks.hoverFileDrop(area, area.tabId, -1, area.probeSource)
+                    if (action.length) area.showTarget(-1, action)
+                }
+                area.probeSource = null
             }
         }
         onEntered: drag => updateTarget(drag, true)
         onPositionChanged: drag => updateTarget(drag, false)
-        onExited: clearTarget()
+        onExited: resetDrag()
         onDropped: drop => {
             if (offersCopy(drop) && fileTasks.dropFiles(area, tabId, rowAt(drop), drop.source || null,
                                                        drop.getDataAsArrayBuffer("text/uri-list")))
                 drop.accept(Qt.CopyAction)
             else drop.accepted = false
-            clearTarget()
+            resetDrag()
         }
     }
     Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }

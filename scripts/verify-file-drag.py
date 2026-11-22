@@ -24,7 +24,7 @@ helpers = application.helpers
 
 
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
-             folder_row=False, move=False, tab_drop=False):
+             folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -36,8 +36,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
     def window(window_id):
         return next(w for w in desk.state()['windows'] if w['id'] == window_id)
 
-    files_id = desk.open_app('Files', application.FILES)['id']
-    application.expect_tabs(run, [source.parent], 0)
+    if restored_tabs:
+        files_id = wait(lambda: desk.window(application.FILES), 'the profile reopens Files')['id']
+    else:
+        files_id = desk.open_app('Files', application.FILES)['id']
+        application.expect_tabs(run, [source.parent], 0)
     title = 'Luma X11 Probe' if xwayland else 'Luma GTK Probe'
     gtk_id = wait(lambda: next((w['id'] for w in desk.state()['windows']
                                if w['title'] == title and w['buffer']), None), 'GTK mapped')
@@ -87,16 +90,19 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
     if tab_drop:
         target = source.parent/'Destination'
-        target.mkdir()
         activate(files_id)
-        application.navigate(desk, source)
-        application.expect_tabs(run, [source], 0)
-        desk.send('key', 'ctrl+t')
-        application.expect_tabs(run, [source, source], 1)
-        application.navigate(desk, target)
         paths = [source, target]
-        application.expect_tabs(run, paths, 1)
-        desk.send('key', 'ctrl+Tab')
+        if restored_tabs:
+            paths += [source.parent/'Locked', source.parent/'Missing']
+        else:
+            target.mkdir()
+            application.navigate(desk, source)
+            application.expect_tabs(run, [source], 0)
+            desk.send('key', 'ctrl+t')
+            application.expect_tabs(run, [source, source], 1)
+            application.navigate(desk, target)
+            application.expect_tabs(run, paths, 1)
+            desk.send('key', 'ctrl+Tab')
         application.expect_tabs(run, paths, 0)
 
         first = source/'a #%.txt'
@@ -116,24 +122,30 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                        'the source row is drawn')
             return point(files_id, row['geometry'], .4)
 
-        def tab_point():
+        def tab_point(index=1):
             ui = files()['ui']
-            tab = next((t for t in ui.get('tabTargets', []) if t['index'] == 1), None)
+            tab = next((t for t in ui.get('tabTargets', []) if t['index'] == index), None)
             if tab:
                 return point(files_id, tab['geometry'])
             # The older build has two 100px tabs and exposes only the strip.
             return point(files_id, ui['tabs'], 154/ui['tabs']['width'])
 
-        def highlighted(mode):
-            return any(t['index'] == 1 and t['mode'] == mode for t in files()['ui'].get('tabTargets', []))
+        def highlighted(mode, index=1):
+            return any(t['index'] == index and t['mode'] == mode for t in files()['ui'].get('tabTargets', []))
 
-        def start_local(path, moving=False):
+        def start_local(path, moving=False, index=1, stationary=False):
             origin = row_point(path)
             desk.send('mousemove', *origin)
             wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches Files')
             if moving:
                 desk.send('keydown', 'Shift_L')
-            drag(origin, tab_point(), None)
+            target_point = tab_point(index)
+            if stationary:
+                x, y = origin
+                desk.send('mousedown', 1, 'sleep', .06, 'mousemove', x+25, y)
+                desk.send('sleep', .12, 'mousemove', *target_point)
+            else:
+                drag(origin, target_point, None)
 
         def finish(moving=False):
             desk.send('mouseup', 1)
@@ -141,15 +153,65 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                 desk.send('keyup', 'Shift_L')
             wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the drag no longer has a pointer grab')
 
+        if probe_gate:
+            batches = {batch['id'] for batch in files()['batches']}
+            (probe_gate/'arm').write_text('cancel')
+            start_local(first, stationary=True)
+            held = wait(lambda: helpers.read(probe_gate/'cancel.json'), 'actual filesystem probe pauses before stat')
+            assert highlighted('')
+            if desk.remote:
+                desk.remote.close(control)
+            else:
+                finish()
+
+            def reader_retired():
+                try:
+                    stat = Path(f'/proc/{held["pid"]}/stat').read_text().rsplit(') ', 1)[1].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    return True
+                return stat[0] == 'Z' or stat[19] != held['start_ticks']
+
+            wait(reader_retired, 'the actual pending probe process is retired')
+            assert first.exists() and not list(target.iterdir())
+            assert {batch['id'] for batch in files()['batches']} == batches
+            if desk.remote:
+                desk.remote = RemoteInput(desk.session, run, control)
+                activate(files_id)
+            record('releasing or disconnecting with the metadata probe still paused creates no batch')
+            (probe_gate/'arm').write_text('allow')
+
         generation = files()['generation']
-        start_local(first)
+        start_local(first, stationary=restored_tabs)
+        if probe_gate:
+            wait(lambda: helpers.read(probe_gate/'allow.json'), 'fresh gesture pauses its own metadata probe')
+            assert highlighted('')
+            (probe_gate/'release-allow').touch()
         if 'tabTargets' in files()['ui']:
             wait(lambda: highlighted('copy'), 'the inactive tab highlights the copy target')
+        if probe_gate:
+            (probe_gate/'arm').unlink()
+            record('the same stationary pointer highlights after the real metadata response arrives')
+        if restored_tabs:
+            assert any(e['event'] == 'drop_tab_checked' and e['tab'] == 2 for e in files()['events'])
+            assert files()['active'] == 0 and files()['generation'] == generation
         finish()
         wait(lambda: (target/first.name).exists() and settled(generation), 'drop copies into the inactive tab directory')
         assert first.stat().st_ino == initial_inode and (target/first.name).read_bytes() == first.read_bytes()
         application.expect_tabs(run, paths, 0)
         record('a Files drag copies to an inactive tab without switching away from the source')
+        if restored_tabs:
+            original_batches = {batch['id'] for batch in files()['batches']}
+            for index in (2, 3):
+                start_local(first, index=index)
+                checked = wait(lambda: next((e for e in files()['events']
+                                              if e['event'] == 'drop_tab_checked' and e['tab'] == index+1), None),
+                               'the hovered restored directory check completes')
+                assert not checked['writable']
+                assert highlighted('', index)
+                finish()
+            assert not list(paths[2].iterdir()) and not paths[3].exists() and first.exists()
+            assert {batch['id'] for batch in files()['batches']} == original_batches
+            record('restored read-only and missing directories do not advertise a drop or create tasks')
 
         generation = files()['generation']
         start_local(second, moving=True)
@@ -196,7 +258,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         desk.send('key', 'ctrl+Tab')
         application.expect_tabs(run, paths, 1)
-        desk.send('key', 'ctrl+Tab')
+        desk.send('key', 'ctrl+shift+Tab')
         application.expect_tabs(run, paths, 0)
         start_local(second, moving=True)
         wait(lambda: highlighted('move'), 'reopening the tab accepts the new directory identity')
@@ -797,6 +859,8 @@ def main():
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
     parser.add_argument('--tab-drop', action='store_true', help='copy and move into an inactive Files tab')
+    parser.add_argument('--restored-tab-drop', action='store_true', help='exercise directory tabs restored from a profile')
+    parser.add_argument('--hold-tab-probe', action='store_true', help='hold the actual restored-tab metadata reader')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='run the same interaction against a verified installed bundle')
     backend = parser.add_mutually_exclusive_group()
@@ -808,7 +872,12 @@ def main():
         parser.error('--folder-row exercises a regular GTK source; use --xwayland-source for X11')
     if args.move and (args.folder_row or args.xwayland_source or args.xwayland_incremental):
         parser.error('--move uses a Files source; use --xwayland for an X11 comparison target')
-    if args.tab_drop and (args.folder_row or args.move or args.xwayland or args.xwayland_incremental):
+    if args.tab_drop and args.restored_tab_drop:
+        parser.error('choose whether to create or restore tabs')
+    if args.hold_tab_probe and not args.restored_tab_drop:
+        parser.error('--hold-tab-probe requires --restored-tab-drop')
+    tab_drop = args.tab_drop or args.restored_tab_drop
+    if tab_drop and (args.folder_row or args.move or args.xwayland or args.xwayland_incremental):
         parser.error('--tab-drop runs separately, with an optional --xwayland-source')
     xwayland_source = args.xwayland_source or args.xwayland_incremental
     xwayland = args.xwayland or xwayland_source
@@ -835,10 +904,57 @@ def main():
                           (external, ['外部.txt', os.fsdecode(b'drag-\xff')])):
         for name in names:
             (folder/name).write_bytes(b'isolated file drop\x00'+os.fsencode(name))
+    if args.restored_tab_drop:
+        from profile_record import write_private_json
+        from session_profile import SessionProfile
+
+        target, locked, missing = (home/name for name in ('Destination', 'Locked', 'Missing'))
+        target.mkdir()
+        locked.mkdir(mode=0o555)
+        tabs = [application.tab_history(path) for path in (source, target, locked, missing)]
+        profile = SessionProfile(base/'profile')
+        try:
+            write_private_json(profile.path/'state/files-tabs.json',
+                               application.tab_record(application.tab_window(1, 0, *tabs)))
+            write_private_json(profile.path/'state/applications.json',
+                               dict(version=1, applications=[application.FILES_ID]))
+        finally:
+            profile.close()
     payload = ''.join(path.as_uri()+'\r\n' for path in sorted(external.iterdir()))
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
+    probe_gate = None
+    if args.hold_tab_probe:
+        probe_gate = base/'tab-probe-gate'
+        probe_gate.mkdir()
+        hook = probe_gate/'sitecustomize.py'
+        hook.write_text('''import json
+import os
+from pathlib import Path
+import sys
+import time
+
+if sys.argv[0].endswith('/files/scan.py'):
+    original = os.stat
+    root = Path(GATE)
+    entered = False
+
+    def stat(path, *args, **kwargs):
+        global entered
+        if not entered and str(path) == TARGET and (root/'arm').is_file():
+            entered = True
+            step = (root/'arm').read_text()
+            ticks = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]
+            (root/(step+'.json')).write_text(json.dumps(dict(pid=os.getpid(), start_ticks=ticks)))
+            deadline = time.monotonic() + 20
+            while not (root/('release-'+step)).is_file() and time.monotonic() < deadline:
+                time.sleep(.01)
+        return original(path, *args, **kwargs)
+
+    os.stat = stat
+'''.replace('GATE', repr(str(probe_gate))).replace('TARGET', repr(str(home/'Destination'))))
+        file_drag_env['PYTHONPATH'] = str(probe_gate)
     if bundle:
         file_drag_env.update(LUMA_ENV_ROOT='',
                              LUMA_QT_RUNTIME_PREFIX=str(session_root/'.local/qt-wayland'))
@@ -855,11 +971,13 @@ def main():
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
                   xwayland_source=xwayland_source, incremental=args.xwayland_incremental,
                   folder_row=args.folder_row,
-                  move=args.move, tab_drop=args.tab_drop,
+                  move=args.move, tab_drop=tab_drop, restored_tabs=args.restored_tab_drop,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     if bundle:
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if probe_gate:
+        result['private_probe_hook_sha256'] = hashlib.sha256(hook.read_bytes()).hexdigest()
 
     def record(name):
         result['checks'].append(dict(name=name,passed=True))
@@ -867,6 +985,7 @@ def main():
 
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                            restore_apps=args.restored_tab_drop,
                             extra_args=flags, extra_env=file_drag_env, session_root=session_root) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if bundle:
@@ -876,7 +995,7 @@ def main():
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
-                             args.folder_row, args.move, args.tab_drop)
+                             args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate)
                     if bundle:
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')

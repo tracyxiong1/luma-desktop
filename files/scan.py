@@ -172,6 +172,17 @@ def main():
     try:
         path = request['path']
         folder = os.stat(path)
+        if request.get('drop_probe'):
+            if not stat.S_ISDIR(folder.st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, 'The drop destination is not a directory.')
+            if not access(path, os.R_OK | os.X_OK):
+                raise PermissionError(errno.EACCES, 'The drop destination could not be accessed.')
+            read_only = not access(path, os.W_OK)
+            if not os.path.samestat(folder, os.stat(path)):
+                raise OSError(errno.ESTALE, 'The drop destination changed during the check.')
+            emit(dict(event='drop_probe', read_only=read_only,
+                      directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino)))
+            return 0
         watched, watch_error = watch(path)
         entries, read_only = checked_scan(request, folder)
         emit(dict(event='begin', count=len(entries)))

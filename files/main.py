@@ -65,6 +65,7 @@ class Browser(QAbstractListModel):
     changed = Signal()
     pathChanged = Signal()
     tabsChanged = Signal()
+    tabDropProbeFinished = Signal(int)
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
@@ -98,6 +99,7 @@ class Browser(QAbstractListModel):
         self.current.loading = True
         self._next_id, self._generation = len(self._tabs) + 1, 0
         self._process = None
+        self._tab_probe = None
         self._readers, self._closing = set(), False
         self._places, self.ui, self.events = [], {}, []
         self._refresh = QTimer(self)
@@ -283,11 +285,84 @@ class Browser(QAbstractListModel):
         self.current.loading = False
         self.current.watching = False
 
+    def retire_reader(self, process):
+        self._readers.discard(process)
+        if shiboken6.isValid(process):
+            process.deleteLater()
+        if self.closingReady:
+            self.changed.emit()
+            QTimer.singleShot(0, self.closeReady.emit)
+
+    def cancel_tab_probe(self):
+        probe, self._tab_probe = self._tab_probe, None
+        if probe is not None:
+            probe[1].kill()
+
+    @Slot(QObject)
+    def cancelDropTabProbe(self, area):
+        if self._tab_probe is not None and self._tab_probe[2] is area:
+            self.cancel_tab_probe()
+
+    @Slot(QObject, int, result=bool)
+    def probeDropTab(self, area, identity):
+        tab = self.tab_by_id(identity)
+        if (self._closing or tab is None or tab is self.current or tab.loading
+                or tab.directory_identity is not None):
+            return False
+        if self._tab_probe is not None:
+            if self._tab_probe[0] is tab and self._tab_probe[2] is area:
+                return True
+            self.cancel_tab_probe()
+        process = QProcess(self)
+        path = tab.path
+        probe = (tab, process, area)
+        self._tab_probe = probe
+        self._readers.add(process)
+        request = dict(path=path, parent_pid=os.getpid(), drop_probe=True)
+
+        def started():
+            if self._tab_probe is not probe:
+                process.kill()
+                return
+            process.write(json.dumps(request).encode() + b'\n')
+            process.closeWriteChannel()
+
+        def finished(code):
+            if self._tab_probe is probe:
+                self._tab_probe = None
+                if (not self._closing and self.tab_by_id(identity) is tab and tab is not self.current
+                        and tab.path == path and tab.directory_identity is None):
+                    if code == 0:
+                        try:
+                            reply = json.loads(bytes(process.readAllStandardOutput()))
+                            if reply['event'] == 'drop_probe':
+                                tab.directory_identity = reply['directory_identity']
+                                tab.read_only = reply['read_only']
+                        except (ValueError, KeyError, TypeError):
+                            pass
+                    self.events.append(dict(event='drop_tab_checked', tab=identity,
+                                            writable=bool(tab.directory_identity and not tab.read_only)))
+                    self.publish()
+                    self.tabDropProbeFinished.emit(identity)
+            self.retire_reader(process)
+
+        def error(kind):
+            if kind == QProcess.FailedToStart:
+                finished(-1)
+
+        process.started.connect(started)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(error)
+        process.start(sys.executable, [str(Path(__file__).with_name('scan.py'))])
+        return True
+
     @Slot()
     def refresh(self):
         if self._closing: return
         self.cancel()
         tab = self.current
+        if self._tab_probe is not None and self._tab_probe[0] is tab:
+            self.cancel_tab_probe()
         tab.loading, tab.error = True, ''
         self._generation += 1
         generation = self._generation
@@ -372,18 +447,12 @@ class Browser(QAbstractListModel):
                 self._process = None
                 tab.watching = False
                 self.publish()
-            retire()
-        def retire():
-            self._readers.discard(process)
-            if shiboken6.isValid(process): process.deleteLater()
-            if self.closingReady:
-                self.changed.emit()
-                QTimer.singleShot(0, self.closeReady.emit)
+            self.retire_reader(process)
         def error(_error):
             if not complete: fail('Could not load this folder. Refresh to try again.')
             if _error == QProcess.FailedToStart and process.state() == QProcess.NotRunning:
                 if live(): self._process = None
-                retire()
+                self.retire_reader(process)
         process.readyReadStandardOutput.connect(receive)
         process.finished.connect(finished)
         process.errorOccurred.connect(error)
