@@ -29,11 +29,13 @@ def exercise_file_types(desk, orca, record):
     wait(lambda: current()['ui']['finder']['field']['focused'], 'global Settings search is focused')
     desk.send('type', '--clearmodifiers', '--', 'file type association')
     wait(lambda: current()['ui']['finder']['names'] == ['Default Applications'], 'default applications result')
+    checkpoint = orca.checkpoint()
     desk.send('key', 'Return')
     wait(lambda: (state := current())['ui']['section'] == 'applications'
          and state['ui']['defaults']['search']['focused']
          and state['defaults']['type_count'] > 0 and not state['defaults']['busy'],
          'file type search is focused and the MIME catalog is available')
+    orca.hear(checkpoint, 'Search default application file types')
 
     def results(query, populated):
         desk.send('key', 'ctrl+a')
@@ -60,8 +62,10 @@ def exercise_file_types(desk, orca, record):
         record('Orca reads the selected type and its position',
                speech=orca.hear(checkpoint, f'{name}. {position} of {len(entries)}'))
 
+    checkpoint = orca.checkpoint()
     desk.send('key', 'shift+Tab')
     wait(lambda: current()['ui']['defaults']['search']['focused'], 'Shift+Tab returns to the file type filter')
+    orca.hear(checkpoint, 'Search default application file types')
     checkpoint = orca.checkpoint()
     results('zzzz-no-luma-file-type', populated=False)
     record('Orca speaks when no file types match', speech=orca.hear(checkpoint, 'No matching file types.'))
