@@ -31,10 +31,26 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
+def wait_for_idle(control):
+    last_count = None
+    stable_since = time.monotonic()
+
+    def settled():
+        nonlocal last_count, stable_since
+        count = control.request('metrics')['rendered_frames']
+        now = time.monotonic()
+        if count != last_count:
+            last_count, stable_since = count, now
+        return now - stable_since >= .5
+
+    wait(settled, 'visible desktop finishes repainting before the idle sample')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--seconds', type=float, default=5)
+    parser.add_argument('--expect-retained-host', action='store_true')
     args = parser.parse_args()
     if not 5 <= args.seconds <= 30:
         parser.error('seconds must be in 5..30')
@@ -77,7 +93,7 @@ def main():
                 configuration = control.request('configure_output', width=1280, height=800, scale=scale)
                 assert configuration['status'] == 'accepted', configuration
                 wait(lambda: control.state()['state']['outputs'][0]['configuration_id'] == configuration['configuration_id'], 'output')
-                time.sleep(.5)
+                wait_for_idle(control)
                 assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
                 before = control.request('metrics')['rendered_frames']
                 time.sleep(1.2)
@@ -120,6 +136,14 @@ def main():
                         'cpu_seconds_during_polling': cpu, 'polling_wall_seconds': elapsed, 'timing_us': timing,
                         'samples': records, 'polls': polls, 'trace_total': trace['total'], 'trace_capacity': 128,
                         'overwritten': trace['overwritten']}
+                retained = [item['retained_host_damage'] for item in records if 'retained_host_damage' in item]
+                if retained:
+                    case['retained_host'] = {'frames': len(retained),
+                        'damage_pixels': summary([row['damaged_pixels'] for row in retained])}
+                if args.expect_retained_host:
+                    assert len(retained) == len(records)
+                    assert all(row['target_pixels'] == 1280 * 800 * scale**2 for row in retained)
+                    assert any(0 < row['damaged_pixels'] < row['target_pixels'] for row in retained)
                 result['cases'].append(case)
                 image = capture(session['display'], session['xauthority'], run / f'frame-{scale}x.png', session['host_window'])
                 geometry = next(w for w in control.state()['state']['windows'] if w['pid'] == fixture.pid)
