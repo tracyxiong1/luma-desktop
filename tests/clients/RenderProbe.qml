@@ -35,6 +35,10 @@ ApplicationWindow {
             }
         }
         Text { x: 248; y: 18; text: "Native Qt / frame " + root.sequence; font.pixelSize: 18; color: "#252b34" }
+        MouseArea {
+            x: 640; y: 8; width: 244; height: 36
+            onPressed: root.startSystemMove()
+        }
         Column {
             x: 24; y: 72; spacing: 14
             Repeater {

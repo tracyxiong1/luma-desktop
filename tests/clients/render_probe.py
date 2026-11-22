@@ -9,7 +9,7 @@ from qt_bootstrap import prepare_python_qt
 
 prepare_python_qt()
 
-from PySide6.QtCore import QObject, QSocketNotifier, QUrl, Slot
+from PySide6.QtCore import QObject, QSocketNotifier, QTimer, QUrl, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
@@ -42,14 +42,29 @@ class Timing(QObject):
         temporary.replace(self.path)
 
 
-app = QGuiApplication(sys.argv)
-app.setDesktopFileName('org.luma.RenderProbe')
-app.setApplicationName('Luma Render Probe')
+workload = sys.argv[1:] == ['--background-load']
+app = QGuiApplication(sys.argv[:1] if workload else sys.argv)
+app.setDesktopFileName('org.luma.LatencyLoad' if workload else 'org.luma.RenderProbe')
+app.setApplicationName('Luma Latency Load' if workload else 'Luma Render Probe')
 engine = QQmlApplicationEngine()
 timing_path = os.environ.get('LUMA_RENDER_PROBE_TIMING')
 timing = Timing(timing_path) if timing_path else None
 engine.rootContext().setContextProperty('probeTiming', timing)
-engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('RenderProbe.qml'))))
+engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('LatencyLoad.qml' if workload else 'RenderProbe.qml'))))
 if not engine.rootObjects():
     raise SystemExit(1)
+if workload:
+    windows = engine.rootObjects()[0].property('motionWindows').toVariant()
+    tick = QTimer()
+    tick.setInterval(33)
+
+    def animate():
+        for window in windows:
+            window.setProperty('sequence', window.property('sequence') + 1)
+        sequence = windows[0].property('sequence')
+        if sequence % 60 == 0:
+            print(sequence, [window.property('lastSwap') for window in windows], flush=True)
+
+    tick.timeout.connect(animate)
+    tick.start()
 raise SystemExit(app.exec())
