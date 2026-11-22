@@ -418,6 +418,8 @@ python3 scripts/verify-remote-owner.py
 每条浏览器连接的待确认画面数据限制在 256 KiB 内，减少窄带下的探测与画面排队。Chromium 和 Firefox 已在每向 2 Mbit/s 的隔离链路实测 2560×1600 无损画面与键入回显。[高像素密度窄带验证](docs/verification/2026-11-06-m1-remote-health.md#高像素密度窄带传输)
 双向和单向网络黑洞及 80 ms 注入往返延迟已有功能证据。完整网络故障矩阵、端到端延迟和 GPU 仍待验收。
 
+WebRTC 会话的控制通道中断时，网关先让合成器释放旧租约的键鼠，再等待媒体进程退出。Chromium 已实测控制断流期间视频仍能解码，随后同页重连到原窗口，旧连接中的迟到输入不会释放新租约的键鼠。[视频会话断线验证](docs/verification/2026-11-23-m1-video-control-retirement.md)
+
 实时视频原型在私有网络命名空间中捕获独立 Luma 会话的合成器输出。Chromium 已通过 WebRTC 解码
 1280×800 VP8 画面。同源对照中，Hextile 保留了细文字和红蓝单像素条纹，VP8 采到更多运动更新。
 私有丢包链路实测收到 RTP 重传，运动更新得到改善。显式配置本机私有 IPv4 地址后，认证页面提供实时画面按钮，信令和视频进程均绑定当前 RFB 租约。[同机直连验证](docs/verification/2026-11-22-m0-webrtc-live.md#网关信令与租约)
