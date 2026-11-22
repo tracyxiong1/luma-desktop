@@ -78,6 +78,7 @@ ApplicationWindow {
                 Math.max(0, dockApplications.contentWidth - dockApplications.width)))
         }
         control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+        desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
         return true
     }
     function handleDockKey(control, event) {
@@ -94,16 +95,24 @@ ApplicationWindow {
         }
         event.accepted = direction !== 0 && moveDockFocus(control, direction)
     }
+    function recordDockKeyboardFocus() {
+        const control = desktop.rootFocused && dockControls().find(item => item.activeFocus)
+        desktop.recordDockKeyboardFocus(control ? control.dockKey : "", false)
+    }
+    onActiveFocusItemChanged: Qt.callLater(shellWindow.recordDockKeyboardFocus)
     Connections {
         target: desktop
         function onDockRootEntered() {
             // Only the real window-focus edge enters the Dock. A late control
             // snapshot never moves local focus, even while the root is active.
-            if (desktop.rootFocused)
+            if (desktop.rootFocused) {
                 launcherButton.forceActiveFocus(Qt.TabFocusReason)
+                shellWindow.recordDockKeyboardFocus()
+            }
         }
         function onRootFocusChanged() {
             if (!desktop.rootFocused) shellWindow.cancelDockPresses()
+            Qt.callLater(shellWindow.recordDockKeyboardFocus)
         }
     }
     function buttonGeometry(button, shown) {

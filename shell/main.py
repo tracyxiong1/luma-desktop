@@ -563,6 +563,7 @@ class Desktop(QObject):
         self.buffer = bytearray()
         self._clipboard_history = ClipboardHistory(self)
         self._switcher_ui = {}
+        self._dock_keyboard_focus = dict(key='', entry_generation='0', navigation=0)
         self._thumbnail_request = None
         self._menu_window = None
         self._top_panel_ui = {}
@@ -1126,6 +1127,7 @@ class Desktop(QObject):
                 catalog_query='??' if self._directory.contentSearch else '>>' if self._directory.automationMode else self._directory.query,
                 filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
+                dock_keyboard_focus=self._dock_keyboard_focus,
                 shell_root_focused=self._root_focused,
                 pointer_menu_arm=self._pointer_arm_last,
                 panel_entries={identity: receiver.snapshot() for identity, receiver in self._panel_entry_receivers.items()},
@@ -2078,6 +2080,17 @@ class Desktop(QObject):
         if os.environ.get('LUMA_SHELL_STATE_LOG') and layout != self._switcher_ui:
             self._switcher_ui = layout
             self.record_state()
+
+    @Slot(str, bool)
+    def recordDockKeyboardFocus(self, key, navigated):
+        if os.environ.get('LUMA_SHELL_STATE_LOG'):
+            # Layout snapshots can settle independently of the Qt key handler.
+            # Advance navigation only when that handler has applied it.
+            focus = dict(key=key, entry_generation=str(self._last_dock_entry_generation),
+                         navigation=self._dock_keyboard_focus['navigation'] + int(navigated))
+            if focus != self._dock_keyboard_focus:
+                self._dock_keyboard_focus = focus
+                QTimer.singleShot(0, self.record_state)
 
 
 class Probe(QObject):
