@@ -3,6 +3,7 @@ cmake-data=3.25.1-1
 extra-cmake-modules=5.103.0-1
 libarchive13=3.6.2-1+deb12u4
 libgraphene-1.0-dev=1.10.8-1
+libgtk-3-dev=3.24.38-2~deb12u3
 libgtk-4-dev=4.8.3+ds-2+deb12u1
 libjsoncpp25=1.9.5-4
 librhash0=1.4.3-3

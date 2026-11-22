@@ -1,0 +1,17 @@
+--- a/gtk3/fcitximcontext.cpp
++++ b/gtk3/fcitximcontext.cpp
+@@ -1092,6 +1092,14 @@
+         if (fcitxcontext->support_surrounding_text) {
+             flags |= (guint64)fcitx::FcitxCapabilityFlag_SurroundingText;
+         }
++#ifdef GDK_WINDOWING_X11
++        if (fcitxcontext->client_window != NULL &&
++            GDK_IS_X11_WINDOW(fcitxcontext->client_window)) {
++            // On XWayland the desktop withdraws keyboard focus when
++            // retiring a remote connection. Let this client clear preedit.
++            flags |= (guint64)fcitx::FcitxCapabilityFlag_ClientUnfocusCommit;
++        }
++#endif
+         if (fcitxcontext->is_wayland) {
+             flags |= (guint64)fcitx::FcitxCapabilityFlag_RelativeRect;
+         }

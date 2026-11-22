@@ -32,6 +32,7 @@ if [[ ! -e "$bundle" ]]; then
     mkdir -p "$src" "$deps" "$stage/package"
     tar -xJf "$cache/$archive" -C "$src" --strip-components=1
     patch --batch --fuzz=0 -d "$src" -p1 -i "$source_lock/0001-discard-x11-preedit-on-focus-out.patch"
+    patch --batch --fuzz=0 -d "$src" -p1 -i "$source_lock/0002-discard-gtk3-x11-preedit-on-focus-out.patch"
 
     extract_build_packages() (
         cd "$1"
@@ -80,10 +81,11 @@ if [[ ! -e "$bundle" ]]; then
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$deps/usr" \
             -DCMAKE_C_FLAGS="$prefix_map" -DCMAKE_CXX_FLAGS="$prefix_map" \
             -DX11_X11_INCLUDE_PATH="$deps/usr/include" -DX11_X11_LIB="$lib/libX11.so" \
-            -DENABLE_GTK2_IM_MODULE=OFF -DENABLE_GTK3_IM_MODULE=OFF -DENABLE_GIR=OFF \
+            -DENABLE_GTK2_IM_MODULE=OFF -DENABLE_GIR=OFF \
             -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_SKIP_RPATH=ON
-        cmake --build "$stage/build" --target im-fcitx5-gtk4 --parallel 8
+        cmake --build "$stage/build" --target im-fcitx5-gtk3 im-fcitx5-gtk4 --parallel 8
     )
+    install -D -m 755 "$stage/build/gtk3/im-fcitx5.so" "$stage/package/3.0.0/immodules/im-fcitx5.so"
     install -D -m 755 "$stage/build/gtk4/libim-fcitx5.so" "$stage/package/4.0.0/immodules/libim-fcitx5.so"
     cp -r "$src/LICENSES" "$stage/package/"
     /usr/bin/python3 "$runtime" --write-manifest "$stage/package"

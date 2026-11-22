@@ -10,6 +10,7 @@ import tempfile
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
+from fcitx_gtk4_runtime import GTK3_MODULE, load as load_fcitx_gtk
 from validation import path_identity, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
@@ -99,7 +100,7 @@ def exercise(desk, electron, backend, record):
              'Wayland Electron has a real Fcitx candidate popup and grab')
     else:
         maps = Path(f"/proc/{window['pid']}/maps").read_text()
-        assert '/3.0.0/immodules/im-fcitx5.so' in maps
+        assert str(load_fcitx_gtk()/GTK3_MODULE) in maps
         library = ROOT/'.local/compat/usr/lib/x86_64-linux-gnu/libFcitx5GClient.so.2'
         assert str(library.resolve(strict=True)) in maps
     desk.send('key', 'space')
@@ -138,7 +139,7 @@ def main():
         str(file.relative_to(ROOT)): hashlib.sha256(file.read_bytes()).hexdigest()
         for file in (PROBE, Path(__file__).resolve(), ROOT/'scripts/run-session.py',
                      ROOT/'crates/luma-compositor/src/xwayland.rs',
-                     ROOT/'scripts/validation_dock.py')
+                     ROOT/'scripts/validation_dock.py', ROOT/'scripts/fcitx_gtk4_runtime.py')
     })
 
     def record(name, **details):

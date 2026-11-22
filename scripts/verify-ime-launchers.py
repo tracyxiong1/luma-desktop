@@ -13,7 +13,7 @@ from application_dbus import DAEMON, bus_call
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
-from fcitx_gtk4_runtime import MODULE, load as load_fcitx_gtk4
+from fcitx_gtk4_runtime import GTK3_MODULE, MODULE, load as load_fcitx_gtk
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -67,6 +67,8 @@ def activate(application):
     else:
         window.add(entry)
 
+    preedit = None
+
     def record(*args):
         box = entry.get_allocation()
         temp = dest.with_suffix('.tmp')
@@ -76,11 +78,21 @@ def activate(application):
             'module': Gtk.Settings.get_default().get_property('gtk-im-module'),
             'environment_module': os.environ.get('GTK_IM_MODULE'),
             'xmodifiers': os.environ.get('XMODIFIERS'),
+            'preedit': preedit,
             'box': dict(x=box.x, y=box.y, width=box.width, height=box.height),
         }))
         temp.replace(dest)
 
     entry.connect('changed', record)
+    if toolkit == '3.0':
+        preedit = ''
+
+        def preedit_changed(_entry, value):
+            nonlocal preedit
+            preedit = value
+            record()
+
+        entry.connect('preedit-changed', preedit_changed)
     if toolkit == '4.0':
         def first_frame(widget, clock):
             if widget.get_width() <= 5:
@@ -169,11 +181,8 @@ def exercise(desk, record, toolkit):
             else:
                 libraries = GTK_COMPAT/'lib/x86_64-linux-gnu'
                 assert str((libraries/'libFcitx5GClient.so.2').resolve(strict=True)) in maps
-                if toolkit == '3.0':
-                    assert '/3.0.0/immodules/im-fcitx5.so' in maps
-                else:
-                    plugin = load_fcitx_gtk4()/MODULE
-                    assert str(plugin) in maps
+                plugin = load_fcitx_gtk() / (GTK3_MODULE if toolkit == '3.0' else MODULE)
+                assert str(plugin) in maps
                 owner = bus_call(bus, time.monotonic()+3, DAEMON, 'GetConnectionUnixProcessID',
                                  's', 'org.fcitx.Fcitx5')
                 assert owner == ['u', str(desk.session['ime_pid'])]
@@ -217,7 +226,7 @@ def check_reconnect_composition(desk, observations):
     desk.click(window, editor['box'])
     desk.send('key', 'ctrl+space')
     desk.send('type', '--clearmodifiers', '--', 'ceshi')
-    shown = wait(lambda: x11_candidate(desk), 'real GTK4 preedit candidate before disconnect')
+    shown = wait(lambda: x11_candidate(desk), 'real GTK preedit candidate before disconnect')
     assert shown['x11_owner']['pid'] == desk.session['ime_pid']
     observations['before_disconnect'] = SESSION['read'](path)['text']
     assert observations['before_disconnect'] == editor['text']
@@ -242,8 +251,13 @@ def check_reconnect_composition(desk, observations):
         )
         assert observations['after_new_space'] == editor['text']+' ', observations
         desk.send('key', 'BackSpace')
+        wait(lambda: SESSION['read'](path)['text'] == editor['text'], 'Backspace restores the confirmed text')
         desk.send('type', '--clearmodifiers', '--', 'nihao')
         wait(lambda: x11_candidate(desk), 'a new composition opens its own candidate')
+        if editor['preedit'] is not None:
+            observations['fresh_preedit'] = wait(
+                lambda: value if (value := SESSION['read'](path)['preedit']).replace(' ', '') == 'nihao' else None,
+                'all fresh Pinyin keys reach GTK3')
         desk.send('key', 'space')
         observations['after_fresh_commit'] = wait(
             lambda: text if (text := SESSION['read'](path)['text']) == '你好你好' else None,
@@ -259,10 +273,10 @@ def main():
     parser.add_argument('--toolkit', choices=('3.0', '4.0'), default='3.0')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--check-reconnect-composition', action='store_true',
-                        help='require a new RFB lease to discard uncommitted GTK4 XWayland text')
+                        help='require a new RFB lease to discard uncommitted XWayland text')
     args = parser.parse_args()
-    if args.check_reconnect_composition and (args.toolkit != '4.0' or not args.remote_input):
-        parser.error('--check-reconnect-composition requires --toolkit 4.0 and --remote-input')
+    if args.check_reconnect_composition and not args.remote_input:
+        parser.error('--check-reconnect-composition requires --remote-input')
     base = Path(tempfile.mkdtemp(prefix='ime-launchers-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
