@@ -428,8 +428,9 @@ class Handler(ProxyRequestHandler):
         except OSError:
             stats = {'reason': 'target_connect_error'}
         finally:
+            details = {'peer_close': stats['peer_close']} if 'peer_close' in stats else {}
             self.server.record_event('pump_stopped', browser_lease=connection.browser_lease,
-                               reason=stats['reason'])
+                                     reason=stats['reason'], **details)
             if lease is not None:
                 try:
                     owner.begin_retire(lease, stats['reason'])

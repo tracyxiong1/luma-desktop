@@ -54,6 +54,7 @@ class BoundedWebSocket(CompatibleWebSocket):
         self.fragmenting = False
         self.health_replies = deque()
         self.health_reply_count = 0
+        self.peer_close_frame = False
 
     def handle_ping(self, data):
         # All writes go through one scheduler. Calling upstream pong() here
@@ -108,6 +109,8 @@ class BoundedWebSocket(CompatibleWebSocket):
                 raise Expired('message_limit')
         frame = super()._decode_hybi(buf)
         if frame:
+            if opcode == 8:
+                self.peer_close_frame = True
             if opcode in (0, 2):
                 self.fragmenting = not final
                 self.fragment_bytes = self.fragment_bytes + size if not final else 0
@@ -273,6 +276,11 @@ def proxy(websocket, target, cancelled=lambda: False):
     except OSError:
         stats['reason'] = 'socket_error'
     finally:
+        if stats['reason'] == 'peer_closed':
+            # The adapter also reports an abnormal close on EOF. Keep the
+            # frame observation separate and omit the peer's free-form text.
+            stats['peer_close'] = dict(frame_received=websocket.peer_close_frame,
+                                       code=websocket.close_code)
         stats.update(lifetime_s=round(time.monotonic() - started, 4),
                      pong_count=websocket.pong_count,
                      browser_probe_count=websocket.health_reply_count,

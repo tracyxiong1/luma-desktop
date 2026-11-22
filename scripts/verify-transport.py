@@ -101,6 +101,19 @@ def record(name, stats):
 
 
 try:
+    with connection() as (client, _, _, stats, thread):
+        client.sendall(frame(struct.pack('>H', 1000) + b'fixture close text', opcode=8))
+        finished(thread, stats, {'peer_closed'})
+        assert stats['peer_close'] == {'frame_received': True, 'code': 1000}, stats
+        assert 'fixture close text' not in json.dumps(stats)
+        record('a received close frame records the code without its text', stats)
+
+    with connection() as (client, _, _, stats, thread):
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        assert stats['peer_close'] == {'frame_received': False, 'code': 1006}, stats
+        record('browser socket EOF records an abnormal close without a close frame', stats)
+
     with connection() as (client, backend, _, stats, thread):
         original = bytes(range(256)) * 128
         backend.sendall(original)

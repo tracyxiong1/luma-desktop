@@ -743,6 +743,31 @@ try:
             assert page.evaluate('document.body.dataset.state') == 'connected'
             record('second tab remains busy and closing it preserves the existing control lease')
 
+            closed_lease = leases[-1]
+            page.evaluate("window.__lumaTestSockets.at(-1).close(1000, 'fixture close text')")
+            page.locator('body[data-state="disconnected"]').wait_for()
+
+            def retired_transport():
+                session_status = json.loads(http('/session', cookie=cookie)[2])
+                last = session_status['transport']['last']
+                if not session_status['busy'] and last and last.get('peer_close', {}).get('code') == 1000:
+                    return last
+
+            terminal = wait(retired_transport, 'browser WebSocket close recorded and lease retired')
+            assert terminal['reason'] == 'peer_closed' and terminal['retire_acknowledged']
+            assert terminal['peer_close'] == {'frame_received': True, 'code': 1000}
+            journal = [json.loads(line) for line in (run/'remote-input.jsonl').read_text().splitlines()]
+            stop = next(row for row in journal if row['event'] == 'pump_stopped'
+                        and row['browser_lease'] == closed_lease)
+            assert stop['peer_close'] == terminal['peer_close']
+            assert 'fixture close text' not in json.dumps([terminal, stop])
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            assert leases[-1] != closed_lease
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            record('actual browser close records its frame and retires only the old lease',
+                   peer_close=terminal['peer_close'])
+
             old_lease = leases[-1]
             cache_reasons = set()
 

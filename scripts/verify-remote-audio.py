@@ -2,6 +2,7 @@
 """Exercise remote audio through actual PulseAudio capture and browser playback."""
 import argparse
 from array import array
+from collections import deque
 from contextlib import contextmanager, suppress
 import hashlib
 import json
@@ -140,9 +141,11 @@ class Viewer:
         self.base = session['remote']['url'].rstrip('/')
         self.leases = []
         self.errors = []
+        self.connection_events = deque(maxlen=32)
         self.button = page.locator('#audio')
         self.status = page.locator('#audio-status')
         page.on('websocket', self.socket_opened)
+        page.on('console', self.console_message)
         page.on('pageerror', lambda error: self.errors.append(str(error)))
         page.goto((run/'remote-url').read_text().strip())
         self.ready()
@@ -151,6 +154,18 @@ class Viewer:
         lease = parse_qs(urlsplit(socket.url).query).get('lease')
         if lease:
             self.leases.append(lease[0])
+            connection = len(self.leases)
+            self.connection_event('socket_created', connection=connection)
+            socket.on('close', lambda _: self.connection_event('socket_closed', connection=connection))
+            socket.on('socketerror', lambda _: self.connection_event('socket_error', connection=connection))
+
+    def console_message(self, message):
+        path = urlsplit(message.location.get('url', '')).path
+        if message.type in ('warning', 'error') and path.startswith('/novnc/'):
+            self.connection_event('novnc_console', level=message.type, text=message.text[:256])
+
+    def connection_event(self, event, **fields):
+        self.connection_events.append(dict(monotonic_ns=time.monotonic_ns(), event=event, **fields))
 
     def owner(self):
         return self.control.request('remote_input_status')['remote_input']
@@ -189,6 +204,7 @@ class Viewer:
         assert not self.errors, self.errors
 
     def reconnect(self):
+        self.connection_event('requested_disconnect', connection=len(self.leases))
         self.page.locator('#disconnect').click()
         wait(lambda: self.owner()['phase'] == 'fenced', 'old browser fenced')
         self.page.locator('#reconnect').click()
@@ -624,6 +640,7 @@ def orca_session(root, playwright, bundle, record, firefox, result, graphics_fau
                         result['browser_failure'] = desk.status_snapshot()
                     raise
                 finally:
+                    result['browser_connection_events'] = list(desk.connection_events)
                     clean = orca.close()
             assert clean
             browser_version = browser.browser.version
@@ -653,7 +670,7 @@ def main():
     sources = (Path(__file__).resolve(), *(ROOT/path for path in (
         'scripts/validation_orca.py', 'scripts/browser_fixture.py', 'scripts/verify-session-profile.py',
         'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
-        'scripts/remote_audio.py', 'remote/gateway.py', 'remote/audio.js', 'remote/viewer.js',
+        'scripts/remote_audio.py', 'remote/gateway.py', 'remote/transport.py', 'remote/audio.js', 'remote/viewer.js',
         'remote/connection-health.js',
         'settings/SettingsFinder.qml',
     )))
