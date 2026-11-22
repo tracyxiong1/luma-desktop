@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Actual Files UI and temporary files, through original Launcher/worker input."""
 import argparse
+import array
+import fcntl
 import hashlib
 import json
 import os
@@ -10,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import termios
 import time
 import traceback
 
@@ -149,24 +152,37 @@ if sys.argv[0].endswith('/files/scan.py'):
                 gate=run/'task-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
             task_gate=run/'task-gate-control';task_gate.mkdir()
             module.write_text(module.read_text()+"""
-import ctypes,signal,json,os,sys
+import builtins,ctypes,signal,json,os,sys
 from pathlib import Path
 if sys.argv[0].endswith('/files/task_worker.py'):
     _cdll=ctypes.CDLL
     _task_gate=Path(TASK_GATE)
+    def _hold(**paths):
+        ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
+        info=dict(pid=os.getpid(),parent=os.getppid(),start_ticks=ticks,**paths)
+        _held=_task_gate/'holding.json'
+        _held.write_text(json.dumps(info))
+        _held.replace(_task_gate/'held.json')
+        os.kill(os.getpid(),signal.SIGSTOP)
     def _load(*args,**kwargs):
         library=_cdll(*args,**kwargs)
         native=library.renameat2
         def _rename(*values):
             result=native(*values)
             if result==0 and (_task_gate/'arm').exists():
-                ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
-                (_task_gate/'held.json').write_text(json.dumps(dict(pid=os.getpid(),parent=os.getppid(),start_ticks=ticks,source=os.fsdecode(values[1]),destination=os.fsdecode(values[3]))))
-                os.kill(os.getpid(),signal.SIGSTOP)
+                _hold(source=os.fsdecode(values[1]),destination=os.fsdecode(values[3]))
             return result
         library.renameat2=_rename
         return library
     ctypes.CDLL=_load
+    _open=builtins.open
+    def _open_payload(file,mode='r',*args,**kwargs):
+        if mode=='xb' and (_task_gate/'arm-copy').exists():
+            path=Path(file)
+            if path.name=='payload' and path.parent.name.startswith('.luma-task-'):
+                _hold(stage=str(path.parent))
+        return _open(file,mode,*args,**kwargs)
+    builtins.open=_open_payload
 """.replace('TASK_GATE',repr(str(task_gate))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         if args.preview:
@@ -539,6 +555,53 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('actual History displays persisted completed, undone, cancelled and failed tasks')
                 result['file_tasks']=files()
                 if args.task_recovery:
+                    arm_copy = task_gate/'arm-copy'
+                    cancelled_target = fixture/'cancelled-before-publish.txt'
+                    source = fixture/'a.txt'
+                    source_inode = source.stat().st_ino
+                    arm_copy.touch()
+                    task_start('copy', source.name, cancelled_target)
+                    held = wait(lambda: read('task-gate-control/held.json'), 'actual worker held before copying payload')
+                    assert held['parent'] == app_pid
+                    fd = os.pidfd_open(held['pid'])
+                    try:
+                        assert _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                        worker_stat = Path('/proc')/str(held['pid'])/'stat'
+                        wait(lambda: worker_stat.read_text().rsplit(') ', 1)[1].split()[0] == 'T',
+                             'the original worker is stopped')
+                        active = wait(lambda: value if (
+                            (value := files())['task_worker_pid'] == held['pid']
+                            and value['task']['state'] == 'running' and value['ui']['taskFeedbackVisible']
+                            and value['ui']['cancelTask']['enabled']
+                            and not value['ui']['operationVisible']) else None,
+                            'actual footer shows an available Cancel for the staged copy')
+                        stage = Path(held['stage'])
+                        assert stage.is_dir() and not cancelled_target.exists()
+                        button, listing = (active['ui'][name] for name in ('cancelTask', 'listing'))
+                        assert button['y'] >= listing['y'] + listing['height']
+                        capture(session['display'], session['xauthority'], run/'task-footer-cancel.png',
+                                session['host_window'])
+                        with (worker_stat.parent/'fd/0').open('rb', buffering=0) as command_pipe:
+                            def pending_command_bytes():
+                                count = array.array('i', [0])
+                                fcntl.ioctl(command_pipe, termios.FIONREAD, count, True)
+                                return count[0]
+                            assert pending_command_bytes() == 0
+                            click('cancelTask')
+                            wait(pending_command_bytes, 'the footer sends a command to the stopped copy worker')
+                    finally:
+                        arm_copy.unlink(missing_ok=True)
+                        signal.pidfd_send_signal(fd, signal.SIGCONT)
+                        os.close(fd)
+                    active_id = active['task']['id']
+                    wait(lambda: not files()['task_busy'] and any(
+                        task['id'] == active_id and task['state'] == 'cancelled'
+                        for task in files()['task_history']), 'actual footer Cancel settles without publishing')
+                    assert source.stat().st_ino == source_inode and source.read_text() == 'later edit'
+                    assert not stage.exists() and not cancelled_target.exists()
+                    (task_gate/'held.json').unlink()
+                    record('actual footer Cancel preserves the source, removes staging and publishes no copy',
+                           task_id=active_id, footer_button=button, listing=listing)
                     # The real conflict prompt has an explicit close entry.
                     task_start('copy','a.txt',conflict)
                     wait(lambda:files()['ui'].get('conflictVisible'),'original task awaits real conflict choice')
