@@ -110,6 +110,11 @@ class Desktop(SESSION['Desktop']):
                      and w['launch_instance_generation'] in instances), None)
 
 
+def x11_candidate(desk):
+    return next((window for window in desk.state()['windows']
+                 if window['visible'] and window['buffer'] and window['title'] == 'Fcitx5 Input Window'), None)
+
+
 def exercise(desk, record, toolkit):
     probe = desk.run/'gtk-ime-launch.py'
     probe.write_text(EDITOR)
@@ -151,9 +156,7 @@ def exercise(desk, record, toolkit):
             desk.send('type', '--clearmodifiers', '--delay', 60, '--', 'nihao')
         implementation = 'text-input-v3'
         if backend == 'x11':
-            candidate = wait(lambda: next((w for w in desk.state()['windows']
-                                           if w['visible'] and w['buffer'] and w['title'] == 'Fcitx5 Input Window'),
-                                          None), 'X11 candidate')
+            candidate = wait(lambda: x11_candidate(desk), 'X11 candidate')
             assert candidate['backend'] == 'x11' and candidate['role'] == 'popup'
             assert candidate['x11_owner']['pid'] == desk.session['ime_pid']
             assert not candidate['active'] and desk.window(app)['active']
@@ -202,12 +205,53 @@ def exercise(desk, record, toolkit):
                app_id=window['app_id'], desktop_id=application['desktop_id'], application_id=application['id'])
 
 
+def check_reconnect_composition(desk, observations):
+    app = 'Org.luma.Ime.x11.bus'
+    path = desk.run/(app+'.json')
+    window = desk.window(app)
+    editor = SESSION['read'](path)
+    assert window and editor['text'] == '你好'
+    desk.click(window, editor['box'])
+    desk.send('key', 'ctrl+space')
+    desk.send('type', '--clearmodifiers', '--', 'ceshi')
+    shown = wait(lambda: x11_candidate(desk), 'real GTK4 preedit candidate before disconnect')
+    assert shown['x11_owner']['pid'] == desk.session['ime_pid']
+    observations['before_disconnect'] = SESSION['read'](path)['text']
+    assert observations['before_disconnect'] == editor['text']
+
+    first = desk.remote
+    retired = first.close(desk.control)
+    assert retired['phase'] == 'fenced'
+    wait(lambda: not x11_candidate(desk), 'retired lease withdraws its candidate')
+    observations['after_disconnect'] = SESSION['read'](path)['text']
+    connection = RemoteInput(desk.session, desk.run, desk.control)
+    try:
+        assert connection.active['lease_generation'] > first.active['lease_generation']
+        desk.remote = connection
+        restored = desk.window(app)
+        assert restored and (restored['pid'], restored['id']) == (window['pid'], window['id'])
+        observations['before_new_input'] = SESSION['read'](path)['text']
+        desk.click(restored, editor['box'])
+        desk.send('key', 'space')
+        observations['after_new_space'] = wait(
+            lambda: text if (text := SESSION['read'](path)['text']).endswith(' ') else None,
+            'new lease types a space into the original editor',
+        )
+        assert observations['after_new_space'] == editor['text']+' ', observations
+    finally:
+        connection.close(desk.control)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--toolkit', choices=('3.0', '4.0'), default='3.0')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--check-reconnect-composition', action='store_true',
+                        help='require a new RFB lease to discard uncommitted GTK4 XWayland text')
     args = parser.parse_args()
+    if args.check_reconnect_composition and (args.toolkit != '4.0' or not args.remote_input):
+        parser.error('--check-reconnect-composition requires --toolkit 4.0 and --remote-input')
     base = Path(tempfile.mkdtemp(prefix='ime-launchers-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
@@ -236,7 +280,12 @@ def main():
             with ControlClient(session['runtime']) as control:
                 seat = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(Desktop(run, session, control, seat), record, args.toolkit)
+                    desk = Desktop(run, session, control, seat)
+                    exercise(desk, record, args.toolkit)
+                    if args.check_reconnect_composition:
+                        result['reconnect_composition'] = observations = {}
+                        check_reconnect_composition(desk, observations)
+                        record('the next authenticated lease preserves committed text and discards the old composition')
                 finally:
                     if seat:
                         seat.close(control)
