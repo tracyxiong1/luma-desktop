@@ -594,7 +594,13 @@ ApplicationWindow {
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             event.accepted = true
-                            if (!event.isAutoRepeat) keyboardOpenHandle = fileOpener.beginDefault(browser.selectedRow,fileOpener.inputReceipt())
+                            if (!event.isAutoRepeat) {
+                                const row = browser.selectedRow
+                                keyboardOpen = {
+                                    key: event.key, generation: browser.generation, row: row,
+                                    handle: fileOpener.beginDefault(row, fileOpener.inputReceipt())
+                                }
+                            }
                         }
                         else if (event.key === Qt.Key_Home) { browser.pick(0,event.modifiers); event.accepted = true; }
                         else if (event.key === Qt.Key_End) { browser.pick(count - 1,event.modifiers); event.accepted = true; }
@@ -614,15 +620,26 @@ ApplicationWindow {
                         else if (event.key === Qt.Key_Escape) { browser.clearSelection(); event.accepted = true; }
                         else event.accepted = false;
                     }
-                    property string keyboardOpenHandle: ""
+                    property var keyboardOpen: null
+                    onActiveFocusChanged: {
+                        if (!activeFocus && keyboardOpen) {
+                            keyboardOpen = null
+                            fileOpener.cancelDefault()
+                        }
+                    }
                     Keys.onReleased: event => {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             event.accepted = true
-                            if (!event.isAutoRepeat) {
-                                const original = keyboardOpenHandle; keyboardOpenHandle = ""
-                                if (original.length) fileOpener.finishDefault(original,fileOpener.inputReceipt())
-                                else fileOpener.activateFolder(browser.selectedRow)
+                            // Address submission transfers focus before the key is released.
+                            const press = keyboardOpen
+                            if (event.isAutoRepeat || !press || press.key !== event.key) return
+                            keyboardOpen = null
+                            if (press.generation !== browser.generation || press.row !== browser.selectedRow) {
+                                fileOpener.cancelDefault()
+                                return
                             }
+                            if (press.handle.length) fileOpener.finishDefault(press.handle, fileOpener.inputReceipt())
+                            else fileOpener.activateFolder(press.row)
                         }
                     }
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)

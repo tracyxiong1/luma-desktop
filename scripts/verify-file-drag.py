@@ -136,6 +136,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         desk.send('key', 'End', 'key', 'Shift_L+Up')
         wait(lambda: len(files()['selected_rows']) == len(originals), 'Shift selection holds both files')
+        assert not files()['open_message'], 'address Return must not open or reject a file in the listing'
+        record('address Return leaves the listing focused without attempting to open a file')
         move_drag(row_point(folder.name), lambda: files()['ui'].get('fileDropMode') == 'move',
                   keep_selection=True, release_shift=True)
         if not xwayland and not desk.remote:
@@ -226,6 +228,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         assert not first.exists() and (folder/first.name).stat().st_ino == originals[first.name][0]
         assert control.request('metrics')['clipboard_generation'] == generation
         record('another Files window in the same process moves into the original directory link')
+        activate(files_id)
+        desk.send('key', 'Home', 'key', 'Return')
+        application.expect_tabs(run, [folder], 0)
+        assert not files()['open_message']
+        record('a complete Return key gesture in the listing still opens the selected directory')
         return
 
     if folder_row:
