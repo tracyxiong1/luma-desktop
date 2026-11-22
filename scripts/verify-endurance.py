@@ -374,6 +374,16 @@ def main():
     except Exception as error:
         result.update(status='failed', error=str(error), traceback=traceback.format_exc())
     finally:
+        # Read after the launcher context has finished cleanup. Client errors
+        # alone cannot distinguish a session failure from a workload failure.
+        try:
+            session = SESSION['read'](run / 'session.json')
+            if session:
+                result.update(session_status=session['session_status'],
+                              session_failure=session['session_failure'],
+                              session_finished_ns=session.get('session_finished_ns'))
+        except (OSError, ValueError, KeyError) as error:
+            result['session_report_error'] = repr(error)
         result['completed_ns'] = time.time_ns()
         write_result(report, result)
     print(result['status'], result.get('error', ''), flush=True)
