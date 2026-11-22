@@ -176,13 +176,26 @@ class FileTasks(QObject):
         if self.clipboard:
             self.clipboard.end_drag(self)
 
-    def drop_target(self, tab, index, on_tab):
-        if self.closing or not self.clipboard or tab is None or tab.loading or not tab.directory_identity:
+    def drop_target(self, tab, index, on_tab, place_index):
+        if self.closing or not self.clipboard or tab is None:
+            return None
+        source = self.clipboard.drag_offer
+        if place_index >= 0:
+            place = self.browser.place_by_index(place_index)
+            if not place or not (identity := place.get('_directory_identity')):
+                return None
+            if source and (any(item['source'] == place['path'] for item in source.items)
+                           or (source.owner is self and identity == source.directory_identity)):
+                return None
+            target = dict(path=place['path'], identity=identity, location_drop=True)
+            if link := place.get('_link_identity'):
+                target['link_identity'] = link
+            return target
+        if tab.loading or not tab.directory_identity:
             return None
         if not -1 <= index < len(tab.rows):
             return None
         row = tab.rows[index] if index >= 0 else None
-        source = self.clipboard.drag_offer
         if row and row['link'] and row['unavailable']:
             return None
         if row and row['directory']:
@@ -205,10 +218,10 @@ class FileTasks(QObject):
             target['tab_drop'] = True
         return target
 
-    @Slot(QObject, int, int, QObject, result=str)
-    def hoverFileDrop(self, area, tab_id, index, origin):
+    @Slot(QObject, int, int, int, QObject, result=str)
+    def hoverFileDrop(self, area, tab_id, index, place_index, origin):
         tab = self.browser.tab_by_id(tab_id) if tab_id else self.browser.current
-        target = self.drop_target(tab, index, bool(tab_id))
+        target = self.drop_target(tab, index, bool(tab_id), place_index)
         self.clearFileDrop(area)
         if target is None:
             return ''
@@ -224,8 +237,8 @@ class FileTasks(QObject):
         if self._drop_hover is not None and self._drop_hover[0] is area:
             self._drop_hover = None
 
-    @Slot(QObject, int, int, QObject, QByteArray, result=bool)
-    def dropFiles(self, area, tab_id, index, origin, payload):
+    @Slot(QObject, int, int, int, QObject, QByteArray, result=bool)
+    def dropFiles(self, area, tab_id, index, place_index, origin, payload):
         hover = self._drop_hover
         if hover is None or hover[0] is not area:
             return False
@@ -234,7 +247,7 @@ class FileTasks(QObject):
         current = self.browser.tab_by_id(tab_id) if tab_id else self.browser.current
         payload = bytes(payload)
         try:
-            if tab is not current or self.drop_target(current, index, bool(tab_id)) != target:
+            if tab is not current or self.drop_target(current, index, bool(tab_id), place_index) != target:
                 raise ValueError('The drop destination changed.')
             if self.clipboard.drag_offer is not source:
                 raise ValueError('The file drag changed.')

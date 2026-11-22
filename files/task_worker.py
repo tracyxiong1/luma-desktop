@@ -67,7 +67,8 @@ def resolve_drop_link(link, expected_directory=None):
 
 
 def resolve_drop_tab(tab, expected_directory=None):
-    message = 'The drop destination folder changed; reopen the tab and try again'
+    message = ('The drop destination folder changed; refresh Files and try again' if tab.get('location')
+               else 'The drop destination folder changed; reopen the tab and try again')
     try:
         directory = Path(tab['path']).resolve(strict=True)
         current = identity(directory)

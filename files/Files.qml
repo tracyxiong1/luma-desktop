@@ -38,6 +38,7 @@ ApplicationWindow {
     component FileDropArea: DropArea {
         id: area
         property int tabId: 0
+        property int placeIndex: -1
         property int row: -1
         property int generation: -1
         property string mode: ""
@@ -45,7 +46,8 @@ ApplicationWindow {
         property bool checkingTab: false
         property var probeSource: null
         property var rowAt: function(event) { return -1; }
-        readonly property bool showingTarget: containsDrag && generation === browser.generation
+        readonly property bool showingTarget: containsDrag &&
+            (placeIndex >= 0 ? mode.length > 0 : generation === browser.generation)
         function offersCopy(drag) {
             return !root.chromeBlocked && !previewDialog.visible
                 && drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
@@ -71,7 +73,7 @@ ApplicationWindow {
         function updateTarget(drag, entering) {
             const index = rowAt(drag)
             const supported = offersCopy(drag)
-            const action = supported ? fileTasks.hoverFileDrop(area, tabId, index, drag.source || null) : ""
+            const action = supported ? fileTasks.hoverFileDrop(area, tabId, index, placeIndex, drag.source || null) : ""
             if (action.length) {
                 showTarget(index, action)
                 drag.accept(Qt.CopyAction)
@@ -95,7 +97,7 @@ ApplicationWindow {
                 if (identity !== area.tabId) return
                 area.checkingTab = false
                 if (area.containsDrag && !root.chromeBlocked && !previewDialog.visible) {
-                    const action = fileTasks.hoverFileDrop(area, area.tabId, -1, area.probeSource)
+                    const action = fileTasks.hoverFileDrop(area, area.tabId, -1, -1, area.probeSource)
                     if (action.length) area.showTarget(-1, action)
                 }
                 area.probeSource = null
@@ -105,7 +107,7 @@ ApplicationWindow {
         onPositionChanged: drag => updateTarget(drag, false)
         onExited: resetDrag()
         onDropped: drop => {
-            if (offersCopy(drop) && fileTasks.dropFiles(area, tabId, rowAt(drop), drop.source || null,
+            if (offersCopy(drop) && fileTasks.dropFiles(area, tabId, rowAt(drop), placeIndex, drop.source || null,
                                                        drop.getDataAsArrayBuffer("text/uri-list")))
                 drop.accept(Qt.CopyAction)
             else drop.accepted = false
@@ -535,18 +537,30 @@ ApplicationWindow {
                             objectName: "place-row-" + index
                             required property int index
                             required property var modelData
+                            readonly property string dropMode: placeDrop.showingTarget ? placeDrop.mode : ""
                             width: ListView.view.width
                             text: modelData.label + (modelData.read_only ? " ⌑" : "")
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
-                            Accessible.name: modelData.label + (modelData.read_only ? ", read-only volume" : "")
+                            Accessible.name: modelData.label + (modelData.read_only ? ", read-only location" : "")
                             onClicked: { Qt.callLater(root.focusFiles); browser.place(index); }
                             contentItem: Label { text: placeRow.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }
                             background: Rectangle {
                                 color: placeRow.highlighted ? theme.tokens.colors.selection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
-                                border.width: placeRow.visualFocus ? 2 : 0
+                                border.width: placeRow.visualFocus || placeRow.dropMode.length > 0 ? 2 : 0
                                 border.color: theme.tokens.colors.focus
                             }
+                            Label {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.rightMargin: 4
+                                visible: placeRow.dropMode === "move"
+                                text: "Move"
+                                font.pixelSize: theme.tokens.font.caption
+                                color: theme.tokens.colors.text
+                                background: Rectangle { color: theme.tokens.colors.surface }
+                            }
+                            FileDropArea { id: placeDrop; anchors.fill: parent; placeIndex: placeRow.index }
                         }
                     }
                 }
@@ -854,7 +868,7 @@ ApplicationWindow {
             }
             for (let item of places.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("place-row-") === 0)
-                    locations.push({index: item.index, path: item.modelData.path, geometry: box(item)});
+                    locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode, geometry: box(item)});
             }
             for (let item of trail.children) {
                 if (item.objectName && item.objectName.indexOf("crumb-") === 0)

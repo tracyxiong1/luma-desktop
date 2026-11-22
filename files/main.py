@@ -65,6 +65,7 @@ class Browser(QAbstractListModel):
     changed = Signal()
     pathChanged = Signal()
     tabsChanged = Signal()
+    placesChanged = Signal()
     tabDropProbeFinished = Signal(int)
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
@@ -193,9 +194,12 @@ class Browser(QAbstractListModel):
     @Property(bool, notify=changed)
     def canForward(self): return self.current.position + 1 < len(self.current.history)
 
-    @Property('QVariantList', notify=changed)
+    @Property('QVariantList', notify=placesChanged)
     def places(self):
-        return [{**item, 'path': display(item['path'])} for item in self._places]
+        return [dict(self.visible_row(item), path=display(item['path'])) for item in self._places]
+
+    def place_by_index(self, index):
+        return self._places[index] if 0 <= index < len(self._places) else None
 
     @Property(int, notify=changed)
     def selectedRow(self):
@@ -419,8 +423,11 @@ class Browser(QAbstractListModel):
                                 tab.selection = {tab.selected}
                                 tab.anchor = tab.selected
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
+                        places_changed = self._places != message['places']
                         self._places = message['places']
                         self.endResetModel()
+                        if places_changed:
+                            self.placesChanged.emit()
                         tab.watching = message['watching']
                         if tab.saved_selection is not None:
                             self.checkpoint_selection(tab)
@@ -529,7 +536,8 @@ class Browser(QAbstractListModel):
 
     @Slot(int)
     def place(self, index):
-        if 0 <= index < len(self._places): self.go(self._places[index]['path'])
+        if item := self.place_by_index(index):
+            self.go(item['path'])
 
     def selection_changed(self):
         self.current.selection_pending = False

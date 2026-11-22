@@ -25,6 +25,11 @@ def access(path, mode):
     return os.access(path, mode, effective_ids=True)
 
 
+def stat_identity(entry):
+    return dict(dev=entry.st_dev, ino=entry.st_ino, mode=entry.st_mode, size=entry.st_size,
+                mtime=entry.st_mtime_ns, ctime=entry.st_ctime_ns)
+
+
 def size_label(size):
     for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
         if size < 1024 or unit == 'TiB':
@@ -72,7 +77,20 @@ def places(initial):
     except (OSError, ValueError, IndexError):
         pass
     for item in result:
-        item['available'] = access(item['path'], os.R_OK | os.X_OK)
+        path = item['path']
+        item['available'] = False
+        try:
+            entry = os.lstat(path)
+            linked = stat.S_ISLNK(entry.st_mode)
+            directory = os.stat(path) if linked else entry
+            item['available'] = stat.S_ISDIR(directory.st_mode) and access(path, os.R_OK | os.X_OK)
+            item['read_only'] = item.get('read_only', False) or not access(path, os.W_OK)
+            if item['available'] and not item['read_only']:
+                item['_directory_identity'] = dict(dev=directory.st_dev, ino=directory.st_ino)
+                if linked:
+                    item['_link_identity'] = stat_identity(entry)
+        except OSError:
+            pass
         item['label'] = display(item['label'])
     return result
 
@@ -95,8 +113,7 @@ def scan(request):
                        size_label='—', modified_label='—', kind='File', read_only=True, readable=False)
             try:
                 own = entry.stat(follow_symlinks=False)
-                row['_identity'] = dict(dev=own.st_dev,ino=own.st_ino,mode=own.st_mode,size=own.st_size,
-                                        mtime=own.st_mtime_ns,ctime=own.st_ctime_ns)
+                row['_identity'] = stat_identity(own)
                 row['link'] = stat.S_ISLNK(own.st_mode)
                 try:
                     target = entry.stat() if row['link'] else own

@@ -24,7 +24,8 @@ helpers = application.helpers
 
 
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
-             folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None):
+             folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
+             location_drop=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -87,6 +88,145 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('sleep', .08, 'mousemove', dest[0]+2, dest[1])
         if ready:
             wait(ready, 'actual destination accepts the file drag')
+
+    if location_drop:
+        downloads = source.parent/'Downloads'
+        documents = source.parent/'Documents'
+        linked = documents.resolve()
+        activate(files_id)
+        application.navigate(desk, source)
+        application.expect_tabs(run, [source], 0)
+        first = source/'a #%.txt'
+        second = next(path for path in source.iterdir() if path != first)
+        inode = second.stat().st_ino
+        clipboard = control.request('metrics')['clipboard_generation']
+
+        def location(path):
+            return next((row for row in files()['ui']['visiblePlaces'] if row['path'] == str(path)), None)
+
+        def location_point(path):
+            row = wait(lambda: location(path), 'the actual Locations row is visible')
+            return point(files_id, row['geometry'], .4)
+
+        def settled():
+            state = files()
+            return not state['task_busy'] and not state['busy'] and state['generation'] == state['ui']['generation']
+
+        def local_drag(path, target, mode='copy'):
+            wait(settled, 'source and Locations geometry are current')
+            name = os.fsencode(path.name).decode('utf-8', 'replace')
+            row = wait(lambda: next((r for r in files()['ui']['visibleRows'] if r['name'] == name), None),
+                       'the actual source row is visible')
+            origin = point(files_id, row['geometry'], .4)
+            desk.send('mousemove', *origin)
+            wait(lambda: control.request('metrics')['pointer_window'] == files_id, 'pointer reaches Files')
+            if mode == 'move':
+                desk.send('keydown', 'Shift_L')
+            drag(origin, location_point(target), None)
+            wait(lambda: (item := location(target)) and item.get('mode') == mode,
+                 'the Locations row highlights the ' + mode + ' action')
+
+        def release(moving=False):
+            desk.send('mouseup', 1)
+            if moving:
+                desk.send('keyup', 'Shift_L')
+            wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the original drag finishes')
+
+        def copies_exist():
+            return settled() and (downloads/first.name).exists()
+
+        local_drag(first, downloads)
+        release()
+        wait(copies_exist, 'copy reaches Downloads')
+        assert (downloads/first.name).read_bytes() == first.read_bytes()
+        application.expect_tabs(run, [source], 0)
+        record('a Files drag copies to Downloads in Locations and stays in the source folder')
+
+        local_drag(second, downloads, 'move')
+        release(moving=True)
+        wait(lambda: settled() and not second.exists() and (downloads/second.name).exists(),
+             'Shift moves into Downloads')
+        button = wait(lambda: (undo := files()['ui']['undoTask']) and undo['enabled'] and undo, 'Undo is enabled')
+        desk.send('mousemove', *point(files_id, button), 'click', 1)
+        wait(lambda: settled() and second.exists() and not (downloads/second.name).exists(),
+             'Undo restores the moved source')
+        assert second.stat().st_ino == inode
+        record('Shift moves through Locations and Undo restores the original inode')
+
+        def incoming(target, check=None):
+            started = gtk_state()['file_drags_started']
+            x, y = gtk_point('file_drag_source')
+            origin = (x + (8 if started % 2 else -8), y)
+            desk.send('mousemove', *origin)
+            wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches GTK')
+            drag(origin, location_point(target), check,
+                 lambda: gtk_state()['file_drags_started'] > started)
+
+        incoming(documents, lambda: location(documents).get('mode') == 'copy')
+        release()
+        wait(lambda: settled() and all((linked/path.name).exists() for path in external.iterdir()),
+             'the external URI list reaches the linked location')
+        assert all((linked/path.name).read_bytes() == path.read_bytes() for path in external.iterdir())
+        assert control.request('metrics')['clipboard_generation'] == clipboard
+        record('GTK copies all offered pathname bytes to a linked Documents location')
+
+        activate(files_id)
+        occupied = linked/second.name
+        occupied.write_bytes(b'existing destination')
+        batches = {batch['id'] for batch in files()['batches']}
+        local_drag(second, documents, 'move')
+        release(moving=True)
+        wait(lambda: files()['ui']['conflictVisible'], 'the existing Documents file prompts for a conflict choice')
+        replacement = source.parent/'Replacement'
+        replacement.mkdir()
+        documents.unlink()
+        documents.symlink_to(replacement)
+        desk.send('mousemove', *point(files_id, files()['ui']['replaceTask']), 'click', 1)
+        wait(lambda: settled() and not files()['ui']['conflictVisible']
+             and any(batch['id'] not in batches and batch['counts'].get('failed') == 1 for batch in files()['batches']),
+             'the worker refuses the changed link after the conflict choice')
+        assert second.exists() and not list(replacement.iterdir()) and occupied.read_bytes() == b'existing destination'
+        record('retargeting a Locations link during a conflict preserves the source and existing file')
+
+        replacement.chmod(0o555)
+        desk.send('key', 'ctrl+r')
+        wait(lambda: settled() and any(row['path'] == str(documents) and row['read_only']
+                                       for row in files()['places']), 'the location is read-only')
+        batches = {batch['id'] for batch in files()['batches']}
+        finished = gtk_state()['file_drags_finished']
+        incoming(documents)
+        assert not location(documents).get('mode')
+        release()
+        wait(lambda: gtk_state()['file_drags_finished'] > finished, 'the refused external drag ends')
+        assert not list(replacement.iterdir()) and {batch['id'] for batch in files()['batches']} == batches
+        record('a read-only Locations row cannot receive a file or create a queue entry')
+
+        activate(files_id)
+        local_drag(second, downloads, 'move')
+        if desk.remote:
+            desk.remote.close(control)
+        else:
+            desk.send('key', 'Escape')
+            release(moving=True)
+        wait(lambda: not location(downloads).get('mode') and not control.request('metrics')['pointer_grabbed'],
+             'cancellation clears the Locations destination and pointer grab')
+        assert second.exists() and not (downloads/second.name).exists()
+        assert {batch['id'] for batch in files()['batches']} == batches
+        if desk.remote:
+            desk.remote = RemoteInput(desk.session, run, control)
+        record('cancelling a held Locations move leaves the source and queue unchanged')
+
+        activate(files_id)
+        local_drag(second, downloads, 'move')
+        displaced = downloads.with_name('Displaced Downloads')
+        downloads.rename(displaced)
+        downloads.mkdir()
+        release(moving=True)
+        wait(lambda: settled() and 'drop destination folder changed' in files()['task_message'].lower(),
+             'the replaced Downloads directory is refused')
+        assert second.exists() and not list(downloads.iterdir()) and not (displaced/second.name).exists()
+        record('a replaced Downloads pathname cannot receive or remove the original source')
+        return
 
     if tab_drop:
         target = source.parent/'Destination'
@@ -859,6 +999,7 @@ def main():
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
     parser.add_argument('--tab-drop', action='store_true', help='copy and move into an inactive Files tab')
+    parser.add_argument('--location-drop', action='store_true', help='drop into the Files Locations sidebar')
     parser.add_argument('--restored-tab-drop', action='store_true', help='exercise directory tabs restored from a profile')
     parser.add_argument('--hold-tab-probe', action='store_true', help='hold the actual restored-tab metadata reader')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -879,6 +1020,8 @@ def main():
     tab_drop = args.tab_drop or args.restored_tab_drop
     if tab_drop and (args.folder_row or args.move or args.xwayland or args.xwayland_incremental):
         parser.error('--tab-drop runs separately, with an optional --xwayland-source')
+    if args.location_drop and (tab_drop or args.folder_row or args.move or args.xwayland or args.xwayland_incremental):
+        parser.error('--location-drop runs separately, with an optional --xwayland-source')
     xwayland_source = args.xwayland_source or args.xwayland_incremental
     xwayland = args.xwayland or xwayland_source
     session_root = ROOT
@@ -900,6 +1043,10 @@ def main():
     source, external = home/'selection', home/'external'
     source.mkdir()
     external.mkdir()
+    if args.location_drop:
+        (home/'Downloads').mkdir()
+        (home/'Linked documents').mkdir()
+        (home/'Documents').symlink_to(home/'Linked documents')
     for folder, names in ((source, ['a #%.txt', os.fsdecode(b'b-\xff')]),
                           (external, ['外部.txt', os.fsdecode(b'drag-\xff')])):
         for name in names:
@@ -970,7 +1117,7 @@ if sys.argv[0].endswith('/files/scan.py'):
     reference_before = [path_identity(path) for path in references]
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
                   xwayland_source=xwayland_source, incremental=args.xwayland_incremental,
-                  folder_row=args.folder_row,
+                  folder_row=args.folder_row, location_drop=args.location_drop,
                   move=args.move, tab_drop=tab_drop, restored_tabs=args.restored_tab_drop,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     if bundle:
@@ -995,7 +1142,8 @@ if sys.argv[0].endswith('/files/scan.py'):
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
-                             args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate)
+                             args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
+                             args.location_drop)
                     if bundle:
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')

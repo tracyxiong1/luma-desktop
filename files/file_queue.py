@@ -126,9 +126,15 @@ def enqueue(request,channel,directory):
         folder_identity = clipboard['identity']
         drop_link = None
         drop_tab = None
-        if clipboard.get('tab_drop'):
+        location = clipboard.get('location_drop', False)
+        if clipboard.get('tab_drop') or location:
             drop_tab = dict(path=clipboard['path'], identity=folder_identity)
+            if location:
+                drop_tab['location'] = True
             folder = w.resolve_drop_tab(drop_tab)
+            if location and (link_identity := clipboard.get('link_identity')):
+                drop_link = dict(path=w.absolute_item(clipboard['path']), identity=link_identity)
+                w.resolve_drop_link(drop_link, folder)
         elif folder_row:
             folder = Path(w.absolute_item(clipboard['path']))
             if link_identity := clipboard.get('link_identity'):
