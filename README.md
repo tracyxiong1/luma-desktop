@@ -377,6 +377,7 @@ x11vnc 自动速率探测导致的重连等待已修复；证据及未覆盖范�
 .local/venv/bin/python scripts/verify-remote.py --network
 .local/venv/bin/python scripts/verify-remote.py --display
 python3 scripts/verify-output-churn.py --cycles 500
+python3 scripts/verify-output-churn.py --profile release --expect-shm --cycles 500
 .local/venv/bin/python scripts/verify-remote-input-integration.py
 .local/venv/bin/python scripts/verify-transport.py
 python3 scripts/verify-remote-owner.py

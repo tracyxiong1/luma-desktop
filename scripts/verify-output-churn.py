@@ -81,7 +81,7 @@ class FramebufferSample:
         return color
 
 
-def exercise(control, remote, session, run, count, result):
+def exercise(control, remote, session, run, count, expect_shm, result):
     def state():
         return control.state()['state']
 
@@ -98,7 +98,13 @@ def exercise(control, remote, session, run, count, result):
     result['originals'] = {kind: {k: w[k] for k in ('id', 'pid', 'window_generation', 'backend')}
                            for kind, w in originals.items()}
     note = originals['qt']['id']
-    wait(lambda: shell().get('application_service_ready'), 'actual Shell directory ready')
+
+    def ready_shell():
+        manifest = json.loads((run / 'session.json').read_text())
+        return (manifest.get('shell_ready_ns') and manifest['shell_status'] == 'running'
+                and manifest['shell_pid'] == session['shell_pid'] and shell().get('application_service_ready'))
+
+    wait(ready_shell, 'original Shell registration, buffers and application directory ready')
     activate_window_menu(control, run, note, remote.input)
     display = FramebufferSample(remote)
     wait(lambda: display.read(0, 0) is not None, 'initial RFB framebuffer')
@@ -122,6 +128,8 @@ def exercise(control, remote, session, run, count, result):
         log_offset = exporter.stat().st_size
         check = dict(cycle=index + 1, requested=list(mode), physical=physical, previous=before['configuration_id'])
         result['last_attempt'] = check
+        if expect_shm:
+            assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
         requested_at = time.monotonic()
         reply = remote.configure_output(*mode)
         serial = reply['configuration_id']
@@ -212,6 +220,19 @@ def exercise(control, remote, session, run, count, result):
         output_file = run / 'input.txt'
         wait(lambda: output_file.is_file() and output_file.read_text() == text, 'original Notes receives RFB text', 4)
         check['launcher_hit'], check['edited'] = point, text
+        if expect_shm:
+            size = physical[0] * physical[1]
+
+            def shared_uploads():
+                samples = control.request('metrics')['frame_trace']['samples']
+                return [frame['host_shm_pixels'] for frame in samples
+                        if frame['physical_size'] == physical and frame.get('host_shm_pixels', 0) > 0]
+
+            uploads = wait(shared_uploads, f'shared-memory upload at {physical}', 4)
+            assert all(pixels <= size for pixels in uploads), uploads
+            check['shm_uploads'] = {'full': uploads.count(size),
+                                    'partial': sum(pixels < size for pixels in uploads)}
+            assert control.request('trace_frames', enabled=False)['status'] == 'accepted'
         result['cycles'].append(check)
         if (index + 1) % 25 == 0 or index + 1 == count:
             print(f'Committed and checked {index + 1}/{count} output changes', flush=True)
@@ -229,6 +250,8 @@ def exercise(control, remote, session, run, count, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cycles', type=int, default=500)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--expect-shm', action='store_true', help='require actual MIT-SHM uploads throughout the test')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('--cycles must be positive')
@@ -244,12 +267,14 @@ def main():
                   'control_client.py', 'capture.py'))]
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in sources}
     result = dict(scope='isolated Xvfb output, RFB output, input and lossless pixel samples, native screenshot samples',
-                  requested_cycles=args.cycles, source_sha256=hashes, cycles=[], passed=False)
+                  requested_cycles=args.cycles, requested_profile=args.profile, expect_shm=args.expect_shm,
+                  source_sha256=hashes, cycles=[], passed=False)
     env = dict(os.environ)
     for name in ('WAYLAND_DEBUG', 'LUMA_CLIENT_WAYLAND_DEBUG', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS'):
         env.pop(name, None)
     process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-chromium',
-                                '--with-x11', '--with-remote', '--output-dir', str(run)], cwd=ROOT, env=env,
+                                '--with-x11', '--with-remote', '--profile', args.profile, '--output-dir', str(run)],
+                               cwd=ROOT, env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = remote = None
     try:
@@ -257,16 +282,32 @@ def main():
         if process.poll() is not None:
             raise RuntimeError('Private desktop exited, see launcher.log')
         session = json.loads((run / 'session.json').read_text())
+        assert session['compositor_build']['profile'] == args.profile
         assert digest(f'/proc/{session["compositor_pid"]}/exe') == session['compositor_build']['sha256']
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       remote_exporter_sha256=session['remote_exporter']['binary_sha256'])
+        if args.expect_shm:
+            assert 'Luma private Xvfb SHM presentation active' in (run / 'compositor.log').read_text()
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, run, control)
             result['handshake'] = remote.handshake
             try:
                 started = time.monotonic()
-                exercise(control, remote, session, run, args.cycles, result)
+                exercise(control, remote, session, run, args.cycles, args.expect_shm, result)
                 result['exercise_seconds'] = round(time.monotonic() - started, 3)
+            except Exception:
+                try:
+                    metrics = control.request('metrics')
+                    result['failure_before_disconnect'] = {
+                        'dock_keyboard': control.state()['state']['dock_keyboard'],
+                        'native_host_keys': metrics['native_host_keys'],
+                        'presented_windows': metrics['presented_windows'],
+                        'pointer_window': metrics['pointer_window'],
+                        'remote_input': control.request('remote_input_status')['remote_input'],
+                    }
+                except Exception as observer_error:
+                    result['input_observer_error'] = str(observer_error)
+                raise
             finally:
                 result['terminal'] = remote.close(control)
         result['passed'] = True
