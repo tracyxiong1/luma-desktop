@@ -431,8 +431,12 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     }
   } catch {
     if (!current()) return;
+    clearTimeout(outputTimer);
+    outputTimer = null;
+    stopClient(client);
     state('failed', '无法调整桌面，请重新连接。');
     reconnect.disabled = false;
+    void retireLease(connectionLease);
   } finally {
     if (secondaryChange) {
       client.changingSecondary = false;

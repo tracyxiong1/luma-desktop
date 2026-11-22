@@ -717,6 +717,30 @@ try:
             assert client_state()['text'] == expected
             record('return to fixed 1280x800 DPR 1 without losing application state')
 
+            failed_lease = leases[-1]
+            page.route('**/output', lambda route: route.fulfill(status=503, body='fixture unavailable'), times=1)
+            page.locator('#resize').check()
+            page.locator('body[data-state="failed"]').wait_for()
+            assert page.locator('#desktop').evaluate('desktop => desktop.inert')
+            assert page.locator('#reconnect').is_enabled()
+
+            def output_lease_retired():
+                session_status = json.loads(http('/session', cookie=cookie)[2])
+                return not session_status['busy'] and session_status['input_ready']
+
+            wait(output_lease_retired, 'failed output releases the browser lease', 5)
+            assert http('/output?lease=' + failed_lease, cookie=cookie)[0] == 409
+            assert held_input() == {'keys': [], 'buttons': 0}
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            assert leases[-1] != failed_lease
+            assert http('/disconnect', cookie=cookie, origin=True, data={'lease':failed_lease})[0] == 409
+            page.locator('#resize').uncheck()
+            settled(1)
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            record('output negotiation failure retires the browser lease and reconnects to the original window')
+
         if fault_proxy:
             before = dict(health_frames)
             # A static desktop must remain connected; forced 1-pixel updates
