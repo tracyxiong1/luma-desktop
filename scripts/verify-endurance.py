@@ -262,7 +262,16 @@ def exercise(args, run, home, result):
                     send = desk.send
                     if rfb:
                         remote = RemoteInput(session, run, control)
-                        inputs.callback(remote.close, control)
+
+                        def retire_input(_exc_type, primary_error, _traceback):
+                            try:
+                                remote.close(control)
+                            except Exception as error:
+                                if primary_error is None:
+                                    raise
+                                result['input_retirement_error'] = repr(error)
+
+                        inputs.push(retire_input)
                         send = remote.input
                     try:
                         completed = workload.exercise(cycle, send, result['last_attempt'])
