@@ -132,16 +132,19 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                                if line.startswith('a=candidate:')}
             assert offer_addresses == {client_address}, offer_addresses
             if split_network:
-                path = page.evaluate("""async () => {
-                    const reports = await measuredPeer.getStats();
-                    const transport = [...reports.values()].find(item => item.selectedCandidatePairId);
-                    const pair = reports.get(transport.selectedCandidatePairId);
-                    const candidate = reports.get(pair.remoteCandidateId);
-                    return {state: pair.state, received: pair.bytesReceived, address: candidate.address,
-                            type: candidate.candidateType, protocol: candidate.protocol};
-                }""")
-                assert (path['state'], path['address'], path['type'], path['protocol']) == (
-                    'succeeded', ADDRESS, 'host', 'udp') and path['received'] > 0, path
+                def selected_path():
+                    return page.evaluate("""async () => {
+                        const reports = await measuredPeer.getStats();
+                        const transport = [...reports.values()].find(item => item.selectedCandidatePairId);
+                        const pair = reports.get(transport?.selectedCandidatePairId);
+                        if (pair?.state !== 'succeeded' || pair.bytesReceived <= 0) return null;
+                        const candidate = reports.get(pair.remoteCandidateId);
+                        return {state: pair.state, received: pair.bytesReceived, address: candidate.address,
+                                type: candidate.candidateType, protocol: candidate.protocol};
+                    }""")
+
+                path = wait(selected_path, 'Chromium reports a selected and successful media path', 5)
+                assert (path['address'], path['type'], path['protocol']) == (ADDRESS, 'host', 'udp'), path
                 network_report.setdefault('selected_paths', []).append(path)
             workers.append(worker)
 
