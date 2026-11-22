@@ -33,7 +33,7 @@
  
 --- a/src/plugins/platforms/wayland/qwaylanddisplay.cpp
 +++ b/src/plugins/platforms/wayland/qwaylanddisplay.cpp
-@@ -1024,6 +1024,14 @@
+@@ -1024,6 +1024,16 @@
          handleWindowDeactivated(mLastKeyboardFocus);
  
      mLastKeyboardFocus = keyboardFocus;
@@ -41,7 +41,9 @@
 +        // Keyboard enter is authoritative for subsequent native key events.
 +        // A stalled client can receive enter and keys in one batch, before the
 +        // sync callback; publish activation first so those keys have a Qt focus.
-+        // Flushing also avoids losing an activation/deactivation queue pair.
++        // Drain older activations first. A deferred popup leave can have queued
++        // deactivation while focusWindow() still points at the entering root.
++        QWindowSystemInterface::flushWindowSystemEvents();
 +        handleWaylandSync();
 +        QWindowSystemInterface::flushWindowSystemEvents();
 +    }

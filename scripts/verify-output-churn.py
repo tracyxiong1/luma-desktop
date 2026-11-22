@@ -92,7 +92,7 @@ class FramebufferSample:
         return color, resized
 
 
-def exercise(control, remote, session, run, count, expect_shm, result):
+def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result):
     def state():
         return control.state()['state']
 
@@ -248,10 +248,12 @@ def exercise(control, remote, session, run, count, expect_shm, result):
         if (index + 1) % 25 == 0 or index + 1 == count:
             print(f'Committed and checked {index + 1}/{count} output changes', flush=True)
 
-    for kind, original in originals.items():
-        activate_window_menu(control, run, original['id'], remote.input)
-        wait(lambda: selected(original['id'])['active'], f'original {kind} still accepts Dock activation', 5)
-        result.setdefault('final_activations', []).append(original['id'])
+    for round_number in range(1, dock_rounds + 1):
+        for kind, original in originals.items():
+            result['last_activation_attempt'] = {'round': round_number, 'client': kind}
+            activate_window_menu(control, run, original['id'], remote.input)
+            wait(lambda: selected(original['id'])['active'], f'original {kind} still accepts Dock activation', 5)
+            result.setdefault('final_activations', []).append(original['id'])
     durations = [c['commit_and_framebuffer_ms'] for c in result['cycles']]
     result['total_commit_and_framebuffer_seconds'] = round(sum(durations) / 1000, 3)
     result['median_commit_and_framebuffer_ms'] = statistics.median(durations)
@@ -263,9 +265,10 @@ def main():
     parser.add_argument('--cycles', type=int, default=500)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--expect-shm', action='store_true', help='require actual MIT-SHM uploads throughout the test')
+    parser.add_argument('--dock-rounds', type=int, default=1, help='repeat Dock activation of all four original windows')
     args = parser.parse_args()
-    if args.cycles < 1:
-        parser.error('--cycles must be positive')
+    if args.cycles < 1 or args.dock_rounds < 1:
+        parser.error('--cycles and --dock-rounds must be positive')
     run = ROOT / '.local/verification' / f'output-churn-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT / 'ui/tokens.json',
                *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
@@ -279,7 +282,7 @@ def main():
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in sources}
     result = dict(scope='isolated Xvfb output, RFB output, input and lossless pixel samples, native screenshot samples',
                   requested_cycles=args.cycles, requested_profile=args.profile, expect_shm=args.expect_shm,
-                  source_sha256=hashes, cycles=[], passed=False)
+                  dock_rounds=args.dock_rounds, source_sha256=hashes, cycles=[], passed=False)
     env = dict(os.environ)
     for name in ('WAYLAND_DEBUG', 'LUMA_CLIENT_WAYLAND_DEBUG', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS'):
         env.pop(name, None)
@@ -304,13 +307,18 @@ def main():
             result['handshake'] = remote.handshake
             try:
                 started = time.monotonic()
-                exercise(control, remote, session, run, args.cycles, args.expect_shm, result)
+                exercise(control, remote, session, run, args.cycles, args.expect_shm, args.dock_rounds, result)
                 result['exercise_seconds'] = round(time.monotonic() - started, 3)
             except Exception:
                 try:
                     metrics = control.request('metrics')
+                    shell_path = run / 'shell-state.json'
+                    shell = json.loads(shell_path.read_text()) if shell_path.exists() else {}
                     result['failure_before_disconnect'] = {
                         'dock_keyboard': control.state()['state']['dock_keyboard'],
+                        'core_dock_entry': metrics['shell_input']['dock_entry'],
+                        'shell_dock_entry': shell.get('dock_entry'),
+                        'shell_root_focused': shell.get('shell_root_focused'),
                         'native_host_keys': metrics['native_host_keys'],
                         'presented_windows': metrics['presented_windows'],
                         'pointer_window': metrics['pointer_window'],
