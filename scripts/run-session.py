@@ -171,6 +171,32 @@ def wait_until(check, children, timeout=20):
     raise TimeoutError("Session readiness timed out; see the session logs")
 
 
+def run_input_setup(option, name, run, environment, timeout):
+    log = run / f'{name}.log'
+    if timeout <= 0:
+        raise TimeoutError(f'{name} could not start before its deadline')
+    with log.open('wb') as output, subprocess.Popen(
+        ['/usr/bin/python3', 'remote/input_state.py', option],
+        env=environment, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as job:
+        try:
+            status = job.wait(timeout=timeout)
+        except BaseException as error:
+            # The helper can be waiting on setxkbmap or xmodmap. Cancel the
+            # entire owned process group even when startup is interrupted.
+            if job.poll() is None:
+                try:
+                    os.killpg(job.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise TimeoutError(f'{name} did not complete before its deadline; see {log}') from error
+            raise
+    if status:
+        raise RuntimeError(f'{name} exited with status {status}; see {log}')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path)
@@ -580,9 +606,13 @@ def main():
             xvfb = launch(["Xvfb", env["DISPLAY"], "-screen", "0", maximum_output + 'x24',
                            "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
                           pass_fds=backend_fds)
-            wait_xserver(xvfb, display)
+            ready_deadline = time.monotonic() + 20
+            wait_xserver(xvfb, display, timeout=ready_deadline - time.monotonic())
             backend_paths = snapshot_xserver_paths(xvfb, display)
             (run / 'backend-display.json').write_text(json.dumps(backend_paths, indent=2) + '\n')
+            # The socket and lock can exist before Xvfb answers client setup.
+            # Finish backend readiness before spending the keymap's budget.
+            run_input_setup('--probe-x11', 'xvfb-protocol', run, env, ready_deadline - time.monotonic())
             host_keyboard = {'schema': 1, 'status': 'disabled_remote'}
             if source_epoch is None:
                 try:
@@ -596,8 +626,7 @@ def main():
         if args.host_wayland is None and source_epoch is None and host_keyboard['status'] != 'enabled':
             raise RuntimeError('Private host keyboard inventory is unsupported; see host-keyboard.json')
         if source_epoch is not None:
-            subprocess.run(['/usr/bin/python3', 'remote/input_state.py', '--configure-remote-keys'],
-                           env=env, check=True, capture_output=True, timeout=3)
+            run_input_setup('--configure-remote-keys', 'remote-keyboard', run, env, 3)
             env['LUMA_REMOTE_CANCEL_KEY'] = '202'
         xdisplay = None
         compositor_fds = ()

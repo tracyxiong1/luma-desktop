@@ -9,6 +9,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import textwrap
 import time
 
 from display_lease import (DisplayLease, wait_xserver, snapshot_xserver_paths,
@@ -47,9 +48,12 @@ def main():
         raise RuntimeError('intentional pre-manifest backend SIGKILL')
 '''.replace('PROOF_PATH', repr(str(proof_path)))
         source = source.replace('ROOT = Path(__file__).resolve().parents[1]', 'ROOT = Path('+repr(str(ROOT))+')')
-        anchor = "        host_keyboard = {'schema': 1, 'status': 'disabled_remote'}"
-        assert source.count(anchor) == 1
-        source = source.replace(anchor, hook+anchor)
+        anchors = [line for line in source.splitlines(keepends=True)
+                   if line.strip() == "host_keyboard = {'schema': 1, 'status': 'disabled_remote'}"]
+        assert len(anchors) == 1
+        anchor = anchors[0]
+        indentation = anchor[:len(anchor)-len(anchor.lstrip())]
+        source = source.replace(anchor, textwrap.indent(textwrap.dedent(hook), indentation)+anchor)
         launcher = directory/'launcher.py'
         launcher.write_text(source)
         session = directory/'session'
