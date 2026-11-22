@@ -534,72 +534,13 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 def undone(task_id):
                     wait(lambda:not files().get('task_busy',True) and any(t['id']==task_id and t['state']=='undone'for t in files().get('task_history',[])),'actual Undo completes')
                     loaded(fixture)
-                copied=fixture/'task-copy.txt'
-                if speech:
-                    completion_mark = speech.checkpoint()
-                task_start('copy','a.txt',copied);copy_result=task_done(copied,'copy')
-                assert copied.read_bytes()==(fixture/'a.txt').read_bytes()
-                record('actual Copy dialog publishes original selected bytes through independent task worker')
-                if speech:
-                    notice = actor.node('Copy completed.', 'notification')
-                    assert 'focusable' not in notice['states']
-                    record('Orca speaks actual copy completion', speech=speech.hear(completion_mark, 'Copy completed'))
-                wait(lambda:any(r['name']=='task-copy.txt'for r in files()['rows']),'copied item appears in actual listing')
-                task_start('rename','task-copy.txt','task-renamed.txt');renamed=fixture/'task-renamed.txt';task_done(renamed,'rename')
-                assert renamed.exists() and not copied.exists()
-                record('actual Rename dialog changes the selected item and updates the original listing')
-                wait(lambda:any(r['name']=='task-renamed.txt'for r in files()['rows']),'renamed item appears')
-                moved=fixture/'Empty/task-moved.txt'
-                task_start('move','task-renamed.txt',moved);move_result=task_done(moved,'move')
-                assert moved.exists() and not renamed.exists()
-                click('undoTask');undone(move_result['id'])
-                assert renamed.read_text()=='abc' and not moved.exists()
-                record('actual Move and Undo restore the original selected item across directories')
-                conflict=fixture/'conflict.txt';conflict.write_text('previous destination')
-                wait(lambda:any(r['name']=='conflict.txt'for r in files()['rows']),'real conflict fixture is listed')
-                task_start('copy','a.txt',conflict)
-                wait(lambda:files()['ui'].get('conflictVisible'),'actual conflict choice dialog')
-                capture(session['display'],session['xauthority'],run/'task-conflict.png',session['host_window'])
-                click('replaceTask');replacement=task_done(conflict,'copy')
-                assert conflict.read_text()=='abc'
-                click('undoTask');undone(replacement['id'])
-                assert conflict.read_text()=='previous destination'
-                record('actual conflict Replace retains old destination and real Undo restores its bytes')
-                wait(lambda:any(r['name']=='task-renamed.txt'for r in files()['rows']),'item ready for Trash')
-                # Trash confirmation is accepted via its real standard button.
-                task_start('trash','task-renamed.txt')
-                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('operation')=='trash' and files().get('task',{}).get('state')=='completed','actual Trash completion')
-                trash_result=files()['task'];assert not renamed.exists()
-                click('undoTask');undone(trash_result['id']);assert renamed.read_text()=='abc'
-                record('actual Trash confirmation and Undo preserve the original file bytes')
-                task_start('copy','a.txt',conflict)
-                wait(lambda:files()['ui'].get('conflictVisible'),'second original conflict')
-                click('cancelConflict')
-                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='cancelled','real conflict Cancel settles')
-                assert conflict.read_text()=='previous destination' and (fixture/'a.txt').read_text()=='abc'
-                record('real conflict Cancel preserves both original items')
-                # The dialog retains the original selected identity, even if
-                # another process changes that item before the user submits.
-                loaded(fixture);choose('a.txt',False);click('copyTask')
-                wait(lambda:files()['ui'].get('operationVisible'),'original selection captured in actual dialog')
-                (fixture/'a.txt').write_text('later edit')
-                refused=fixture/'stale-selection.txt'
-                fill_task_destination(refused)
-                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='failed' and 'selected item changed' in files().get('task_message',''),'actual stale selection failure')
-                assert not refused.exists() and (fixture/'a.txt').read_text()=='later edit'
-                record('actual dialog refuses a changed original selection and preserves later file edits')
-                click('taskHistory')
-                wait(lambda:files()['ui'].get('historyVisible')
-                     and files()['ui'].get('historyCount',0)==len(earlier_tasks)+7==len(files().get('task_history',[]))
-                     and not files().get('task_busy',True),'actual persisted task history rows')
-                ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'actual History close')
-                record('actual History displays persisted completed, undone, cancelled and failed tasks')
-                result['file_tasks']=files()
-                if args.task_recovery:
+                def cancel_staged_copy():
+                    nonlocal actor, speech
                     arm_copy = task_gate/'arm-copy'
                     cancelled_target = fixture/'cancelled-before-publish.txt'
                     source = fixture/'a.txt'
                     source_inode = source.stat().st_ino
+                    source_bytes = source.read_bytes()
                     arm_copy.touch()
                     task_start('copy', source.name, cancelled_target)
                     held = wait(lambda: read('task-gate-control/held.json'), 'actual worker held before copying payload')
@@ -626,8 +567,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             progress_mark = speech.checkpoint()
                             assert actor.request('focus', path=progress['path'])
                             actor.node('File task progress', 'progress bar', focused=True)
-                            record('Orca reads the active task when the accessible progress bar receives focus',
-                                   speech=speech.hear(progress_mark, 'File task progress', timeout=20))
+                            record('Orca reads the active progress value when the progress bar receives focus',
+                                   speech=speech.hear(progress_mark, 'percent', timeout=20))
                         button, listing = (active['ui'][name] for name in ('cancelTask', 'listing'))
                         assert button['y'] >= listing['y'] + listing['height']
                         if args.tasks_narrow:
@@ -711,7 +652,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: not files()['task_busy'] and any(
                         task['id'] == active_id and task['state'] == 'cancelled'
                         for task in files()['task_history']), 'actual footer Cancel settles without publishing')
-                    assert source.stat().st_ino == source_inode and source.read_text() == 'later edit'
+                    assert source.stat().st_ino == source_inode and source.read_bytes() == source_bytes
                     assert not stage.exists() and not cancelled_target.exists()
                     (task_gate/'held.json').unlink()
                     record('actual footer Cancel preserves the source, removes staging and publishes no copy',
@@ -730,6 +671,72 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         speech = None
                         actor.close()
                         actor = None
+
+                copied=fixture/'task-copy.txt'
+                if speech:
+                    completion_mark = speech.checkpoint()
+                task_start('copy','a.txt',copied);copy_result=task_done(copied,'copy')
+                assert copied.read_bytes()==(fixture/'a.txt').read_bytes()
+                record('actual Copy dialog publishes original selected bytes through independent task worker')
+                if speech:
+                    notice = actor.node('Copy completed.', 'notification')
+                    assert 'focusable' not in notice['states']
+                    record('Orca speaks actual copy completion', speech=speech.hear(completion_mark, 'Copy completed'))
+                    cancel_staged_copy()
+                wait(lambda:any(r['name']=='task-copy.txt'for r in files()['rows']),'copied item appears in actual listing')
+                task_start('rename','task-copy.txt','task-renamed.txt');renamed=fixture/'task-renamed.txt';task_done(renamed,'rename')
+                assert renamed.exists() and not copied.exists()
+                record('actual Rename dialog changes the selected item and updates the original listing')
+                wait(lambda:any(r['name']=='task-renamed.txt'for r in files()['rows']),'renamed item appears')
+                moved=fixture/'Empty/task-moved.txt'
+                task_start('move','task-renamed.txt',moved);move_result=task_done(moved,'move')
+                assert moved.exists() and not renamed.exists()
+                click('undoTask');undone(move_result['id'])
+                assert renamed.read_text()=='abc' and not moved.exists()
+                record('actual Move and Undo restore the original selected item across directories')
+                conflict=fixture/'conflict.txt';conflict.write_text('previous destination')
+                wait(lambda:any(r['name']=='conflict.txt'for r in files()['rows']),'real conflict fixture is listed')
+                task_start('copy','a.txt',conflict)
+                wait(lambda:files()['ui'].get('conflictVisible'),'actual conflict choice dialog')
+                capture(session['display'],session['xauthority'],run/'task-conflict.png',session['host_window'])
+                click('replaceTask');replacement=task_done(conflict,'copy')
+                assert conflict.read_text()=='abc'
+                click('undoTask');undone(replacement['id'])
+                assert conflict.read_text()=='previous destination'
+                record('actual conflict Replace retains old destination and real Undo restores its bytes')
+                wait(lambda:any(r['name']=='task-renamed.txt'for r in files()['rows']),'item ready for Trash')
+                # Trash confirmation is accepted via its real standard button.
+                task_start('trash','task-renamed.txt')
+                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('operation')=='trash' and files().get('task',{}).get('state')=='completed','actual Trash completion')
+                trash_result=files()['task'];assert not renamed.exists()
+                click('undoTask');undone(trash_result['id']);assert renamed.read_text()=='abc'
+                record('actual Trash confirmation and Undo preserve the original file bytes')
+                task_start('copy','a.txt',conflict)
+                wait(lambda:files()['ui'].get('conflictVisible'),'second original conflict')
+                click('cancelConflict')
+                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='cancelled','real conflict Cancel settles')
+                assert conflict.read_text()=='previous destination' and (fixture/'a.txt').read_text()=='abc'
+                record('real conflict Cancel preserves both original items')
+                # The dialog retains the original selected identity, even if
+                # another process changes that item before the user submits.
+                loaded(fixture);choose('a.txt',False);click('copyTask')
+                wait(lambda:files()['ui'].get('operationVisible'),'original selection captured in actual dialog')
+                (fixture/'a.txt').write_text('later edit')
+                refused=fixture/'stale-selection.txt'
+                fill_task_destination(refused)
+                wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='failed' and 'selected item changed' in files().get('task_message',''),'actual stale selection failure')
+                assert not refused.exists() and (fixture/'a.txt').read_text()=='later edit'
+                record('actual dialog refuses a changed original selection and preserves later file edits')
+                click('taskHistory')
+                wait(lambda:files()['ui'].get('historyVisible')
+                     and files()['ui'].get('historyCount',0)==len(earlier_tasks)+7+bool(args.orca_runtime)==len(files().get('task_history',[]))
+                     and not files().get('task_busy',True),'actual persisted task history rows')
+                ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'actual History close')
+                record('actual History displays persisted completed, undone, cancelled and failed tasks')
+                result['file_tasks']=files()
+                if args.task_recovery:
+                    if not args.orca_runtime:
+                        cancel_staged_copy()
                     # The real conflict prompt has an explicit close entry.
                     task_start('copy','a.txt',conflict)
                     wait(lambda:files()['ui'].get('conflictVisible'),'original task awaits real conflict choice')
