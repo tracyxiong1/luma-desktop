@@ -502,17 +502,6 @@ ApplicationWindow {
             ToolButton { id: queueButton; text: "Queue" + (fileTasks.queuedCount ? " (" + fileTasks.queuedCount + ")" : ""); onClicked: { fileTasks.reloadQueue(); queueDialog.open(); } }
             ToolButton { id: taskHistory; text: "History"; onClicked: { fileTasks.reloadHistory(); historyDialog.open(); } }
         }
-        ColumnLayout {
-            Layout.fillWidth: true
-            visible: fileTasks.busy || !!fileTasks.message
-            spacing: 0
-            RowLayout {
-                Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: fileTasks.message || fileTasks.progress; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
-                Button { id: cancelTask; visible: fileTasks.busy; text: "Cancel"; enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"; onClicked: fileTasks.cancel() }
-            }
-            ProgressBar { Layout.fillWidth: true; visible: fileTasks.busy; indeterminate: fileTasks.indeterminate; value: fileTasks.fraction }
-        }
         RowLayout {
             Layout.fillWidth: true
             Button { text: "Open With…"; enabled: browser.selectedCount > 0; onClicked: fileOpener.showSelected() }
@@ -883,6 +872,18 @@ ApplicationWindow {
                 }
             }
         }
+        ColumnLayout {
+            id: taskFeedback
+            Layout.fillWidth: true
+            visible: fileTasks.busy || !!fileTasks.message
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: fileTasks.message || fileTasks.progress; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
+                Button { id: cancelTask; visible: fileTasks.busy; text: "Cancel"; enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"; onClicked: fileTasks.cancel() }
+            }
+            ProgressBar { Layout.fillWidth: true; visible: fileTasks.busy; indeterminate: fileTasks.indeterminate; value: fileTasks.fraction }
+        }
     }
     Timer {
         interval: 80; repeat: true; running: browser.diagnostics
@@ -958,6 +959,7 @@ ApplicationWindow {
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
+            taskFeedbackVisible: taskFeedback.visible,
             historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),

@@ -227,7 +227,6 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         first = source/'a #%.txt'
         second = next(path for path in source.iterdir() if path != first)
         inode = second.stat().st_ino
-        clipboard = control.request('metrics')['clipboard_generation']
 
         def location(path):
             return next((row for row in files()['ui']['visiblePlaces'] if row['path'] == str(path)), None)
@@ -264,9 +263,32 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         def copies_exist():
             return settled() and (downloads/first.name).exists()
 
+        def drop_anchors():
+            ui = files()['ui']
+            targets = (ui['listing'], ui['visiblePlaces'][0]['geometry'], ui['crumbs'][-1]['geometry'])
+            return [(box['x'], box['y']) for box in targets]
+
+        def breadcrumb_revealed():
+            ui = files()['ui']
+            last = ui['crumbs'][-1]['geometry']
+            return (not ui['breadcrumbsMoving']
+                    and last['x'] + last['width'] <= ui['listing']['x'] + ui['listing']['width'] + 1)
+
+        wait(lambda: settled() and files()['ui']['listingFocused'] and breadcrumb_revealed(),
+             'the listing and the scrolled path bar are ready')
+        assert not files()['ui']['taskFeedbackVisible']
+        before = drop_anchors()
+        desk.send('key', 'ctrl+c')
+        wait(lambda: files()['task_message'] == 'Copied 1 item.' and files()['ui']['taskFeedbackVisible'],
+             'the actual Files clipboard command shows feedback')
+        assert drop_anchors() == before, (before, drop_anchors())
+        clipboard = control.request('metrics')['clipboard_generation']
+        record('file task feedback appears without moving the list, Locations, or path bar')
+
         local_drag(first, downloads)
         release()
         wait(copies_exist, 'copy reaches Downloads')
+        assert drop_anchors() == before, (before, drop_anchors())
         assert (downloads/first.name).read_bytes() == first.read_bytes()
         application.expect_tabs(run, [source], 0)
         record('a Files drag copies to Downloads in Locations and stays in the source folder')
@@ -279,6 +301,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('mousemove', *point(files_id, button), 'click', 1)
         wait(lambda: settled() and second.exists() and not (downloads/second.name).exists(),
              'Undo restores the moved source')
+        assert drop_anchors() == before, (before, drop_anchors())
         assert second.stat().st_ino == inode
         record('Shift moves through Locations and Undo restores the original inode')
 
