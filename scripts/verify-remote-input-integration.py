@@ -34,6 +34,7 @@ import uuid
 from capture import capture
 from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
+from qt_runtime import PREFIX_ENV as QT_PREFIX_ENV, prepare as prepare_qt
 from remote_exporter import default_exporter_build
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -605,8 +606,8 @@ def main():
         immutable_files.update({str(build_dir / path): expected for path, expected in build['built_sources'].items()})
         immutable_files.update(build['linked_libraries'])
         immutable_files[str(ROOT / 'target/debug/luma-compositor')] = args.expected_compositor_sha256
-        immutable_files[str(ROOT / '.local/qt-wayland/lib/libQt6WaylandClient.so.6.11.3')] = digest(
-            ROOT / '.local/qt-wayland/lib/libQt6WaylandClient.so.6.11.3')
+        qt_environment, qt_build = prepare_qt(os.environ, 'luma')
+        immutable_files[qt_build['receipt_library']] = qt_build['library_sha256']
         assert all(digest(path) == expected for path, expected in immutable_files.items())
         result['artifact_sha256'] = immutable_files.copy()
         result['supervisor_validation'] = verify_supervisor(case / 'supervisor', args.expected_compositor_sha256)
@@ -617,6 +618,8 @@ def main():
         for name in list(environment):
             if name.startswith(('DBUS_', 'AT_SPI_', 'LUMA_')) or name in ('DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'SESSION_MANAGER'):
                 environment.pop(name, None)
+        if QT_PREFIX_ENV in qt_environment:
+            environment[QT_PREFIX_ENV] = qt_environment[QT_PREFIX_ENV]
         environment['WAYLAND_DEBUG'] = 'server'
         command = [str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-remote',
                    '--remote-exporter-build', str(build_dir), '--output-dir', str(run)]
@@ -637,6 +640,7 @@ def main():
         result['running_core_sha256'] = digest(f'/proc/{session["compositor_pid"]}/exe')
         assert result['running_core_sha256'] == args.expected_compositor_sha256
         assert result['running_core_sha256'] == session['compositor_build']['sha256']
+        assert session['qt_build'] == qt_build
         result['exporter'] = {'identity': identity(exporter), 'binary_sha256': digest(f'/proc/{exporter}/exe'),
                               'command': owned[exporter]['command'],
                               'mapped_libraries': mapped_libraries(exporter, r'/libvnc(?:server|client)\.so')}
