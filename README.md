@@ -422,13 +422,15 @@ python3 scripts/verify-remote-owner.py
 1280×800 VP8 画面。同源对照中，Hextile 保留了细文字和红蓝单像素条纹，VP8 采到更多运动更新。
 私有丢包链路实测收到 RTP 重传，运动更新得到改善。显式配置本机私有 IPv4 地址后，认证页面提供实时画面按钮，信令和视频进程均绑定当前 RFB 租约。[同机直连验证](docs/verification/2026-11-22-m0-webrtc-live.md#网关信令与租约)
 
-浏览器和桌面位于可双向传输 UDP 的私网时，可额外指定浏览器机器的私有 IPv4。页面可通过 SSH 本地转发访问，WebRTC 媒体在两个指定地址之间直连。UDP 不可达时使用无损 RFB。已在同一主机的两个独立网络命名空间验证，物理跨机、持续视频负载和 TURN 应用路径仍待验收。[双端私网直连验证](docs/verification/2026-11-23-m0-webrtc-lan.md)
+浏览器和桌面位于可双向传输 UDP 的私网时，可额外指定浏览器机器的私有 IPv4。页面可通过 SSH 本地转发访问，WebRTC 媒体在两个指定地址之间直连。UDP 不可达时使用无损 RFB。已在同一主机的两个独立网络命名空间验证。[双端私网直连验证](docs/verification/2026-11-23-m0-webrtc-lan.md)
 
 ```bash
 read -r luma_desktop_ipv4 luma_browser_ipv4
 scripts/run-session.sh --profile release --with-remote \
   --remote-video-address "$luma_desktop_ipv4" --remote-video-client-address "$luma_browser_ipv4"
 ```
+
+当桌面和浏览器都能访问私网 TURN 服务时，可用 `--remote-video-turn-config` 启用 UDP 中继。认证页面在开启实时画面时取得短期凭据。中继中断后保留无损 RFB 画面和输入。配置字段和隔离网络的实测结果见[私网 TURN 验证](docs/verification/2026-11-23-m0-webrtc-turn.md)。
 
 离线编码实验使用同一原生 Qt 场景比较 H.264 4:2:0、VP9 4:2:0 与 VP9 4:4:4，
 通过 Chromium WebCodecs 解码并检查帧序和像素。它不改变上述远程入口，也不提供实时视频连接。
