@@ -356,9 +356,11 @@ def main():
         raise
     finally:
         if rate:
+            qdisc = (result.get('split_network', {}).pop('desktop_qdisc', None) if args.split_network
+                     else queue_stats(interface))
             result['test_link'] = {'one_way_delay_ms': 20, 'random_loss_percent': 1,
                                    'rate_kbit': int(rate), 'interface': interface,
-                                   'qdisc': queue_stats(interface)}
+                                   'qdisc': qdisc}
         (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
 
 

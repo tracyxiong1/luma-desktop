@@ -103,6 +103,7 @@ def browser_network(run, output):
             yield chromium, peer_ns, report
         finally:
             if rate:
+                report['desktop_qdisc'] = queue_stats(DESKTOP_INTERFACE)
                 report['browser_qdisc'] = queue_stats(BROWSER_INTERFACE, prefix)
 
 
