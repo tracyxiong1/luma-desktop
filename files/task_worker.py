@@ -231,6 +231,40 @@ def same_tree(current, expected):
                  or current['hardlink_fingerprint']==expected['hardlink_fingerprint']))
 
 
+def file_data_ranges(fd, size):
+    """Position fd at each data range and use a None end to read until EOF."""
+    # Virtual files may report a zero stat size while still producing bytes.
+    if size == 0:
+        yield 0, None
+        return
+    unsupported = (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS, errno.ESPIPE)
+    position = 0
+    while position < size:
+        try:
+            start = os.lseek(fd, position, os.SEEK_DATA)
+        except OSError as error:
+            if error.errno == errno.ENXIO:
+                return
+            if error.errno not in unsupported:
+                raise
+            yield position, None
+            return
+        if start >= size:
+            return
+        try:
+            end = min(size, os.lseek(fd, start, os.SEEK_HOLE))
+        except OSError as error:
+            if error.errno not in unsupported:
+                raise
+            yield start, None
+            return
+        if start < position or end <= start:
+            raise OSError('The source reported an invalid data range')
+        os.lseek(fd, start, os.SEEK_SET)
+        yield start, end
+        position = end
+
+
 class Task:
     def __init__(self, request, channel, directory):
         self.channel,self.directory=channel,directory
@@ -281,6 +315,28 @@ class Task:
         if stat.S_ISDIR(s.st_mode):
             with os.scandir(path)as entries:return sum(self.inventory(e.path)for e in entries)
         raise ValueError('This file type cannot be copied yet')
+
+    def copy_contents(self, reader, writer, size):
+        position = 0
+        for start, end in file_data_ranges(reader.fileno(), size):
+            if start > position:
+                writer.seek(start)
+                self.progress(start - position)
+                position = start
+            while end is None or position < end:
+                chunk = 1024 * 1024 if end is None else min(end - position, 1024 * 1024)
+                data = reader.read(chunk)
+                if not data:
+                    if end is None:
+                        return
+                    raise ValueError('The source changed during the copy')
+                writer.write(data)
+                position += len(data)
+                self.progress(len(data))
+        if position < size:
+            writer.truncate(size)
+            self.progress(size - position)
+
     def copy(self, source, target, hardlinks):
         self.progress()
         source_stat=os.lstat(source)
@@ -303,10 +359,10 @@ class Task:
                 self.progress(before['size'])
             else:
                 fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW)
-                with os.fdopen(fd,'rb')as reader,open(target,'xb')as writer:
+                with os.fdopen(fd,'rb',buffering=0)as reader,open(target,'xb')as writer:
                     if identity(source)!=before or stat_identity(os.fstat(reader.fileno()))!=before:
                         raise ValueError('The source changed while preparing the copy')
-                    while data:=reader.read(1024*1024):writer.write(data);self.progress(len(data))
+                    self.copy_contents(reader,writer,before['size'])
                     if stat_identity(os.fstat(reader.fileno()))!=before:
                         raise ValueError('The source changed during the copy')
                     writer.flush();os.fsync(writer.fileno())

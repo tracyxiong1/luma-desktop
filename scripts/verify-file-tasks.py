@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual file worker operations against disposable files; no desktop or GPU claim."""
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -83,6 +84,23 @@ def main():
             shutil.copy2(directory/'alias',detached)
             detached.replace(directory/'alias')
             os.utime(directory,ns=(before.st_atime_ns,before.st_mtime_ns))
+        def sparse_file(path, size):
+            with path.open('wb') as writer:
+                writer.seek(2*1024*1024)
+                writer.write(b'a'*4096)
+                writer.seek(size//2)
+                writer.write(b'b'*4096)
+                writer.truncate(size)
+            return path
+        def sparse_layout(path):
+            with path.open('rb') as reader:
+                fd=reader.fileno()
+                first=os.lseek(fd,0,os.SEEK_DATA)
+                middle=os.lseek(fd,first,os.SEEK_HOLE)
+                second=os.lseek(fd,middle,os.SEEK_DATA)
+                end=os.lseek(fd,second,os.SEEK_HOLE)
+            info=path.stat()
+            return dict(size=info.st_size,blocks=info.st_blocks,data=[[first,middle],[second,end]])
         try:
             source=base/'源 file.txt';source.write_text('original\n')
             target=base/'copy.txt'
@@ -131,6 +149,50 @@ def main():
             assert any(e.get('event')=='error' for e in events) and (linked_copy/'nested'/'alias').read_text()=='shared bytes'
             assert not (linked_copy/'original').samefile(linked_copy/'nested'/'alias')
             check('Undo keeps a copy whose hard link was replaced by an independent file with matching bytes and metadata')
+            sparse_size=24*1024*1024
+            sparse=sparse_file(base/'sparse.bin',sparse_size)
+            sparse_copy=base/'sparse-copy.bin'
+            task,_,_=operate('copy',sparse,sparse_copy)
+            assert task['state']=='completed' and task['bytes_done']==task['bytes_total']==sparse_size
+            assert sparse_copy.read_bytes()==sparse.read_bytes()
+            original_layout=sparse_layout(sparse);copy_layout=sparse_layout(sparse_copy)
+            result['sparse_copy']=dict(source=original_layout,destination=copy_layout)
+            assert 0<copy_layout['blocks']*512<sparse_size//4
+            assert copy_layout['data']==original_layout['data']
+            assert undo(task)['state']=='undone' and not sparse_copy.exists()
+            check('sparse copy retains logical contents and leading, interior and trailing holes')
+            empty_sparse=base/'holes-only.bin';empty_copy=base/'holes-copy.bin'
+            with empty_sparse.open('wb') as writer:writer.truncate(sparse_size)
+            task,_,_=operate('copy',empty_sparse,empty_copy)
+            assert task['state']=='completed' and task['bytes_done']==task['bytes_total']==sparse_size
+            assert empty_copy.stat().st_size==sparse_size and empty_copy.stat().st_blocks==0
+            result['holes_only']=dict(size=empty_copy.stat().st_size,blocks=empty_copy.stat().st_blocks)
+            assert undo(task)['state']=='undone' and not empty_copy.exists()
+            check('all-hole copy retains logical size, zero allocated data blocks and Undo')
+            virtual=Path('/proc/version');virtual_copy=base/'virtual-file'
+            assert virtual.stat().st_size==0 and virtual.read_bytes()
+            task,_,_=operate('copy',virtual,virtual_copy)
+            assert task['state']=='completed' and virtual_copy.read_bytes()==virtual.read_bytes()
+            assert undo(task)['state']=='undone'
+            check('a readable virtual regular file with stat size zero retains its actual bytes')
+            for seek in (os.SEEK_DATA,os.SEEK_HOLE):
+                fallback=base/f'no-seek-{seek}.bin'
+                unsupported_seek=f'''import os,sys
+sys.path.insert(0,{str(WORKER.parent)!r})
+import task_worker as w
+real_seek=os.lseek
+def lseek(fd,offset,whence):
+    if whence=={seek}:raise OSError({errno.EINVAL},'extent seeking unavailable')
+    return real_seek(fd,offset,whence)
+os.lseek=lseek
+raise SystemExit(w.main())
+'''
+                events=finish(start(dict(operation='copy',source=str(sparse),destination=str(fallback)),unsupported_seek))
+                task=[event['task'] for event in events if event.get('event')=='task'][-1]
+                assert task['state']=='completed' and task['bytes_done']==task['bytes_total']==sparse_size
+                assert fallback.read_bytes()==sparse.read_bytes()
+                assert undo(task)['state']=='undone'
+            check('unsupported SEEK_DATA or SEEK_HOLE falls back to copying all remaining data correctly')
             moved=base/'moved.txt'
             task,_,_=operate('move',source,moved)
             assert task['state']=='completed' and not source.exists() and moved.exists()
@@ -235,6 +297,19 @@ raise SystemExit(w.main())
                     saved=Path(undone['undo_trash']['path'])
                     assert (saved/'original').samefile(saved/'nested'/'alias')
                     check('cross filesystem directory move and Undo retain both sets of hard links')
+                    origin=sparse_file(base/'cross-sparse',sparse_size);cross=other/'cross-sparse'
+                    task,_,_=operate('move',origin,cross)
+                    assert task['state']=='completed' and not origin.exists()
+                    moved_layout=sparse_layout(cross)
+                    assert moved_layout['data']==original_layout['data'] and 0<moved_layout['blocks']*512<sparse_size//4
+                    env['XDG_DATA_HOME']=str(other/'private-data')
+                    try:undone=undo(task)
+                    finally:env['XDG_DATA_HOME']=original_data
+                    assert undone['state']=='undone' and not cross.exists() and origin.read_bytes()==sparse.read_bytes()
+                    assert sparse_layout(origin)==original_layout
+                    assert sparse_layout(Path(undone['undo_trash']['path']))==moved_layout
+                    result['cross_sparse']=moved_layout
+                    check('cross filesystem sparse move and Undo preserve source and destination data ranges')
             else:result['cross_filesystem']='not available'
             conflict_source=base/'conflict-source.txt';conflict_source.write_text('source')
             conflict_target=base/'conflict-target.txt';conflict_target.write_text('destination')

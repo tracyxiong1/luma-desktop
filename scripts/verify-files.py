@@ -610,16 +610,20 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     record('actual original task worker SIGKILL preserves Files; real History review and confirmation restore previous locations')
                     result['recovered_files']=files()
                 linked=fixture/'Linked folder';nested=linked/'Nested';nested.mkdir(parents=True)
-                original_link=linked/'one.txt';original_link.write_text('linked content')
+                original_link=linked/'one.bin'
+                with original_link.open('wb') as writer:
+                    writer.seek(4096);writer.write(b'linked content');writer.truncate(4*1024*1024)
                 os.link(original_link,nested/'alias.txt')
                 wait(lambda:any(row['name']==linked.name for row in files()['rows']),'hard-linked folder is listed')
                 link_copy=fixture/'Linked folder copy'
                 task_start('copy',linked.name,link_copy);copied_links=task_done(link_copy,'copy')
-                assert (link_copy/'one.txt').samefile(link_copy/'Nested'/'alias.txt')
-                assert not (link_copy/'one.txt').samefile(original_link)
+                copy_file=link_copy/'one.bin'
+                assert copy_file.samefile(link_copy/'Nested'/'alias.txt') and not copy_file.samefile(original_link)
+                assert copy_file.read_bytes()==original_link.read_bytes()
+                assert 0<copy_file.stat().st_blocks*512<copy_file.stat().st_size//4
                 click('undoTask');undone(copied_links['id'])
                 assert not link_copy.exists() and original_link.samefile(nested/'alias.txt')
-                record('actual Copy dialog and Undo preserve hard links in a folder without sharing source inodes')
+                record('actual Copy dialog and Undo preserve hard links and sparse allocation without sharing source inodes')
 
             if args.batch_tasks:
                 batch_folder=fixture/'Batch';batch_folder.mkdir()
