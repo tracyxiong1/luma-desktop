@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import struct
 import threading
@@ -79,6 +80,7 @@ class InputOwner:
         self._closing = False
         self._output_sequence = 0
         self._clipboard_sequence = 0
+        self._clipboard_png_socket = str(Path(runtime) / 'clipboard-png.sock')
         try:
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self._socket = connection
@@ -399,13 +401,48 @@ class InputOwner:
             raise OwnerError('clipboard_operation', 400)
         elif include_html:
             arguments['include_html'] = True
+        return self._clipboard_operation(lease, sequence, operation, arguments)
+
+    def clipboard_image_generation(self, lease):
+        with self._serial() as deadline:
+            return self._clipboard_image_generation(lease, deadline)
+
+    def _clipboard_image_generation(self, lease, deadline):
+        self._active(lease)
+        result = self._clipboard_rpc(lease, deadline, 'image_guard', 0)
+        generation = result.get('generation')
+        if type(generation) is not int or generation < 0:
+            raise OwnerError('clipboard_image_unavailable')
+        return generation
+
+    def clipboard_image(self, lease, sequence, operation, generation, fd):
+        if type(sequence) is not int or not 0 < sequence < 2**53:
+            raise OwnerError('sequence', 400)
+        return self._clipboard_operation(lease, sequence, operation + '_image', {'generation': generation},
+                                         fd=fd, poll='poll_image', timeout=4.2)
+
+    def _clipboard_operation(self, lease, sequence, operation, arguments, *, fd=None, poll='poll', timeout=1.1):
         with self._serial() as deadline:
             self._active(lease)
             if sequence <= self._clipboard_sequence:
                 raise OwnerError('stale_clipboard_request', 409)
             self._clipboard_sequence = sequence
+            if fd is not None:
+                if self._clipboard_image_generation(lease, deadline) != arguments['generation']:
+                    raise OwnerError('clipboard_locked', 409)
+                packet = secrets.token_hex(16)
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+                        channel.settimeout(.1)
+                        channel.connect(self._clipboard_png_socket)
+                        channel.sendmsg([packet.encode('ascii')],
+                                        [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('i', fd))])
+                except OSError:
+                    raise OwnerError('clipboard_image_unavailable') from None
+                arguments['packet'] = packet
             result = self._clipboard_rpc(lease, deadline, operation, sequence, **arguments)
-        limit = time.monotonic() + 1.1
+        limit = time.monotonic() + timeout
+        poll_arguments = {'generation': arguments['generation']} if fd is not None else {}
         while result.get('pending') is True:
             if time.monotonic() >= limit:
                 raise OwnerError('clipboard_read_expired', 409)
@@ -414,7 +451,7 @@ class InputOwner:
                 self._active(lease)
                 if self._clipboard_sequence != sequence:
                     raise OwnerError('stale_clipboard_request', 409)
-                result = self._clipboard_rpc(lease, deadline, 'poll', sequence)
+                result = self._clipboard_rpc(lease, deadline, poll, sequence, **poll_arguments)
         return result
 
     def _clipboard_rpc(self, lease, deadline, operation, ticket, **arguments):

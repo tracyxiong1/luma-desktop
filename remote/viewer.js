@@ -155,6 +155,8 @@ const clipboardPanel = document.querySelector('#clipboard-panel');
 const clipboardText = document.querySelector('#clipboard-text');
 const clipboardSend = document.querySelector('#clipboard-send');
 const clipboardReceive = document.querySelector('#clipboard-receive');
+const clipboardReceiveImage = document.querySelector('#clipboard-receive-image');
+const clipboardPreview = document.querySelector('#clipboard-image');
 const clipboardCopy = document.querySelector('#clipboard-copy');
 const clipboardStatus = document.querySelector('#clipboard-status');
 const clipboardLimit = document.querySelector('#clipboard-limit');
@@ -175,6 +177,7 @@ let connectAbort = null;
 let clipboardMax = 0;
 let clipboardHtmlSend = false;
 let clipboardHtmlReceive = false;
+let clipboardPngMax = 0;
 let clipboardSequence = 0;
 let clipboardEdit = null;
 let clipboardAbort = null;
@@ -309,6 +312,7 @@ async function connect(token = null) {
     clipboardHtmlSend = session.clipboard?.html_send === true;
     clipboardHtmlReceive = session.clipboard?.html_receive === true &&
       !!(window.ClipboardItem && navigator.clipboard?.write);
+    clipboardPngMax = session.clipboard?.png_max_bytes || 0;
     audioFormat = session.audio;
     microphoneFormat = session.microphone;
     fileCapability = session.files;
@@ -495,14 +499,19 @@ function release() {
 }
 
 function updateClipboardButtons() {
+  const png = clipboardEdit?.png;
   const html = clipboardEdit?.html ?? '';
   const bytes = clipboardSize(clipboardText.value, html);
-  clipboardLimit.textContent = `${bytes} / ${clipboardMax} 字节${html ? '（含格式）' : ''}`;
+  clipboardLimit.textContent = png
+    ? `PNG · ${png.size} / ${clipboardPngMax} 字节`
+    : `${bytes} / ${clipboardMax} 字节${html ? '（含格式）' : ''}`;
   const transferring = clipboardAbort !== null;
   clipboardText.readOnly = transferring;
-  clipboardSend.disabled = !connected || transferring || !bytes || bytes > clipboardMax;
+  clipboardSend.disabled = !connected || transferring || (png ? png.size > clipboardPngMax : !bytes || bytes > clipboardMax);
   clipboardReceive.disabled = !connected || transferring;
-  clipboardCopy.disabled = transferring || !clipboardText.value;
+  clipboardReceiveImage.hidden = !clipboardPngMax;
+  clipboardReceiveImage.disabled = !connected || transferring;
+  clipboardCopy.disabled = transferring || (png ? !(window.ClipboardItem && navigator.clipboard?.write) : !clipboardText.value);
 }
 
 function clipboardSize(text, html) {
@@ -511,6 +520,7 @@ function clipboardSize(text, html) {
 }
 
 function clearClipboardPanel() {
+  if (clipboardEdit) setClipboardImage(clipboardEdit, null);
   clipboardEdit = null;
   clipboardAbort?.abort();
   clipboardAbort = null;
@@ -519,28 +529,59 @@ function clearClipboardPanel() {
   if (clipboardPanel.open) clipboardPanel.close();
 }
 
-async function transferClipboard(operation) {
+function setClipboardImage(edit, png) {
+  if (edit.imageUrl) URL.revokeObjectURL(edit.imageUrl);
+  edit.png = png;
+  edit.imageUrl = png ? URL.createObjectURL(png) : null;
+  if (png) clipboardPreview.src = edit.imageUrl;
+  else clipboardPreview.removeAttribute('src');
+  clipboardPreview.hidden = !png;
+}
+
+async function transferClipboard(operation, receiveImage = false) {
   const edit = clipboardEdit;
   if (!connected || !edit || !clipboardPanel.open || !clipboardMax || clipboardAbort || !rfb?.health.check()) return;
   const controller = new AbortController();
   clipboardAbort = controller;
   const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardAbort === controller;
-  const body = { lease: edit.lease, sequence: ++clipboardSequence, operation };
-  if (operation === 'send') {
-    body.text = clipboardText.value;
-    if (edit.html) body.html = edit.html;
-  } else if (clipboardHtmlReceive) {
-    body.include_html = true;
+  const sequence = ++clipboardSequence;
+  const png = receiveImage || (operation === 'send' && edit.png);
+  let headers, body;
+  if (png) {
+    headers = {'X-Luma-Lease': edit.lease, 'X-Luma-Clipboard-Operation': operation,
+      'X-Luma-Clipboard-Sequence': String(sequence)};
+    if (operation === 'send') {
+      headers['Content-Type'] = 'image/png';
+      body = edit.png;
+    }
+  } else {
+    const data = {lease: edit.lease, sequence, operation};
+    if (operation === 'send') {
+      data.text = clipboardText.value;
+      if (edit.html) data.html = edit.html;
+    } else if (clipboardHtmlReceive) {
+      data.include_html = true;
+    }
+    headers = {'Content-Type': 'application/json'};
+    body = JSON.stringify(data);
   }
   clipboardStatus.textContent = '正在传输…';
   updateClipboardButtons();
   clipboardText.focus();
   try {
-    const response = await fetch('/clipboard', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]),
-      body: JSON.stringify(body),
+    const response = await fetch(png ? '/clipboard/png' : '/clipboard', {
+      method: 'POST', headers, body,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(png ? 12000 : 3500)]),
     });
+    if (receiveImage && response.ok) {
+      const image = await response.blob();
+      if (!current()) return;
+      clipboardText.value = '';
+      edit.html = '';
+      setClipboardImage(edit, image);
+      clipboardStatus.textContent = '已读取图片，可选择复制到本机。';
+      return;
+    }
     const result = await response.json();
     if (!current()) return;
     if (!response.ok) {
@@ -548,15 +589,21 @@ async function transferClipboard(operation) {
         clipboard_locked: '桌面已锁定，解锁后可重试。',
         clipboard_text: '请使用限额内的文本或格式化文本。',
         clipboard_unavailable: '远端没有可传输的文本。请在远端重新复制。',
+        clipboard_image_unavailable: '远端没有可传输的 PNG，请在远端重新复制。',
+        clipboard_image_format: '图片格式不可用，请复制一张静态 PNG。',
+        clipboard_image_size: '图片超出 4 MiB 限额。',
+        clipboard_image_busy: '已有图片正在传输，请重试。',
         clipboard_read_expired: '读取未完成。请在远端重新复制后重试。',
       };
       clipboardStatus.textContent = errors[result.error] ?? '传输未完成，请重试。';
     } else if (operation === 'receive' && typeof result.text === 'string') {
       clipboardText.value = result.text;
+      setClipboardImage(edit, null);
       edit.html = typeof result.html === 'string' ? result.html : '';
       clipboardStatus.textContent = '已读取，可选择复制到本机。';
     } else if (operation === 'send') {
       clipboardText.value = '';
+      setClipboardImage(edit, null);
       edit.html = '';
       clipboardStatus.textContent = '已发送。在远端应用中粘贴即可。';
     }
@@ -580,13 +627,32 @@ clipboardOpen.addEventListener('click', () => {
 });
 clipboardPanel.addEventListener('close', () => { if (!clipboardPanel.open) clearClipboardPanel(); });
 clipboardText.addEventListener('input', () => {
-  if (clipboardEdit) clipboardEdit.html = '';
+  if (clipboardEdit) {
+    clipboardEdit.html = '';
+    setClipboardImage(clipboardEdit, null);
+  }
   updateClipboardButtons();
 });
 clipboardText.addEventListener('paste', event => {
   const edit = clipboardEdit;
-  if (!clipboardHtmlSend || !edit || clipboardAbort || clipboardText.selectionStart !== 0 ||
+  if (!edit || clipboardAbort || clipboardText.selectionStart !== 0 ||
       clipboardText.selectionEnd !== clipboardText.value.length) return;
+  const png = clipboardPngMax && Array.from(event.clipboardData?.items ?? [])
+    .find(item => item.kind === 'file' && item.type === 'image/png')?.getAsFile();
+  if (png) {
+    event.preventDefault();
+    if (png.size > clipboardPngMax) {
+      clipboardStatus.textContent = '图片超出 4 MiB 限额。';
+      return;
+    }
+    clipboardText.value = '';
+    edit.html = '';
+    setClipboardImage(edit, png);
+    clipboardStatus.textContent = '';
+    updateClipboardButtons();
+    return;
+  }
+  if (!clipboardHtmlSend) return;
   const html = event.clipboardData?.getData('text/html');
   const text = event.clipboardData?.getData('text/plain');
   if (!html || !text) return;
@@ -596,21 +662,27 @@ clipboardText.addEventListener('paste', event => {
   }
   event.preventDefault();
   clipboardText.value = text;
+  setClipboardImage(edit, null);
   edit.html = html;
   clipboardStatus.textContent = '';
   updateClipboardButtons();
 });
 clipboardSend.addEventListener('click', () => transferClipboard('send'));
 clipboardReceive.addEventListener('click', () => transferClipboard('receive'));
+clipboardReceiveImage.addEventListener('click', () => transferClipboard('receive', true));
 clipboardCopy.addEventListener('click', async () => {
   const edit = clipboardEdit;
-  if (!edit || !clipboardPanel.open || !clipboardText.value) return;
+  if (!edit || !clipboardPanel.open || (!edit.png && !clipboardText.value)) return;
   const text = clipboardText.value;
   const html = edit.html;
+  const png = edit.png;
   const richCopy = html && window.ClipboardItem && navigator.clipboard?.write;
-  const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardText.value === text && edit.html === html;
+  const current = () => clipboardEdit === edit && clipboardPanel.open && clipboardText.value === text &&
+    edit.html === html && edit.png === png;
   try {
-    if (richCopy) {
+    if (png) {
+      await navigator.clipboard.write([new ClipboardItem({'image/png': png})]);
+    } else if (richCopy) {
       await navigator.clipboard.write([new ClipboardItem({
         'text/plain': new Blob([text], {type: 'text/plain'}),
         'text/html': new Blob([html], {type: 'text/html'}),
@@ -618,9 +690,14 @@ clipboardCopy.addEventListener('click', async () => {
     } else {
       await navigator.clipboard.writeText(text);
     }
-    if (current()) clipboardStatus.textContent = richCopy ? '已复制到本机，保留格式。' : '已复制到本机。';
+    if (current()) clipboardStatus.textContent = png ? '图片已复制到本机。' :
+      richCopy ? '已复制到本机，保留格式。' : '已复制到本机。';
   } catch {
     if (!current()) return;
+    if (png) {
+      clipboardStatus.textContent = '浏览器未能写入图片，请重试。';
+      return;
+    }
     clipboardText.select();
     clipboardStatus.textContent = '已选中文本，可用系统快捷键复制。';
   }

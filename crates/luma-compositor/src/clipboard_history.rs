@@ -58,8 +58,8 @@ pub(crate) struct ClipboardHistory {
     deliveries: Vec<Delivery>,
 }
 
-pub(crate) fn clipboard_text_mime(mimes: &[String]) -> Option<&str> {
-    if mimes.iter().any(|mime| {
+pub(crate) fn clipboard_formats_allowed(mimes: &[String]) -> bool {
+    !mimes.iter().any(|mime| {
         let mime = mime.trim().to_ascii_lowercase();
         matches!(
             mime.as_str(),
@@ -70,7 +70,11 @@ pub(crate) fn clipboard_text_mime(mimes: &[String]) -> Option<&str> {
                 | "text/uri-list"
                 | "x-special/gnome-copied-files"
         )
-    }) {
+    })
+}
+
+pub(crate) fn clipboard_text_mime(mimes: &[String]) -> Option<&str> {
+    if !clipboard_formats_allowed(mimes) {
         return None;
     }
     TEXT_TYPES.into_iter().find_map(|preferred| {
@@ -248,6 +252,15 @@ impl Luma {
         limit: usize,
     ) -> Result<TextCapture, &'static str> {
         let (read, write) = TextCapture::open(limit).map_err(|_| "clipboard_unavailable")?;
+        self.request_clipboard_data(mime, write)?;
+        Ok(read)
+    }
+
+    pub(crate) fn request_clipboard_data(
+        &mut self,
+        mime: &str,
+        write: OwnedFd,
+    ) -> Result<(), &'static str> {
         let owner = data_device::current_data_device_selection_userdata(&self.seat);
         if let Some(SelectionOwner::Xwayland(id)) = owner.as_deref() {
             let xwm = self
@@ -266,7 +279,7 @@ impl Luma {
             data_device::request_data_device_client_selection(&self.seat, mime.into(), write)
                 .map_err(|_| "clipboard_unavailable")?;
         }
-        Ok(read)
+        Ok(())
     }
 
     pub(crate) fn refresh_clipboard_history(&mut self) {

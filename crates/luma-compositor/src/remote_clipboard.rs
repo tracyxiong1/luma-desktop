@@ -5,11 +5,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use calloop::LoopHandle;
 use serde_json::{json, Value};
 use smithay::wayland::selection::{data_device, SelectionTarget};
 
 use crate::{
-    clipboard_history::{clipboard_text_mime, SelectionOwner, TextCapture, TEXT_TYPES},
+    clipboard_history::{
+        clipboard_formats_allowed, clipboard_text_mime, SelectionOwner, TextCapture, TEXT_TYPES,
+    },
+    remote_clipboard_png::{PngClipboard, PNG},
     remote_input::InputSource,
     Luma,
 };
@@ -21,8 +25,15 @@ const HTML_WAIT: Duration = Duration::from_millis(500);
 struct Import {
     id: u64,
     lease: InputSource,
-    text: Arc<str>,
-    html: Option<Arc<str>>,
+    payload: ImportPayload,
+}
+
+enum ImportPayload {
+    Text {
+        text: Arc<str>,
+        html: Option<Arc<str>>,
+    },
+    Image(Arc<[u8]>),
 }
 
 struct Export {
@@ -63,8 +74,9 @@ impl Export {
 
 struct Selection {
     lease: InputSource,
-    text: String,
+    text: Option<String>,
     html: Option<String>,
+    png: Option<String>,
 }
 
 pub(crate) struct RemoteClipboard {
@@ -73,6 +85,7 @@ pub(crate) struct RemoteClipboard {
     native: Option<Selection>,
     import: Option<Import>,
     export: Option<Export>,
+    pub(crate) png: PngClipboard,
 }
 
 impl RemoteClipboard {
@@ -84,10 +97,18 @@ impl RemoteClipboard {
             native: None,
             import: None,
             export: None,
+            png: PngClipboard::default(),
         }
     }
 
-    pub(crate) fn expire_read(&mut self) {
+    pub(crate) fn bind_png(&mut self) -> std::io::Result<()> {
+        if self.enabled {
+            self.png.bind()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expire_read(&mut self, handle: &LoopHandle<'static, Luma>) {
         if self
             .export
             .as_ref()
@@ -95,6 +116,7 @@ impl RemoteClipboard {
         {
             self.export = None;
         }
+        self.png.expire(handle);
     }
 }
 
@@ -125,14 +147,19 @@ impl Luma {
         }
         self.remote_clipboard.import = None;
         self.remote_clipboard.export = None;
+        self.remote_clipboard.png.clear(&self.loop_handle);
         self.remote_clipboard.native = self.remote_clipboard_lease().ok().and_then(|lease| {
-            let mimes = mimes?;
+            let mimes = mimes.filter(|mimes| clipboard_formats_allowed(mimes))?;
             Some(Selection {
                 lease,
-                text: clipboard_text_mime(mimes)?.to_owned(),
+                text: clipboard_text_mime(mimes).map(str::to_owned),
                 html: mimes
                     .iter()
                     .find(|mime| mime.eq_ignore_ascii_case(HTML))
+                    .cloned(),
+                png: mimes
+                    .iter()
+                    .find(|mime| mime.eq_ignore_ascii_case(PNG))
                     .cloned(),
             })
         });
@@ -144,6 +171,7 @@ impl Luma {
             return;
         }
         self.observe_remote_clipboard_selection(None);
+        self.remote_clipboard.png.drain_packets();
         if self.remote_clipboard_id().is_some() {
             self.clipboard_generation += 1;
             data_device::clear_data_device_selection(&self.display_handle, &self.seat);
@@ -169,19 +197,63 @@ impl Luma {
         if offer.id != id || offer.lease != lease || self.remote_clipboard_id() != Some(id) {
             return;
         }
-        let data = match mime {
-            HTML => offer.html.clone(),
-            mime if TEXT_TYPES.contains(&mime) => Some(offer.text.clone()),
-            _ => None,
-        };
-        if let Some(data) = data {
-            self.queue_clipboard_text(fd, data, Instant::now());
+        let now = Instant::now();
+        match &offer.payload {
+            ImportPayload::Text {
+                html: Some(html), ..
+            } if mime == HTML => {
+                self.queue_clipboard_text(fd, html.clone(), now);
+            }
+            ImportPayload::Text { text, .. } if TEXT_TYPES.contains(&mime) => {
+                self.queue_clipboard_text(fd, text.clone(), now);
+            }
+            ImportPayload::Image(bytes) if mime == PNG => {
+                self.remote_clipboard
+                    .png
+                    .deliver(&self.loop_handle, fd, bytes.clone(), now);
+            }
+            _ => {}
         }
+    }
+
+    fn publish_remote_clipboard(
+        &mut self,
+        lease: InputSource,
+        payload: ImportPayload,
+    ) -> Result<Value, &'static str> {
+        let id = self
+            .remote_clipboard
+            .next_id
+            .checked_add(1)
+            .ok_or("clipboard_unavailable")?;
+        let mimes = match &payload {
+            ImportPayload::Image(_) => vec![PNG.to_owned()],
+            ImportPayload::Text { html, .. } => {
+                let mut mimes = TEXT_TYPES.map(str::to_owned).to_vec();
+                if html.is_some() {
+                    mimes.push(HTML.to_owned());
+                }
+                mimes
+            }
+        };
+        self.observe_remote_clipboard_selection(None);
+        self.remote_clipboard.next_id = id;
+        self.remote_clipboard.import = Some(Import { id, lease, payload });
+        self.clipboard_generation += 1;
+        data_device::set_data_device_selection(
+            &self.display_handle,
+            &self.seat,
+            mimes.clone(),
+            SelectionOwner::Remote(id),
+        );
+        self.publish_xwayland_selection(SelectionTarget::Clipboard, Some(mimes));
+        Ok(json!({}))
     }
 
     pub(crate) fn remote_clipboard_command(
         &mut self,
         request: &Value,
+        peer_pid: i32,
     ) -> Result<Value, &'static str> {
         let lease = self.remote_clipboard_lease()?;
         match request["operation"].as_str() {
@@ -201,43 +273,28 @@ impl Luma {
                     ),
                     None => None,
                 };
-                let id = self
-                    .remote_clipboard
-                    .next_id
-                    .checked_add(1)
-                    .ok_or("clipboard_unavailable")?;
-                self.observe_remote_clipboard_selection(None);
-                self.remote_clipboard.next_id = id;
-                self.remote_clipboard.import = Some(Import {
-                    id,
+                self.publish_remote_clipboard(
                     lease,
-                    text: text.into(),
-                    html: html.map(Arc::from),
-                });
-                self.clipboard_generation += 1;
-                let mut mimes = TEXT_TYPES.map(str::to_owned).to_vec();
-                if html.is_some() {
-                    mimes.push(HTML.to_owned());
-                }
-                data_device::set_data_device_selection(
-                    &self.display_handle,
-                    &self.seat,
-                    mimes.clone(),
-                    SelectionOwner::Remote(id),
-                );
-                self.publish_xwayland_selection(SelectionTarget::Clipboard, Some(mimes));
-                Ok(json!({}))
+                    ImportPayload::Text {
+                        text: text.into(),
+                        html: html.map(Arc::from),
+                    },
+                )
             }
             Some("receive") => {
                 self.remote_clipboard.export = None;
+                self.remote_clipboard.png.clear_read(&self.loop_handle);
                 let include_html = request["include_html"].as_bool().unwrap_or(false);
                 if let Some(offer) = self.remote_clipboard.import.as_ref().filter(|offer| {
                     offer.lease == lease && self.remote_clipboard_id() == Some(offer.id)
                 }) {
-                    if let Some(html) = offer.html.as_deref().filter(|_| include_html) {
-                        return Ok(json!({"text": offer.text.as_ref(), "html": html}));
+                    if let ImportPayload::Text { text, html } = &offer.payload {
+                        if let Some(html) = html.as_deref().filter(|_| include_html) {
+                            return Ok(json!({"text": text.as_ref(), "html": html}));
+                        }
+                        return Ok(json!({"text": text.as_ref()}));
                     }
-                    return Ok(json!({"text": offer.text.as_ref()}));
+                    return Err("clipboard_unavailable");
                 }
                 let ticket = request["ticket"].as_u64().ok_or("clipboard_read_expired")?;
                 let selection = self
@@ -246,7 +303,7 @@ impl Luma {
                     .as_ref()
                     .filter(|offer| offer.lease == lease)
                     .ok_or("clipboard_unavailable")?;
-                let text_mime = selection.text.clone();
+                let text_mime = selection.text.clone().ok_or("clipboard_unavailable")?;
                 let html_mime = selection.html.clone().filter(|_| include_html);
                 let capture = self.request_clipboard_text(&text_mime, MAX_BYTES)?;
                 let html =
@@ -283,6 +340,61 @@ impl Luma {
                     }
                     Some(result) => Ok(result),
                 }
+            }
+            Some("image_guard") => {
+                self.remote_clipboard.png.drain_packets();
+                Ok(json!({ "generation": self.session_lock.generation }))
+            }
+            Some("send_image" | "receive_image") => {
+                if request["generation"].as_u64() != Some(self.session_lock.generation) {
+                    return Err("clipboard_locked");
+                }
+                let packet = request["packet"]
+                    .as_str()
+                    .ok_or("clipboard_image_unavailable")?;
+                let file = self.remote_clipboard.png.file(packet, peer_pid)?;
+                if request["operation"] == "send_image" {
+                    let data = PngClipboard::read_import(file)?;
+                    return self.publish_remote_clipboard(lease, ImportPayload::Image(data));
+                }
+                self.remote_clipboard.export = None;
+                self.remote_clipboard.png.clear_read(&self.loop_handle);
+                PngClipboard::check_target(&file)?;
+                if let Some(offer) = self.remote_clipboard.import.as_ref().filter(|offer| {
+                    offer.lease == lease && self.remote_clipboard_id() == Some(offer.id)
+                }) {
+                    if let ImportPayload::Image(bytes) = &offer.payload {
+                        let size = PngClipboard::write_payload(file, bytes)?;
+                        return Ok(json!({ "size": size }));
+                    }
+                }
+                let mime = self
+                    .remote_clipboard
+                    .native
+                    .as_ref()
+                    .filter(|offer| offer.lease == lease)
+                    .and_then(|offer| offer.png.clone())
+                    .ok_or("clipboard_image_unavailable")?;
+                let ticket = request["ticket"].as_u64().ok_or("clipboard_read_expired")?;
+                let fd = self
+                    .remote_clipboard
+                    .png
+                    .receive(&self.loop_handle, file, ticket)?;
+                if let Err(error) = self.request_clipboard_data(&mime, fd) {
+                    self.remote_clipboard.png.clear_read(&self.loop_handle);
+                    return Err(error);
+                }
+                Ok(json!({ "pending": true }))
+            }
+            Some("poll_image") => {
+                if request["generation"].as_u64() != Some(self.session_lock.generation) {
+                    return Err("clipboard_locked");
+                }
+                let ticket = request["ticket"].as_u64().ok_or("clipboard_read_expired")?;
+                Ok(match self.remote_clipboard.png.poll(ticket)? {
+                    Some(size) => json!({ "size": size }),
+                    None => json!({ "pending": true }),
+                })
             }
             _ => Err("clipboard_operation"),
         }

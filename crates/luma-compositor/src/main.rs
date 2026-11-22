@@ -31,6 +31,7 @@ mod pointer_gestures;
 mod profile_storage;
 mod qt_appmenu;
 mod remote_clipboard;
+mod remote_clipboard_png;
 mod remote_input;
 mod remote_seat;
 mod remote_text_input;
@@ -91,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display);
     data.remote_input = remote_input;
+    data.remote_clipboard.bind_png()?;
     if let Some(path) = std::env::var_os("LUMA_SCROLL_PREFERENCE_PATH") {
         data.scrolling.restore(path.into());
     }
@@ -126,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_keyboard_grab();
         data.refresh_ime_gate();
         data.refresh_clipboard_history();
-        data.remote_clipboard.expire_read();
+        data.remote_clipboard.expire_read(&data.loop_handle);
         data.maintain_window_owner_tracking();
         data.apply_cached_x11_layouts();
         if let Some(mut control) = data.control.take() {

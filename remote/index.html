@@ -55,10 +55,12 @@
   </div>
   <label for="clipboard-text">文本</label>
   <textarea id="clipboard-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+  <img id="clipboard-image" alt="剪贴板图片预览" hidden>
   <p id="clipboard-limit"></p>
   <div class="clipboard-actions">
     <button id="clipboard-send" type="button">发送到远端</button>
     <button id="clipboard-receive" type="button">读取远端</button>
+    <button id="clipboard-receive-image" type="button" hidden>读取图片</button>
     <button id="clipboard-copy" type="button">复制到本机</button>
   </div>
   <p id="clipboard-status" role="status"></p>

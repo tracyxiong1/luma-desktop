@@ -130,6 +130,8 @@ def default_session(root, playwright, record, *, session_root=ROOT, profile='deb
             expect(desk.button).to_be_disabled()
             assert desk.page.request.get(desk.base+'/session').json()['clipboard'] is None
             assert desk.post(1, 'send', 'fixture') == (403, {'error':'clipboard_disabled'})
+            response = desk.page.request.post(desk.base+'/clipboard/png', headers={'Origin': desk.base})
+            assert (response.status, response.json()) == (403, {'error':'clipboard_disabled'})
             assert not desk.errors
             record('default browser toolbar and HTTP route keep text transfer disabled')
         finally:
@@ -142,7 +144,7 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     desk.ready()
     expect(desk.button).to_be_enabled()
     assert page.request.get(desk.base+'/session').json()['clipboard'] == {
-        'max_bytes':3072, 'html_send':True, 'html_receive':True
+        'max_bytes':3072, 'html_send':True, 'html_receive':True, 'png_max_bytes':4194304
     }
     anonymous = playwright.request.new_context()
     try:

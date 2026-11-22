@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / '.local/remote/usr/lib/python3/dist-packages'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
+from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png, clipboard_buffer, load_png, store_png
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
 from remote_audio import (AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
@@ -136,6 +137,8 @@ class Handler(ProxyRequestHandler):
                     state.update(input_state)
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True,
                                           'html_receive': True} if self.server.clipboard else None
+                    if self.server.clipboard_image:
+                        state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
                     state['files'] = CAPABILITY if self.server.files else None
@@ -153,7 +156,8 @@ class Handler(ProxyRequestHandler):
         if not self.allowed_origin():
             return self.json_response(403, {'error': 'origin'}, close=True)
         files = self.path in FILE_ROUTES
-        clipboard = self.path == '/clipboard'
+        image = self.path == '/clipboard/png'
+        clipboard = image or self.path == '/clipboard'
         audio = self.path == '/audio'
         text_input = self.path == '/text-input'
         if (files or clipboard or audio or text_input) and not self.authenticated():
@@ -162,6 +166,10 @@ class Handler(ProxyRequestHandler):
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
         if clipboard and not self.server.clipboard:
             return self.json_response(403, {'error': 'clipboard_disabled'}, close=True)
+        if image:
+            if not self.server.clipboard_image:
+                return self.json_response(403, {'error': 'clipboard_image_unavailable'}, close=True)
+            return self.clipboard_png()
         if audio and self.server.audio is None:
             return self.json_response(403, {'error': 'audio_disabled'}, close=True)
         if text_input and not self.server.ime:
@@ -239,6 +247,94 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
         self.json_response(403, {'error': 'authentication'})
+
+    def clipboard_png(self):
+        operation = self.headers.get('X-Luma-Clipboard-Operation')
+        sequence = self.headers.get('X-Luma-Clipboard-Sequence', '')
+        length = self.headers.get('Content-Length', '0')
+        if (operation not in ('send', 'receive') or not re.fullmatch(r'[0-9]{1,16}', sequence)
+                or not 0 < int(sequence) < 2**53 or not re.fullmatch(r'[0-9]{1,10}', length)
+                or self.headers.get('Transfer-Encoding') or self.headers.get('Content-Encoding')):
+            return self.json_response(400, {'error': 'request'}, close=True)
+        size = int(length)
+        if operation == 'send':
+            if not 45 <= size <= PNG_MAX_BYTES:
+                return self.json_response(413, {'error': 'clipboard_image_size'}, close=True)
+            if self.headers.get('Content-Type') != 'image/png':
+                return self.json_response(400, {'error': 'clipboard_image_format'}, close=True)
+        elif size:
+            return self.json_response(400, {'error': 'request'}, close=True)
+        if not self.server.clipboard_image_lock.acquire(blocking=False):
+            return self.json_response(409, {'error': 'clipboard_image_busy'}, close=True)
+
+        started = False
+        self.close_connection = True
+        try:
+            connection = self.lease_connection(self.headers.get('X-Luma-Lease'))
+            owner = self.server.input_owner
+            lease = connection.lease
+            generation = owner.clipboard_image_generation(lease)
+            deadline = time.monotonic() + 10
+            next_check = 0
+            self.connection.settimeout(1.5)
+
+            def authorize(force=False):
+                nonlocal next_check
+                now = time.monotonic()
+                if now >= deadline:
+                    raise OwnerError('clipboard_read_expired', 408)
+                if connection.stop.is_set() or self.server.stopping.is_set() or not owner.pump_allowed(lease):
+                    raise OwnerError('stale_connection', 409)
+                if force or now >= next_check:
+                    if owner.clipboard_image_generation(lease) != generation:
+                        raise OwnerError('clipboard_locked', 409)
+                    next_check = now + .05
+
+            with clipboard_buffer() as fd:
+                if operation == 'send':
+                    data = bytearray()
+                    while len(data) < size:
+                        authorize()
+                        block = self.rfile.read1(min(65536, size-len(data)))
+                        if not block:
+                            raise OwnerError('request', 400)
+                        data.extend(block)
+                    authorize()
+                    if not check_png(data):
+                        raise OwnerError('clipboard_image_format', 400)
+                    store_png(fd, data)
+                    owner.clipboard_image(lease, int(sequence), operation, generation, fd)
+                    return self.json_response(200, {}, close=True)
+
+                result = owner.clipboard_image(lease, int(sequence), operation, generation, fd)
+                data = load_png(fd, result.get('size'))
+                if not check_png(data):
+                    raise OwnerError('clipboard_image_format', 422)
+                authorize(force=True)
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png')
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Connection', 'close')
+                started = True
+                self.end_headers()
+                view = memoryview(data)
+                for offset in range(0, len(view), 65536):
+                    authorize()
+                    self.wfile.write(view[offset:offset+65536])
+        except OwnerError as error:
+            if not started:
+                self.json_response(error.status, {'error': error.reason}, close=True)
+        except TimeoutError:
+            if not started:
+                self.json_response(408, {'error': 'clipboard_read_expired'}, close=True)
+        except OSError:
+            if not started:
+                try:
+                    self.json_response(503, {'error': 'clipboard_image_unavailable'}, close=True)
+                except OSError:
+                    pass
+        finally:
+            self.server.clipboard_image_lock.release()
 
     def file_operation(self, browser_lease, data):
         owner = self.server.input_owner
@@ -677,6 +773,8 @@ def main():
     server.runtime = os.environ['XDG_RUNTIME_DIR']
     server.ime = args.ime
     server.clipboard = args.clipboard
+    server.clipboard_image = args.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
+    server.clipboard_image_lock = threading.Lock()
     server.audio = AudioRuntime(server.runtime) if args.audio else None
     server.audio_lock = threading.Lock()
     server.microphone = AudioRuntime(server.runtime) if args.microphone else None

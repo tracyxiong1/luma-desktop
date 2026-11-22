@@ -355,13 +355,15 @@ impl Control {
                                 reply["reason"] = json!("invalid_scrolling_preference");
                             }
                         }
-                        "remote_clipboard" => match state.remote_clipboard_command(&request) {
-                            Ok(value) => {
-                                reply["status"] = json!("accepted");
-                                reply["clipboard"] = value;
+                        "remote_clipboard" => {
+                            match state.remote_clipboard_command(&request, peer.pid) {
+                                Ok(value) => {
+                                    reply["status"] = json!("accepted");
+                                    reply["clipboard"] = value;
+                                }
+                                Err(reason) => reply["reason"] = json!(reason),
                             }
-                            Err(reason) => reply["reason"] = json!(reason),
-                        },
+                        }
                         "remote_text_input" => match state.remote_text_input_command(&request) {
                             Ok(value) => {
                                 reply["status"] = json!("accepted");
