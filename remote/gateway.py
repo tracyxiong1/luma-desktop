@@ -28,7 +28,7 @@ from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, O
 from remote_audio import AUDIO_FORMAT, AudioRuntime, AudioUnavailable, read_frame
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
                           MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
-                          check_upload_offer, read_upload)
+                          check_upload_offer, read_directory_manifest)
 from transport import BoundedWebSocket, BROWSER_LIMITS, LIMITS, proxy
 
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
@@ -277,31 +277,28 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(201, {'name': name}, close=True)
             if self.path == '/files/upload-directory':
                 length = self.file_upload_length(MAX_BATCH_BYTES + MAX_DIRECTORY_MANIFEST_BYTES)
-                encoded = self.headers.get('X-Luma-Manifest-Bytes', '')
-                if not re.fullmatch(r'[0-9]{1,6}', encoded):
-                    raise FileError('file_request', 400)
-                size = int(encoded)
+                size = self.file_manifest_length()
                 if not 0 < size <= min(length, MAX_DIRECTORY_MANIFEST_BYTES):
                     raise FileError('file_request', 400)
-                raw = b''.join(read_upload(self.rfile.read1, size, authorize))
-                try:
-                    manifest = json.loads(raw)
-                except (ValueError, RecursionError):
-                    raise FileError('file_request', 400) from None
+                manifest = read_directory_manifest(self.rfile.read1, size, authorize)
                 name = store.upload_directory(manifest, length-size, self.rfile.read1, authorize)
                 return self.json_response(201, {'name':name}, close=True)
             if self.path == '/files/upload/progress':
-                offer = check_upload_offer(data.get('ticket'), data.get('name'), data.get('size'))
+                offer = check_upload_offer(data.get('ticket'), data.get('name'), data.get('size'),
+                                           data.get('manifest_bytes', 0), data.get('manifest_revision'))
                 progress = store.upload_progress(offer)
                 authorize(force=True)
                 return self.json_response(200, progress, close=True)
             if self.path == '/files/upload/resume':
-                name, length = self.file_upload_header()
+                manifest_bytes = self.file_manifest_length()
+                maximum = MAX_BATCH_BYTES + manifest_bytes if manifest_bytes else MAX_FILE_BYTES
+                name, length = self.file_upload_header(maximum)
                 total = self.headers.get('X-Luma-Upload-Size', '')
                 offset = self.headers.get('X-Luma-Upload-Offset', '')
                 if not re.fullmatch(r'[0-9]{1,10}', total) or not re.fullmatch(r'[0-9]{1,10}', offset):
                     raise FileError('file_upload_offset', 400)
-                offer = check_upload_offer(self.headers.get('X-Luma-Upload'), name, int(total))
+                offer = check_upload_offer(self.headers.get('X-Luma-Upload'), name, int(total), manifest_bytes,
+                                           self.headers.get('X-Luma-Manifest-Revision'))
                 progress = store.resume_upload(offer, int(offset), length, generation, self.rfile.read1, authorize)
                 return self.json_response(201 if progress['complete'] else 202, progress, close=True)
 
@@ -378,7 +375,13 @@ class Handler(ProxyRequestHandler):
         finally:
             store.lock.release()
 
-    def file_upload_header(self):
+    def file_manifest_length(self):
+        encoded = self.headers.get('X-Luma-Manifest-Bytes', '0')
+        if not re.fullmatch(r'[0-9]{1,6}', encoded):
+            raise FileError('file_request', 400)
+        return int(encoded)
+
+    def file_upload_header(self, maximum=MAX_FILE_BYTES):
         encoded = self.headers.get('X-Luma-Name', '')
         if not encoded.isascii() or len(encoded) > MAX_NAME_BYTES * 3:
             raise FileError('file_name', 400)
@@ -386,7 +389,7 @@ class Handler(ProxyRequestHandler):
             name = check_name(unquote(encoded, errors='strict'))
         except UnicodeError:
             raise FileError('file_name', 400) from None
-        return name, self.file_upload_length(MAX_FILE_BYTES)
+        return name, self.file_upload_length(maximum)
 
     def file_upload_length(self, maximum):
         length = self.headers.get('Content-Length', '')

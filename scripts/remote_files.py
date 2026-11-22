@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import ctypes
 import errno
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -53,6 +54,12 @@ class UploadOffer:
     ticket: str
     name: str
     size: int
+    manifest_bytes: int = 0
+    manifest_revision: str | None = None
+
+    @property
+    def payload_bytes(self):
+        return self.size - self.manifest_bytes
 
 
 @dataclass
@@ -131,14 +138,20 @@ def check_offer(data):
     return name, expected
 
 
-def check_upload_offer(ticket, name, size):
+def check_upload_offer(ticket, name, size, manifest_bytes=0, manifest_revision=None):
     if not isinstance(ticket, str) or not re.fullmatch(r'[a-f0-9]{32}', ticket):
         raise FileError('file_upload_identity', 400)
     if type(size) is not int or size < 0:
         raise FileError('file_request', 400)
-    if size > MAX_FILE_BYTES:
+    if (type(manifest_bytes) is not int or not 0 <= manifest_bytes <= min(size, MAX_DIRECTORY_MANIFEST_BYTES)
+            or (not manifest_bytes and manifest_revision is not None)):
+        raise FileError('file_request', 400)
+    if manifest_bytes and (not isinstance(manifest_revision, str) or
+                           not re.fullmatch(r'[a-f0-9]{64}', manifest_revision)):
+        raise FileError('file_upload_identity', 400)
+    if size - manifest_bytes > (MAX_BATCH_BYTES if manifest_bytes else MAX_FILE_BYTES):
         raise FileError('file_size', 413)
-    return UploadOffer(ticket, check_name(name), size)
+    return UploadOffer(ticket, check_name(name), size, manifest_bytes, manifest_revision)
 
 
 def blocks(source, size, authorize):
@@ -160,6 +173,16 @@ def read_upload(read, remaining, authorize):
             raise FileError('file_incomplete', 400)
         remaining -= len(part)
         yield part
+
+
+def read_directory_manifest(read, size, authorize, expected=None):
+    raw = b''.join(read_upload(read, size, authorize))
+    if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+        raise FileError('file_upload_identity', 400)
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        raise FileError('file_request', 400) from None
 
 
 def directory_upload_manifest(manifest):
@@ -318,8 +341,10 @@ class FileTransfer:
             finally:
                 os.unlink(temporary, dir_fd=staging)
 
-    def upload_directory(self, manifest, length, read, authorize):
+    def upload_directory(self, manifest, length, read, authorize, *, expected_name=None):
         name, directories, files, total = directory_upload_manifest(manifest)
+        if expected_name is not None and name != expected_name:
+            raise FileError('file_upload_identity', 400)
         if length != total:
             raise FileError('file_request', 400)
         rename = ctypes.CDLL(None, use_errno=True).renameat2
@@ -395,7 +420,7 @@ class FileTransfer:
         if offset != (pending.offset if pending else 0):
             raise FileError('file_upload_offset')
         with self.directories('Inbox', '.staging') as (inbox, staging):
-            self.check_inbox(inbox, offer.name, offer.size)
+            self.check_inbox(inbox, offer.name, offer.payload_bytes)
             if pending is None:
                 self.discard_pending_upload()
                 temporary = 'upload-' + secrets.token_hex(16)
@@ -404,11 +429,11 @@ class FileTransfer:
                 os.close(fd)
                 pending = self.pending_upload = UploadProgress(
                     offer, lock_generation, temporary, time.monotonic() + UPLOAD_RESUME_SECONDS)
-            fd = os.open(pending.temporary, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+            fd = os.open(pending.temporary, os.O_RDWR | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
                          dir_fd=staging)
-            with os.fdopen(fd, 'wb', buffering=0) as output:
+            with os.fdopen(fd, 'r+b', buffering=0) as output:
                 info = os.fstat(output.fileno())
-                if not readable_file(info) or info.st_size != pending.offset:
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != pending.offset:
                     raise FileError('file_upload_identity')
                 remaining = length
                 while remaining:
@@ -424,8 +449,20 @@ class FileTransfer:
                         raise OSError('could not write the complete upload block')
                     remaining -= written
                 os.fsync(output.fileno())
+                if pending.offset == offer.size and offer.manifest_bytes:
+                    output.seek(0)
+                    try:
+                        manifest = read_directory_manifest(output.read, offer.manifest_bytes, authorize,
+                                                           offer.manifest_revision)
+                        self.upload_directory(manifest, offer.payload_bytes, output.read, authorize,
+                                              expected_name=offer.name)
+                    except FileError as error:
+                        if error.status in (400, 413) or error.reason == 'file_exists':
+                            self.discard_pending_upload()
+                        raise
             if pending.offset == offer.size:
-                self.publish_upload(inbox, staging, pending.temporary, offer.name, offer.size, authorize)
+                if not offer.manifest_bytes:
+                    self.publish_upload(inbox, staging, pending.temporary, offer.name, offer.size, authorize)
                 temporary = pending.temporary
                 pending.temporary = None
                 os.unlink(temporary, dir_fd=staging)

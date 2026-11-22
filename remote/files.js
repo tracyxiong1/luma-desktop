@@ -45,6 +45,7 @@ export class RemoteFiles {
     this.partial = null;
     this.uploadAttempt = null;
     this.folder = null;
+    this.folderAttempt = null;
     this.request = null;
     this.queue = [];
     this.selected = new Map();
@@ -95,6 +96,7 @@ export class RemoteFiles {
       this.partial = null;
       this.uploadAttempt = null;
       this.folder = null;
+      this.folderAttempt = null;
     }
     if (this.lease !== lease || !capability) {
       if (this.panel.open) this.panel.close();
@@ -135,7 +137,8 @@ export class RemoteFiles {
     const allowFolder = enabled && Boolean(this.capability.directory_entries);
     this.folderInput.disabled = !allowFolder || busy || !('webkitdirectory' in this.folderInput);
     this.folderUpload.disabled = !allowFolder || busy || !this.folder || Boolean(this.folderError(this.folder));
-    this.folderUpload.textContent = this.folder ? `上传文件夹「${this.folder.name}」` : '上传文件夹';
+    const folderAction = this.folderAttempt ? '继续上传文件夹' : '上传文件夹';
+    this.folderUpload.textContent = this.folder ? `${folderAction}「${this.folder.name}」` : folderAction;
     this.folderDrop.setAttribute('aria-disabled', String(!allowFolder || busy));
     const uploadError = this.capability && this.limitError(this.queue, 'size');
     const selected = Array.from(this.selected.values());
@@ -221,6 +224,7 @@ export class RemoteFiles {
   pickFolder() {
     if (!this.panel.open || !this.lease || !this.capability?.directory_entries || this.request) return;
     this.folder = null;
+    this.folderAttempt = null;
     const files = Array.from(this.folderInput.files);
     if (files.length) {
       const entries = [];
@@ -257,6 +261,7 @@ export class RemoteFiles {
   async readFolder(root) {
     await this.perform('正在读取文件夹…', async ({current}) => {
       this.folder = null;
+      this.folderAttempt = null;
       const entries = [];
       const limits = this.capability;
       async function visit(entry, path) {
@@ -289,28 +294,64 @@ export class RemoteFiles {
   async sendFolder() {
     const folder = this.folder;
     if (!folder || !this.capability?.directory_entries || this.folderError(folder)) return;
-    await this.perform('正在上传文件夹…', async ({post, lease, current}) => {
-      const entries = folder.entries.map(({path, file}) => ({path, size: file?.size ?? null}));
-      const manifest = new TextEncoder().encode(JSON.stringify({name: folder.name, entries}));
-      if (manifest.byteLength > this.capability.directory_manifest_bytes) throw new Error(messages.archive_limits);
-      const files = folder.entries.flatMap(({file}) => file ? [file] : []);
-      const response = await post('/files/upload-directory', {
-        headers: {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
-          'X-Luma-Manifest-Bytes': String(manifest.byteLength)},
-        body: new Blob([manifest, ...files]),
-      });
-      const result = await response.json();
-      if (!current()) return;
-      if (result.name !== folder.name) throw new Error('无法确认文件夹已发布，请检查远端收件箱。');
+    const retry = this.folderAttempt !== null;
+    await this.perform(retry ? '正在续传文件夹…' : '正在上传文件夹…', async io => {
+      if (!retry) {
+        const entries = folder.entries.map(({path, file}) => ({path, size: file?.size ?? null}));
+        const encoded = new TextEncoder().encode(JSON.stringify({name: folder.name, entries}));
+        if (encoded.byteLength > this.capability.directory_manifest_bytes) throw new Error(messages.archive_limits);
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoded));
+        if (!io.current()) return;
+        const revision = Array.from(digest, value => value.toString(16).padStart(2, '0')).join('');
+        const files = folder.entries.flatMap(({file}) => file ? [file] : []);
+        this.folderAttempt = {ticket: crypto.randomUUID().replaceAll('-', ''), body: new Blob([encoded, ...files]),
+          manifest: {manifest_bytes: encoded.byteLength, manifest_revision: revision}};
+      }
+      const {ticket, body, manifest} = this.folderAttempt;
+      try {
+        if (!await this.uploadBlob(folder.name, body, ticket, retry, io, manifest)) return;
+      } catch (error) {
+        if (io.current() && (error.code === 'file_upload_identity' || CONTINUE_UPLOAD.has(error.code))) {
+          this.folderAttempt = null;
+        }
+        throw error;
+      }
       this.folder = null;
+      this.folderAttempt = null;
       this.folderInput.value = '';
       this.status.textContent = '文件夹已存入远端 Remote Inbox。';
     });
   }
 
+  async uploadBlob(name, body, ticket, retry, {post, json, lease, current}, manifest = {}) {
+    const progress = retry ? await (await json('/files/upload/progress', {
+      ticket, name, size: body.size, ...manifest,
+    })).json() : {offset: 0, complete: false};
+    if (!current()) return false;
+    const {offset, complete} = progress;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > body.size ||
+        typeof complete !== 'boolean' || (complete && offset !== body.size)) {
+      throw new Error('无法确认上传进度，请重试。');
+    }
+    if (!complete) {
+      const headers = {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
+        'X-Luma-Name': encodeURIComponent(name), 'X-Luma-Upload': ticket,
+        'X-Luma-Upload-Size': String(body.size), 'X-Luma-Upload-Offset': String(offset)};
+      if (manifest.manifest_bytes) {
+        headers['X-Luma-Manifest-Bytes'] = String(manifest.manifest_bytes);
+        headers['X-Luma-Manifest-Revision'] = manifest.manifest_revision;
+      }
+      const response = await post('/files/upload/resume', {headers, body: body.slice(offset)});
+      const saved = await response.json();
+      if (saved.complete !== true || saved.offset !== body.size) throw new Error('上传未完成，可以继续。');
+    }
+    return current();
+  }
+
   async send() {
     if (!this.queue.length || !this.capability || this.limitError(this.queue, 'size')) return;
-    await this.perform('正在上传…', async ({post, json, lease, current}) => {
+    await this.perform('正在上传…', async io => {
+      const {current} = io;
       const files = this.queue.slice();
       let completed = 0;
       let latest = '';
@@ -321,26 +362,7 @@ export class RemoteFiles {
           const resuming = this.uploadAttempt?.file === file;
           if (!resuming) this.uploadAttempt = {file, ticket: crypto.randomUUID().replaceAll('-', '')};
           const ticket = this.uploadAttempt.ticket;
-          const progress = resuming ? await (await json('/files/upload/progress', {
-            ticket, name: file.name, size: file.size,
-          })).json() : {offset: 0, complete: false};
-          if (!current()) return;
-          const {offset, complete} = progress;
-          if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size ||
-              typeof complete !== 'boolean' || (complete && offset !== file.size)) {
-            throw new Error('无法确认上传进度，请重试。');
-          }
-          if (!complete) {
-            const response = await post('/files/upload/resume', {
-              headers: {'Content-Type': 'application/octet-stream', 'X-Luma-Lease': lease,
-                'X-Luma-Name': encodeURIComponent(file.name), 'X-Luma-Upload': ticket,
-                'X-Luma-Upload-Size': String(file.size), 'X-Luma-Upload-Offset': String(offset)},
-              body: file.slice(offset),
-            });
-            const saved = await response.json();
-            if (saved.complete !== true || saved.offset !== file.size) throw new Error('上传未完成，可以继续。');
-          }
-          if (!current()) return;
+          if (!await this.uploadBlob(file.name, file, ticket, resuming, io)) return;
           this.uploadAttempt = null;
           this.queue = this.queue.filter(item => item !== file);
           latest = '已存入远端 Remote Inbox。';

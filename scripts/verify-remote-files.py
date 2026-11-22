@@ -794,11 +794,7 @@ def exercise_folder_upload(desk, inbox, staging, record, *, native_drop=True):
     (desk.run/'directory-upload.json').write_text(json.dumps(raw,indent=2)+'\n')
 
 
-def exercise_resumable_upload(desk, inbox, staging, record):
-    page = desk.page
-    target = inbox/'续传 数据.bin'
-    payload = hashlib.shake_256(b'resumable browser upload').digest(256 * 1024)
-    prefix = 0x10003
+def hold_upload_replies(page, prefix):
     page.evaluate("""prefix => {
         const send = window.fetch;
         const probe = {requests: [], responses: [], restore: () => { window.fetch = send; }};
@@ -807,9 +803,15 @@ def exercise_resumable_upload(desk, inbox, staging, record):
             if (path !== '/files/upload/resume') return send(path, options);
             const index = probe.requests.length;
             const body = index === 0 ? options.body.slice(0, prefix) : options.body;
-            probe.requests.push({ticket: options.headers['X-Luma-Upload'],
+            const request = {ticket: options.headers['X-Luma-Upload'],
                 lease: options.headers['X-Luma-Lease'], offset: Number(options.headers['X-Luma-Upload-Offset']),
-                length: body.size});
+                length: body.size};
+            if (options.headers['X-Luma-Manifest-Bytes']) {
+                request.manifest_bytes = Number(options.headers['X-Luma-Manifest-Bytes']);
+                request.manifest_revision = options.headers['X-Luma-Manifest-Revision'];
+                request.total = Number(options.headers['X-Luma-Upload-Size']);
+            }
+            probe.requests.push(request);
             const response = await send(path, {...options, body});
             probe.responses.push({status: response.status, progress: await response.clone().json()});
             if (index > 1) return response;
@@ -822,22 +824,36 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         };
     }""", prefix)
 
-    def observation():
-        return page.evaluate('() => ({requests: window.uploadProbe.requests, responses: window.uploadProbe.responses})')
+def upload_observation(page):
+    return page.evaluate('() => ({requests: window.uploadProbe.requests, responses: window.uploadProbe.responses})')
+
+
+def reconnect_upload(desk):
+    page = desk.page
+    old = desk.leases[-1]
+    status = page.evaluate("""async lease => (await fetch('/disconnect', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease})
+    })).status""", old)
+    assert status == 202
+    page.locator('body[data-state="disconnected"], body[data-state="lost"]').wait_for()
+    expect(desk.panel).to_be_hidden()
+    wait(lambda: desk.owner()['phase']=='fenced', 'original upload lease retires')
+    page.locator('#reconnect').click()
+    desk.ready()
+    assert desk.leases[-1] != old
+    desk.button.click()
+    return old
+
+
+def exercise_resumable_upload(desk, inbox, staging, record):
+    page = desk.page
+    target = inbox/'续传 数据.bin'
+    payload = hashlib.shake_256(b'resumable browser upload').digest(256 * 1024)
+    prefix = 0x10003
+    hold_upload_replies(page, prefix)
 
     def reconnect():
-        old = desk.leases[-1]
-        status = page.evaluate("""async lease => (await fetch('/disconnect', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease})
-        })).status""", old)
-        assert status == 202
-        page.locator('body[data-state="disconnected"], body[data-state="lost"]').wait_for()
-        expect(desk.panel).to_be_hidden()
-        wait(lambda: desk.owner()['phase']=='fenced', 'original upload lease retires')
-        page.locator('#reconnect').click()
-        desk.ready()
-        assert desk.leases[-1] != old
-        desk.button.click()
+        old = reconnect_upload(desk)
         expect(page.locator('#files-upload')).to_be_enabled()
         expect(page.locator('#files-results')).to_contain_text(target.name)
         return old
@@ -847,7 +863,7 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         page.locator('#files-input').set_input_files({
             'name':target.name,'mimeType':'application/octet-stream','buffer':payload})
         page.locator('#files-upload').click()
-        first = wait(lambda: value if len((value := observation())['responses'])==1 else None,
+        first = wait(lambda: value if len((value := upload_observation(page))['responses'])==1 else None,
                      'gateway stages the first real browser upload bytes')
         assert first['responses'] == [dict(status=202, progress=dict(offset=prefix, complete=False))]
         assert not target.exists()
@@ -860,7 +876,7 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         old = reconnect()
         assert desk.post('/files/upload/progress',offer,lease=old) == (409, {'error':'stale_connection'})
         page.locator('#files-upload').click()
-        second = wait(lambda: value if len((value := observation())['responses'])==2 else None,
+        second = wait(lambda: value if len((value := upload_observation(page))['responses'])==2 else None,
                       'the fresh lease publishes only after it uploads the remainder')
         resumed = second['requests'][1]
         assert resumed == dict(ticket=ticket, lease=desk.leases[-1], offset=prefix, length=len(payload)-prefix)
@@ -873,11 +889,79 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         assert desk.post('/files/upload/progress',offer,lease=old) == (409, {'error':'stale_connection'})
         page.locator('#files-upload').click()
         expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
-        assert observation() == second and target.stat().st_ino == published and target.read_bytes() == payload
+        assert upload_observation(page) == second and target.stat().st_ino == published and target.read_bytes() == payload
         record('after a lost final reply the next lease confirms the original publication without uploading it twice')
         (desk.run/'file-upload-resume.json').write_text(json.dumps(dict(
             file_bytes=len(payload), confirmed_offset=prefix, resumed_body_bytes=len(payload)-prefix,
             payload_sha256=hashlib.sha256(payload).hexdigest(), single_published_inode=True), indent=2)+'\n')
+        desk.close_panel()
+    finally:
+        page.evaluate('() => window.uploadProbe.restore()')
+
+
+def exercise_resumable_folder_upload(desk, inbox, staging, record):
+    page = desk.page
+    source = desk.run/'目录续传'
+    (source/'子目录').mkdir(parents=True)
+    payload = hashlib.shake_256(b'resumable directory fixture').digest(256 * 1024)
+    (source/'子目录/资料.bin').write_bytes(payload)
+    (source/'零字节.txt').touch()
+    target = inbox/source.name
+    prefix = 65539
+    hold_upload_replies(page, prefix)
+    picker = page.locator('#files-folder-input')
+    send = page.locator('#files-folder-upload')
+
+    def received(count):
+        return wait(lambda: value if len((value := upload_observation(page))['responses'])==count else None,
+                    'gateway receives the original directory upload fragment')
+
+    def resume():
+        old = reconnect_upload(desk)
+        expect(send).to_be_enabled()
+        expect(send).to_have_text('继续上传文件夹「目录续传」')
+        return old
+
+    try:
+        desk.button.click()
+        expect(picker).to_be_enabled()
+        picker.set_input_files(str(source))
+        send.click()
+        first = received(1)
+        assert first['responses'] == [dict(status=202, progress=dict(offset=prefix, complete=False))]
+        data = first['requests'][0]
+        size = data['manifest_bytes']
+        total = len(payload) + size
+        assert 0 < size < prefix and data['total']==total and not target.exists()
+        stage, = staging.glob('upload-*')
+        partial = stage.read_bytes()
+        assert len(partial)==prefix and hashlib.sha256(partial[:size]).hexdigest()==data['manifest_revision']
+        assert partial[size:]==payload[:prefix-size]
+        assert not list(staging.glob('directory-*'))
+        offer = dict(name=source.name,size=total,ticket=data['ticket'],manifest_bytes=size,
+                     manifest_revision=data['manifest_revision'])
+        assert desk.post('/files/upload/progress',dict(offer,manifest_revision='0'*64)) == (
+            409, {'error':'file_upload_identity'})
+        old = resume()
+        assert desk.post('/files/upload/progress',offer,lease=old)==(409,{'error':'stale_connection'})
+        send.click()
+        second = received(2)
+        assert second['requests'][1] == dict(data,lease=desk.leases[-1],offset=prefix,length=total-prefix)
+        assert second['responses'][1] == dict(status=201,progress=dict(offset=total,complete=True))
+        assert (target/'子目录/资料.bin').read_bytes()==payload and (target/'零字节.txt').stat().st_size==0
+        assert not list(staging.iterdir())
+        record('directory upload resumes only the missing tail and atomically publishes the complete tree')
+
+        inode = target.stat().st_ino
+        old = resume()
+        assert desk.post('/files/upload/progress',offer,lease=old)==(409,{'error':'stale_connection'})
+        send.click()
+        expect(desk.status).to_contain_text('文件夹已存入')
+        assert upload_observation(page)==second and target.stat().st_ino==inode
+        record('a lost directory publication reply is reconciled without a second directory or resend')
+        (desk.run/'directory-upload-resume.json').write_text(json.dumps(dict(
+            manifest_bytes=size, confirmed_bytes=prefix, remaining_bytes=total-prefix,
+            payload_sha256=hashlib.sha256(payload).hexdigest(), same_inode=True),indent=2)+'\n')
         desk.close_panel()
     finally:
         page.evaluate('() => window.uploadProbe.restore()')
@@ -963,6 +1047,7 @@ def exercise(desk, commands, downloads, playwright, record):
     exercise_resumable_download(desk,outbox,downloads,record)
     exercise_resumable_upload(desk,inbox,staging,record)
     exercise_folder_upload(desk,inbox,staging,record)
+    exercise_resumable_folder_upload(desk,inbox,staging,record)
 
     _,listing = desk.post('/files/list')
     offer = listing['files'][0]
