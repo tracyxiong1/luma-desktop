@@ -317,7 +317,7 @@ try:
         browser = launch_browser(playwright)
         result['browser'] = browser.version
         context = browser.contexts[0]
-        if args.network:
+        if args.network or args.display:
             context.add_init_script("""(() => {
               const sockets = [];
               window.__lumaTestSockets = sockets;
@@ -653,67 +653,100 @@ try:
                             'shell_position': [shell['x'], shell['y']]}
                 return wait(check, 'negotiated native output and browser pixels', 15)
 
-            result['stage'] = 'equal-framebuffer-layout'
+            result['stage'] = 'queued-old-layout-frame'
             def toolbar_height():
                 return round(page.evaluate("innerHeight - document.querySelector('#desktop').getBoundingClientRect().height"))
 
-            toolbar = toolbar_height()
-            device(1024, 800, 1.25)
+            device(640, 680, 1.25)
             settled(1.25)
             narrow_toolbar = toolbar_height()
-            device(1280, 800 + toolbar, 1)
+            device(800, 760, 1)
             settled(1)
+            device(800, 600 + toolbar_height(), 1)
             page.locator('#resize').check()
-            before = settled(1, dynamic=True)
-            assert before['browser']['pixels'] == [1280, 800], before
+            original = settled(1, dynamic=True)
+            assert original['browser']['pixels'] == [800, 600], original
+            click(10, 350)
+            wait(same_pixels, 'static framebuffer before the equal-size resize', 15)
+            old_canvas = page.locator('canvas').evaluate('(canvas) => canvas.toDataURL()')
             lease_before = leases[-1]
-            page.evaluate('''() => {
-              window.equalSizeStates = [];
-              new MutationObserver(() => equalSizeStates.push(document.body.dataset.state))
-                .observe(document.body, {attributes: true, attributeFilter: ['data-state']});
-            }''')
             connection = fault_proxy.latest()
             sent_before = connection['sent_down']
-            connection['blocked'] = {'down'}
+            full_refresh = struct.pack('>BBHHHH', 3, 0, 0, 0, 800, 600)
+            trace = result['queued_old_layout'] = {}
+            input_diagnostics['frames'].clear()
+            input_diagnostics['active'] = True
             try:
-                device(1024, 640 + narrow_toolbar, 1.25)
-                def applied_same_extent():
-                    output = control.state()['state']['outputs'][0]
-                    return output if [output['width'], output['height'], output['scale']] == [1024, 640, 1.25] else None
+                connection['downstream_limit'] = sent_before
+                page.evaluate('''bytes => {
+                  const socket = __lumaTestSockets.findLast(item => item.url.includes('/websocket?lease='));
+                  socket.send(Uint8Array.from(bytes));
+                }''', list(full_refresh))
+                wait(lambda: connection['queued_down'] >= 32 * 1024, 'old full update reaches the relay', 2)
+                page.wait_for_timeout(180)
+                old_limit = sent_before + connection['queued_down']
+                assert sent_before < old_limit < sent_before + 220 * 1024
+                assert connection['sent_down'] == sent_before
+                offer_start = len(encodings)
+                device(640, 480 + narrow_toolbar, 1.25)
 
-                output = wait(applied_same_extent, 'new layout remains 1280 by 800 physical pixels', 1.5)
-                assert [output['physical_width'], output['physical_height']] == [1280, 800], output
+                def presented_same_extent():
+                    output = control.state()['state']['outputs'][0]
+                    if [output['width'], output['height'], output['scale']] == [640, 480, 1.25] and (
+                            output['presented_configuration_id'] == output['configuration_id']):
+                        return output
+
+                def full_refresh_count():
+                    return sum(frame['hex'] == full_refresh.hex() for frame in input_diagnostics['frames'])
+
+                def refresh_started():
+                    page.evaluate('document.body.dataset.state')
+                    return any(-131071 in offer for offer in encodings[offer_start:]) or full_refresh_count() > 1
+
+                output = wait(presented_same_extent, 'new layout presented at 800 by 600 physical pixels', 1.5)
+                assert [output['physical_width'], output['physical_height']] == [800, 600], output
+                # The older implementation asks for its full refresh immediately.
+                # In either version, only bytes already held before resize are released here.
+                wait(refresh_started, 'browser initiates the layout refresh', 1.5)
+                connection['downstream_limit'] = old_limit
+                wait(lambda: connection['sent_down'] == old_limit, 'only the old queued bytes arrive', 1)
                 page.wait_for_timeout(350)
-                during = page.evaluate('''() => ({
-                  states: equalSizeStates,
-                  inert: document.querySelector('#desktop').inert
-                })''')
-                during['delivered_bytes'] = connection['sent_down'] - sent_before
-                result['equal_framebuffer_pause'] = during
-                assert during == {'states': ['resizing'], 'inert': True, 'delivered_bytes': 0}, during
+                trace.update(state=page.evaluate('document.body.dataset.state'),
+                             inert=page.locator('#desktop').evaluate('(node) => node.inert'),
+                             old_pixels=page.locator('canvas').evaluate('(canvas) => canvas.toDataURL()') == old_canvas,
+                             old_bytes_delivered=old_limit - sent_before,
+                             later_bytes_queued=connection['queued_down'],
+                             full_refresh_requests=full_refresh_count())
+                assert trace['later_bytes_queued'] > 0 and trace['old_pixels'], trace
+                assert trace['state'] == 'resizing' and trace['inert'] and trace['full_refresh_requests'] == 1, trace
+                assert len(encodings) == offer_start + 1 and -131071 in encodings[-1], encodings[offer_start:]
+                page.locator('#bandwidth-saving').uncheck()
+                page.wait_for_timeout(80)
+                assert len(encodings) == offer_start + 1, 'an encoding change replaced the pending marker'
                 input_diagnostics['frames'].clear()
-                input_diagnostics['active'] = True
                 editor()
                 page.keyboard.type('STALE', delay=15)
                 assert not any(frame['hex'] and bytes.fromhex(frame['hex'])[0] in (4, 5, 255)
                                for frame in input_diagnostics['frames']), input_diagnostics['frames']
                 assert client_state()['text'] == expected
             finally:
-                input_diagnostics['active'] = False
-                connection['blocked'] = set()
+                connection['downstream_limit'] = None
             details = settled(1.25, dynamic=True)
             assert details['output']['presented_configuration_id'] == output['configuration_id'], details
+            assert len(encodings) == offer_start + 2
+            verify_frame_encoding(encodings[offer_start + 1:], exporter_log, bandwidth_saving=False)
+            assert full_refresh_count() == 1, input_diagnostics['frames']
+            input_diagnostics['active'] = False
             assert leases[-1] == lease_before
             editor()
             page.keyboard.press('Control+End')
             page.keyboard.type('-layout', delay=20)
             expected += '-layout'
             wait(lambda: client_state()['text'] == expected, 'same Notes accepts input after the refreshed layout')
-            blur_editor()
-            wait(same_pixels, 'logical resize retains full pixel accuracy', 15)
-            record('equal-size logical resize waits for refreshed pixels and resumes original-editor input',
-                   paused=during, states=page.evaluate('equalSizeStates'), configuration=output['configuration_id'],
-                   differing_pixels=0)
+            click(10, 350)
+            wait(same_pixels, 'equal-size resize retains full pixel accuracy', 15)
+            record('queued old full update keeps input disabled until the fresh layout is drawn',
+                   held=trace, configuration=output['configuration_id'], differing_pixels=0)
             page.locator('#resize').uncheck()
             device(1440, 1040, 1)
             settled(1)

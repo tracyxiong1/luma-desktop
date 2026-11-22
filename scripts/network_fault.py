@@ -48,6 +48,7 @@ class FaultProxy:
         server = None
         state = {'websocket': False, 'closed': False, 'blocked': set(), 'delay': self.delay,
                  'bits_per_second': self.bits_per_second,
+                 'downstream_limit': None,
                  'queued_up': 0, 'queued_down': 0, 'sent_up': 0, 'sent_down': 0,
                  'peak_queued_up': 0, 'peak_queued_down': 0,
                  'late_write_attempted': 0, 'server_eof': False}
@@ -98,6 +99,9 @@ class FaultProxy:
                 writes = []
                 for direction, destination in (('up', server), ('down', client)):
                     queue = queues[direction]
+                    limit = state['downstream_limit'] if direction == 'down' else None
+                    if limit is not None and state['sent_down'] >= limit:
+                        continue
                     if queue and direction not in blocked and queue[0][1] <= now:
                         # Keep the old browser socket alive during a blackhole,
                         # even when the gateway has already closed its end.
@@ -144,7 +148,11 @@ class FaultProxy:
                         state['late_write_attempted'] = len(data)
                         destination.send(data)
                         return
-                    sent = destination.send(data)
+                    limit = state['downstream_limit'] if direction == 'down' else None
+                    remaining = len(data) if limit is None else limit - state['sent_down']
+                    if remaining <= 0:
+                        continue
+                    sent = destination.send(data[:remaining])
                     state['queued_' + direction] -= sent
                     state['sent_' + direction] += sent
                     if sent == len(data):

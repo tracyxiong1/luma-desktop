@@ -31,6 +31,8 @@ function startupDownloadRate() {
   return rates.length >= 2 ? Math.round(Math.max(...rates)) : null;
 }
 
+const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
+
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
 // Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
@@ -48,20 +50,41 @@ class ClearRFB extends RFB {
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
     if (complete) {
-      this.skipRefreshCoverage = false;
       if (this.unpaintedFrame?.length === 0) {
         this.fullFrameReady = true;
         this.unpaintedFrame = null;
       }
       this.health?.frameDecoded();
+      if (this.outputBoundaryReceived) {
+        this.outputBoundaryReceived = false;
+        this.waitingForOutputBoundary = false;
+        if (this.encodingsDeferred) {
+          this.encodingsDeferred = false;
+          this._sendEncodings();
+        }
+        this.invalidateFrameCoverage(this._fbWidth, this._fbHeight);
+        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+      }
     } else if (this._FBU.rects > 0) {
       this.health?.frameFragment();
     }
     return complete;
   }
+  _handleRect() {
+    if (this._FBU.encoding !== SUPPORTED_MESSAGES) return super._handleRect();
+    if (!this.waitingForOutputBoundary || this.outputBoundaryReceived ||
+        this._FBU.width !== 64 || this._FBU.height !== 0) {
+      return this._fail('Unexpected SupportedMessages rectangle');
+    }
+    if (this._sock.rQwait('SupportedMessages', 64)) return false;
+    this._sock.rQskipBytes(64);
+    // Finish this entire update before requesting and counting fresh pixels.
+    this.outputBoundaryReceived = true;
+    return true;
+  }
   _handleDataRect() {
     const complete = super._handleDataRect();
-    if (complete && !this.skipRefreshCoverage && this.unpaintedFrame?.length &&
+    if (complete && !this.waitingForOutputBoundary && this.unpaintedFrame?.length &&
         this._FBU.encoding !== encodings.encodingCopyRect) {
       // RFB may split the fresh pixels over several updates. Remove only the
       // pixels written by this rectangle, including when updates overlap.
@@ -86,7 +109,6 @@ class ClearRFB extends RFB {
   _resize(width, height) {
     if (width !== this._fbWidth || height !== this._fbHeight) {
       this.invalidateFrameCoverage(width, height);
-      this.skipRefreshCoverage = false;
     }
     super._resize(width, height);
   }
@@ -94,10 +116,13 @@ class ClearRFB extends RFB {
     RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, 1, 1);
   }
   requestOutputFrame() {
-    this.invalidateFrameCoverage(this._fbWidth, this._fbHeight);
-    // An update already being decoded predates this request.
-    this.skipRefreshCoverage = this._FBU.rects > 0;
-    RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+    if (this.waitingForOutputBoundary) return false;
+    this.waitingForOutputBoundary = true;
+    this.fullFrameReady = false;
+    this.unpaintedFrame = null;
+    this._sendEncodings(true);
+    this.requestHealthFrame();
+    return true;
   }
   invalidateFrameCoverage(width, height) {
     this.fullFrameReady = false;
@@ -192,7 +217,12 @@ class ClearRFB extends RFB {
     }
     releaseCapture();
   }
-  _sendEncodings() {
+  _sendEncodings(outputBoundary = false) {
+    if (this.waitingForOutputBoundary && !outputBoundary) {
+      // SetEncodings without the marker would clear the outstanding request.
+      this.encodingsDeferred = true;
+      return;
+    }
     if (this.clientInitSentAt !== undefined) {
       this.initRoundTripMs = Math.round(performance.now() - this.clientInitSentAt);
       this.clientInitSentAt = undefined;
@@ -207,6 +237,7 @@ class ClearRFB extends RFB {
       encodings.encodingRaw, encodings.pseudoEncodingDesktopSize,
       encodings.pseudoEncodingLastRect, encodings.pseudoEncodingQEMUExtendedKeyEvent,
       encodings.pseudoEncodingCursor, encodings.pseudoEncodingDesktopName,
+      ...(outputBoundary ? [SUPPORTED_MESSAGES] : []),
     ]);
   }
 }
@@ -486,6 +517,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     return value;
   }
   try {
+    const supersedesResize = document.body.dataset.state === 'resizing';
     client.releaseInput();
     if (!current()) return;
     client.viewOnly = true;
@@ -511,7 +543,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     const change = secondaryChange ?? { width, height, scale };
     const samePhysicalSize = width * scale === target.physical_width && height * scale === target.physical_height;
     const logicalChange = width !== target.width || height !== target.height || scale !== target.scale;
-    const refreshNeeded = secondaryChange || (samePhysicalSize && logicalChange);
+    const refreshNeeded = secondaryChange || (samePhysicalSize && (logicalChange || supersedesResize));
     const applied = await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
@@ -533,11 +565,11 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         const frameBudget = client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s;
         frameDeadline ??= performance.now() + 1000 * frameBudget;
         if (refreshNeeded && !refreshRequested) {
-          refreshRequested = true;
-          client.requestOutputFrame();
+          refreshRequested = client.requestOutputFrame();
         }
       }
-      if (hasExpectedGeometry && secondaryReady && hasPresentation && client.fullFrameReady &&
+      if (hasExpectedGeometry && secondaryReady && hasPresentation && (!refreshNeeded || refreshRequested) &&
+          client.fullFrameReady &&
           !client._display.pending()) {
         client.framebufferScale = scale;
         client._updateScale();
