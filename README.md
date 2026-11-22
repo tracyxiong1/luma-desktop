@@ -422,7 +422,7 @@ python3 scripts/verify-remote-owner.py
 1280×800 VP8 画面。同源对照中，Hextile 保留了细文字和红蓝单像素条纹，VP8 采到更多运动更新。
 私有丢包链路实测收到 RTP 重传，运动更新得到改善。显式配置本机私有 IPv4 地址后，认证页面提供实时画面按钮，信令和视频进程均绑定当前 RFB 租约。[同机直连验证](docs/verification/2026-11-22-m0-webrtc-live.md#网关信令与租约)
 
-浏览器和桌面位于可双向传输 UDP 的私网时，可额外指定浏览器机器的私有 IPv4。页面仍通过 SSH 本地转发访问，WebRTC 媒体在两个指定地址之间直连。UDP 不可达时使用无损 RFB。已在同一主机的两个独立网络命名空间验证，物理跨机、持续视频负载和 TURN 中继仍待验收。
+浏览器和桌面位于可双向传输 UDP 的私网时，可额外指定浏览器机器的私有 IPv4。页面可通过 SSH 本地转发访问，WebRTC 媒体在两个指定地址之间直连。UDP 不可达时使用无损 RFB。已在同一主机的两个独立网络命名空间验证，物理跨机、持续视频负载和 TURN 应用路径仍待验收。[双端私网直连验证](docs/verification/2026-11-23-m0-webrtc-lan.md)
 
 ```bash
 read -r luma_desktop_ipv4 luma_browser_ipv4
