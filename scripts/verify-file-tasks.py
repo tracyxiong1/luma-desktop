@@ -113,6 +113,46 @@ def main():
                 end=os.lseek(fd,second,os.SEEK_HOLE)
             info=path.stat()
             return dict(size=info.st_size,blocks=info.st_blocks,data=[[first,middle],[second,end]])
+        def edit_during_copy(operation, source, target, boundary='staged'):
+            ready=base/('copy-edit-'+uuid.uuid4().hex)
+            code=f'''import os,signal,sys
+from pathlib import Path
+sys.path.insert(0,{str(WORKER.parent)!r})
+import task_worker as w
+real_copy=w.Task.copy
+real_update=w.Task.update
+real_fingerprints=w.tree_fingerprints
+def hold():
+    Path({str(ready)!r}).write_text('paused')
+    os.kill(os.getpid(),signal.SIGSTOP)
+def copy(self,source,target,*args):
+    real_copy(self,source,target,*args)
+    if Path(target)==self.stage/'payload':hold()
+def update(self,state=None,**values):
+    real_update(self,state,**values)
+    if values.get('published'):hold()
+def fingerprints(path,channel=None):
+    result=real_fingerprints(path,channel)
+    if Path(path)==Path({str(source)!r}):hold()
+    return result
+if {boundary!r}=='published':w.Task.update=update
+elif {boundary!r}=='before_trash':w.tree_fingerprints=fingerprints
+else:w.Task.copy=copy
+raise SystemExit(w.main())
+'''
+            job=start(dict(operation=operation,source=str(source),destination=str(target)),code)
+            deadline=time.monotonic()+10
+            while not ready.exists():
+                assert time.monotonic()<deadline and job[0].poll() is None
+                if select.select([job[0].stdout],[],[],.05)[0]:message(job,2)
+            waited, status = os.waitpid(job[0].pid, os.WUNTRACED)
+            assert waited==job[0].pid and os.WIFSTOPPED(status)
+            before=source.stat()
+            (source/'nested'/'child').write_text('edited while copying')
+            assert source.stat().st_ctime_ns==before.st_ctime_ns
+            os.kill(job[0].pid,signal.SIGCONT)
+            events=finish(job)
+            return [event['task'] for event in events if event.get('event')=='task'][-1]
         try:
             source=base/'源 file.txt';source.write_text('original\n')
             target=base/'copy.txt'
@@ -171,6 +211,13 @@ def main():
             assert ACCESS_ACL not in os.listxattr(acl_copy) and DEFAULT_ACL not in os.listxattr(acl_copy)
             assert ACCESS_ACL not in os.listxattr(acl_copy/'child')
             check('a successful directory copy removes ACLs inherited only through staging')
+            live_source=base/'live-source';(live_source/'nested').mkdir(parents=True)
+            live_child=live_source/'nested'/'child';live_child.write_text('snapshot')
+            live_target=base/'live-target'
+            task=edit_during_copy('copy',live_source,live_target)
+            assert task['state']=='failed' and task['stage_removed'] and not task['mutations']
+            assert not live_target.exists() and live_child.read_text()=='edited while copying'
+            check('a descendant edit after staging prevents Copy from publishing a stale tree')
             links=linked_tree(base/'links');linked_copy=base/'links-copy'
             os.link(links/'original',base/'outside-link')
             task,_,_=operate('copy',links,linked_copy)
@@ -450,6 +497,26 @@ raise SystemExit(w.main())
                 _,_,events=operate('inspect_recovery',target_id=task_id)
                 return next(e['plan'] for e in events if e.get('event')=='recovery_plan')
             def recover(task_id,plan):return operate('recover',target_id=task_id,receipt=plan['receipt'])
+            if os.stat('/dev/shm').st_dev!=os.stat(base).st_dev:
+                with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='luma-edited-move-') as other:
+                    other=Path(other)
+                    for boundary in ('published','before_trash'):
+                        live_target=other/'live-target';live_child.write_text('snapshot')
+                        task=edit_during_copy('move',live_source,live_target,boundary)
+                        assert task['state']=='needs_attention' and task['published']
+                        assert live_child.read_text()=='edited while copying'
+                        assert (live_target/'nested'/'child').read_text()=='snapshot'
+                        assert all(step['source']!=str(live_source) for step in task['mutations'])
+                        if reservation:=task.get('source_trash'):
+                            assert not Path(reservation['path']).exists() and not Path(reservation['info']).exists()
+                        original_data=env['XDG_DATA_HOME'];env['XDG_DATA_HOME']=str(other/'private-data')
+                        try:
+                            plan=preview(task['id']);assert plan['can_apply'],plan
+                            task,_,_=recover(task['id'],plan)
+                        finally:env['XDG_DATA_HOME']=original_data
+                        assert task['state']=='recovered' and not live_target.exists()
+                        assert live_child.read_text()=='edited while copying'
+                        check('cross-volume Move preserves a descendant edit and recovers the published copy at '+boundary)
             recover_source=base/'recover-source.txt';recover_source.write_text('recover original')
             recover_target=base/'recover-target.txt'
             interrupted_id=interrupt(dict(operation='rename',source=str(recover_source),destination=str(recover_target)))

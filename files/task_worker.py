@@ -305,6 +305,37 @@ def file_data_ranges(fd, size):
         position = end
 
 
+def copy_inventory(path, channel=None):
+    digest = hashlib.sha256()
+
+    def visit(current, relative):
+        if channel:
+            channel.poll()
+        entry = os.lstat(current)
+        digest.update(json.dumps([relative, stat_identity(entry)], ensure_ascii=True).encode() + b'\n')
+        if stat.S_ISREG(entry.st_mode):
+            return entry.st_size
+        if stat.S_ISLNK(entry.st_mode):
+            return 0
+        if stat.S_ISDIR(entry.st_mode):
+            with os.scandir(current) as entries:
+                names = sorted(entry.name for entry in entries)
+            return sum(visit(os.path.join(current, name), relative + '/' + name) for name in names)
+        raise ValueError('This file type cannot be copied yet')
+
+    size = visit(str(path), '')
+    return size, digest.hexdigest()
+
+
+def check_copy_inventory(path, expected, message, channel=None):
+    try:
+        current = copy_inventory(path, channel)
+    except (OSError, ValueError) as error:
+        raise ValueError(message) from error
+    if current != expected:
+        raise ValueError(message)
+
+
 class Task:
     def __init__(self, request, channel, directory):
         self.channel,self.directory=channel,directory
@@ -319,10 +350,12 @@ class Task:
         self.value.update(values)
         save(self.path,self.value)
         self.channel.emit(event='task',task=self.value)
-    def mutate(self, source, target, trash_info=None):
+    def mutate(self, source, target, trash_info=None, copy_snapshot=None):
         # Persist intent before the syscall, including both recoverable locations.
         step=dict(source=str(source),destination=str(target),identity=identity(source),
                   state='prepared',**tree_fingerprints(source))
+        if copy_snapshot is not None:
+            check_copy_inventory(source, copy_snapshot, 'The copy finished, but the original changed and was kept')
         if identity(source)!=step['identity']:
             raise ValueError('The item changed before its move was recorded')
         if trash_info:step['trash_info']=trash_info
@@ -337,8 +370,8 @@ class Task:
         step.update(state='applied',result_identity=identity(target))
         self.update()
 
-    def trash(self, source, field):
-        return to_trash(source,lambda src,dst:self.mutate(src,dst,dict(action='trash',item=self.value[field])),
+    def trash(self, source, field, copy_snapshot=None):
+        return to_trash(source,lambda src,dst:self.mutate(src,dst,dict(action='trash',item=self.value[field]),copy_snapshot),
                         lambda item:self.update(**{field:item}))
 
     def restore(self, item, destination):
@@ -348,14 +381,6 @@ class Task:
         self.channel.poll();self.value['bytes_done']+=amount
         if time.monotonic()-self.last_progress>.1:
             self.channel.emit(event='task',task=self.value);self.last_progress=time.monotonic()
-    def inventory(self, path):
-        self.channel.poll();s=os.lstat(path)
-        if stat.S_ISLNK(s.st_mode):return 0
-        if stat.S_ISREG(s.st_mode):return s.st_size
-        if stat.S_ISDIR(s.st_mode):
-            with os.scandir(path)as entries:return sum(self.inventory(e.path)for e in entries)
-        raise ValueError('This file type cannot be copied yet')
-
     def copy_contents(self, reader, writer, size):
         position = 0
         for start, end in file_data_ranges(reader.fileno(), size):
@@ -459,9 +484,11 @@ class Task:
             raise ValueError('The queued destination folder changed; no file was published')
         self.channel.poll()
         same_device=os.lstat(source).st_dev==os.stat(parent).st_dev
+        copy_snapshot=None
         if operation=='copy'or not same_device:
             if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
-            self.value['bytes_total']=self.inventory(source)
+            copy_snapshot=copy_inventory(source,self.channel)
+            self.value['bytes_total']=copy_snapshot[0]
             stage=parent/('.luma-task-'+self.value['id'])
             stage.mkdir(mode=0o700)
             self.stage=stage;self.stage_identity=identity(stage)
@@ -475,6 +502,7 @@ class Task:
                 os.removexattr(stage,name,follow_symlinks=False)
             payload=stage/'payload';self.copy(source,payload,{})
             fingerprints=tree_fingerprints(payload,self.channel)
+            check_copy_inventory(source,copy_snapshot,'The source changed during the copy; no destination was published',self.channel)
         else:fingerprints=tree_fingerprints(source,self.channel)
         self.channel.poll()
         if (identity(parent)['dev'],identity(parent)['ino'])!=(parent_identity['dev'],parent_identity['ino']):
@@ -493,9 +521,8 @@ class Task:
             else:self.mutate(source,destination)
             self.update(published=True,output_identity=identity(destination),**fingerprints)
             if operation=='move'and not same_device:
-                if expected is not None and identity(source)!=expected:
-                    raise ValueError('The copy finished, but the original changed and was kept')
-                self.update(source_trash=self.trash(source,'source_trash'))
+                check_copy_inventory(source,copy_snapshot,'The copy finished, but the original changed and was kept')
+                self.update(source_trash=self.trash(source,'source_trash',copy_snapshot))
         except BaseException:
             # Keep both locations and the journal for explicit recovery after partial commit.
             raise
