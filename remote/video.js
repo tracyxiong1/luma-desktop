@@ -1,0 +1,176 @@
+// Optional display plane. The original canvas remains the input target.
+export class RemoteVideo {
+  constructor(desktop, button, status) {
+    this.desktop = desktop;
+    this.button = button;
+    this.status = status;
+    this.sequence = 0;
+    this.session = null;
+    this.attempt = null;
+    button.addEventListener('click', () => this.attempt ? this.stop() : void this.start());
+  }
+
+  update(address, lease, revision) {
+    this.stop();
+    const available = address && typeof RTCPeerConnection === 'function' &&
+      typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function';
+    this.session = available && lease && { address, lease, revision };
+    this.button.hidden = !available;
+    this.button.disabled = !this.session;
+  }
+
+  stop(message = '') {
+    const attempt = this.attempt;
+    this.attempt = null;
+    this.button.setAttribute('aria-pressed', 'false');
+    this.button.textContent = '实时画面';
+    this.button.title = message;
+    this.status.textContent = message;
+    if (!attempt) return;
+    attempt.controller.abort();
+    clearInterval(attempt.timer);
+    attempt.geometry?.disconnect();
+    attempt.peer.close();
+    attempt.video.srcObject = null;
+    attempt.video.remove();
+    if (attempt.sent) {
+      void fetch('/video/stop', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+        body: JSON.stringify(attempt.identity),
+      }).catch(() => {});
+    }
+  }
+
+  async start() {
+    const session = this.session;
+    const canvas = this.desktop.querySelector('canvas');
+    if (!session || !canvas || this.desktop.inert) return;
+    const peer = new RTCPeerConnection({ iceServers: [] });
+    const controller = new AbortController();
+    const video = document.createElement('video');
+    video.muted = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.setAttribute('aria-hidden', 'true');
+    const container = canvas.parentElement;
+    container.style.position = 'relative';
+    Object.assign(video.style, {
+      position: 'absolute', opacity: '0', pointerEvents: 'none', zIndex: '1',
+    });
+    container.append(video);
+
+    const attempt = {
+      peer, video, controller,
+      identity: { lease: session.lease, id: crypto.randomUUID(), sequence: ++this.sequence },
+      sent: false, lastFrame: null,
+    };
+    this.attempt = attempt;
+    const active = () => this.attempt === attempt && canvas.isConnected && !this.desktop.inert;
+    this.button.textContent = '返回无损画面';
+    this.status.textContent = '正在连接实时画面…';
+
+    const align = () => {
+      const bounds = canvas.getBoundingClientRect();
+      const parent = container.getBoundingClientRect();
+      Object.assign(video.style, {
+        left: `${bounds.left - parent.left + container.scrollLeft}px`,
+        top: `${bounds.top - parent.top + container.scrollTop}px`,
+        width: `${bounds.width}px`, height: `${bounds.height}px`,
+      });
+    };
+    attempt.geometry = new ResizeObserver(align);
+    attempt.geometry.observe(canvas);
+    attempt.geometry.observe(container);
+    align();
+    const matchingSize = () => video.videoWidth === canvas.width && video.videoHeight === canvas.height;
+    const present = (now) => {
+      if (!active()) return;
+      if (peer.connectionState === 'connected' && matchingSize()) {
+        attempt.lastFrame = now;
+        if (video.style.opacity !== '1') {
+          align();
+          video.style.opacity = '1';
+          this.button.setAttribute('aria-pressed', 'true');
+          this.status.textContent = '正在显示实时画面';
+        }
+      }
+      video.requestVideoFrameCallback(present);
+    };
+    video.requestVideoFrameCallback(present);
+
+    try {
+      peer.onconnectionstatechange = () => {
+        if (active() && ['failed', 'disconnected', 'closed'].includes(peer.connectionState)) {
+          this.stop('实时画面已断开，继续显示无损画面。');
+        }
+      };
+      peer.ontrack = ({ track }) => {
+        if (!active()) return;
+        video.srcObject = new MediaStream([track]);
+        void video.play().catch(() => {
+          if (active()) this.stop('实时画面无法播放，继续显示无损画面。');
+        });
+      };
+      const offer = await localOffer(peer, session.address, controller.signal);
+      if (!active()) return;
+      attempt.sent = true;
+      const response = await fetch('/video/offer', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...attempt.identity, configuration_id: session.revision, offer }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+      });
+      if (!response.ok) throw new Error('Video negotiation rejected');
+      const reply = await response.json();
+      if (!active()) return;
+      if (reply.configuration_id !== session.revision) throw new Error('Superseded video configuration');
+      await peer.setRemoteDescription({ type: 'answer', sdp: reply.answer });
+      if (!active()) return;
+      const started = performance.now();
+      attempt.timer = setInterval(() => {
+        if (!active()) return;
+        const now = performance.now();
+        const stalled = attempt.lastFrame === null ? now - started >= 5000
+          : now - attempt.lastFrame >= 850 || !matchingSize();
+        if (stalled) this.stop('实时画面已停更，继续显示无损画面。');
+      }, 50);
+    } catch {
+      if (active()) this.stop('实时画面不可用，继续显示无损画面。');
+    }
+  }
+}
+
+async function localOffer(peer, address, signal) {
+  const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
+  const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs || [];
+  transceiver.setCodecPreferences(codecs.filter(({ mimeType }) => ['video/vp8', 'video/rtx'].includes(mimeType.toLowerCase())));
+  await peer.setLocalDescription(await peer.createOffer());
+  if (peer.iceGatheringState !== 'complete') {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+    await new Promise((resolve, reject) => {
+      const gather = () => {
+        if (peer.iceGatheringState === 'complete') resolve();
+      };
+      deadline.throwIfAborted();
+      deadline.addEventListener('abort', () => reject(deadline.reason), { once: true });
+      peer.addEventListener('icegatheringstatechange', gather, { signal: deadline });
+    });
+  }
+
+  const lines = peer.localDescription.sdp.trimEnd().split(/\r?\n/);
+  const candidates = new Set(lines.filter(line => {
+    if (!line.startsWith('a=candidate:')) return false;
+    const fields = line.split(' ');
+    return fields[1] === '1' && fields[2].toLowerCase() === 'udp' && fields[7] === 'host' &&
+      (fields[4] === address || /^[a-z0-9-]+\.local$/i.test(fields[4]));
+  }).map(line => {
+    const fields = line.split(' ');
+    fields[4] = address;
+    return fields.join(' ');
+  }));
+  if (!candidates.size) throw new Error('No local ICE candidate');
+  const sdp = lines.filter(line => !line.startsWith('a=candidate:') && line !== 'a=end-of-candidates')
+    .map(line => line.startsWith('c=') ? 'c=IN IP4 0.0.0.0'
+      : line.startsWith('a=rtcp:') ? 'a=rtcp:9 IN IP4 0.0.0.0'
+      : line.replace(/^m=video [0-9]+ /, 'm=video 9 '));
+  return [...sdp, ...candidates, 'a=end-of-candidates', ''].join('\r\n');
+}

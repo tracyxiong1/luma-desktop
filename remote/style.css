@@ -11,6 +11,7 @@ button, select { font: inherit; background: white; border: 1px solid #cdd4e0; bo
 button:disabled, select:disabled { opacity: .4; cursor: default; }
 #microphone[aria-pressed="true"] { background: #5364e8; color: white; border-color: #5364e8; }
 #microphone-status { color: #526079; font-size: 12px; }
+#video-mode { inline-size: 112px; white-space: nowrap; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #5364e8; outline-offset: 3px; }
 #secondary-orientation { white-space: nowrap; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }

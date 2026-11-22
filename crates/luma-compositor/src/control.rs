@@ -246,7 +246,11 @@ impl Control {
                 let remote_authorization = if output_command
                     || matches!(
                         command,
-                        "remote_clipboard" | "remote_audio" | "remote_files" | "remote_text_input"
+                        "remote_clipboard"
+                            | "remote_audio"
+                            | "remote_files"
+                            | "remote_text_input"
+                            | "remote_video"
                     ) {
                     state
                         .remote_input
@@ -371,12 +375,8 @@ impl Control {
                             }
                             Err(reason) => reply["reason"] = json!(reason),
                         },
-                        "remote_audio" | "remote_files" => {
-                            let kind = if command == "remote_audio" {
-                                "audio"
-                            } else {
-                                "files"
-                            };
+                        "remote_audio" | "remote_files" | "remote_video" => {
+                            let kind = command.trim_start_matches("remote_");
                             if !state.remote_input.enabled() {
                                 reply["reason"] = json!(format!("{kind}_disabled"));
                             } else if state.session_locked() {
@@ -384,6 +384,14 @@ impl Control {
                             } else {
                                 reply["status"] = json!("accepted");
                                 reply["lock_generation"] = json!(state.session_lock.generation);
+                                if command == "remote_video" {
+                                    reply["configuration_id"] = json!(state.output_applied_serial);
+                                    reply["settled"] = json!(
+                                        state.pending_output.is_none()
+                                            && state.output_applied_serial
+                                                == state.output_presented_serial
+                                    );
+                                }
                             }
                         }
                         "clipboard_history" => {

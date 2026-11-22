@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import signal
 import select
+import shlex
+import runpy
 import subprocess
 import threading
 
@@ -21,6 +23,7 @@ from control_client import ControlClient
 from qt_runtime import prepare
 from validation import wait
 from webrtc_compare import compare_live
+from webrtc_gateway import ADDRESS, verify_gateway
 from webrtc_switch import verify_switch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,8 +202,8 @@ def video_receiver(session, size, browser_env, retransmission):
             web.join()
 
 
-def measure(output, compare_rfb, switch_presentation, retransmission):
-    use_rfb = compare_rfb or switch_presentation
+def measure(output, compare_rfb, switch_presentation, gateway_signaling, retransmission):
+    use_rfb = compare_rfb or switch_presentation or gateway_signaling
     run = output / 'session'
     session_env = dict(os.environ)
     for name in ('LD_LIBRARY_PATH', 'GI_TYPELIB_PATH', 'PYTHONPATH', 'GST_PLUGIN_PATH',
@@ -208,6 +211,14 @@ def measure(output, compare_rfb, switch_presentation, retransmission):
         session_env.pop(name, None)
     session_command = [ROOT / 'scripts/run-session.sh', '--profile', 'release',
                        '--output-dir', run, '--with-remote' if use_rfb else '--with-demo']
+    if gateway_signaling:
+        locker = runpy.run_path(str(ROOT / 'scripts/verify-session-lock.py'))['build_fixture'](output)[0]
+        commands = output / 'locker-commands'
+        commands.mkdir(mode=0o700)
+        launcher = output / 'locker'
+        launcher.write_text('#!/bin/sh\nexec ' + shlex.join([str(locker), str(commands)]) + '\n')
+        launcher.chmod(0o700)
+        session_command.extend(['--remote-video-address', ADDRESS, '--session-locker', launcher])
 
     with launch(session_command, session_env, output / 'session.log') as supervisor:
         def started():
@@ -247,7 +258,10 @@ def measure(output, compare_rfb, switch_presentation, retransmission):
                 return window
 
             outcome = {'negotiated_rtx': retransmission}
-            if switch_presentation:
+            if gateway_signaling:
+                with sync_playwright() as playwright:
+                    outcome.update(verify_gateway(playwright, session_env, run, output, geometry, commands))
+            elif switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
                                          retransmission=retransmission)
@@ -283,6 +297,8 @@ def main():
                         help='compare VP8 with the real authenticated lossless RFB viewer on the same desktop')
     mode.add_argument('--switch-presentation', action='store_true',
                       help='verify browser switching between video and the existing RFB canvas')
+    mode.add_argument('--gateway-signaling', action='store_true',
+                      help='verify the product direct video route on the private test link')
     parser.add_argument('--without-rtx', action='store_true',
                         help='disable WebRTC RTP retransmission for a comparison run')
     args = parser.parse_args()
@@ -293,10 +309,11 @@ def main():
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True)
     result = {'passed': False, 'source': 'numbered Qt render fixture on the owned Luma output'
-              if args.compare_rfb or args.switch_presentation else 'owned Luma host window with native Qt motion',
+              if args.compare_rfb or args.switch_presentation or args.gateway_signaling else 'owned Luma host window with native Qt motion',
               'private_network_namespace': True}
     try:
-        result.update(measure(output, args.compare_rfb, args.switch_presentation, not args.without_rtx), passed=True)
+        result.update(measure(output, args.compare_rfb, args.switch_presentation, args.gateway_signaling,
+                              not args.without_rtx), passed=True)
     except Exception as error:
         result['error'] = repr(error)
         raise

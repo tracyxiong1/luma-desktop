@@ -2,9 +2,13 @@
 
 import ctypes
 import json
+import os
 import re
+import select
+import signal
 import sys
 import threading
+import time
 
 import gi
 
@@ -63,6 +67,14 @@ def run(config):
         'webrtcbin name=peer bundle-policy=max-bundle')
     try:
         peer = pipeline.get_by_name('peer')
+        address = config.get('ice_address')
+        if address:
+            ice = peer.get_property('ice-agent')
+            agent = ice.get_property('agent')
+            agent.set_property('upnp', False)
+            if not ice.emit('add-local-ip-address', address):
+                raise RuntimeError('GStreamer refused the configured ICE address')
+            ice.set_property('ice-tcp', False)
         transceiver = peer.get_static_pad('sink_0').get_property('transceiver')
         retransmission = config['retransmission']
         transceiver.set_property('do-nack', retransmission)
@@ -72,8 +84,23 @@ def run(config):
         has_rtx = any(re.search(rf'a=fmtp:{pt} apt={payload}\b', answer) for pt in rtx_payloads)
         assert has_rtx == retransmission, f'requested RTX={retransmission}, negotiated RTX={has_rtx}'
         assert 'a=candidate:' in answer, 'GStreamer did not gather an ICE candidate'
+        if address and any(line.split()[4] != address for line in answer.splitlines()
+                           if line.startswith('a=candidate:')):
+            raise RuntimeError('Unexpected local ICE candidate')
         print(json.dumps({'answer': answer, 'gstreamer': Gst.version_string()}), flush=True)
-        for line in sys.stdin:
+        connect_deadline = time.monotonic() + 12
+        connected = False
+        while True:
+            if address:
+                state = peer.get_property('connection-state').value_nick
+                connected = connected or state == 'connected'
+                if state in ('failed', 'closed') or (not connected and time.monotonic() >= connect_deadline):
+                    return
+                if not select.select([sys.stdin], [], [], .25)[0]:
+                    continue
+            line = sys.stdin.readline()
+            if not line:
+                break
             command = json.loads(line)
             state = {'playing': Gst.State.PLAYING, 'paused': Gst.State.PAUSED}[command]
             set_state(pipeline, state)
@@ -88,9 +115,16 @@ def set_state(pipeline, state):
 
 
 def main():
+    config = json.loads(sys.stdin.readline())
+    parent = config.get('parent_pid')
+    if parent is not None:
+        libc = ctypes.CDLL('libc.so.6', use_errno=True)
+        pr_set_pdeathsig = 1
+        if libc.prctl(pr_set_pdeathsig, signal.SIGTERM, 0, 0, 0) != 0 or os.getppid() != parent:
+            raise RuntimeError('Media worker lost its owning gateway')
     assert ctypes.CDLL('libX11.so.6').XInitThreads() != 0
     Gst.init(None)
-    run(json.loads(sys.stdin.readline()))
+    run(config)
 
 
 if __name__ == '__main__':

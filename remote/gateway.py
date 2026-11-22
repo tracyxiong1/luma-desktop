@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Loopback-only authenticated access to one private Luma output."""
 import argparse
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import fcntl
 import hashlib
@@ -34,6 +35,7 @@ from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BY
                           MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
                           check_upload_offer, read_directory_manifest)
 from transport import BoundedWebSocket, BROWSER_LIMITS, Expired, LIMITS, proxy
+from remote_video import MAX_OFFER, RemoteVideo
 
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
@@ -48,10 +50,12 @@ class Connection:
     done: threading.Event = field(default_factory=threading.Event)
     lease: object = None
     socket: object = None
+    video_sequence: int = 0
 
 
 def stop_connection(server, connection):
     connection.stop.set()
+    stop_video(server, connection)
     with server.state_lock:
         lease, raw_socket = connection.lease, connection.socket
     if lease is not None:
@@ -61,6 +65,14 @@ def stop_connection(server, connection):
             raw_socket.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+
+
+def stop_video(server, connection):
+    if server.video:
+        try:
+            server.video.stop(connection)
+        except OwnerError as error:
+            server.record_event('video_cleanup_pending', reason=error.reason)
 
 
 class Handler(ProxyRequestHandler):
@@ -141,13 +153,15 @@ class Handler(ProxyRequestHandler):
                     if self.server.clipboard_image:
                         state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
+                    if self.server.video:
+                        state['video'] = {'address': self.server.video.address}
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
                     state['files'] = CAPABILITY if self.server.files else None
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/files.js', '/text-input.js',
+        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/files.js', '/text-input.js', '/video.js',
                         '/microphone.js', '/microphone-processor.js',
                         '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)
@@ -160,8 +174,9 @@ class Handler(ProxyRequestHandler):
         image = self.path == '/clipboard/png'
         clipboard = image or self.path == '/clipboard'
         audio = self.path == '/audio'
+        video = self.path in ('/video/offer', '/video/stop')
         text_input = self.path == '/text-input'
-        if (files or clipboard or audio or text_input) and not self.authenticated():
+        if (files or clipboard or audio or text_input or video) and not self.authenticated():
             return self.json_response(403, {'error': 'authentication'}, close=True)
         if files and self.server.files is None:
             return self.json_response(403, {'error': 'files_disabled'}, close=True)
@@ -173,6 +188,8 @@ class Handler(ProxyRequestHandler):
             return self.clipboard_png()
         if audio and self.server.audio is None:
             return self.json_response(403, {'error': 'audio_disabled'}, close=True)
+        if video and self.server.video is None:
+            return self.json_response(403, {'error': 'video_disabled'}, close=True)
         if text_input and not self.server.ime:
             return self.json_response(403, {'error': 'text_input_disabled'}, close=True)
         if self.path in FILE_UPLOADS:
@@ -181,7 +198,8 @@ class Handler(ProxyRequestHandler):
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError:
             return self.json_response(400, {'error': 'request'}, close=True)
-        limit = 20480 if clipboard or text_input or self.path == '/files/archive' else 2048
+        limit = (MAX_OFFER + 2048 if self.path == '/video/offer' else
+                 20480 if clipboard or text_input or self.path == '/files/archive' else 2048)
         if self.headers.get('Transfer-Encoding') or not 0 < size <= limit:
             return self.json_response(413, {'error': 'size'}, close=True)
         try:
@@ -221,6 +239,15 @@ class Handler(ProxyRequestHandler):
             return self.json_response(200, result)
         if audio:
             return self.stream_audio(data.get('lease'))
+        if video:
+            try:
+                connection = self.lease_connection(data.get('lease'))
+                if self.path == '/video/offer':
+                    return self.json_response(200, self.server.video.start(connection, data), close=True)
+                self.server.video.stop_attempt(connection, data)
+                return self.json_response(200, {'stopped': True}, close=True)
+            except OwnerError as error:
+                return self.json_response(error.status, {'error': error.reason}, close=True)
         if text_input:
             try:
                 connection = self.lease_connection(data.get('lease'))
@@ -235,15 +262,17 @@ class Handler(ProxyRequestHandler):
             try:
                 connection = self.lease_connection(data.get('lease'))
                 owner = self.server.input_owner
-                if self.path == '/output/secondary':
-                    reply = owner.set_virtual_secondary_connected(connection.lease, data.get('sequence'),
-                                                                 data.get('connected'))
-                elif self.path == '/output/secondary/rotation':
-                    reply = owner.set_virtual_secondary_rotation(connection.lease, data.get('sequence'),
-                                                                data.get('rotation'))
-                else:
-                    reply = owner.configure_output(connection.lease, data.get('sequence'),
-                                                   data.get('width'), data.get('height'), data.get('scale'))
+                guard = self.server.video.output_change(connection) if self.server.video else nullcontext()
+                with guard:
+                    if self.path == '/output/secondary':
+                        reply = owner.set_virtual_secondary_connected(connection.lease, data.get('sequence'),
+                                                                     data.get('connected'))
+                    elif self.path == '/output/secondary/rotation':
+                        reply = owner.set_virtual_secondary_rotation(connection.lease, data.get('sequence'),
+                                                                    data.get('rotation'))
+                    else:
+                        reply = owner.configure_output(connection.lease, data.get('sequence'),
+                                                       data.get('width'), data.get('height'), data.get('scale'))
             except OwnerError as error:
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(202, {'configuration_id': reply['configuration_id']})
@@ -606,6 +635,8 @@ class Handler(ProxyRequestHandler):
         except OSError:
             stats = {'reason': 'target_connect_error'}
         finally:
+            connection.stop.set()
+            stop_video(self.server, connection)
             details = {'peer_close': stats['peer_close']} if 'peer_close' in stats else {}
             self.server.record_event('pump_stopped', browser_lease=connection.browser_lease,
                                      reason=stats['reason'], **details)
@@ -764,9 +795,16 @@ def main():
     parser.add_argument('--audio', action='store_true')
     parser.add_argument('--microphone', action='store_true')
     parser.add_argument('--files', action='store_true')
+    parser.add_argument('--video-address')
+    parser.add_argument('--video-window', type=int)
+    parser.add_argument('--video-runtime', type=Path)
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
         parser.error('Invalid remote source or exporter process identity')
+    video_arguments = (args.video_address, args.video_window, args.video_runtime)
+    if any(value is not None for value in video_arguments) and (
+            not all(video_arguments) or args.video_window <= 0):
+        parser.error('Remote video requires an ICE address, host window and media runtime')
     server = LibProxyServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
                             web=str(ROOT / 'remote'), unix_target=args.socket)
     server.daemon_threads = True
@@ -818,6 +856,9 @@ def main():
     server.record_event = record
     server.input_owner = InputOwner(server.runtime, args.source_epoch, args.exporter_pid,
                                     args.exporter_start_ticks, record)
+    server.video = (RemoteVideo(ROOT, args.video_runtime, args.video_address, os.environ['DISPLAY'],
+                                args.video_window, server.input_owner, server.stopping, record)
+                    if args.video_address else None)
     if (args.run / 'remote-source-fault.json').exists():
         server.input_owner.fail('source_fault_recorded')
     base_url = 'http://127.0.0.1:' + str(server.server_address[1])

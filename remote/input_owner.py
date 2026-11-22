@@ -495,6 +495,16 @@ class InputOwner:
             return result
 
     def transfer_generation(self, lease, kind):
+        return self._transfer_state(lease, kind)['lock_generation']
+
+    def video_state(self, lease):
+        reply = self._transfer_state(lease, 'video')
+        configuration = reply.get('configuration_id')
+        if type(configuration) is not int or reply.get('settled') is not True:
+            raise OwnerError('video_layout_pending', 409)
+        return reply['lock_generation'], configuration
+
+    def _transfer_state(self, lease, kind):
         with self._serial() as deadline:
             self._active(lease)
             reply = self._rpc('remote_' + kind, deadline, **lease.command_fields())
@@ -504,7 +514,7 @@ class InputOwner:
             generation = reply.get('lock_generation')
             if type(generation) is not int or generation < 0:
                 raise OwnerError(kind + '_unavailable')
-            return generation
+            return reply
 
     def output(self, lease):
         with self._serial() as deadline:
