@@ -11,6 +11,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from playwright.sync_api import Error as BrowserError
+
 from validation import wait
 from video_metrics import barcode
 from webrtc_compare import browser_frame
@@ -159,7 +161,12 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             page.keyboard.press('Space')
             wait(lambda: barcode(browser_frame(page, False), get_geometry(), 1) == sequence, 'RFB frame from real input')
             if with_video:
-                wait(lambda: barcode(browser_frame(page, True), get_geometry(), 1) == sequence, 'VP8 frame from real input')
+                try:
+                    wait(lambda: barcode(browser_frame(page, True), get_geometry(), 1) == sequence,
+                         'VP8 frame from real input')
+                except (AssertionError, BrowserError) as error:
+                    status = page.locator('#video-status').text_content()
+                    raise AssertionError(f'Video input marker {sequence} was not visible; status={status}') from error
 
         key(1, False)
         original = get_geometry()

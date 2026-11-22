@@ -58,10 +58,12 @@ def run(config):
     payload = int(re.search(r'a=rtpmap:(\d+) VP8/90000', offer)[1])
     width, height = config['size']
     display, window = config['display'], config['window']
+    # At 24 fps the encoder schedules a keyframe at least every 500 ms,
+    # within the browser's 850 ms presentation stall timeout.
     pipeline = Gst.parse_launch(
         f'ximagesrc display-name={display} xid={window} show-pointer=false use-damage=false ! '
         f'video/x-raw,width={width},height={height},framerate=24/1 ! videoconvert ! '
-        'vp8enc deadline=1 cpu-used=8 target-bitrate=600000 keyframe-max-dist=24 ! '
+        'vp8enc deadline=1 cpu-used=8 target-bitrate=600000 keyframe-max-dist=12 ! '
         f'rtpvp8pay pt={payload} ! '
         f'application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload={payload} ! '
         'webrtcbin name=peer bundle-policy=max-bundle')
