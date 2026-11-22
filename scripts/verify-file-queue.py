@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual durable batch/queue workers against isolated temporary files."""
+import argparse
 import hashlib
 import json
 import os
@@ -20,9 +21,17 @@ from task_worker import identity
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--prior-worker', type=Path, help='prepare the initial failure using an earlier installed worker')
+    args = parser.parse_args()
+    worker = args.prior_worker.resolve(strict=True) if args.prior_worker else WORKER
     run=ROOT/'.local/verification'/f'file-queue-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     sources=[WORKER,ROOT/'files/file_queue.py',ROOT/'files/recovery.py',Path(__file__)]
     result=dict(scope=__doc__,checks=[],sources={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in sources},sqlite=sqlite3.sqlite_version)
+    if args.prior_worker:
+        result['prior_worker'] = str(worker)
+        result['prior_worker_sources'] = {name: hashlib.sha256((worker.parent/name).read_bytes()).hexdigest()
+                                          for name in ('task_worker.py', 'file_queue.py')}
     children=[]
     with tempfile.TemporaryDirectory(dir=run,prefix='fixture-')as temporary:
         base=Path(temporary);data=base/'data';data.mkdir();state=base/'state';state.mkdir();dest=base/'destination';dest.mkdir()
@@ -30,7 +39,7 @@ def main():
         dbpath=state/'luma/file-queue/queue.sqlite3'
         def start(request,code=None):
             request=dict(dict(id=str(uuid.uuid4()),parent_pid=os.getpid()),**request)
-            p=subprocess.Popen([sys.executable,str(WORKER)]if code is None else[sys.executable,'-c',code],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env);children.append(p)
+            p=subprocess.Popen([sys.executable,str(worker)]if code is None else[sys.executable,'-c',code],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env);children.append(p)
             p.stdin.write(json.dumps(request).encode()+b'\n');p.stdin.flush();return p,request,bytearray()
         def message(job):
             p,_,buffer=job;deadline=time.monotonic()+20
@@ -88,6 +97,84 @@ def main():
             events=command('run_batch',target_id=batch_id)
             assert batch(events,batch_id)['counts']=={'completed':1,'failed':1} and not(dest/'stale.txt').exists() and (dest/'good.txt').read_text()=='unchanged'
             check('queued source replacement is refused per item while later valid items still complete')
+            retry_folder = base/'retry-target'
+            retry_folder.mkdir()
+            retry_source = base/'retry.txt'
+            retry_source.write_text('original retry data')
+            retry_target = retry_folder/retry_source.name
+            sibling_target = dest/'retry-sibling.txt'
+            failed_batch = enqueue([item(good, sibling_target), item(retry_source, retry_target)])
+            retry_folder.chmod(0o555)
+            try:
+                failure = command('run_batch', target_id=failed_batch)
+            finally:
+                retry_folder.chmod(0o700)
+            assert batch(failure, failed_batch)['counts'] == {'completed': 1, 'failed': 1}
+            failed_item = rows(failed_batch)[1][0]
+            sibling = sibling_target.stat()
+            receipts = state/'luma/file-tasks'
+            failed_receipt = (receipts/(failed_item+'.json')).read_bytes()
+            if args.prior_worker:
+                with sqlite3.connect(dbpath) as db:
+                    assert db.execute('SELECT 1 FROM sqlite_master WHERE name="retries"').fetchone() is None
+                worker = WORKER
+            attempts = [start(dict(operation='retry_batch_item', target_id=failed_item)) for _ in range(2)]
+            admissions = [(job, finish(job)) for job in attempts]
+            winners = [(job, events) for job, events in admissions
+                       if any(e.get('event') == 'batch_accepted' for e in events)]
+            assert len(winners) == 1, [[e.get('event') for e in events] for _, events in admissions]
+            attempt, admitted = winners[0]
+            retry_batch = attempt[1]['id']
+            loser = next((job, events) for job, events in admissions if job is not attempt)
+            assert not rows(loser[0][1]['id']) and any('already has a retry' in e.get('message', '') for e in loser[1])
+            assert batch(admitted, retry_batch)['retry_of'] == failed_item
+            assert rows(retry_batch)[0][0] != failed_item and len(rows(retry_batch)) == 1
+            again = command('retry_batch_item', target_id=failed_item)
+            assert any(e.get('event') == 'error' for e in again) and not retry_target.exists()
+            assert batch(command('run_batch', target_id=retry_batch), retry_batch)['counts'] == {'completed': 1}
+            assert retry_target.read_bytes() == retry_source.read_bytes() and sibling_target.stat() == sibling
+            assert (receipts/(failed_item+'.json')).read_bytes() == failed_receipt
+            assert rows(failed_batch)[1][3] == 'failed'
+            command('undo', target_id=rows(retry_batch)[0][0])
+            assert not retry_target.exists() and sibling_target.exists() and retry_source.exists()
+            check('two concurrent retries admit one independent batch and Undo preserves its completed sibling')
+            if args.prior_worker:
+                check('the original queue database and failed receipt from the previous installed worker support retry')
+
+            failed_item_batch = enqueue([item(retry_source, retry_target)])
+            retry_folder.chmod(0o555)
+            try:
+                command('run_batch', target_id=failed_item_batch)
+            finally:
+                retry_folder.chmod(0o700)
+            retry_id = rows(failed_item_batch)[0][0]
+            retry_request = start(dict(operation='retry_batch_item', target_id=retry_id))
+            assert any(e.get('event') == 'batch_accepted' for e in finish(retry_request))
+            retry_source.rename(base/'original-retry.txt')
+            retry_source.write_text('a different item at the original path')
+            replacement_events = command('run_batch', target_id=retry_request[1]['id'])
+            assert any('selected item changed' in e.get('task', {}).get('message', '') for e in replacement_events)
+            assert batch(replacement_events, retry_request[1]['id'])['counts'] == {'failed': 1}
+            assert not retry_target.exists() and (base/'original-retry.txt').read_text() == 'original retry data'
+            check('a retry preserves the original source identity and refuses a same-name replacement after admission')
+
+            original_batch = enqueue([item(retry_source, retry_target)])
+            retry_folder.chmod(0o555)
+            try:
+                command('run_batch', target_id=original_batch)
+            finally:
+                retry_folder.chmod(0o700)
+            destination_retry = start(dict(operation='retry_batch_item', target_id=rows(original_batch)[0][0]))
+            assert any(e.get('event') == 'batch_accepted' for e in finish(destination_retry))
+            original_folder = retry_folder.with_name('original-retry-target')
+            retry_folder.rename(original_folder)
+            retry_folder.mkdir()
+            pid = destination_retry[1]['id']
+            events = command('run_batch', target_id=pid)
+            assert batch(events, pid)['counts'] == {'failed': 1}
+            assert any('destination folder changed' in e.get('task', {}).get('message', '') for e in events)
+            assert not list(original_folder.iterdir()) and not list(retry_folder.iterdir()) and retry_source.exists()
+            check('a retry preserves the original destination identity and refuses a replaced parent directory')
             folder=base/'target-folder';folder.mkdir();batch_id=enqueue([item(good,folder/'output')]);folder.rename(base/'old-target-folder');folder.mkdir()
             events=command('run_batch',target_id=batch_id)
             assert batch(events,batch_id)['counts']=={'failed':1}and not(folder/'output').exists()
@@ -251,6 +338,10 @@ raise SystemExit(w.main())
             assert rows(batch_id)[0][0]==before[0][0] and rows(batch_id)[0][3]=='needs_attention'and rows(batch_id)[1][3]=='completed'
             assert(dest/'unstarted-second').read_text()=='original 1'
             check('explicit resume executes only never-started children and leaves original interrupted item for recovery')
+            for original in (before[0][0], before[1][0]):
+                events = command('retry_batch_item', target_id=original)
+                assert any(e.get('event') == 'error' for e in events) and not any(e.get('event') == 'batch_accepted' for e in events)
+            check('the retry worker rejects interrupted and completed items')
             events=command('inspect_recovery',target_id=before[0][0]);plan=next(e['plan']for e in events if e.get('event')=='recovery_plan');assert plan['can_apply'],plan
             command('recover',target_id=before[0][0],receipt=plan['receipt'])
             assert not(dest/'interrupted-first').exists()and(dest/'unstarted-second').exists()

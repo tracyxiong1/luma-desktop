@@ -30,7 +30,7 @@ class FileTasks(QObject):
     def busy(self):return self.process is not None or bool(self._sidecars) or bool(self._pending)
 
     @Property(bool,notify=changed)
-    def mutating(self):return bool(self._pending) or any(op=='enqueue_batch'for op in self._sidecars.values()) or (self.process is not None and self._request_operation not in ('history','inspect_recovery'))
+    def mutating(self):return bool(self._pending) or any(op in ('enqueue_batch','retry_batch_item')for op in self._sidecars.values()) or (self.process is not None and self._request_operation not in ('history','inspect_recovery'))
 
     @Property('QVariantMap',notify=changed)
     def recoveryPlan(self):
@@ -301,10 +301,15 @@ class FileTasks(QObject):
         self.enqueue(operation,items)
 
     def enqueue(self,operation,items,*,on_admitted=None,**options):
-        batch_id=str(uuid.uuid4());self._pending.append(batch_id)
-        request=dict(operation='enqueue_batch',id=batch_id,file_operation=operation,items=items,**options)
+        request=dict(operation='enqueue_batch',file_operation=operation,items=items,**options)
+        self.admit_batch(request, on_admitted)
+
+    def admit_batch(self, request, on_admitted):
+        batch_id = str(uuid.uuid4())
+        request['id'] = batch_id
+        self._pending.append(batch_id)
         def admitted(events):
-            accepted=any(e.get('event')=='batch_accepted'for e in events)
+            accepted=any(e.get('event')=='batch_accepted' and e['batch']['id']==batch_id for e in events)
             if accepted:self._accepted.add(batch_id)
             else:
                 if batch_id in self._pending:self._pending.remove(batch_id)
@@ -312,6 +317,23 @@ class FileTasks(QObject):
             if accepted and (self.closing or batch_id in self._cancel_after_accept):self.cancelBatch(batch_id)
             self._pump()
         self.sidecar(request,admitted)
+
+    @Slot(str)
+    def retryFailedItem(self, item_id):
+        if (self.busy or self.closing or not any(item['id'] == item_id and item['can_retry']
+                                               for item in self._batch_details.get('items', []))):
+            return
+        batch_id = self._batch_details['id']
+
+        def admitted(accepted):
+            if self.closing or self._batch_details.get('id') != batch_id:
+                return
+            if accepted:
+                self.dismissBatch()
+            else:
+                self.reviewBatch(batch_id)
+
+        self.admit_batch(dict(operation='retry_batch_item', target_id=item_id), admitted)
 
     def _pump(self):
         if self.closing or self.process is not None:return

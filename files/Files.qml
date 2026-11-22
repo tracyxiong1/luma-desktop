@@ -336,7 +336,7 @@ ApplicationWindow {
                 required property var modelData
                 width: ListView.view.width
                 objectName: "queue-row-" + modelData.id
-                Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"; textFormat: Text.PlainText }
+                Label { Layout.fillWidth: true; text: (modelData.retry_of ? "Retry · " : "") + modelData.operation + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"; textFormat: Text.PlainText }
                 RowLayout {
                     Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
                     Button { objectName: "cancel-batch-" + modelData.id; text: "Cancel batch"; visible: modelData.state === "queued" || modelData.state === "running"; onClicked: fileTasks.cancelBatch(modelData.id) }
@@ -365,10 +365,12 @@ ApplicationWindow {
             delegate: ColumnLayout {
                 required property var modelData
                 width: ListView.view.width
-                Label { text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " "); textFormat: Text.PlainText }
+                objectName: "batch-item-" + modelData.id
+                Label { text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " ") + (modelData.retry_batch ? " · Retry created" : ""); textFormat: Text.PlainText }
                 RowLayout {
                     Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
                     Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                    Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy; onClicked: fileTasks.retryFailedItem(modelData.id) }
                 }
                 Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
@@ -877,6 +879,16 @@ ApplicationWindow {
                     }
                 }
             }
+            let retryButtons = [];
+            for (let row of batchDetailsList.contentItem.children) {
+                if (!row.objectName || row.objectName.indexOf("batch-item-") !== 0) continue;
+                for (let container of row.children) {
+                    for (let item of container.children) {
+                        if (item.objectName && item.objectName.indexOf("retry-item-") === 0 && item.visible && item.enabled)
+                            retryButtons.push({id: row.modelData.id, geometry: box(item)});
+                    }
+                }
+            }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward),
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
@@ -884,7 +896,7 @@ ApplicationWindow {
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
-            queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons,
+            queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons, retryButtons: retryButtons,
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewClose: box(previewDialog.standardButton(Dialog.Close)),

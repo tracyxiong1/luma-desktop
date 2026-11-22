@@ -36,6 +36,7 @@ def main():
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
     parser.add_argument('--batch-tasks', action='store_true')
+    parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     parser.add_argument('--preview', action='store_true')
     args = parser.parse_args()
     args.recovery = args.recovery or args.contrast or args.accent
@@ -250,15 +251,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             time.sleep(.12)
             capture(session['display'],session['xauthority'],run/'files-list.png',session['host_window'])
             record('original Files worker lists the real private directory, Unicode, symlinks, hidden filtering and actual mount sidebar')
+            def click_box(box):
+                w=window();scale=state()['outputs'][0]['scale']
+                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
+                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
             def click(name):
                 def enabled_box():
                     ui = files().get('ui', {})
                     box = ui.get('chrome', {}).get('close', {}) if name == 'windowClose' else ui.get(name, {})
                     return box if box.get('enabled') else None
                 box = wait(enabled_box, 'actual enabled control ' + name)
-                w=window();scale=state()['outputs'][0]['scale']
-                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
-                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                click_box(box)
             def list_focus():
                 if files()['ui']['listingFocused']and files()['ui']['nativeFocused']: return
                 box=files()['ui']['listing'];w=window();scale=state()['outputs'][0]['scale']
@@ -336,6 +339,52 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.retry_file_item:
+                directory = fixture/'Readonly'
+                target = directory/'retry-result.txt'
+                source = fixture/'a.txt'
+                before = {b['id'] for b in files()['batches']}
+                choose(source.name, False)
+                click('copyTask')
+                wait(lambda: files()['ui']['operationVisible'], 'actual Copy confirmation opens')
+                click('destination')
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(target))
+                ev('key', 'Return')
+                failed = wait(lambda: next((b for b in files()['batches'] if b['id'] not in before and b['state']=='failed'), None)
+                              if not files()['task_busy'] else None, 'the real worker reports the write failure')
+                first = files()['task_history'][0]
+                assert first['state']=='failed' and first['destination']==str(target) and not target.exists()
+                directory.chmod(0o700)
+                click('queueButton')
+                wait(lambda: files()['ui']['queueVisible'], 'real Queue opens')
+                details = wait(lambda: next((b['geometry'] for b in files()['ui']['batchButtons']
+                                             if b['name']=='details-batch-'+failed['id']), None), 'the failed batch Details control')
+                click_box(details)
+                retry = wait(lambda: next((b['geometry'] for b in files()['ui'].get('retryButtons', []) if b['id']==first['id']), None),
+                             'the eligible item displays an enabled Retry button')
+                capture(session['display'],session['xauthority'],run/'file-item-retry.png',session['host_window'])
+                click_box(retry)
+                retried = wait(lambda: next((b for b in files()['batches'] if b.get('retry_of')==first['id'] and b['state']=='completed'), None)
+                               if not files()['task_busy'] else None, 'Retry completes a new single-item batch')
+                assert retried['id']!=failed['id'] and retried['total']==1 and target.read_bytes()==source.read_bytes()
+                assert any(t['id']==first['id'] and t['state']=='failed' for t in files()['task_history'])
+                wait(lambda: not files()['ui']['batchDetailsVisible'], 'the original Details closes after retry admission')
+                details = wait(lambda: next((b['geometry'] for b in files()['ui']['batchButtons']
+                                             if b['name']=='details-batch-'+failed['id']), None), 'the original failed batch remains visible')
+                click_box(details)
+                wait(lambda: files()['ui']['batchDetailsVisible'] and not files()['task_busy'], 'original Details reloads after retry')
+                assert not files()['ui']['retryButtons']
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['batchDetailsVisible'], 'close original Details')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['queueVisible'], 'close Queue before Undo')
+                click('undoTask')
+                wait(lambda: not files()['task_busy'] and any(b['id']==retried['id'] and b['counts'].get('undone')==1
+                     for b in files()['batches']), 'Undo affects the retried output')
+                assert source.read_text()=='abc' and not target.exists()
+                loaded(fixture)
+                record('Queue Details retries a failed item after permissions are restored and Undo removes only the retry output')
             if args.tasks:
                 if args.tasks_narrow:
                     assert remote, '--tasks-narrow requires --remote-input'

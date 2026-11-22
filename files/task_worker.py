@@ -449,10 +449,11 @@ def main():
     libc=ctypes.CDLL(None,use_errno=True)
     if libc.prctl(1,signal.SIGTERM,0,0,0):raise OSError('Could not supervise the file worker parent')
     if os.getppid()!=request['parent_pid']:raise Cancelled()
-    if request['operation'] in ('enqueue_batch','cancel_batch','queue_history','batch_details'):
+    if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','queue_history','batch_details'):
         import file_queue
         try:
             if request['operation']=='enqueue_batch':file_queue.enqueue(request,channel,directory)
+            elif request['operation']=='retry_batch_item':file_queue.retry_item(request,channel,directory)
             elif request['operation']=='cancel_batch':file_queue.cancel(request,channel,directory)
             elif request['operation']=='batch_details':file_queue.details(request,channel,directory)
         except Exception as error:channel.emit(event='error',message=str(error))

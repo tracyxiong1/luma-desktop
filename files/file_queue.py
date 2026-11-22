@@ -36,6 +36,7 @@ def connect(directory):
         db.execute('CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, created INTEGER NOT NULL, operation TEXT NOT NULL, state TEXT NOT NULL, message TEXT NOT NULL DEFAULT "")')
         db.execute('CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES batches(id), position INTEGER NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(batch,position))')
         db.execute('CREATE INDEX IF NOT EXISTS items_batch ON items(batch,position)')
+        db.execute('CREATE TABLE IF NOT EXISTS retries(item TEXT PRIMARY KEY REFERENCES items(id), batch TEXT NOT NULL UNIQUE REFERENCES batches(id))')
     return db
 
 
@@ -51,6 +52,9 @@ def summary(db,batch_id):
     counts=dict(db.execute('SELECT state,count(*) FROM items WHERE batch=? GROUP BY state',(batch_id,)))
     value.update(total=sum(counts.values()),counts=counts,remaining=counts.get('queued',0),
                  finished=sum(n for state,n in counts.items()if state not in ('queued','running')))
+    retry = db.execute('SELECT item FROM retries WHERE batch=?', (batch_id,)).fetchone()
+    if retry is not None:
+        value['retry_of'] = retry['item']
     return value
 
 
@@ -163,6 +167,49 @@ def cancel(request,channel,directory):
         channel.emit(event='batch',batch=summary(db,batch_id))
 
 
+def item_receipt(directory, item_id):
+    try:
+        value = json.loads((directory/(item_id+'.json')).read_text())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def can_retry(row, child, receipt, batch_state):
+    return bool(batch_state in ('failed', 'partial', 'cancelled', 'needs_attention')
+                and row['state'] == receipt.get('state') == 'failed'
+                and receipt.get('version') == 2 and receipt.get('id') == row['id']
+                and receipt.get('operation') == child.get('operation')
+                and receipt.get('mutations') == [] and not receipt.get('published') and not receipt.get('undo_available')
+                and (not receipt.get('stage') or receipt.get('stage_removed'))
+                and not child.get('preflight_error') and child.get('source_identity')
+                and (child['operation'] == 'trash' or child.get('target_parent_identity')))
+
+
+def retry_item(request, channel, directory):
+    original = valid_id(request['target_id'])
+    batch_id = valid_id(request['id'])
+    with connect(directory) as db:
+        with transaction(db):
+            row = db.execute('SELECT items.*, batches.state AS batch_state FROM items '
+                             'JOIN batches ON items.batch=batches.id WHERE items.id=?', (original,)).fetchone()
+            if row is None:
+                raise ValueError('The failed item no longer exists.')
+            if db.execute('SELECT batch FROM retries WHERE item=?', (original,)).fetchone():
+                raise ValueError('This item already has a retry batch. Open Queue to review it.')
+            child = json.loads(row['request'])
+            if not can_retry(row, child, item_receipt(directory, original), row['batch_state']):
+                raise ValueError('This item cannot be retried. Check its result and select the original again if needed.')
+            channel.poll()
+            child['id'] = str(uuid.uuid4())
+            db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',
+                       (batch_id, time.time_ns(), child['operation'], 'queued'))
+            db.execute('INSERT INTO items(id,batch,position,request,state) VALUES(?,?,?,?,?)',
+                       (child['id'], batch_id, 0, json.dumps(child, ensure_ascii=True), 'queued'))
+            db.execute('INSERT INTO retries(item,batch) VALUES(?,?)', (original, batch_id))
+        channel.emit(event='batch_accepted', batch=summary(db,batch_id))
+
+
 def resume(request,channel,directory):
     batch_id=valid_id(request['target_id'])
     with connect(directory) as db:
@@ -231,13 +278,16 @@ def details(request,channel,directory):
     batch_id=valid_id(request['target_id'])
     with connect(directory) as db:
         value=summary(db,batch_id);items=[]
-        rows=db.execute('SELECT * FROM items WHERE batch=? ORDER BY position',(batch_id,)).fetchall()
+        rows=db.execute('SELECT items.*, retries.batch AS retry_batch FROM items '
+                        'LEFT JOIN retries ON items.id=retries.item WHERE items.batch=? ORDER BY position',
+                        (batch_id,)).fetchall()
         for row in rows:
-            channel.poll();child=json.loads(row['request']);state=row['state'];receipt={}
-            try:receipt=json.loads((directory/(row['id']+'.json')).read_text())
-            except (OSError,ValueError):pass
+            channel.poll();child=json.loads(row['request']);state=row['state']
+            receipt=item_receipt(directory, row['id'])
             actual=receipt.get('state')
             if actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):state=actual
             items.append(dict(id=row['id'],position=row['position'],source=child['source'],destination=child.get('destination',''),
-                state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',can_recover=state=='needs_attention'))
+                state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',
+                can_recover=state=='needs_attention', retry_batch=row['retry_batch'] or '',
+                can_retry=not row['retry_batch'] and can_retry(row, child, receipt, value['state'])))
         channel.emit(event='batch_details',batch=dict(value,items=items))
