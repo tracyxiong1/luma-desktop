@@ -9,3 +9,4 @@ sha256sum --check "$LUMA_ROOT/dependencies/compat-packages.sha256"
 while read -r checksum package; do
     dpkg-deb -x "$package" ../compat
 done < "$LUMA_ROOT/dependencies/compat-packages.sha256"
+bash "$LUMA_ROOT/scripts/bootstrap-fcitx-gtk4.sh"

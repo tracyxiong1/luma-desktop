@@ -1,0 +1,16 @@
+--- a/gtk4/fcitximcontext.cpp
++++ b/gtk4/fcitximcontext.cpp
+@@ -1056,6 +1056,13 @@
+         if (fcitxcontext->support_surrounding_text) {
+             flags |= (guint64)fcitx::FcitxCapabilityFlag_SurroundingText;
+         }
++#ifdef GDK_WINDOWING_X11
++        if (GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
++            // The client clears its preedit when the desktop withdraws
++            // keyboard focus. Keep the preedit under client ownership.
++            flags |= (guint64)fcitx::FcitxCapabilityFlag_ClientUnfocusCommit;
++        }
++#endif
+         if (fcitxcontext->is_wayland) {
+             flags |= (guint64)fcitx::FcitxCapabilityFlag_RelativeRect;
+         }

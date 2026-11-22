@@ -24,7 +24,7 @@ SELECTION_SCHEMA = 'luma.desktop-selection.v1'
 REQUIRED_RUNTIME = ('venv', 'sysroot', 'qt-wayland', 'preview-runtimes',
                     'portal-runtimes', 'portal-builds', 'portal-sandboxes')
 OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'terminal-ime',
-                    'document-ocr', 'document-ocr-runtimes')
+                    'document-ocr', 'document-ocr-runtimes', 'fcitx-gtk4')
 BUILD_CACHE = ('cargo', 'rustup', 'downloads')
 QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 MANIFEST = 'bundle.json'

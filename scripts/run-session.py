@@ -25,6 +25,7 @@ from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
+from fcitx_gtk4_runtime import load as load_fcitx_gtk4
 from gtk3_runtime import apply as apply_gtk3, load as load_gtk3
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
@@ -335,6 +336,10 @@ def main():
         gtk3_runtime = load_gtk3() if args.gtk3 == 'luma' else None
     except (OSError, ValueError) as error:
         parser.error(f'Prepare the GTK3 runtime with scripts/bootstrap-gtk3.sh ({error})')
+    try:
+        gtk4_modules = load_fcitx_gtk4() if args.with_x11_ime else None
+    except (OSError, ValueError) as error:
+        parser.error(f'Prepare the Fcitx GTK4 module with scripts/bootstrap-compat.sh ({error})')
     qt_base_environment, qt_build = prepare_qt(os.environ, args.qt_wayland)
     # Upstream remains available for application diagnostics. The product
     # Shell always needs the pinned receipt ABI, even in those sessions.
@@ -606,10 +611,9 @@ def main():
             env["PATH"] = str(ROOT / "scripts/compat-bin") + ":" + env["PATH"]
             compat_lib = ROOT / ".local/compat/usr/lib/x86_64-linux-gnu"
             env["LD_LIBRARY_PATH"] = str(compat_lib) + ":" + env.get("LD_LIBRARY_PATH", "")
-            if args.with_x11_ime:
-                gtk4_modules = str(compat_lib / "gtk-4.0")
+            if gtk4_modules is not None:
                 inherited_gtk_path = env.get("GTK_PATH")
-                env["GTK_PATH"] = gtk4_modules + (os.pathsep + inherited_gtk_path if inherited_gtk_path else "")
+                env["GTK_PATH"] = str(gtk4_modules) + (os.pathsep + inherited_gtk_path if inherited_gtk_path else "")
             subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)

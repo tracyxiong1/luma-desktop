@@ -13,6 +13,7 @@ from application_dbus import DAEMON, bus_call
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
+from fcitx_gtk4_runtime import MODULE, load as load_fcitx_gtk4
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -168,7 +169,7 @@ def exercise(desk, record, toolkit):
                 implementation = 'XIM'
             else:
                 libraries = GTK_COMPAT/'lib/x86_64-linux-gnu'
-                plugin = libraries/'gtk-4.0/4.0.0/immodules/libim-fcitx5.so'
+                plugin = load_fcitx_gtk4()/MODULE
                 assert str(plugin) in maps
                 assert str((libraries/'libFcitx5GClient.so.2').resolve(strict=True)) in maps
                 owner = bus_call(bus, time.monotonic()+3, DAEMON, 'GetConnectionUnixProcessID',
@@ -238,6 +239,14 @@ def check_reconnect_composition(desk, observations):
             'new lease types a space into the original editor',
         )
         assert observations['after_new_space'] == editor['text']+' ', observations
+        desk.send('key', 'BackSpace')
+        desk.send('type', '--clearmodifiers', '--', 'nihao')
+        wait(lambda: x11_candidate(desk), 'a new composition opens its own candidate')
+        desk.send('key', 'space')
+        observations['after_fresh_commit'] = wait(
+            lambda: text if (text := SESSION['read'](path)['text']) == '你好你好' else None,
+            'new authenticated input commits a fresh composition',
+        )
     finally:
         connection.close(desk.control)
 
@@ -261,6 +270,7 @@ def main():
     files = [Path(__file__), *[ROOT/p for p in ('scripts/run-session.py', 'scripts/launch-ime.py',
                    'scripts/application_model.py', 'scripts/application_service.py', 'scripts/verify-session-profile.py',
                    'dependencies/compat-packages.sha256',
+                   'scripts/fcitx_gtk4_runtime.py',
                    'crates/luma-compositor/src/launch_intents.rs',
                    'crates/luma-compositor/src/window_owners.rs',
                    'crates/luma-compositor/src/xwayland.rs')]]
