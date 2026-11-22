@@ -341,6 +341,8 @@ ApplicationWindow {
                     Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
                     Button { objectName: "cancel-batch-" + modelData.id; text: "Cancel batch"; visible: modelData.state === "queued" || modelData.state === "running"; onClicked: fileTasks.cancelBatch(modelData.id) }
                     Button { objectName: "resume-batch-" + modelData.id; text: "Resume unstarted"; visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
+                    Button { objectName: "undo-batch-" + modelData.id; text: "Undo completed"; visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
+                    Button { text: "Stop undo"; visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }
                 }
                 Label { Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
@@ -873,7 +875,7 @@ ApplicationWindow {
                     for (let container of row.children) {
                         if (!container.children) continue;
                         for (let item of container.children) {
-                            if (item.objectName && item.visible && item.enabled && (item.objectName.indexOf("cancel-batch-") === 0 || item.objectName.indexOf("resume-batch-") === 0 || item.objectName.indexOf("details-batch-") === 0))
+                            if (item.objectName && item.visible && item.enabled && (item.objectName.indexOf("cancel-batch-") === 0 || item.objectName.indexOf("resume-batch-") === 0 || item.objectName.indexOf("details-batch-") === 0 || item.objectName.indexOf("undo-batch-") === 0))
                                 batchButtons.push({name: item.objectName, geometry: box(item)});
                         }
                     }

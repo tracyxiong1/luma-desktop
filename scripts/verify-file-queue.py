@@ -175,6 +175,42 @@ def main():
             assert any('destination folder changed' in e.get('task', {}).get('message', '') for e in events)
             assert not list(original_folder.iterdir()) and not list(retry_folder.iterdir()) and retry_source.exists()
             check('a retry preserves the original destination identity and refuses a replaced parent directory')
+
+            undo_folder = base/'batch-undo-target'
+            undo_folder.mkdir()
+            targets = [undo_folder/p.name for p in originals]
+            targets[1].write_text('previous destination content')
+            undo_id = enqueue([item(p, target) for p, target in zip(originals, targets)])
+            finish(start(dict(operation='run_batch', target_id=undo_id)), choice='replace')
+            undo_children = [row[0] for row in rows(undo_id)]
+            events = command('undo_batch', target_id=undo_id)
+            order = [e['task']['id'] for e in events if e.get('task', {}).get('state') == 'undone']
+            assert order == list(reversed(undo_children)), [e.get('message') for e in events if e.get('event')=='error']
+            assert batch(events, undo_id)['counts'] == {'undone': 3}
+            assert not targets[0].exists() and not targets[2].exists()
+            assert targets[1].read_text() == 'previous destination content' and all(p.exists() for p in originals)
+            check('batch Undo walks the original reverse order and restores the replaced destination')
+
+            partial_targets = [undo_folder/('edited-'+p.name) for p in originals]
+            partial_id = enqueue([item(p, target) for p, target in zip(originals, partial_targets)])
+            command('run_batch', target_id=partial_id)
+            edited = partial_targets[1]
+            original_stat = edited.stat()
+            original_bytes = edited.read_bytes()
+            edited.write_text('a later edit')
+            result_before = command('undo_batch', target_id=partial_id)
+            state = batch(result_before, partial_id)
+            assert state['counts'] == {'completed': 2, 'undone': 1}
+            assert 'Undo stopped at item 2' in state['message'] and 'result changed' in state['message']
+            assert partial_targets[0].exists() and not partial_targets[2].exists() and edited.read_text() == 'a later edit'
+            edited.write_bytes(original_bytes)
+            os.utime(edited, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+            retried = command('undo_batch', target_id=partial_id)
+            assert batch(retried, partial_id)['counts'] == {'undone': 3}
+            assert all(not path.exists() for path in partial_targets)
+            assert len([e for e in retried if e.get('task', {}).get('state') == 'undone']) == 2
+            check('batch Undo preserves later edits and stops before older items; a fresh Undo can finish the remainder')
+
             folder=base/'target-folder';folder.mkdir();batch_id=enqueue([item(good,folder/'output')]);folder.rename(base/'old-target-folder');folder.mkdir()
             events=command('run_batch',target_id=batch_id)
             assert batch(events,batch_id)['counts']=={'failed':1}and not(folder/'output').exists()
@@ -324,10 +360,17 @@ def rename(source,target):
 w.rename_new=rename
 raise SystemExit(w.main())
 '''
-            job=start(dict(operation='run_batch',target_id=batch_id),code);deadline=time.monotonic()+15
-            while not ready.exists():
-                assert time.monotonic()<deadline and job[0].poll()is None
-                if select.select([job[0].stdout],[],[],.05)[0]:message(job)
+            def stop_after_rename(operation, batch_id):
+                ready.unlink(missing_ok=True)
+                job = start(dict(operation=operation, target_id=batch_id), code)
+                deadline = time.monotonic() + 15
+                while not ready.exists():
+                    assert time.monotonic() < deadline and job[0].poll() is None
+                    if select.select([job[0].stdout], [], [], .05)[0]:
+                        message(job)
+                return job
+
+            job=stop_after_rename('run_batch',batch_id)
             job[0].kill();assert job[0].wait(timeout=5)==-signal.SIGKILL
             result['interruption']=dict(request=job[1],wrapper=code,wrapper_sha256=hashlib.sha256(code.encode()).hexdigest())
             before=rows(batch_id);assert before[0][3]=='running'and before[1][3]=='queued'
@@ -347,6 +390,42 @@ raise SystemExit(w.main())
             assert not(dest/'interrupted-first').exists()and(dest/'unstarted-second').exists()
             assert rows(batch_id)[0][3]=='recovered'
             check('individual recovery reconciles durable batch counts and preserves another completed item')
+
+            undo_source = originals[:2]
+            cancel_paths = [dest/('cancel-undo-'+path.name) for path in undo_source]
+            cancel_id = enqueue([item(p, target) for p, target in zip(undo_source, cancel_paths)])
+            command('run_batch', target_id=cancel_id)
+            stopped = stop_after_rename('undo_batch', cancel_id)
+            stopped[0].stdin.write(b'{"command":"cancel"}\n')
+            stopped[0].stdin.flush()
+            stopped[0].send_signal(signal.SIGCONT)
+            cancelled = batch(finish(stopped), cancel_id)
+            assert cancelled['counts'] == {'completed': 1, 'undone': 1} and 'Undo cancelled' in cancelled['message']
+            assert cancel_paths[0].exists() and not cancel_paths[1].exists()
+            check('batch Undo cancellation finishes the active mutation and preserves the next original output')
+
+            crash_paths = [dest/('crash-undo-'+path.name) for path in undo_source]
+            crash_id = enqueue([item(p, target) for p, target in zip(undo_source, crash_paths)])
+            command('run_batch', target_id=crash_id)
+            crash_item = rows(crash_id)[1][0]
+            stopped = stop_after_rename('undo_batch', crash_id)
+            stopped[0].kill()
+            assert stopped[0].wait(timeout=5) == -signal.SIGKILL
+            result['batch_undo_interruption'] = dict(request=stopped[1], item=crash_item)
+            assert crash_paths[0].exists() and not crash_paths[1].exists()
+            interrupted = batch(command('history'), crash_id)
+            assert interrupted['state'] == 'needs_attention' and interrupted['counts'] == {'completed': 1, 'needs_attention': 1}
+            assert not interrupted['can_undo_completed']
+            refused = command('undo_batch', target_id=crash_id)
+            assert any('Finish or recover' in e.get('message', '') for e in refused) and crash_paths[0].exists()
+            recovery = command('inspect_recovery', target_id=crash_item)
+            plan = next(e['plan'] for e in recovery if e.get('event') == 'recovery_plan')
+            assert plan['can_apply'], plan
+            command('recover', target_id=crash_item, receipt=plan['receipt'])
+            assert all(path.exists() for path in crash_paths)
+            complete = batch(command('undo_batch', target_id=crash_id), crash_id)
+            assert complete['counts'] == {'undone': 2} and not any(path.exists() for path in crash_paths)
+            check('a real interruption during batch Undo blocks further mutations until the affected item is recovered')
             result['passed']=True
         except BaseException:
             result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)

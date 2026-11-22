@@ -52,10 +52,33 @@ def summary(db,batch_id):
     counts=dict(db.execute('SELECT state,count(*) FROM items WHERE batch=? GROUP BY state',(batch_id,)))
     value.update(total=sum(counts.values()),counts=counts,remaining=counts.get('queued',0),
                  finished=sum(n for state,n in counts.items()if state not in ('queued','running')))
+    value['can_undo_completed'] = bool(counts.get('completed') and not value['remaining']
+                                       and not counts.get('running') and not counts.get('needs_attention'))
     retry = db.execute('SELECT item FROM retries WHERE batch=?', (batch_id,)).fetchone()
     if retry is not None:
         value['retry_of'] = retry['item']
     return value
+
+
+def settled_state(batch):
+    counts = batch['counts']
+    if counts.get('running') or counts.get('needs_attention') or batch['remaining']:
+        return 'needs_attention'
+    if counts.get('completed') == batch['total']:
+        return 'completed'
+    if counts.get('undone') == batch['total']:
+        return 'undone'
+    return 'partial'
+
+
+def reconcile_item(db, directory, item):
+    receipt = item_receipt(directory, item['id'])
+    state = receipt.get('state')
+    if state in ('undoing', 'recovering'):
+        state = 'needs_attention'
+    if (state in ('completed', 'failed', 'cancelled', 'skipped', 'undone', 'recovered', 'needs_attention')
+            and state != item['state']):
+        db.execute('UPDATE items SET state=? WHERE id=?', (state, item['id']))
 
 
 def history(directory,idle=False):
@@ -65,18 +88,12 @@ def history(directory,idle=False):
             for row in rows:
                 with transaction(db):
                     for item in db.execute('SELECT id,state FROM items WHERE batch=? AND state IN ("running","needs_attention","completed")',(row['id'],)).fetchall():
-                        try:receipt=json.loads((directory/(item['id']+'.json')).read_text())
-                        except (OSError,ValueError):continue
-                        new=receipt.get('state')
-                        if new in ('completed','failed','cancelled','skipped','undone','recovered') and new!=item['state']:
-                            db.execute('UPDATE items SET state=? WHERE id=?',(new,item['id']))
+                        reconcile_item(db, directory, item)
                 row.update(summary(db,row['id']))
                 if row['state'] in ('running','needs_attention','partial','completed'):
-                    if row['counts'].get('running') or row['counts'].get('needs_attention'):row['state']='needs_attention'
-                    elif row['remaining']:row['state']='needs_attention'
-                    elif row['counts'].get('completed')==row['total']:row['state']='completed'
-                    elif row['counts'].get('undone')==row['total']:row['state']='undone'
-                    else:row['state']='partial'
+                    row['state'] = settled_state(row)
+                elif row['counts'].get('needs_attention'):
+                    row['state'] = 'needs_attention'
         return rows
 
 
@@ -272,6 +289,46 @@ def run(request,channel,directory):
                 db.execute('UPDATE items SET state="cancelled" WHERE batch=? AND state="queued"',(batch_id,))
                 db.execute('UPDATE batches SET state="cancelled" WHERE id=?',(batch_id,))
         finally:channel.emit(event='batch',batch=summary(db,batch_id))
+
+
+def undo_batch(request, channel, directory):
+    batch_id = valid_id(request['target_id'])
+    with connect(directory) as db:
+        with transaction(db):
+            tracked = db.execute('SELECT id,state FROM items WHERE batch=? '
+                                 'AND state IN ("running","needs_attention","completed")', (batch_id,)).fetchall()
+            for item in tracked:
+                reconcile_item(db, directory, item)
+            if not summary(db, batch_id)['can_undo_completed']:
+                raise ValueError('Finish or recover this batch before undoing its completed items.')
+            items = db.execute('SELECT id,position,state FROM items WHERE batch=? AND state="completed" '
+                               'ORDER BY position DESC', (batch_id,)).fetchall()
+
+        undone = 0
+        problem = ''
+        for item in items:
+            try:
+                channel.poll()
+                w.undo(dict(target_id=item['id']), channel, directory)
+            except w.Cancelled:
+                problem = 'Undo cancelled.'
+            except Exception as error:
+                problem = f'Undo stopped at item {item["position"] + 1}. {error}'
+            else:
+                undone += 1
+            finally:
+                with transaction(db):
+                    reconcile_item(db, directory, item)
+            if problem:
+                break
+
+        result = summary(db, batch_id)
+        message = f'Undid {undone} ' + ('item.' if undone == 1 else 'items.')
+        if problem:
+            message += ' ' + problem
+        with transaction(db):
+            db.execute('UPDATE batches SET state=?,message=? WHERE id=?', (settled_state(result), message, batch_id))
+        channel.emit(event='batch', batch=summary(db, batch_id))
 
 
 def details(request,channel,directory):

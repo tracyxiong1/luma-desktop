@@ -22,7 +22,7 @@ class FileTasks(QObject):
         self._drop_hover = None
         self.process=None
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
-        self._recovery={};self._request_operation=''
+        self._recovery={};self._request_operation='';self._request_target=''
         self._sidecars={};self._pending=[];self._accepted=set();self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
@@ -434,6 +434,16 @@ class FileTasks(QObject):
     def undo(self,task_id):
         if not self.busy and not self.closing:self.launch(dict(operation='undo',target_id=task_id))
 
+    @Property(str, notify=changed)
+    def undoingBatch(self):
+        return self._request_target if self.process is not None and self._request_operation == 'undo_batch' else ''
+
+    @Slot(str)
+    def undoBatch(self, batch_id):
+        if (not self.busy and not self.closing
+                and any(row['id'] == batch_id and row.get('can_undo_completed') for row in self._batches)):
+            self.launch(dict(operation='undo_batch', target_id=batch_id))
+
     @Slot(str)
     def choose(self,choice):
         if self.conflict:
@@ -443,7 +453,7 @@ class FileTasks(QObject):
 
     @Slot()
     def cancel(self):
-        if self.process and self._request_operation=='run_batch':self.send(dict(command='cancel'))
+        if self.process and self._request_operation in ('run_batch','undo_batch'):self.send(dict(command='cancel'))
         elif self._pending:self.cancelBatch(self._pending[0])
         elif self.process:self.send(dict(command='cancel'))
 
@@ -459,6 +469,7 @@ class FileTasks(QObject):
     def launch(self,request):
         if self.process is not None or self.closing:return
         process=QProcess(self);self.process=process;self._message='';self._request_operation=request['operation']
+        self._request_target = request.get('target_id', '')
         if request['operation'] not in ('history','inspect_recovery'):
             operation=next((b['operation']for b in self._batches if b['id']==request.get('target_id')),request['operation'])
             self._task=dict(operation=operation,state='preparing')

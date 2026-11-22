@@ -37,6 +37,7 @@ def main():
     parser.add_argument('--task-recovery', action='store_true')
     parser.add_argument('--batch-tasks', action='store_true')
     parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
+    parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--preview', action='store_true')
     args = parser.parse_args()
     args.recovery = args.recovery or args.contrast or args.accent
@@ -339,6 +340,48 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.undo_file_batch:
+                source, output = (fixture/name for name in ('Undo input', 'Undo output'))
+                source.mkdir()
+                output.mkdir()
+                items = ['01-one.txt', '02-two.txt', '03-three.txt']
+                for name in items:
+                    (source/name).write_text(name)
+                skipped = output/items[1]
+                skipped.write_text('original destination')
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(source))
+                ev('key', 'Return')
+                loaded(source)
+                list_focus()
+                ev('key', 'ctrl+a')
+                wait(lambda: len(files()['selected_rows'])==3, 'all three sources are selected')
+                click('copyTask')
+                wait(lambda: files()['ui']['operationVisible'], 'actual batch Copy confirmation opens')
+                click('destination')
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(output))
+                ev('key', 'Return')
+                wait(lambda: files()['ui']['conflictVisible'], 'original existing destination opens conflict dialog')
+                click('skipTask')
+                completed = wait(lambda: next((b for b in files()['batches'] if b['counts']=={'completed': 2, 'skipped': 1}), None)
+                                 if not files()['task_busy'] else None, 'real contents settle after one skip')
+                assert all((output/name).exists() for name in items)
+                click('queueButton')
+                wait(lambda: files()['ui']['queueVisible'], 'actual Queue opens')
+                button = wait(lambda: next((b['geometry'] for b in files()['ui']['batchButtons']
+                                            if b['name']=='undo-batch-'+completed['id']), None), 'actual Undo completed button')
+                capture(session['display'],session['xauthority'],run/'file-batch-undo.png',session['host_window'])
+                click_box(button)
+                wait(lambda: not files()['task_busy'] and any(b['id']==completed['id'] and b['counts']=={'skipped': 1, 'undone': 2}
+                     for b in files()['batches']), 'real batch Undo settles with the skipped result intact')
+                assert all((source/name).read_text()==name for name in items)
+                assert list(output.iterdir())==[skipped] and skipped.read_text()=='original destination'
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['queueVisible'], 'close Queue after batch Undo')
+                ev('key', 'alt+Left')
+                loaded(fixture)
+                record('the actual Queue action undoes both completed items and preserves the skipped destination')
             if args.retry_file_item:
                 directory = fixture/'Readonly'
                 target = directory/'retry-result.txt'

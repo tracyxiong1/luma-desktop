@@ -477,9 +477,10 @@ def main():
             if request['operation']=='inspect_recovery':channel.emit(event='recovery_plan',plan=inspect(request,channel,directory))
             else:apply(request,channel,directory)
         elif request['operation']=='undo':undo(request,channel,directory)
-        elif request['operation'] in ('run_batch','resume_batch'):
+        elif request['operation'] in ('run_batch','resume_batch','undo_batch'):
             import file_queue
             if request['operation']=='run_batch':file_queue.run(request,channel,directory)
+            elif request['operation']=='undo_batch':file_queue.undo_batch(request,channel,directory)
             else:file_queue.resume(request,channel,directory)
         else:
             if request['operation']not in('copy','move','rename','trash'):raise ValueError('Unknown file operation')
