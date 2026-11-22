@@ -695,7 +695,9 @@ ApplicationWindow {
                             Accessible.role: Accessible.List
                             Accessible.name: desktop.directory.contentSearch ? "Document text results"
                                 : desktop.directory.fileMode ? "Filename results"
-                                : applicationDirectory.showingActions ? "Application actions" : "Application results"
+                                : applicationDirectory.showingActions
+                                ? (desktop.directory.actionAppName ? qsTr("Actions for %1").arg(desktop.directory.actionAppName)
+                                    : qsTr("Application actions")) : "Application results"
                             Accessible.description: desktop.directory.fileMode ? applicationDirectory.fileNotice : catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
                             function focusResult(index) {
@@ -713,6 +715,8 @@ ApplicationWindow {
                             onCurrentItemChanged: {
                                 if (activeFocus && currentItem && applicationDirectory.visible)
                                     currentItem.forceActiveFocus()
+                                if (applicationDirectory.showingActions)
+                                    applicationDirectory.actionError = ""
                                 if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                             }
                             function previousResult() {

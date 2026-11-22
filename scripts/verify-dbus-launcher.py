@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import select
 import subprocess
 import time
@@ -16,6 +17,7 @@ from desktop_catalog import read_entry
 from portal_runtime import verify as verify_runtime
 from validation import path_identity, wait
 from validation_dock import activate_window, activate_window_menu, open_window_menu
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -505,6 +507,80 @@ def exercise_actions(desk, base, record, owners):
     record('ordinary launch still runs the main entry after the separate Exec action')
 
 
+def exercise_action_accessibility(desk, base, record, owners, orca_runtime):
+    run = desk.run
+    app = 'Bus desktop actions'
+    error_text = 'The probe refused this desktop action'
+    actor_class = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    actor = actor_class(desk.session, run)
+    speech = OrcaSpeech(orca_runtime, desk.session, run)
+    install_action_entries(run, base)
+    install_service(run, base, ACTION_APP, 'cold')
+
+    def shell():
+        return helpers.read(run/'shell-state.json')
+
+    def focus(text, key):
+        checkpoint = speech.checkpoint()
+        desk.send('key', key)
+        actor.node(text, 'list item', focused=True, selected=True)
+        return speech.hear(checkpoint, text)
+
+    try:
+        record('Orca starts real speech synthesis', speech=speech.start())
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: shell().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'trusted Launcher shortcut')
+        desk.send('key', 'space')
+        actor.node('Search applications', 'text', focused=True)
+        desk.send('type', '--clearmodifiers', '--', app)
+        actor.node(app, 'list item')
+        desk.send('key', 'Down')
+        actor.node(app, 'list item', focused=True)
+        first = focus('First action', 'Right')
+        actions = actor.node('Actions for '+app, 'list')
+        record('AT-SPI exposes the owning application and Orca speaks the focused action',
+               list_name=actions['name'], speech=first)
+        rejected = focus('Reject action', 'Down')
+        checkpoint = speech.checkpoint()
+        desk.send('key', 'Return')
+        reason = wait(lambda: value if error_text in (value := shell().get('switcher_ui', {})
+                      .get('catalog_actions', {}).get('error', '')) else None, 'real ActivateAction refusal')
+        actor.node(reason, 'notification')
+        actor.node('Reject action', 'list item', focused=True)
+        record('Orca speaks the real rejection while the attempted action retains focus',
+               action=rejected, speech=speech.hear(checkpoint, error_text))
+
+        second = focus('Second action', 'Down')
+        wait(lambda: actor.find(reason, 'notification') is None, 'previous action notification is withdrawn')
+        assert shell()['catalog_popup_visible']
+        record('selecting another action withdraws the prior failure and speaks the new selection', speech=second)
+        focus(app, 'Left')
+        assert shell()['catalog_query'] == app
+        focus('First action', 'Right')
+        focus('Second action', 'End')
+        if desk.remote:
+            desk.send('key', 'Return')
+        else:
+            actor.press('Second action', 'list item')
+        dispatched = wait(lambda: observed if (observed := helpers.read(base/(ACTION_APP+'.json'))).get('actions')
+                          == [dict(name='Second', parameters=0, platform_keys=['activation-token'])] else None,
+                          'only the selected successful action reaches the D-Bus service')
+        owner = dispatched['pid']
+        owners[owner] = os.pidfd_open(owner)
+        verify_tokens(dispatched, ['ActivateAction'])
+        active = wait(lambda: window if (window := desk.window(ACTION_APP)) and window['active'] else None,
+                      'the activated D-Bus window has focus')
+        wait(lambda: not shell().get('catalog_popup_visible'), 'successful action closes the original launcher')
+        assert active['pid'] == owner
+        record('Back restores the search and the exact selected action activates its real window',
+               input='RFB keyboard' if desk.remote else 'AT-SPI Press', window=active['id'])
+    finally:
+        cleaned = speech.close()
+        actor.close()
+    assert cleaned
+    record('isolated screen reader and speech synthesis processes exit')
+
+
 def exercise_dock_actions(desk, base, record, owners):
     run = desk.run
     entry, entry_text, fallback = install_action_entries(run, base)
@@ -687,11 +763,20 @@ def main():
     group.add_argument('--open', action='store_true', help='exercise Files document delivery')
     group.add_argument('--actions', action='store_true', help='exercise Launcher desktop actions')
     group.add_argument('--dock-actions', action='store_true', help='exercise desktop actions in the actual Dock popup')
+    parser.add_argument('--orca-runtime', type=Path, help='exercise Launcher desktop actions with real Orca')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
     args = parser.parse_args()
+    if args.orca_runtime and not args.actions:
+        parser.error('--orca-runtime requires --actions')
     scenario = 'open' if args.open else 'actions' if args.actions else 'dock-actions' if args.dock_actions else 'launcher'
-    base = ROOT/'.local/verification'/f'dbus-{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    if args.orca_runtime:
+        scenario = 'actions-orca'
+    base = args.report_dir.resolve() if args.report_dir else (
+        ROOT/'.local/verification'/f'dbus-{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}')
+    base.mkdir(parents=True, mode=0o700)
     home, run = base/'home', base/'session'
-    home.mkdir(parents=True, mode=0o700)
+    home.mkdir(mode=0o700)
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     references = [path_identity(p) for p in paths]
     owners = {}
@@ -714,25 +799,36 @@ def main():
                                               'crates/luma-compositor/src/control.rs'))
     if args.dock_actions:
         sources.append(ROOT/'scripts/validation_dock.py')
+    if args.orca_runtime:
+        sources.extend(ROOT/name for name in ('scripts/verify-shell-accessibility.py', 'scripts/validation_orca.py',
+                                              'tests/clients/atspi_probe.py'))
     hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
     result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input, scenario=scenario)
 
-    def record(name):
-        result['checks'].append(dict(name=name, passed=True))
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
     try:
         env = {'PYTHONPATH': str(verify_runtime()), 'XDG_DATA_DIRS': str(base/'empty-system-data')}
-        if args.actions or args.dock_actions:
+        if args.orca_runtime:
+            env.update(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory',
+                       GSETTINGS_SCHEMA_DIR='/usr/share/glib-2.0/schemas', LC_ALL='C.UTF-8')
+        elif args.actions or args.dock_actions:
             env['LC_ALL'] = 'zh_CN.UTF-8'
-        with helpers.launch(run, home, None, remote=args.remote_input, extra_env=env) as (_, session):
+        with helpers.launch(run, home, None, remote=args.remote_input, extra_env=env,
+                            extra_args=('--profile', args.profile)) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    check = {'open': exercise_open, 'actions': exercise_actions, 'dock-actions': exercise_dock_actions,
-                             'launcher': exercise}[scenario]
-                    check(helpers.Desktop(run, session, control, remote), base, record, owners)
+                    desk = helpers.Desktop(run, session, control, remote)
+                    if args.orca_runtime:
+                        exercise_action_accessibility(desk, base, record, owners, args.orca_runtime)
+                    else:
+                        check = {'open': exercise_open, 'actions': exercise_actions, 'dock-actions': exercise_dock_actions,
+                                 'launcher': exercise}[scenario]
+                        check(desk, base, record, owners)
                 except Exception:
                     state = control.state()['state']
                     result['failure'] = {key: state[key] for key in ('launch_intents', 'windows', 'applications')}
@@ -740,7 +836,7 @@ def main():
                 finally:
                     if remote:
                         remote.close(control)
-        assert len(owners) == (1 if args.open else 4 if args.dock_actions else 3)
+        assert len(owners) == (1 if args.open or args.orca_runtime else 4 if args.dock_actions else 3)
         assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(p) for p in paths] == references
         record('all real activated owners stop with the isolated session and the reference display stays intact')
