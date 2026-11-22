@@ -215,10 +215,16 @@ def exercise_open(desk, base, record, owners):
 
     def choose():
         desk.send('key', 'ctrl+o')
-        result = wait(lambda: value if (value := chooser()).get('request')
-                      and value.get('ui', {}).get('request') == value['request']
-                      and value.get('ui', {}).get('open', {}).get('enabled')
-                      and not value['busy'] and dialog() else None, 'the actual Open With confirmation')
+        try:
+            result = wait(lambda: value if (value := chooser()).get('request')
+                          and value.get('ui', {}).get('request') == value['request']
+                          and value.get('ui', {}).get('open', {}).get('enabled')
+                          and not value['busy'] and dialog() else None, 'the actual Open With confirmation')
+        except AssertionError:
+            (base/'open-with-timeout.json').write_text(json.dumps(dict(
+                files=files(), chooser=chooser(), window=desk.window('org.luma.Files'),
+                dialog=dialog()), indent=2)+'\n')
+            raise
         assert result['handlers'][result['selected']]['desktop_id'] == desktop_id
         assert result['handlers'][result['selected']]['default']
         return result
@@ -238,6 +244,7 @@ def exercise_open(desk, base, record, owners):
     select_file(1)
     choose()
     first.write_text('changed while awaiting confirmation\n')
+    updated_file = first.stat()
     click_dialog('open')
     wait(lambda: 'changed before execution' in chooser().get('message', ''), 'visible stale-file refusal')
     assert not probe() and bus_owner() == 'b false'
@@ -245,6 +252,10 @@ def exercise_open(desk, base, record, owners):
     click_dialog('cancel')
     wait(lambda: not chooser().get('request') and not dialog(), 'original dialog closes')
 
+    wait(lambda: any(row['name'] == first.name and row['size'] == updated_file.st_size
+                     and row['modified'] == updated_file.st_mtime_ns for row in files().get('rows', ())),
+         'Files watcher publishes the changed row before a new selection')
+    record('Files refreshes the edited row after the stale confirmation is dismissed')
     select_file(1)
     choose()
     click_dialog('open')
