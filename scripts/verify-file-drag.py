@@ -797,6 +797,8 @@ def main():
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
     parser.add_argument('--tab-drop', action='store_true', help='copy and move into an inactive Files tab')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='run the same interaction against a verified installed bundle')
     backend = parser.add_mutually_exclusive_group()
     backend.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
     backend.add_argument('--xwayland-source', action='store_true', help='exercise XWayland GTK to Files copy drags')
@@ -810,6 +812,19 @@ def main():
         parser.error('--tab-drop runs separately, with an optional --xwayland-source')
     xwayland_source = args.xwayland_source or args.xwayland_incremental
     xwayland = args.xwayland or xwayland_source
+    session_root = ROOT
+    flags = ['--with-x11' if xwayland else '--with-gtk']
+    bundle = None
+    if args.installed_bundle:
+        from releasectl import Releases
+
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        session_root, bundle = releases.validate(bundle_name)
+        flags += ['--profile', bundle['profile']]
+        spec = importlib.util.spec_from_file_location('release_validation', ROOT/'scripts/verify-release-bundle.py')
+        release_validation = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release_validation)
     base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -824,12 +839,17 @@ def main():
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
+    if bundle:
+        file_drag_env.update(LUMA_ENV_ROOT='',
+                             LUMA_QT_RUNTIME_PREFIX=str(session_root/'.local/qt-wayland'))
     extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','files/task_worker.py','files/scan.py','scripts/validation_dock.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',
               'dependencies/smithay/0016-xwayland-file-drag-import.patch',str(Path(__file__).relative_to(ROOT)))
     hashes = application.sources() | {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in extras}
+    if bundle:
+        hashes = {name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in hashes}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
@@ -837,6 +857,9 @@ def main():
                   folder_row=args.folder_row,
                   move=args.move, tab_drop=args.tab_drop,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+    if bundle:
+        result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
+        result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
     def record(name):
         result['checks'].append(dict(name=name,passed=True))
@@ -844,18 +867,26 @@ def main():
 
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=('--with-x11' if xwayland else '--with-gtk',),
-                            extra_env=file_drag_env) as (_, session):
+                            extra_args=flags, extra_env=file_drag_env, session_root=session_root) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                release_validation.verify_compositor(session, session_root, bundle)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, args.tab_drop)
+                    if bundle:
+                        files_window = next(iter(application.windows(control, application.FILES)))
+                        release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')
+                        record('the live compositor and Files load the installed release and its sealed Qt runtime')
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
+        if bundle:
+            assert releases.validate(bundle_name) == (session_root, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
         assert [path_identity(path) for path in references] == reference_before
         record('isolated session stops and leaves the reference display intact')
         result['passed'] = True
