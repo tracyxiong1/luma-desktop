@@ -564,6 +564,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 /usr/bin/python3 scripts/releasectl.py launch -- --session-profile "$PWD/.local/profiles/desktop"
 ```
 
+打包时可用 `LUMA_QT_RUNTIME_PREFIX` 选择一份已构建的 Qt 前缀。打包工具用目标提交的源码锁校验包内副本。激活、预览和回退后的会话均加载所选版本包里的 Qt。
+
 完成远程依赖准备后，可用 `stage <名称> --with-remote` 把 exporter、LibVNC、网关与 noVNC 一起封存，再通过 `launch -- --with-remote` 启动浏览器会话。已建立的连接和后续网关重启继续使用原会话选定的版本。[远程版本包验证](docs/verification/2026-11-20-m3-remote-release-bundles.md)
 
 本机版本包可用 `export` 导出为归档。接收方使用生产方提供的 SHA-256 执行 `install`，然后用已有的 `launch --bundle` 预览或用 `activate` 切换默认版本。[版本包导出与安装验证](docs/verification/2026-11-20-m3-release-archives.md)

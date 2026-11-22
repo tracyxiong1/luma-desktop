@@ -26,6 +26,7 @@ REQUIRED_RUNTIME = ('venv', 'sysroot', 'qt-wayland', 'preview-runtimes',
 OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'terminal-ime',
                     'document-ocr', 'document-ocr-runtimes')
 BUILD_CACHE = ('cargo', 'rustup', 'downloads')
+QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 MANIFEST = 'bundle.json'
 REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 
@@ -73,15 +74,30 @@ def archive_revision(revision, destination):
     return commit
 
 
+def bundle_environment():
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    env.pop('LUMA_ENV_ROOT', None)
+    env.pop(QT_RUNTIME_ENV, None)
+    return env
+
+
 def prepare_runtime(candidate):
     local = candidate/'.local'
     local.mkdir()
     runtime = ROOT/'.local'
     python_cache = shutil.ignore_patterns('__pycache__', '*.pyc')
+    qt_override = os.environ.get(QT_RUNTIME_ENV)
     for name in REQUIRED_RUNTIME + OPTIONAL_RUNTIME:
-        directory = runtime/name
+        directory = Path(qt_override).expanduser() if name == 'qt-wayland' and qt_override else runtime/name
         if name in REQUIRED_RUNTIME or directory.is_dir():
             shutil.copytree(directory.resolve(strict=True), local/name, symlinks=True, ignore=python_cache)
+    qt = local/'qt-wayland'
+    for link in qt.rglob('*'):
+        if link.is_symlink() and not link.resolve(strict=True).is_relative_to(qt):
+            raise ValueError(f'Qt runtime link leaves the bundled prefix: {link.relative_to(qt)}')
+    # Use the archived revision's own Qt lock and wheel before building Rust.
+    subprocess.run(['/usr/bin/python3', '-EBs', 'scripts/qt_runtime.py'], cwd=candidate,
+                   env=bundle_environment(), check=True, stdout=subprocess.DEVNULL)
     font = (runtime/'fonts-current').resolve(strict=True)
     shutil.copytree(font, local/'font-builds'/font.name)
     for name in BUILD_CACHE:
@@ -121,8 +137,8 @@ def prepare_remote(candidate):
 
 
 def build(candidate, profile):
-    env = dict(os.environ, CARGO_TARGET_DIR=str(candidate/'target'), PYTHONDONTWRITEBYTECODE='1')
-    for name in ('LUMA_ENV_ROOT', 'CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
+    env = dict(bundle_environment(), CARGO_TARGET_DIR=str(candidate/'target'))
+    for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
         env.pop(name, None)
     args = ['--release'] if profile == 'release' else []
     subprocess.run(['bash', 'scripts/build.sh', *args], cwd=candidate, env=env, check=True, stdout=sys.stderr)
@@ -337,12 +353,10 @@ class Releases:
             arguments = [*arguments, '--remote-exporter-build', str(directory/'.local/remote-exporter')]
         run = self.store/'runs'/f'{name}-{os.getpid()}-{os.urandom(4).hex()}'
         launch = directory/'scripts/run-session.sh'
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-        env.pop('LUMA_ENV_ROOT', None)
         # Resolve the selected release once. All children and restarts use
         # the same physical path even when a new release becomes active.
         os.execve('/usr/bin/bash', ['bash', str(launch), '--output-dir', str(run), *arguments,
-                                   '--profile', manifest['profile']], env)
+                                   '--profile', manifest['profile']], bundle_environment())
 
 
 def main():
