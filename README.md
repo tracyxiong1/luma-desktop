@@ -437,6 +437,8 @@ scripts/run-session.sh --profile release --with-remote \
 
 实时画面暂时停更且 RTP 仍在到达时，页面先显示无损画布，待新帧到达后可恢复同一条视频连接。断流继续自动回退。[视频停滞复测](docs/verification/2026-11-23-m0-webrtc-presentation-recovery.md)
 
+Firefox 157.0 已实测 VP8 直连，覆盖实时与无损切换、锁屏、缩放和断流恢复。[Firefox 验证](docs/verification/2026-11-23-m0-webrtc-firefox.md)
+
 离线编码实验使用同一原生 Qt 场景比较 H.264 4:2:0、VP9 4:2:0 与 VP9 4:4:4，
 通过 Chromium WebCodecs 解码并检查帧序和像素。它不改变上述远程入口，也不提供实时视频连接。
 固定依赖安装在项目目录，复现方式如下；指标定义与实际结果见
