@@ -56,6 +56,10 @@ def verify_media_runtime(pid, runtime, registry):
 
 def sustained_video(page, button, geometry, worker, output, seconds):
     start = time.monotonic()
+    expiry = page.evaluate("""() => {
+        const username = measuredPeer.getConfiguration().iceServers[0]?.username;
+        return username ? Number(username.split(':', 1)[0]) : null;
+    }""")
     samples = []
     with (output / 'sustained-video.jsonl').open('x', buffering=1) as report:
         while True:
@@ -68,8 +72,10 @@ def sustained_video(page, button, geometry, worker, output, seconds):
             }""")
             x, y = geometry()['x'] + 24, geometry()['y'] + 404
             row = browser_frame(page, True).crop((x, y, x + 852, y + 2))
-            sample = {**stats, 'elapsed_seconds': round(time.monotonic() - start, 3),
+            sample = {**stats, 'elapsed_seconds': round(time.monotonic() - start, 3), 'unix_seconds': int(time.time()),
                       'motion_sha256': hashlib.sha256(row.tobytes()).hexdigest()}
+            if expiry is not None:
+                sample['turn_credential_expires_at'] = expiry
             if samples:
                 assert sample['decoded'] > samples[-1]['decoded'] and sample['bytes'] > samples[-1]['bytes']
             samples.append(sample)
@@ -79,9 +85,12 @@ def sustained_video(page, button, geometry, worker, output, seconds):
                 break
             page.wait_for_timeout(1000 * min(10, remaining))
     assert len({sample['motion_sha256'] for sample in samples}) > 1, 'Native animation did not reach the browser'
-    return {'seconds': samples[-1]['elapsed_seconds'], 'samples': len(samples),
-            'decoded': samples[-1]['decoded'] - samples[0]['decoded'],
-            'dropped': samples[-1]['dropped'] - samples[0]['dropped']}
+    result = {'seconds': samples[-1]['elapsed_seconds'], 'samples': len(samples),
+              'decoded': samples[-1]['decoded'] - samples[0]['decoded'],
+              'dropped': samples[-1]['dropped'] - samples[0]['dropped']}
+    if expiry is not None:
+        result['crossed_turn_credential_expiry'] = samples[0]['unix_seconds'] < expiry <= samples[-1]['unix_seconds']
+    return result
 
 
 def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime, split_network=False,
