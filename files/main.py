@@ -291,18 +291,16 @@ class Browser(QAbstractListModel):
         tab.selection_pending = False
 
     def apply_scan_rows(self, tab, rows, previous_selection, same_directory):
-        previous_names = [row['_name'] for row in tab.rows]
-        names = [row['_name'] for row in rows]
-        if same_directory and previous_names != names:
-            previous_files, files = set(previous_names), set(names)
-            same_directory = ([name for name in previous_names if name in files]
-                              == [name for name in names if name in previous_files])
         if not same_directory:
             self.beginResetModel()
             tab.rows = rows
             self.endResetModel()
             return
 
+        previous_names = [row['_name'] for row in tab.rows]
+        names = [row['_name'] for row in rows]
+        if previous_names != names:
+            previous_names = self.reorder_scan_rows(tab, previous_names, names)
         if previous_names != names:
             changes = SequenceMatcher(None, previous_names, names, autojunk=False).get_opcodes()
             # Apply edits from the end so the remaining old indices stay valid.
@@ -322,6 +320,34 @@ class Browser(QAbstractListModel):
         previous_rows, tab.rows = tab.rows, rows
         self.emit_entry_changes(index for index, (previous, current) in enumerate(zip(previous_rows, rows))
                                 if previous != current or current['_name'] in selection_changes)
+
+    def reorder_scan_rows(self, tab, previous_names, names):
+        previous_files, files = set(previous_names), set(names)
+        surviving = iter(name for name in names if name in previous_files)
+        # Retain the positions of rows about to be removed. Reorder the existing
+        # rows first, then emit ordinary insert and remove signals for the scan.
+        ordered = [next(surviving) if name in files else name for name in previous_names]
+        root = QModelIndex()
+        target = 0
+        while target < len(ordered):
+            if previous_names[target] == ordered[target]:
+                target += 1
+                continue
+
+            first = previous_names.index(ordered[target], target + 1)
+            end = first + 1
+            while end < len(ordered) and previous_names[end] == ordered[target + end - first]:
+                end += 1
+            # Qt Quick keeps the delegate with the file for a row move.
+            self.beginMoveRows(root, first, end - 1, root, target)
+            moved_rows, moved_names = tab.rows[first:end], previous_names[first:end]
+            del tab.rows[first:end]
+            del previous_names[first:end]
+            tab.rows[target:target] = moved_rows
+            previous_names[target:target] = moved_names
+            self.endMoveRows()
+            target += end - first
+        return previous_names
 
     def emit_entry_changes(self, indices):
         first = last = None

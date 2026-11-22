@@ -543,6 +543,34 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['operationVisible'], 'the original Copy dialog closes')
                 record('Press on an underlying file row keeps the modal Copy selection intact')
+
+                choose('m.txt', False)
+                before = files()['generation']
+                click('descending')
+                refreshed(before, lambda rows: [row['name'] for row in rows] == ['y.txt', 'm.txt', 'b.txt'])
+                actual = {name: object_path(name, 7 if name == 'm.txt' else 3) for name in original_paths}
+                assert actual == original_paths, (original_paths, actual)
+                record('reversing the sort keeps existing accessible row objects and selection')
+
+                click('sort')
+                wait(lambda: files()['ui']['sortPopupVisible'], 'sorting menu opens for Size')
+                ev('key', 'Home', 'Down', 'Return')
+                wait(lambda: files()['sort'] == 1 and not files()['ui']['sortPopupVisible'], 'sort by Size')
+                loaded(scan)
+                assert {name: object_path(name, 7 if name == 'm.txt' else 3)
+                        for name in original_paths} == original_paths
+                choose('m.txt', False)
+                before = files()['generation']
+                (scan/'b.txt').write_text('latest size')
+                (scan/'a.txt').write_text('tiny')
+                refreshed(before, lambda rows: [row['name'] for row in rows] == ['b.txt', 'm.txt', 'a.txt', 'y.txt'])
+                assert {name: object_path(name, {'b.txt': 11, 'm.txt': 7, 'y.txt': 3}[name])
+                        for name in original_paths} == original_paths
+                accessible_selection({'m.txt'}, 'm.txt')
+                ev('key', 'Down')
+                wait(lambda: files()['rows'][files()['selected']]['name'] == 'a.txt',
+                     'the next keyboard action follows the new sort order')
+                record('a watcher reorder with an insertion keeps original accessible rows and keyboard focus')
                 actor.close()
                 actor = None
                 ev('key', 'alt+Left')
@@ -1210,6 +1238,23 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert len(many['rows'])==2500 and {r['name']for r in many['rows']}=={f'item-{i:04d}.txt'for i in range(2500)}
                 list_focus();ev('key','End');wait(lambda:files()['selected']==2499,'real large-list End selection')
                 result['large_directory']=files()
+                previous = [row['name'] for row in result['large_directory']['rows']]
+                generation = result['large_directory']['generation']
+                started = time.monotonic()
+                click('descending')
+
+                def reversed_files():
+                    value = files()
+                    if (value['generation'] <= generation or value['busy']
+                            or value['ui']['generation'] != value['generation'] or value['ui']['busy']):
+                        return None
+                    return value if [row['name'] for row in value['rows']] == previous[::-1] else None
+
+                reordered = wait(reversed_files, 'all 2500 real file rows reverse order')
+                assert reordered['selected_rows'] == [0] and reordered['selected'] == 0
+                record('actual 2500-row sort reversal keeps the same selected file',
+                       elapsed_ms=round((time.monotonic()-started)*1000, 1), selected=previous[-1])
+                list_focus()
                 ev('key','Home');wait(lambda:files()['selected']==0,'real large-list Home selection')
                 ev('key','alt+Left');loaded(fixture)
                 record('actual 2500-entry directory is complete, sorted and keyboard-scrollable without truncation')
