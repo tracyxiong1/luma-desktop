@@ -2,7 +2,7 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            damage::OutputDamageTracker,
+            damage::{Error as DamageError, OutputDamageTracker},
             element::{
                 render_elements,
                 solid::SolidColorRenderElement,
@@ -11,9 +11,9 @@ use smithay::{
                 utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
                 AsRenderElements, Id, Kind,
             },
-            gles::{GlesRenderer, GlesTarget, GlesTexture},
+            gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
             utils::CommitCounter,
-            Bind, Offscreen,
+            Bind, Blit, Frame, Offscreen, Renderer, TextureFilter,
         },
     },
     desktop::{PopupManager, Window},
@@ -24,7 +24,7 @@ use smithay::{
 };
 
 use crate::{
-    frame_trace::{FrameRender, RotatedDamage},
+    frame_trace::{DamagePixels, FrameRender},
     Luma,
 };
 use std::{ops::Range, sync::LazyLock};
@@ -47,6 +47,7 @@ render_elements! {
 
 const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 const LOCKED_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+static FULLSCREEN_BACKGROUND_ID: LazyLock<Id> = LazyLock::new(Id::new);
 static WORK_CARD_IDS: LazyLock<[Id; crate::grouped_work::MAX_CARDS]> =
     LazyLock::new(|| std::array::from_fn(|_| Id::new()));
 static WORK_KEYBOARD_RING: LazyLock<Id> = LazyLock::new(Id::new);
@@ -70,11 +71,20 @@ struct RotatedScene {
 #[derive(Default)]
 pub(super) struct Canvas {
     host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
+    retain_host: bool,
+    retained_host: Option<OffscreenTarget>,
     rotated: Option<(RotatedScene, OffscreenTarget)>,
     backdrop: Backdrop,
 }
 
 impl Canvas {
+    pub(super) fn new(retain_host: bool) -> Self {
+        Self {
+            retain_host,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn backdrop_available(&self) -> bool {
         self.backdrop.available()
     }
@@ -201,7 +211,7 @@ impl Canvas {
                     .damage;
                 if trace {
                     let area = |size: Size<i32, Physical>| size.w as u64 * size.h as u64;
-                    let pixels = rotated_damage.get_or_insert(RotatedDamage {
+                    let pixels = rotated_damage.get_or_insert(DamagePixels {
                         target_pixels: 0,
                         damaged_pixels: 0,
                     });
@@ -238,6 +248,34 @@ impl Canvas {
             self.rotated = None;
         }
         let backdrop_filters = self.backdrop.finish_frame();
+        // The ordinary scene uses Wayland buffer damage. Render generated
+        // decorations, filtered backdrops and the protected lock frame through
+        // the direct path.
+        let retain = self.retain_host
+            && !locked
+            && !used_rotated_target
+            && state.space.outputs().count() == 1
+            && backdrop_filters.is_none()
+            && state.overview.scene.is_none()
+            && !state.grouped_work.enabled
+            && state.tile_preview.is_none()
+            && state.dock_thumbnail.is_none();
+        if retain {
+            match self.render_retained_host(renderer, framebuffer, &elements, size, trace) {
+                Ok(retained_host_damage) => {
+                    return FrameRender {
+                        rotated_damage,
+                        retained_host_damage,
+                        backdrop_filters,
+                    };
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Retained host scene unavailable, repainting directly");
+                    self.retain_host = false;
+                }
+            }
+        }
+        self.retained_host = None;
         if self
             .host
             .as_ref()
@@ -256,8 +294,59 @@ impl Canvas {
             .unwrap();
         FrameRender {
             rotated_damage,
+            retained_host_damage: None,
             backdrop_filters,
         }
+    }
+
+    fn render_retained_host(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        framebuffer: &mut GlesTarget<'_>,
+        elements: &[CropRenderElement<DesktopElement>],
+        size: Size<i32, Physical>,
+        trace: bool,
+    ) -> Result<Option<DamagePixels>, DamageError<GlesError>> {
+        if self
+            .retained_host
+            .as_ref()
+            .is_none_or(|scene| scene.size != size)
+        {
+            self.retained_host = Some(OffscreenTarget {
+                size,
+                texture: renderer
+                    .create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())
+                    .map_err(DamageError::Rendering)?,
+                tracker: OutputDamageTracker::new(size, 1.0, Transform::Flipped180),
+            });
+        }
+        let scene = self.retained_host.as_mut().unwrap();
+        let mut target = renderer
+            .bind(&mut scene.texture)
+            .map_err(DamageError::Rendering)?;
+        let result = scene
+            .tracker
+            .render_output(renderer, &mut target, 1, elements, CLEAR)?;
+        let traced = trace.then(|| DamagePixels {
+            target_pixels: size.w as u64 * size.h as u64,
+            damaged_pixels: result
+                .damage
+                .into_iter()
+                .flatten()
+                .map(|rect| rect.size.w as u64 * rect.size.h as u64)
+                .sum(),
+        });
+        // The host swapchain has unknown buffer age. Install a fresh full
+        // copy, including when the retained scene had no new damage.
+        let _ = renderer
+            .render(framebuffer, size, Transform::Flipped180)
+            .and_then(|frame| frame.finish())
+            .map_err(DamageError::Rendering)?;
+        let region = Rectangle::from_size(size);
+        renderer
+            .blit(&target, framebuffer, region, region, TextureFilter::Nearest)
+            .map_err(DamageError::Rendering)?;
+        Ok(traced)
     }
 
     fn compose_backdrops(
@@ -548,7 +637,7 @@ fn output_elements(
     if fullscreen.is_some() {
         elements.extend(CropRenderElement::from_element(
             DesktopElement::Tile(SolidColorRenderElement::new(
-                Id::new(),
+                FULLSCREEN_BACKGROUND_ID.clone(),
                 clip,
                 smithay::backend::renderer::utils::CommitCounter::default(),
                 [0.0, 0.0, 0.0, 1.0],

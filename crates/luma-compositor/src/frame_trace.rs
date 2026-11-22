@@ -25,7 +25,9 @@ pub struct FrameSample {
 #[derive(Serialize)]
 pub(crate) struct FrameRender {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rotated_damage: Option<RotatedDamage>,
+    pub rotated_damage: Option<DamagePixels>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained_host_damage: Option<DamagePixels>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backdrop_filters: Option<BackdropFilters>,
 }
@@ -38,7 +40,7 @@ pub(crate) struct BackdropFilters {
 }
 
 #[derive(Serialize)]
-pub(crate) struct RotatedDamage {
+pub(crate) struct DamagePixels {
     pub target_pixels: u64,
     pub damaged_pixels: u64,
 }

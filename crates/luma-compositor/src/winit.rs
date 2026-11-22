@@ -554,10 +554,14 @@ pub fn init_winit(
         state.native_host_keys.enable(source);
     }
 
+    let color = backend.egl_surface().pixel_format();
     let egl = backend.renderer().egl_context().display();
+    let retain_host = !egl.supports_damage()
+        && (color.color_bits, color.alpha_bits) == (24, 8)
+        && std::env::var_os("LIBGL_ALWAYS_SOFTWARE").as_deref() == Some(std::ffi::OsStr::new("1"));
     state.render_backend = serde_json::json!({
         "kind": "winit",
-        "damage_policy": "full_repaint",
+        "damage_policy": if retain_host { "retained_scene" } else { "full_repaint" },
         "egl_version": egl.get_egl_version(),
         "supports_damage": egl.supports_damage(),
         "damage_extensions": egl.extensions().iter().filter(|name| matches!(name.as_str(),
@@ -592,7 +596,7 @@ pub fn init_winit(
             state.virtual_secondary = Some(VirtualSecondary::new(global, scale));
         }
     }
-    let mut canvas = render::Canvas::default();
+    let mut canvas = render::Canvas::new(retain_host);
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
