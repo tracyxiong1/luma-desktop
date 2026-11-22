@@ -936,13 +936,20 @@ def main():
                 application_model.track(x11, 'org.luma.GtkProbe.desktop', 'validation-x11', 'GTK Probe', ['Gtk_probe.py'])
         if args.with_chromium:
             ime_flags = ['--enable-wayland-ime', '--wayland-text-input-version=3'] if args.with_ime else []
+            chromium_page = (ROOT / "tests/clients/chromium.html").as_uri()
+            chromium_env = app_env.copy()
+            trace_flags = []
+            if os.environ.get('LUMA_CHROMIUM_INPUT_TRACE') == '1':
+                chromium_page += '?luma-input-trace=1'
+                chromium_env['WAYLAND_DEBUG'] = 'client'
+                trace_flags = ['--enable-logging=stderr']
             chromium = launch(["chromium", "--ozone-platform=wayland", "--disable-gpu",
-                               *ime_flags,
+                               *ime_flags, *trace_flags,
                                "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
                                "--disable-component-update", "--password-store=basic",
                                "--user-data-dir=" + str(run / "chromium-profile"),
-                               "--window-size=640,480", "--app=" + (ROOT / "tests/clients/chromium.html").as_uri()],
-                              "chromium", app_env)
+                               "--window-size=640,480", "--app=" + chromium_page],
+                              "chromium", chromium_env)
         application_model.save(run / 'application-launches.json')
         recovery = None
         if session_profile is not None:

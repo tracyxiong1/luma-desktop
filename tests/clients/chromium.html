@@ -13,6 +13,23 @@
 <output id="status">Ready</output>
 <script>
   const entry = document.getElementById('entry');
+  if (new URLSearchParams(location.search).has('luma-input-trace')) {
+    const trace = (event) => {
+      console.info('LUMA_PROBE_INPUT ' + JSON.stringify({
+        type: event.type,
+        target: event.target === entry ? 'entry' : event.target === window ? 'window' : 'document',
+        entryFocused: document.activeElement === entry,
+        documentFocused: document.hasFocus(),
+        key: event.key ?? null,
+        code: event.code ?? null,
+        repeat: event.repeat ?? null,
+        time: performance.now(),
+      }));
+    };
+    for (const name of ['focus', 'blur', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'input']) {
+      window.addEventListener(name, trace, true);
+    }
+  }
   entry.addEventListener('compositionupdate', (event) => {
     document.title = 'Luma Chromium composing | ' + event.data;
   });

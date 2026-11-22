@@ -43,6 +43,18 @@ def write_result(path, value):
     staging.replace(path)
 
 
+def chromium_input_tail(path):
+    with path.open('rb') as stream:
+        stream.seek(max(0, path.stat().st_size - 512 * 1024))
+        lines = stream.read().decode(errors='replace').splitlines()
+    keyboard = ('.key(', '.enter(', '.leave(', '.modifiers(')
+    return {
+        'wayland': [line for line in lines if ('wl_keyboard@' in line or 'wl_keyboard#' in line)
+                    and any(event in line for event in keyboard)][-96:],
+        'dom': [line for line in lines if 'LUMA_PROBE_INPUT ' in line][-96:],
+    }
+
+
 class Workload:
     def __init__(self, desktop):
         self.desktop = desktop
@@ -152,7 +164,9 @@ def memory_summary(samples):
 def exercise(args, run, home, result):
     flags = ('--with-gtk', '--with-chromium', '--with-x11', '--profile', args.profile)
     rfb = args.input == 'rfb'
-    with SESSION['launch'](run, home, None, remote=rfb, extra_args=flags) as (process, session):
+    environment = {'LUMA_CHROMIUM_INPUT_TRACE': '1'} if args.chromium_trace else None
+    with SESSION['launch'](run, home, None, remote=rfb, extra_args=flags,
+                           extra_env=environment) as (process, session):
         ids = (*SERVICE_PIDS, *CLIENTS.values())
         roots = {key.removesuffix('_pid'): session[key] for key in ids}
         if rfb:
@@ -200,6 +214,8 @@ def exercise(args, run, home, result):
                             before_retirement['observed_editor_text'] = workload.text(target)
                             before_retirement['state'] = desk.state()
                             before_retirement['metrics'] = control.request('metrics')
+                            if args.chromium_trace:
+                                before_retirement['chromium_input_trace'] = chromium_input_tail(run/'chromium.log')
                         except Exception as error:
                             before_retirement['capture_error'] = repr(error)
                         raise
@@ -248,6 +264,8 @@ def main():
     parser.add_argument('--warmup', type=int, default=5, help='number of cycles before steady measurement')
     parser.add_argument('--input', choices=('native', 'rfb'), default='native')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--chromium-trace', action='store_true',
+                        help='record Wayland keyboard and DOM input in the private Chromium fixture')
     parser.add_argument('--report-dir', type=Path, help='new directory for the isolated run and measurements')
     args = parser.parse_args()
     if min(args.seconds, args.period, args.warmup) < 1:
@@ -265,6 +283,7 @@ def main():
     identities = [path_identity(p) for p in REFERENCE]
     result = dict(status='running', started_ns=time.time_ns(), requested_seconds=args.seconds, input=args.input,
                   warmup_cycles=args.warmup, period_seconds=args.period, driver_pid=os.getpid(),
+                  chromium_trace=args.chromium_trace,
                   driver_start_ticks=RESOURCE['process_stat'](os.getpid())[0],
                   driver_sha256=RESOURCE['digest'](Path(__file__)))
     write_result(report, result)
