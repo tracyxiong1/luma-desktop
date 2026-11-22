@@ -15,6 +15,33 @@ _transport = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_transport)
 
 
+def wait_for_frame_encoding(exporter_log, encoding, offset=0):
+    initial = f'Using {encoding} encoding for client'.encode()
+    switched = f' to {encoding} Encoding for client'.encode()
+
+    def active():
+        with exporter_log.open('rb') as stream:
+            stream.seek(offset)
+            log = stream.read()
+            return initial in log or switched in log
+
+    wait(active, f'exporter uses {encoding}')
+
+
+def verify_frame_encoding(offers, exporter_log, *, bandwidth_saving=False, offset=0):
+    assert offers, 'browser did not offer an RFB encoding list'
+    chosen = offers[-1]
+    assert {0, 1, 5} <= set(chosen), chosen
+    if bandwidth_saving:
+        assert 7 in chosen and -255 in chosen and chosen.index(7) < chosen.index(5), chosen
+    else:
+        assert 7 not in chosen, chosen
+    # The pinned exporter leaves JPEG disabled without either quality range.
+    assert not any(-32 <= code <= -23 or -512 <= code <= -412 for code in chosen), chosen
+    wait_for_frame_encoding(exporter_log, 'tight' if bandwidth_saving else 'hextile', offset)
+    return chosen
+
+
 class RemoteInput:
     """Use the ordinary gateway and its owner-bound HTTP output endpoint."""
     def __init__(self, session, run, control):

@@ -6,7 +6,7 @@ strong { display: flex; gap: 9px; align-items: center; font-size: 20px; }
 .mark { background: #5364e8; color: white; border-radius: 10px; width: 34px; height: 34px; text-align: center; line-height: 34px; }
 #status { color: #526079; }
 body[data-state="lost"] #status, body[data-state="failed"] #status { color: #a33225; }
-.actions { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.actions { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
 button, select { font: inherit; background: white; border: 1px solid #cdd4e0; border-radius: 7px; padding: 7px 12px; cursor: pointer; }
 button:disabled, select:disabled { opacity: .4; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #5364e8; outline-offset: 3px; }
@@ -17,7 +17,7 @@ footer { padding: 7px 24px; color: #657087; font-size: 12px; }
   /* Keep the toolbar row independent of the connection status width. */
   header { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 10px; }
   #status { overflow-wrap: anywhere; }
-  .actions { grid-column: 1 / -1; margin-left: 0; flex-wrap: wrap; }
+  .actions { grid-column: 1 / -1; margin-left: 0; justify-content: flex-start; }
   footer { padding: 7px 10px; }
 }
 

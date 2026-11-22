@@ -21,6 +21,7 @@ from browser_fixture import BrowserFixture
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_remote import verify_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
@@ -184,10 +185,16 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     }''')
     assert urlsplit(page.url).fragment == '' and page.evaluate('document.cookie') == ''
     assert page.evaluate('devicePixelRatio') == DPR
-    assert encodings and {0,1,5} <= set(encodings[-1]) and 7 not in encodings[-1]
+    exporter_log = run/'remote-exporter-1.log'
+    verify_frame_encoding(encodings, exporter_log)
+    offset = exporter_log.stat().st_size
+    offer_count = len(encodings)
+    page.locator('#bandwidth-saving').check()
+    updated = wait(lambda: encodings[offer_count:] or None, 'Firefox updates its encoding list')
+    offered = verify_frame_encoding(updated, exporter_log, bandwidth_saving=True, offset=offset)
     display_state(desk,1280,800,DPR)
     record('Firefox rejects anonymous use, authenticates from the link and decodes a lossless fractional-DPR framebuffer',
-           encodings=encodings[-1],**frame_match(desk,run))
+           encodings=offered,**frame_match(desk,run))
     first_window = desk.window(APP)['id']
 
     def notes():

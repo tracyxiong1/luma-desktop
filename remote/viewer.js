@@ -14,8 +14,8 @@ const modifierFlags = new Map([
 // DOM orders right before middle in buttons. RFB orders them by button number.
 const mouseButtonBits = [1, 4, 2];
 
-// noVNC 1.3 has no public encoding-order option. Keep this small adapter pinned
-// and tested: never negotiate Tight/JPEG for the static lossless reference.
+// noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
+// Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
@@ -121,8 +121,12 @@ class ClearRFB extends RFB {
     releaseCapture();
   }
   _sendEncodings() {
+    const available = [encodings.encodingCopyRect];
+    if (this.bandwidthSaving && this._fbDepth === 24) {
+      available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + 1);
+    }
     RFB.messages.clientEncodings(this._sock, [
-      encodings.encodingCopyRect, encodings.encodingHextile, encodings.encodingRRE,
+      ...available, encodings.encodingHextile, encodings.encodingRRE,
       encodings.encodingRaw, encodings.pseudoEncodingDesktopSize,
       encodings.pseudoEncodingLastRect, encodings.pseudoEncodingQEMUExtendedKeyEvent,
       encodings.pseudoEncodingCursor, encodings.pseudoEncodingDesktopName,
@@ -138,6 +142,7 @@ const audio = new RemoteAudio(document.querySelector('#audio'), document.querySe
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
+const bandwidthSaving = document.querySelector('#bandwidth-saving');
 const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
@@ -297,6 +302,7 @@ async function connect(token = null) {
     const health = new ConnectionHealth(socket, session.transport.browser,
       reason => connectionLost(client, connectionLease, reason));
     client = new ClearRFB(desktop, socket, { shared: false });
+    client.bandwidthSaving = bandwidthSaving.checked;
     client.health = health;
     rfb = client;
     client.viewOnly = true;
@@ -556,6 +562,11 @@ disconnect.addEventListener('click', () => {
 });
 fit.addEventListener('change', () => { if (rfb) rfb.scaleViewport = fit.checked; });
 resizeDesktop.addEventListener('change', () => scheduleOutput(true));
+bandwidthSaving.addEventListener('change', () => {
+  if (!rfb) return;
+  rfb.bandwidthSaving = bandwidthSaving.checked;
+  if (rfb.transportConnected) rfb._sendEncodings();
+});
 secondaryDisplay.addEventListener('click', () => {
   const client = rfb;
   if (connected && typeof client?.secondaryConnected === 'boolean') {

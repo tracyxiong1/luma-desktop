@@ -27,7 +27,7 @@ from playwright.sync_api import sync_playwright
 from capture import capture
 from control_client import ControlClient
 from validation import wait
-from validation_remote import _transport
+from validation_remote import _transport, verify_frame_encoding
 from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -341,9 +341,10 @@ try:
         assert result['browser_metrics']['dpr'] == 1
         assert '#' not in page.url
         assert page.evaluate('document.cookie') == ''
-        assert encodings and 7 not in encodings[-1]  # Tight may carry JPEG.
+        exporter_log = run / 'remote-exporter-1.log'
+        offered = verify_frame_encoding(encodings, exporter_log)
         assert websocket_status(cookie=cookie, origin=base) == 409
-        record('real browser connection, lossless encoding negotiation and exclusive control', encodings=encodings[-1])
+        record('real browser connection, default Hextile negotiation and exclusive control', encodings=offered)
 
         def window():
             return next((w for w in control.state()['state']['windows'] if w['pid'] == session['demo_pid']), None)
@@ -468,6 +469,27 @@ try:
         wait(same_pixels, 'exact static lossless pixels', 15)
         page.screenshot(path=str(run / '04-browser.png'))
         record('all 1280x800 static RGB pixels equal source', differing_pixels=0)
+
+        # Switch on the existing socket, paint new text with each encoding, and
+        # keep the original window and lease through both transitions.
+        connected_lease = leases[-1]
+        socket_count = len(leases)
+        for saving in (True, False, True):
+            offset = exporter_log.stat().st_size
+            offer_count = len(encodings)
+            page.locator('#bandwidth-saving').set_checked(saving)
+            observed = wait(lambda: encodings[offer_count:] or None, 'browser updates encoding list')
+            verify_frame_encoding(observed, exporter_log, bandwidth_saving=saving, offset=offset)
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('x', delay=25)
+            expected += 'x'
+            wait(lambda: client_state()['text'] == expected, 'original editor accepts input after encoding change')
+            click(1200, 100)
+            wait(same_pixels, 'new text is decoded pixel for pixel after encoding change', 15)
+        assert len(leases) == socket_count and leases[-1] == connected_lease
+        assert (window()['id'], window()['pid']) == identity
+        record('the same browser lease switches between Hextile and lossless Tight with exact pixels and live input')
 
         if args.display:
             metrics = context.new_cdp_session(page)
