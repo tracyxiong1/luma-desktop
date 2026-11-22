@@ -26,9 +26,9 @@ def inspect(request, channel, directory):
         if location not in plan['locations']:
             channel.poll()
             if w.exists(location):
-                before=w.identity(location);fingerprint=w.tree_digest(location,channel)
+                before=w.identity(location);fingerprints=w.tree_fingerprints(location,channel)
                 if w.identity(location)!=before:raise Blocked('An item changed while it was inspected. Review again.')
-                item=dict(identity=before,fingerprint=fingerprint)
+                item=dict(identity=before,**fingerprints)
             else:item=None
             plan['locations'][location]=item
             parent=str(Path(location).parent)
@@ -38,7 +38,7 @@ def inspect(request, channel, directory):
         return virtual[location]
     def matches(location,step):
         item=snapshot(location)
-        return same_item(item,step['identity']) and item['fingerprint']==step['fingerprint']
+        return same_item(item,step['identity']) and w.same_tree(item,step)
     def recovered(action_id,step):
         records=[s for s in value.get('recovery_mutations',[]) if s.get('action_id')==action_id]
         if not records:return False
@@ -119,8 +119,8 @@ def apply(request, channel, directory):
         for index,action in enumerate(plan['actions']):
             task.recovery_action=action['id']
             source=action['source'];kind=action['kind']
-            current=dict(identity=w.identity(source),fingerprint=w.tree_digest(source))
-            if not same_item(current,action['expected']['identity']) or current['fingerprint']!=action['expected']['fingerprint']:
+            current=dict(identity=w.identity(source),**w.tree_fingerprints(source))
+            if not same_item(current,action['expected']['identity']) or not w.same_tree(current,action['expected']):
                 raise Blocked('A recovery item changed before its move. It has been kept.')
             if kind in ('trash_copy','trash_staging'):
                 task.trash(source,'recovery_saved_'+str(index))

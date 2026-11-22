@@ -191,8 +191,10 @@ def restore_trash(item, destination, mutate=rename_new):
     sync_directory(Path(item['info']).parent)
 
 
-def tree_digest(path, channel=None):
+def tree_fingerprints(path, channel=None):
     digest=hashlib.sha256()
+    link_digest=hashlib.sha256()
+    first_links={}
     def visit(current, relative):
         if channel:channel.poll()
         s=os.lstat(current)
@@ -203,6 +205,10 @@ def tree_digest(path, channel=None):
                 names=sorted(e.name for e in entries)
             for name in names:visit(os.path.join(current,name),relative+'/'+name)
         elif stat.S_ISREG(s.st_mode):
+            if s.st_nlink>1:
+                first=first_links.setdefault((s.st_dev,s.st_ino),relative)
+                if first!=relative:
+                    link_digest.update(json.dumps([first,relative],ensure_ascii=True).encode()+b'\n')
             fd=os.open(current,os.O_RDONLY|os.O_NOFOLLOW)
             with os.fdopen(fd,'rb')as source:
                 if stat_identity(os.fstat(source.fileno()))!=stat_identity(s):
@@ -216,7 +222,13 @@ def tree_digest(path, channel=None):
         if identity(current)!=stat_identity(s):
             raise ValueError('The item changed while checking its contents')
     visit(str(path),'')
-    return digest.hexdigest()
+    return dict(fingerprint=digest.hexdigest(),hardlink_fingerprint=link_digest.hexdigest())
+
+
+def same_tree(current, expected):
+    return (current['fingerprint']==expected['fingerprint']
+            and ('hardlink_fingerprint' not in expected
+                 or current['hardlink_fingerprint']==expected['hardlink_fingerprint']))
 
 
 class Task:
@@ -236,7 +248,7 @@ class Task:
     def mutate(self, source, target, trash_info=None):
         # Persist intent before the syscall, including both recoverable locations.
         step=dict(source=str(source),destination=str(target),identity=identity(source),
-                  fingerprint=tree_digest(source),state='prepared')
+                  state='prepared',**tree_fingerprints(source))
         if identity(source)!=step['identity']:
             raise ValueError('The item changed before its move was recorded')
         if trash_info:step['trash_info']=trash_info
@@ -269,25 +281,37 @@ class Task:
         if stat.S_ISDIR(s.st_mode):
             with os.scandir(path)as entries:return sum(self.inventory(e.path)for e in entries)
         raise ValueError('This file type cannot be copied yet')
-    def copy(self, source, target):
-        self.progress();before=identity(source);mode=before['mode']
+    def copy(self, source, target, hardlinks):
+        self.progress()
+        source_stat=os.lstat(source)
+        before=stat_identity(source_stat)
+        mode=before['mode']
         if stat.S_ISLNK(mode):os.symlink(os.readlink(source),target)
         elif stat.S_ISDIR(mode):
             os.mkdir(target,0o700)
             with os.scandir(source)as entries:
-                for entry in entries:self.copy(entry.path,os.path.join(target,entry.name))
+                for entry in entries:self.copy(entry.path,os.path.join(target,entry.name),hardlinks)
             shutil.copystat(source,target,follow_symlinks=False)
             sync_directory(target)
         elif stat.S_ISREG(mode):
-            fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW)
-            with os.fdopen(fd,'rb')as reader,open(target,'xb')as writer:
-                if identity(source)!=before or stat_identity(os.fstat(reader.fileno()))!=before:
-                    raise ValueError('The source changed while preparing the copy')
-                while data:=reader.read(1024*1024):writer.write(data);self.progress(len(data))
-                if stat_identity(os.fstat(reader.fileno()))!=before:
-                    raise ValueError('The source changed during the copy')
-                writer.flush();os.fsync(writer.fileno())
-            shutil.copystat(source,target,follow_symlinks=False)
+            key=(source_stat.st_dev,source_stat.st_ino)
+            if key in hardlinks:
+                first,expected=hardlinks[key]
+                if before!=expected:
+                    raise ValueError('A source hard link changed during the copy')
+                os.link(first,target,follow_symlinks=False)
+                self.progress(before['size'])
+            else:
+                fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW)
+                with os.fdopen(fd,'rb')as reader,open(target,'xb')as writer:
+                    if identity(source)!=before or stat_identity(os.fstat(reader.fileno()))!=before:
+                        raise ValueError('The source changed while preparing the copy')
+                    while data:=reader.read(1024*1024):writer.write(data);self.progress(len(data))
+                    if stat_identity(os.fstat(reader.fileno()))!=before:
+                        raise ValueError('The source changed during the copy')
+                    writer.flush();os.fsync(writer.fileno())
+                shutil.copystat(source,target,follow_symlinks=False)
+                if source_stat.st_nlink>1:hardlinks[key]=(target,before)
         else:raise ValueError('This file type cannot be copied yet')
         if identity(source)!=before:raise ValueError('The source changed during the copy; no destination was published')
     def resolve(self, source, target):
@@ -313,8 +337,8 @@ class Task:
         if operation=='trash':
             self.channel.poll();self.update('committing')
             item=self.trash(source,'trash');self.update(trash=item,destination=item['path'])
-            fingerprint=tree_digest(item['path'])
-            self.update('completed',fingerprint=fingerprint,output_identity=identity(item['path']),undo_available=True)
+            fingerprints=tree_fingerprints(item['path'])
+            self.update('completed',output_identity=identity(item['path']),undo_available=True,**fingerprints)
             return
         destination=absolute_item(request['destination'])
         if request.get('target_parent_exact') and destination != request['destination']:
@@ -344,9 +368,9 @@ class Task:
             self.stage=parent/('.luma-task-'+self.value['id'])
             self.stage.mkdir(mode=0o700);self.stage_identity=identity(self.stage)
             self.update('running',stage=str(self.stage),stage_identity=self.stage_identity)
-            payload=self.stage/'payload';self.copy(source,payload)
-            fingerprint=tree_digest(payload,self.channel)
-        else:fingerprint=tree_digest(source,self.channel)
+            payload=self.stage/'payload';self.copy(source,payload,{})
+            fingerprints=tree_fingerprints(payload,self.channel)
+        else:fingerprints=tree_fingerprints(source,self.channel)
         self.channel.poll()
         if (identity(parent)['dev'],identity(parent)['ino'])!=(parent_identity['dev'],parent_identity['ino']):
             raise ValueError('The destination folder changed')
@@ -362,7 +386,7 @@ class Task:
         try:
             if operation=='copy'or not same_device:self.mutate(payload,destination)
             else:self.mutate(source,destination)
-            self.update(published=True,output_identity=identity(destination),fingerprint=fingerprint)
+            self.update(published=True,output_identity=identity(destination),**fingerprints)
             if operation=='move'and not same_device:
                 if expected is not None and identity(source)!=expected:
                     raise ValueError('The copy finished, but the original changed and was kept')
@@ -411,7 +435,8 @@ def undo(request, channel, directory):
     current=identity(output)
     # A later task's rename and undo legitimately update ctime. The same inode,
     # remaining metadata and full content digest still identify this result.
-    if any(current[k]!=v for k,v in value['output_identity'].items() if k!='ctime') or tree_digest(output,channel)!=value['fingerprint']:
+    if (any(current[k]!=v for k,v in value['output_identity'].items() if k!='ctime')
+            or not same_tree(tree_fingerprints(output,channel),value)):
         raise ValueError('The result changed since the task completed; it has been kept')
     operation=value['operation'];source=value['source']
     if operation!='copy'and exists(source):raise FileExistsError('The original location is occupied; nothing was overwritten')

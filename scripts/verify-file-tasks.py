@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,8 +31,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=run,prefix='fixture-') as temporary:
         base=Path(temporary);data=base/'data';data.mkdir();state=base/'state';state.mkdir()
         env=dict(os.environ,XDG_DATA_HOME=str(data),XDG_STATE_HOME=str(state))
-        def start(request,code=None):
-            command=[sys.executable,str(WORKER)] if code is None else [sys.executable,'-c',code]
+        def start(request,code=None,worker=WORKER):
+            command=[sys.executable,str(worker)] if code is None else [sys.executable,'-c',code]
             p=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
             children.append(p)
             request=dict(dict(parent_pid=os.getpid(),id=str(uuid.uuid4())),**request)
@@ -69,6 +70,19 @@ def main():
             return (tasks[-1] if tasks else None),job[1],events
         def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
         def undo(task):return operate('undo',target_id=task['id'])[0]
+        def linked_tree(folder):
+            (folder/'nested').mkdir(parents=True)
+            (folder/'original').write_text('shared bytes')
+            os.link(folder/'original',folder/'nested'/'alias')
+            shutil.copy2(folder/'original',folder/'independent')
+            return folder
+        def split_link(folder):
+            directory=folder/'nested'
+            before=directory.stat()
+            detached=base/'detached'
+            shutil.copy2(directory/'alias',detached)
+            detached.replace(directory/'alias')
+            os.utime(directory,ns=(before.st_atime_ns,before.st_mtime_ns))
         try:
             source=base/'源 file.txt';source.write_text('original\n')
             target=base/'copy.txt'
@@ -98,6 +112,25 @@ def main():
             assert task['state']=='completed' and (treecopy/'child').read_text()=='nested' and os.readlink(treecopy/'link')=='../absent'
             assert undo(task)['state']=='undone' and not treecopy.exists()
             check('recursive directory and broken symlink copy plus undo')
+            links=linked_tree(base/'links');linked_copy=base/'links-copy'
+            os.link(links/'original',base/'outside-link')
+            task,_,_=operate('copy',links,linked_copy)
+            assert task['state']=='completed' and task['bytes_done']==task['bytes_total']==3*len('shared bytes')
+            assert (linked_copy/'original').samefile(linked_copy/'nested'/'alias')
+            assert not (linked_copy/'original').samefile(links/'original')
+            assert not (linked_copy/'original').samefile(linked_copy/'independent')
+            assert (linked_copy/'original').stat().st_nlink==2 and (links/'original').stat().st_nlink==3
+            undone=undo(task)
+            assert undone['state']=='undone' and not linked_copy.exists()
+            kept=Path(undone['undo_trash']['path'])
+            assert (kept/'original').samefile(kept/'nested'/'alias') and (links/'original').samefile(base/'outside-link')
+            check('recursive copy and Undo keep internal hard links, independent equal files and separate source inodes')
+            task,_,_=operate('copy',links,linked_copy)
+            split_link(linked_copy)
+            _,_,events=operate('undo',target_id=task['id'])
+            assert any(e.get('event')=='error' for e in events) and (linked_copy/'nested'/'alias').read_text()=='shared bytes'
+            assert not (linked_copy/'original').samefile(linked_copy/'nested'/'alias')
+            check('Undo keeps a copy whose hard link was replaced by an independent file with matching bytes and metadata')
             moved=base/'moved.txt'
             task,_,_=operate('move',source,moved)
             assert task['state']=='completed' and not source.exists() and moved.exists()
@@ -190,6 +223,18 @@ raise SystemExit(w.main())
                     finally:env['XDG_DATA_HOME']=original_data
                     assert origin.read_text()=='cross filesystem' and not cross.exists()
                     check('actual cross filesystem move retains original in Trash and undo restores both locations')
+                    origin=linked_tree(base/'cross-links');cross=other/'cross-links'
+                    task,_,_=operate('move',origin,cross)
+                    assert task['state']=='completed' and not origin.exists()
+                    assert (cross/'original').samefile(cross/'nested'/'alias')
+                    env['XDG_DATA_HOME']=str(other/'private-data')
+                    try:undone=undo(task)
+                    finally:env['XDG_DATA_HOME']=original_data
+                    assert undone['state']=='undone' and not cross.exists()
+                    assert (origin/'original').samefile(origin/'nested'/'alias')
+                    saved=Path(undone['undo_trash']['path'])
+                    assert (saved/'original').samefile(saved/'nested'/'alias')
+                    check('cross filesystem directory move and Undo retain both sets of hard links')
             else:result['cross_filesystem']='not available'
             conflict_source=base/'conflict-source.txt';conflict_source.write_text('source')
             conflict_target=base/'conflict-target.txt';conflict_target.write_text('destination')
@@ -343,6 +388,15 @@ raise SystemExit(w.main())
             (moved_folder/'child').write_text('later child edit')
             assert not preview(interrupted_id)['can_apply'] and (moved_folder/'child').read_text()=='later child edit' and not folder.exists()
             check('recovery compares descendant contents and refuses a changed tree')
+            published=base/'interrupted-links'
+            interrupted_id=interrupt(dict(operation='copy',source=str(links),destination=str(published)))
+            plan=preview(interrupted_id);assert plan['can_apply'],plan
+            assert (published/'original').samefile(published/'nested'/'alias')
+            split_link(published)
+            assert not preview(interrupted_id)['can_apply']
+            _,_,events=recover(interrupted_id,plan)
+            assert any(e.get('event')=='error' for e in events) and (published/'nested'/'alias').read_text()=='shared bytes'
+            check('interrupted copy recovery blocks a hard-link split after review and keeps both locations')
             fifo=base/'special-fifo';os.mkfifo(fifo)
             task,_,_=operate('trash',fifo)
             assert task['state']=='failed' and fifo.exists() and not task['mutations']
@@ -383,6 +437,24 @@ raise SystemExit(w.main())
             assert not plan['can_apply'] and 'older task' in plan['message'] and not old_src.exists() and old_dst.read_text()=='old worker data'
             result['legacy_worker']=dict(commit='1b15c9f',sha256=hashlib.sha256(legacy_bytes).hexdigest())
             check('actual prior v1 worker interruption remains readable and refuses automatic recovery without sufficient receipts')
+            prior_root=base/'prior-v2';prior_root.mkdir()
+            prior=prior_root/'task_worker.py'
+            prior_bytes=subprocess.check_output(['git','show','a6ebb63:files/task_worker.py'],cwd=ROOT)
+            prior.write_bytes(prior_bytes)
+            (prior_root/'file_queue.py').write_bytes(subprocess.check_output(
+                ['git','show','a6ebb63:files/file_queue.py'],cwd=ROOT))
+            prior_source=linked_tree(base/'prior-source');prior_target=base/'prior-target'
+            rename=dict(operation='rename',source=str(prior_source),destination=str(prior_target))
+            events=finish(start(rename,worker=prior))
+            prior_task=[e['task'] for e in events if e.get('event')=='task'][-1]
+            assert prior_task['state']=='completed' and 'hardlink_fingerprint' not in prior_task
+            assert undo(prior_task)['state']=='undone' and (prior_source/'original').samefile(prior_source/'nested'/'alias')
+            interrupted_id=interrupt(rename,legacy_path=prior)
+            plan=preview(interrupted_id);assert plan['can_apply'],plan
+            settled,_,_=recover(interrupted_id,plan)
+            assert settled['state']=='recovered' and (prior_source/'original').samefile(prior_source/'nested'/'alias')
+            result['prior_v2_worker']=dict(commit='a6ebb63',sha256=hashlib.sha256(prior_bytes).hexdigest())
+            check('actual prior v2 receipts without link fingerprints still support Undo and interrupted recovery')
             result['passed']=True
         except BaseException:
             result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)

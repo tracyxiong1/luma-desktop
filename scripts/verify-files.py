@@ -609,6 +609,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     loaded(fixture)
                     record('actual original task worker SIGKILL preserves Files; real History review and confirmation restore previous locations')
                     result['recovered_files']=files()
+                linked=fixture/'Linked folder';nested=linked/'Nested';nested.mkdir(parents=True)
+                original_link=linked/'one.txt';original_link.write_text('linked content')
+                os.link(original_link,nested/'alias.txt')
+                wait(lambda:any(row['name']==linked.name for row in files()['rows']),'hard-linked folder is listed')
+                link_copy=fixture/'Linked folder copy'
+                task_start('copy',linked.name,link_copy);copied_links=task_done(link_copy,'copy')
+                assert (link_copy/'one.txt').samefile(link_copy/'Nested'/'alias.txt')
+                assert not (link_copy/'one.txt').samefile(original_link)
+                click('undoTask');undone(copied_links['id'])
+                assert not link_copy.exists() and original_link.samefile(nested/'alias.txt')
+                record('actual Copy dialog and Undo preserve hard links in a folder without sharing source inodes')
 
             if args.batch_tasks:
                 batch_folder=fixture/'Batch';batch_folder.mkdir()
