@@ -368,6 +368,13 @@ raise SystemExit(w.main())
                     assert time.monotonic() < deadline and job[0].poll() is None
                     if select.select([job[0].stdout], [], [], .05)[0]:
                         message(job)
+                while True:
+                    assert time.monotonic() < deadline, 'worker did not reach SIGSTOP'
+                    pid, status = os.waitpid(job[0].pid, os.WUNTRACED | os.WNOHANG)
+                    if pid:
+                        assert os.WIFSTOPPED(status)
+                        break
+                    time.sleep(.01)
                 return job
 
             job=stop_after_rename('run_batch',batch_id)
