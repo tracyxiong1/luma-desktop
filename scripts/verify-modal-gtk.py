@@ -41,12 +41,12 @@ def main():
     product_root, bundle = ROOT, None
     launch = [str(ROOT/'scripts/run-session.sh')]
     if args.installed_bundle:
-        store, name = args.installed_bundle
+        store, bundle_name = args.installed_bundle
         releases = Releases(Path(store))
-        product_root, bundle = releases.validate(name)
+        product_root, bundle = releases.validate(bundle_name)
         launch = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
-                  'launch', '--bundle', name, '--']
-        result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'])
+                  'launch', '--bundle', bundle_name, '--']
+        result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
     try:
         flags = ['--with-x11'] if args.backend == 'x11' else []
         flags += ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
@@ -425,7 +425,7 @@ def main():
                 *[session[key] for key in ('x11_pid', 'xwayland_pid') if session.get(key)]])
             result['passed'] = result.get('passed', False) and result['cleanup']
         if bundle and result.get('passed'):
-            assert releases.validate(name)[1] == bundle
+            assert releases.validate(bundle_name)[1] == bundle
             result['installed_bundle']['sealed_after_run'] = True
         files = [*sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
                  ROOT / 'tests/clients/gtk_probe.py', ROOT / 'tests/clients/gtk_modal_probe.py', ROOT / 'protocols/gtk-shell.xml',
