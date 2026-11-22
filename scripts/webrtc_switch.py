@@ -46,7 +46,7 @@ def pixel_stripe(shot, canvas_box, geometry):
                shot.convert('RGB').crop((x, y, x + 32, y + 1)).getdata()) / 32
 
 
-def exercise(page, media, playing, paused, output, get_geometry, size, sockets):
+def exercise(page, media, output, get_geometry, size, sockets):
     canvas = page.locator('#desktop canvas')
     canvas_box = canvas.bounding_box()
     geometry = get_geometry()
@@ -102,7 +102,7 @@ def exercise(page, media, playing, paused, output, get_geometry, size, sockets):
 
             page.evaluate('presentation.select()')
             wait(lambda: snapshot()['mode'] == 'video', 'VP8 presentation is visible', 5)
-            assert pipeline.set_state(paused).value_nick != 'failure'
+            pipeline.set_playing(False)
             wait(lambda: snapshot()['mode'] == 'rfb', 'stalled video falls back to RFB', 3.5)
             fallback = snapshot()
             fell_back_ms = fallback['transitions'][-1]['at'] - fallback['lastFrame']
@@ -112,7 +112,7 @@ def exercise(page, media, playing, paused, output, get_geometry, size, sockets):
             marker(4)
             assert shot('04-rfb-after-stall') == stripe_rfb
 
-            assert pipeline.set_state(playing).value_nick != 'failure'
+            pipeline.set_playing(True)
             marker(4, video=True)
             assert snapshot()['mode'] == 'rfb' and not snapshot()['requested']
 
@@ -134,22 +134,26 @@ def exercise(page, media, playing, paused, output, get_geometry, size, sockets):
         final_geometry = get_geometry()
         assert final_geometry['id'] == geometry['id'] and final_geometry['pid'] == geometry['pid']
         assert len(sockets) == 1 and page.locator('body').get_attribute('data-state') == 'connected'
-        page.locator('#disconnect').click()
-        wait(lambda: page.evaluate("presentation.snapshot().closed && peer.connectionState === 'closed'"),
-             'video peer closes with the original RFB lease')
-        terminal = snapshot()
-        assert terminal['mode'] == 'rfb' and terminal['transitions'][-1]['reason'] == 'rfb-unavailable'
-        assert page.locator('video').count() == 0
+        page.evaluate('window.oldLayoutPeer = peer')
+        page.locator('#resize').check()
+        wait(lambda: page.evaluate("presentation.snapshot().closed && oldLayoutPeer.connectionState === 'closed'"),
+             'layout change closes the old video and withdraws its picture', 5)
+        retired = snapshot()
+        assert retired['transitions'][-1]['reason'] == 'rfb-layout-changing' and retired['mode'] == 'rfb', retired
+        page.evaluate('presentation.select()')
+        assert not snapshot()['requested'] and page.locator('video').count() == 0
 
+    layout = exercise_layout(page, media, output, get_geometry, geometry, size, sockets, pipeline.process.pid)
     return {'canvas': list(size), 'trusted_marker_inputs': [2, 3, 4, 5], 'same_rfb_socket': True,
             'same_window_process': True, 'fit_alignment': True, 'peer_retired_with_rfb': True,
             'video_stall_ms': fell_back_ms, 'browser_frames_sampled': len(samples),
             'minimum_background_rgb': min(samples), 'stripe_rgb_separation': {
                 'rfb': stripe_rfb, 'vp8': stripe_video, 'restored_rfb': stripe_restored},
-            'transitions': terminal['transitions']}
+            'transitions': retired['transitions'], 'layout_change': layout,
+            'gstreamer': pipeline.version}
 
 
-def verify_switch(playwright, media, playing, paused, browser_env, run, output, get_geometry, size):
+def verify_switch(playwright, media, browser_env, run, output, get_geometry, size):
     browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', env=browser_env,
         args=['--disable-features=WebRtcHideLocalIpsWithMdns', '--allow-loopback-in-peer-connection'])
     try:
@@ -164,7 +168,46 @@ def verify_switch(playwright, media, playing, paused, browser_env, run, output, 
         page.goto((run / 'remote-url').read_text().strip())
         page.locator('body[data-state=connected] #desktop canvas').wait_for()
         wait(lambda: len(sockets) == 1, 'authenticated RFB input lease')
-        return {'browser': browser.version,
-                'switch': exercise(page, media, playing, paused, output, get_geometry, size, sockets)}
+        result = exercise(page, media, output, get_geometry, size, sockets)
+        return {'browser': browser.version, 'gstreamer': result.pop('gstreamer'), 'switch': result}
     finally:
         browser.close()
+
+
+def exercise_layout(page, media, output, get_geometry, original, size, sockets, old_worker_pid):
+    canvas = page.locator('#desktop canvas')
+    page.locator('body[data-state=connected] #desktop canvas').wait_for()
+    changed = tuple(canvas.evaluate('node => [node.width, node.height]'))
+    assert changed != size and changed[0] < size[0], changed
+    assert len(sockets) == 1
+
+    def input_marker(sequence, video=False):
+        window = get_geometry()
+        assert (window['id'], window['pid']) == (original['id'], original['pid'])
+        box = canvas.bounding_box()
+        point = (box['x'] + (window['x'] + 400) * box['width'] / changed[0],
+                 box['y'] + (window['y'] + 60) * box['height'] / changed[1])
+        assert page.evaluate('([x, y]) => document.elementFromPoint(x, y)?.tagName', point) == 'CANVAS'
+        page.mouse.click(*point)
+        page.keyboard.press('Space')
+        wait(lambda: barcode(browser_frame(page, False), window, 1) == sequence, 'input on resized RFB canvas')
+        if video:
+            wait(lambda: barcode(browser_frame(page, True), window, 1) == sequence, 'input on newly negotiated video')
+
+    input_marker(6)
+    page.evaluate(PROTOTYPE.read_text(), STALL_MS)
+    page.evaluate('presentation.select()')
+    with media(page, size=changed) as worker:
+        assert worker.process.pid != old_worker_pid
+        wait(lambda: page.evaluate("presentation.snapshot().mode === 'video'"), 'new video peer on resized RFB geometry', 5)
+        assert page.evaluate('oldLayoutPeer !== peer && oldLayoutPeer.connectionState === "closed"')
+        input_marker(7, video=True)
+        page.screenshot(path=str(output / '05-video-after-layout.png'))
+        assert len(sockets) == 1
+        page.locator('#disconnect').click()
+        wait(lambda: page.evaluate("presentation.snapshot().closed && peer.connectionState === 'closed'"),
+             'new video peer also shuts down on RFB disconnect')
+
+    return {'original_size': list(size), 'new_size': list(changed), 'obsolete_peer_closed': True,
+            'new_peer_decoded_matching_frame': True, 'same_rfb_socket_during_layout': True,
+            'same_window_process': True, 'distinct_media_worker': True, 'trusted_marker_inputs': [6, 7]}

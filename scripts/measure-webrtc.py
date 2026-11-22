@@ -4,18 +4,16 @@
 import argparse
 from contextlib import contextmanager
 from functools import partial
-import ctypes
 import hashlib
 import http.server
 import json
 import os
 from pathlib import Path
-import re
 import signal
+import select
 import subprocess
 import threading
 
-import gi
 from playwright.sync_api import sync_playwright
 
 from capture import capture
@@ -24,11 +22,6 @@ from qt_runtime import prepare
 from validation import wait
 from webrtc_compare import compare_live
 from webrtc_switch import verify_switch
-
-gi.require_version('Gst', '1.0')
-gi.require_version('GstSdp', '1.0')
-gi.require_version('GstWebRTC', '1.0')
-from gi.repository import Gst, GstSdp, GstWebRTC
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -101,41 +94,6 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def request(peer, signal, *arguments):
-    changed = threading.Event()
-    promise = Gst.Promise.new_with_change_func(lambda *_: changed.set(), None)
-    peer.emit(signal, *arguments, promise)
-    if not changed.wait(8):
-        raise TimeoutError(signal)
-    if promise.wait() != Gst.PromiseResult.REPLIED:
-        raise RuntimeError(signal)
-    result = promise.get_reply()
-    if result is not None and result.has_field('error'):
-        raise RuntimeError(str(result.get_value('error')))
-    return result.copy() if result is not None else None
-
-
-def signal_answer(peer, offer):
-    code, message = GstSdp.SDPMessage.new()
-    assert code == GstSdp.SDPResult.OK
-    assert GstSdp.sdp_message_parse_buffer(offer.encode(), message) == GstSdp.SDPResult.OK
-    remote = GstWebRTC.WebRTCSessionDescription.new(GstWebRTC.WebRTCSDPType.OFFER, message)
-    request(peer, 'set-remote-description', remote)
-    reply = request(peer, 'create-answer', None)
-    answer = reply.get_value('answer').copy()
-    assert answer is not None
-    gathered = threading.Event()
-    handle = peer.connect('notify::ice-gathering-state', lambda peer, _:
-        gathered.set() if peer.get_property('ice-gathering-state') == GstWebRTC.WebRTCICEGatheringState.COMPLETE else None)
-    try:
-        request(peer, 'set-local-description', answer)
-        assert gathered.wait(8), 'GStreamer ICE gathering timed out'
-        description = peer.get_property('local-description')
-        return description.sdp.as_text()
-    finally:
-        peer.disconnect(handle)
-
-
 @contextmanager
 def launch(command, env, logfile):
     with logfile.open('wb') as log:
@@ -152,36 +110,73 @@ def launch(command, env, logfile):
                     child.wait(5)
 
 
+class VideoWorker:
+    def __init__(self, process):
+        self.process = process
+        self.version = None
+
+    def request(self, value):
+        self.process.stdin.write(json.dumps(value) + '\n')
+        self.process.stdin.flush()
+        if not select.select([self.process.stdout], [], [], 16)[0]:
+            raise TimeoutError('GStreamer worker response')
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError('GStreamer worker closed its control pipe')
+        return json.loads(line)
+
+    def set_playing(self, playing):
+        state = 'playing' if playing else 'paused'
+        if self.request(state)['state'] != state:
+            raise RuntimeError(f'GStreamer worker did not enter {state}')
+
+
 @contextmanager
 def video_peer(page, session, size, retransmission):
-    display, window = session['display'], session['host_window']
-    width, height = size
     offer = page.evaluate(OFFER, retransmission)
     assert 'a=candidate:' in offer, 'Chromium did not gather an ICE candidate'
-    payload = int(re.search(r'a=rtpmap:(\d+) VP8/90000', offer)[1])
-    pipeline = Gst.parse_launch(
-        f'ximagesrc display-name={display} xid={window} show-pointer=false use-damage=false ! '
-        f'video/x-raw,width={width},height={height},framerate=24/1 ! videoconvert ! '
-        'vp8enc deadline=1 cpu-used=8 target-bitrate=600000 keyframe-max-dist=24 ! '
-        f'rtpvp8pay pt={payload} ! '
-        f'application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload={payload} ! '
-        'webrtcbin name=peer bundle-policy=max-bundle')
-    try:
-        peer = pipeline.get_by_name('peer')
-        transceiver = peer.get_static_pad('sink_0').get_property('transceiver')
-        transceiver.set_property('do-nack', retransmission)
-        assert pipeline.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE
-        answer = signal_answer(peer, offer)
-        rtx_payloads = re.findall(r'a=rtpmap:(\d+) rtx/90000', answer, flags=re.IGNORECASE)
-        has_rtx = any(re.search(rf'a=fmtp:{pt} apt={payload}\b', answer) for pt in rtx_payloads)
-        assert has_rtx == retransmission, f'requested RTX={retransmission}, negotiated RTX={has_rtx}'
-        assert 'a=candidate:' in answer, 'GStreamer did not gather an ICE candidate'
-        page.evaluate("(sdp) => peer.setRemoteDescription({type:'answer', sdp})", answer)
-        wait(lambda: page.evaluate("width => document.querySelector('video').videoWidth === width", width),
-             'decoded video matches the host window width', 12)
-        yield pipeline
-    finally:
-        pipeline.set_state(Gst.State.NULL)
+    command = [ROOT / '.local/venv/bin/python', ROOT / 'scripts/webrtc_media_worker.py']
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+        worker = VideoWorker(process)
+        completed = False
+        try:
+            answer = worker.request({'offer': offer, 'display': session['display'],
+                                     'window': session['host_window'], 'size': size,
+                                     'retransmission': retransmission})
+            worker.version = answer['gstreamer']
+            page.evaluate("(sdp) => peer.setRemoteDescription({type:'answer', sdp})", answer['answer'])
+
+            def decoded():
+                if process.poll() is not None:
+                    raise RuntimeError(f'GStreamer worker exited with status {process.returncode}')
+                return page.evaluate("""size => {
+                  const video = document.querySelector('video');
+                  return video?.videoWidth === size[0] && video.videoHeight === size[1];
+                }""", list(size))
+
+            try:
+                wait(decoded, 'decoded video matches the host window size', 12)
+            except AssertionError as error:
+                metrics = page.evaluate("""async () => {
+                  const video = document.querySelector('video');
+                  const stats = [...(await peer.getStats()).values()]
+                    .find(item => item.type === 'inbound-rtp' && item.kind === 'video');
+                  return {peer: peer.connectionState, size: [video?.videoWidth, video?.videoHeight],
+                    packets: stats?.packetsReceived, decoded: stats?.framesDecoded,
+                    playback: video?.readyState, error: video?.error?.message};
+                }""")
+                raise AssertionError(f'{error}: {metrics}') from error
+            yield worker
+            completed = True
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(5)
+            if completed and process.returncode != 0:
+                raise RuntimeError(f'GStreamer worker exited with status {process.returncode}')
 
 
 @contextmanager
@@ -195,8 +190,8 @@ def video_receiver(session, size, browser_env, retransmission):
             try:
                 page = browser.new_page()
                 page.goto(f'http://127.0.0.1:{server.server_port}')
-                with video_peer(page, session, size, retransmission):
-                    yield page, playwright
+                with video_peer(page, session, size, retransmission) as worker:
+                    yield page, playwright, worker
             finally:
                 browser.close()
         finally:
@@ -251,16 +246,16 @@ def measure(output, compare_rfb, switch_presentation, retransmission):
                 assert window is not None, 'original render fixture is no longer mapped'
                 return window
 
-            outcome = {'gstreamer': Gst.version_string(), 'negotiated_rtx': retransmission}
+            outcome = {'negotiated_rtx': retransmission}
             if switch_presentation:
                 with sync_playwright() as playwright:
                     open_video = partial(video_peer, session=session, size=source.size,
                                          retransmission=retransmission)
-                    outcome.update(verify_switch(playwright, open_video, Gst.State.PLAYING, Gst.State.PAUSED,
-                                                 session_env, run, output, geometry, source.size))
+                    outcome.update(verify_switch(playwright, open_video, session_env, run, output,
+                                                 geometry, source.size))
             else:
-                with video_receiver(session, source.size, session_env, retransmission) as (page, playwright):
-                    outcome['browser'] = page.context.browser.version
+                with video_receiver(session, source.size, session_env, retransmission) as (page, playwright, worker):
+                    outcome.update(browser=page.context.browser.version, gstreamer=worker.version)
                     if compare_rfb:
                         outcome['comparison'] = compare_live(
                             playwright, page, session_env, session, run, output, geometry, source.size)
@@ -295,8 +290,6 @@ def main():
     namespace = os.readlink('/proc/self/ns/net')
     if not origin or namespace == origin:
         parser.error('run through scripts/measure-webrtc.sh in its private network namespace')
-    assert ctypes.CDLL('libX11.so.6').XInitThreads() != 0
-    Gst.init(None)
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True)
     result = {'passed': False, 'source': 'numbered Qt render fixture on the owned Luma output'

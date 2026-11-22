@@ -52,14 +52,9 @@
     setMode('rfb', reason);
   }
 
-  function changed() {
-    if (canvasReady()) {
-      if (mode === 'video' && !sizeMatches()) showRfb('size-changed');
-      return;
-    }
-    showRfb('rfb-unavailable');
-    const state = document.body.dataset.state;
-    if (canvas.isConnected && state === 'resizing') return;
+  function retire(reason) {
+    if (closed) return;
+    showRfb(reason);
     closed = true;
     clearInterval(timer);
     watcher.disconnect();
@@ -70,7 +65,16 @@
     video.remove();
   }
 
+  function changed() {
+    if (!canvasReady()) {
+      retire(document.body.dataset.state === 'resizing' ? 'rfb-layout-changing' : 'rfb-unavailable');
+    } else if (mode === 'video' && !sizeMatches()) {
+      retire('size-changed');
+    }
+  }
+
   function onFrame(now) {
+    if (closed) return;
     lastFrame = now;
     if (requested && canvasReady() && sizeMatches() && window.peer?.connectionState === 'connected') {
       align();
