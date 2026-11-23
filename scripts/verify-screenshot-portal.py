@@ -176,15 +176,27 @@ async def exercise(desktop, directory, commands, result, record):
         with Image.open(path) as source:
             shot = source.convert('RGB')
         shutil.copyfile(path, directory/'02-approved.png')
-        reference = frame('03-without-consent')
-        assert shot.size == reference.size
         region = (0, 35, shot.width, shot.height-105)
-        assert shot.crop(region).tobytes() == reference.crop(region).tobytes()
+        expected = shot.crop(region).tobytes()
+
+        def matching_desktop():
+            reference = frame('03-without-consent')
+            return reference.size == shot.size and reference.crop(region).tobytes() == expected
+
+        # The local and remote reads are taken independently of the screenshot.
+        # The Notes caret may have changed phase in the meantime.
+        wait(matching_desktop, 'the screenshot matches a local desktop frame', timeout=4)
         assert frame('04-matching-desktop').getextrema() != ((0, 0),)*3
         record('one explicit approval returns a private native-pixel PNG after the prompt is retired')
         if desktop.remote:
-            decoded = LOCK['REMOTE_STRIP'](desktop.remote, 64, 640, 438, y=80)
-            assert decoded.tobytes() == shot.crop((64, 80, 704, 518)).tobytes()
+            expected = shot.crop((64, 80, 704, 518)).tobytes()
+
+            def matching_rfb():
+                decoded = LOCK['REMOTE_STRIP'](desktop.remote, 64, 640, 438, y=80)
+                return decoded if decoded.tobytes() == expected else None
+
+            decoded = wait(matching_rfb, 'the screenshot matches an authenticated RFB frame', timeout=4)
+            decoded.save(directory/'decoded-rfb.png')
             record('the approved PNG matches pixels independently decoded from authenticated RFB')
 
         handle = await client.request()
