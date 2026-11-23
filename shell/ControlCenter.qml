@@ -17,6 +17,7 @@ Popup {
     readonly property var sound: audio.view
     readonly property var radio: bluetooth.view
     readonly property var connection: network.view
+    readonly property var wifi: network.wifi
     readonly property var supply: power.view
     readonly property var mode: profiles.view
     property bool devicesExpanded: false
@@ -1169,6 +1170,35 @@ Popup {
                 return kind ? qsTr("%1 · %2").arg(kind).arg(connection.name) : connection.name
             }
             color: theme.tokens.colors.text
+        }
+        ReceiptButton {
+            visible: controls.wifi.available
+            Layout.fillWidth: true
+            text: checked ? qsTr("Wi-Fi · On") : qsTr("Wi-Fi · Off")
+            checked: controls.wifi.enabled
+            enabled: controls.wifi.writable && controls.wifi.hardwareEnabled && !controls.wifi.changing
+            targetRevision: controls.wifi.revision
+            Accessible.name: qsTr("Wi-Fi")
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: checked
+            onSubmit: accessible => controls.network.toggleWifi(controls, targetRevision, accessible)
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: {
+                const wifi = controls.wifi
+                if (wifi.changing) return qsTr("Changing Wi-Fi…")
+                if (wifi.error === "changed") return qsTr("Wi-Fi changed. Check its state and try again.")
+                if (wifi.error === "denied") return qsTr("Permission denied for Wi-Fi changes.")
+                if (wifi.error === "failed") return qsTr("Could not confirm the Wi-Fi change.")
+                if (wifi.available && !wifi.hardwareEnabled) return qsTr("Wi-Fi hardware switch is off")
+                return ""
+            }
+            color: controls.wifi.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+            wrapMode: Text.WordWrap
+            onTextChanged: if (controls.opened && controls.wifi.error) Accessible.announce(text, Accessible.Polite)
         }
         Rectangle {
             Layout.fillWidth: true

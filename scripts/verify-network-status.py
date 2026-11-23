@@ -66,6 +66,10 @@ dir=$2
 peer=$3
 shift 3
 mount -t tmpfs -o mode=0755 tmpfs /run
+# rfkill is shared across network namespaces. Give the fixture its own endpoint.
+if [ -e /dev/rfkill ]; then
+    mount --bind /dev/null /dev/rfkill
+fi
 for directory in /var/lib/NetworkManager /etc/NetworkManager; do
     test -d "$directory"
     isolated="$dir/fs$directory"
@@ -229,6 +233,10 @@ def exercise(desk, a11y, network, record):
     show('Internet available', PROFILE_A)
     record('real NetworkManager reports its activated Ethernet profile and a successful private gateway check')
 
+    assert network.property('RadioFlags') == 0
+    assert not a11y.find('Wi-Fi', 'check box')
+    record('a real daemon with only private wired devices exposes no Wi-Fi switch')
+
     network.set_mode('portal')
     assert network.call('networking', 'connectivity', 'check') == 'portal'
     assert network.property('Connectivity') == 2
@@ -319,6 +327,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--network-manager', type=Path, default=Path('/usr/sbin/NetworkManager'))
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     if not args.network_manager.is_file():
         parser.error('NetworkManager executable is required')
@@ -352,6 +361,7 @@ def main():
                 network.start_bus()
                 run = base/'session'
                 with helpers.launch(run, home, base/'profile', remote=args.remote_input,
+                                    extra_args=('--profile', args.profile),
                                     extra_env={'DBUS_SYSTEM_BUS_ADDRESS': network.address,
                                                'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
                     result['running_core_sha256'] = session['compositor_build']['sha256']

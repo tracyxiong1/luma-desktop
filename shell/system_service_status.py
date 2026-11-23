@@ -1,4 +1,4 @@
-"""Asynchronous read-only snapshots of services on the system D-Bus."""
+"""Asynchronous snapshots of services on the system D-Bus."""
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from PySide6.QtDBus import (QDBusConnection, QDBusMessage, QDBusPendingCallWatcher,
                             QDBusServiceWatcher, QDBusVariant)
@@ -83,10 +83,19 @@ class SystemServiceStatus(QObject):
                        lambda value, prop=prop: receive(prop, value))
 
     def _call(self, service, path, interface, method, arguments, finished):
+        def receive(message):
+            arguments = message.arguments()
+            finished(arguments[0] if message.type() == QDBusMessage.ReplyMessage and len(arguments) == 1 else None)
+
+        self._call_reply(service, path, interface, method, arguments, receive)
+
+    def _call_reply(self, service, path, interface, method, arguments, finished, *,
+                    timeout=1000, interactive=False):
         message = QDBusMessage.createMethodCall(service, path, interface, method)
         message.setArguments(arguments)
         message.setAutoStartService(False)
-        watcher = QDBusPendingCallWatcher(self._bus.asyncCall(message, 1000), self)
+        message.setInteractiveAuthorizationAllowed(interactive)
+        watcher = QDBusPendingCallWatcher(self._bus.asyncCall(message, timeout), self)
         self._pending.add(watcher)
         watcher.finished.connect(lambda call: self._finished(call, finished))
 
@@ -96,8 +105,7 @@ class SystemServiceStatus(QObject):
         self._pending.remove(watcher)
         message = watcher.reply()
         watcher.deleteLater()
-        arguments = message.arguments()
-        finished(arguments[0] if message.type() == QDBusMessage.ReplyMessage and len(arguments) == 1 else None)
+        finished(message)
 
     def _publish(self, **view):
         if self._view != view:
