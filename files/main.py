@@ -659,6 +659,10 @@ class Browser(QAbstractListModel):
         if PROJECT_QT_GUI:
             QAccessible.updateAccessibility(QAccessibleEvent(listing, QAccessible.Event.SelectionWithin))
 
+    @Slot(result=bool)
+    def has_announcement_listener(self):
+        return QGuiApplication.instance().property('_lumaAtSpiAnnouncementListener') is True
+
     @Slot(int)
     def select(self,index):self.pick(index,0)
 

@@ -46,6 +46,8 @@ def main():
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
     parser.add_argument('--orca-runtime', type=Path, help='verify spoken file task feedback')
+    parser.add_argument('--standard-task-announcements', action='store_true',
+                        help='require the reader to consume the standard AT-SPI Announcement signal')
     parser.add_argument('--batch-tasks', action='store_true')
     parser.add_argument('--batch-status', action='store_true', help='verify accessible multi-file task outcomes')
     parser.add_argument('--batch-keyboard-caret', action='store_true',
@@ -62,6 +64,8 @@ def main():
         parser.error('--directory-size and --sort-trials require --large-directory')
     if args.orca_runtime and not (args.batch_status or (args.tasks and args.task_recovery)):
         parser.error('--orca-runtime requires --batch-status or --tasks and --task-recovery')
+    if args.standard_task_announcements and not args.orca_runtime:
+        parser.error('--standard-task-announcements requires --orca-runtime')
     if args.batch_keyboard_caret and not args.batch_status:
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
@@ -89,7 +93,7 @@ def main():
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
           'validation_remote.py', 'validation_dock.py', 'validation_shell_supervision.py', 'preview_runtime.py',
           'preview_fixtures.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
-    sources.append(ROOT/'dependencies/preview/source.json')
+    sources.extend((ROOT/'dependencies/preview/source.json', ROOT/'tests/clients/atspi_probe.py'))
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     sources = [product_root/p.relative_to(ROOT) for p in sources]
@@ -303,6 +307,35 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     info=_transport.identity(pid)
                     if info:preview_workers[pid]=info
                 return value
+
+            def event_mark():
+                events = actor.request('events')
+                return events[-1]['sequence'] if events else 0
+
+            def announcement_event_types():
+                types = actor.request('registered_event_types')
+                return [value for value in types if value.casefold().rstrip(':') == 'object:announcement']
+
+            def check_announcement_subscription():
+                if args.standard_task_announcements:
+                    result['announcement_event_types'] = wait(announcement_event_types,
+                                                              'the real reader registers for Announcement')
+
+            def check_task_notice(text, source, *, after=0):
+                if not args.standard_task_announcements:
+                    assert 'focusable' not in actor.node(text, 'notification')['states']
+                    return
+
+                def matching():
+                    return [event for event in actor.request('events', after=after)
+                            if event['sender'] == source['service'] and event['member'] == 'Announcement'
+                            and event['path'] == source['path'] and event['args'][3] == text]
+
+                events = wait(matching, 'the original Files task publishes an AT-SPI Announcement')
+                assert len(events) == 1 and events[0]['args'][1] == 1, events
+                assert not actor.find(text, 'notification')
+                record('Files sends one polite AT-SPI Announcement for the actual task', announcement=text)
+
             def loaded(path):
                 def settled():
                     value=files();ui=value.get('ui',{})
@@ -505,10 +538,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert value['rows'][value['selected']]['name'] == focused
                     return states
 
-                def event_mark():
-                    events = actor.request('events')
-                    return events[-1]['sequence'] if events else 0
-
                 names_by_path = {path: name for name, path in original_paths.items()}
 
                 def selection_events(after):
@@ -710,6 +739,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
                     speech = orca = OrcaSpeech(args.orca_runtime, session, run)
                     record('Orca and the private synthesizer are running', speech=speech.start())
+                    check_announcement_subscription()
                 earlier_tasks={task['id'] for task in files().get('task_history',[])}
                 def fill_task_destination(destination_path):
                     if speech:
@@ -839,6 +869,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                    listing_before_resize=original_viewport)
                         capture(session['display'], session['xauthority'], run/'task-footer-cancel.png',
                                 session['host_window'])
+                        cancel_events = event_mark() if args.standard_task_announcements else 0
                         with (worker_stat.parent/'fd/0').open('rb', buffering=0) as command_pipe:
                             def pending_command_bytes():
                                 count = array.array('i', [0])
@@ -866,9 +897,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     record('actual footer Cancel preserves the source, removes staging and publishes no copy',
                            task_id=active_id, footer_button=button, listing=listing)
                     if speech:
-                        actor.node('Copy cancelled.', 'notification')
                         status = actor.node('Copy cancelled.', 'label')
                         assert 'focusable' in status['states']
+                        check_task_notice('Copy cancelled.', status, after=cancel_events)
                         cancel_mark = speech.checkpoint()
                         assert actor.request('focus', path=status['path'])
                         actor.node('Copy cancelled.', 'label', focused=True)
@@ -889,12 +920,13 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 copied=fixture/'task-copy.txt'
                 if speech:
                     completion_mark = speech.checkpoint()
+                    completion_events = event_mark() if args.standard_task_announcements else 0
                 task_start('copy','a.txt',copied);copy_result=task_done(copied,'copy')
                 assert copied.read_bytes()==(fixture/'a.txt').read_bytes()
                 record('actual Copy dialog publishes original selected bytes through independent task worker')
                 if speech:
-                    notice = actor.node('Copy completed.', 'notification')
-                    assert 'focusable' not in notice['states']
+                    status = actor.node('Copy completed.', 'label') if args.standard_task_announcements else None
+                    check_task_notice('Copy completed.', status, after=completion_events)
                     record('Orca speaks actual copy completion', speech=speech.hear(completion_mark, 'Copy completed'))
                     cancel_staged_copy()
                 wait(lambda:any(r['name']=='task-copy.txt'for r in files()['rows']),'copied item appears in actual listing')
@@ -1131,6 +1163,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert all((out/n).read_bytes()==(batch_folder/n).read_bytes()for n in names)
                 if args.batch_status:
                     assert 'focusable' in actor.node('Copy batch. 3 completed.', 'label')['states']
+                    if args.standard_task_announcements and not orca:
+                        assert not announcement_event_types()
+                        assert 'focusable' not in actor.node('Copy batch. 3 completed.', 'notification')['states']
+                        record('the existing Files process uses the legacy notification before Orca starts')
                 copied_batch=next(b for b in files()['batches']if b['total']==3 and b['state']=='completed')
                 click('queueButton');wait(lambda:files()['ui'].get('queueVisible'),'actual queue view')
                 def batch_button(prefix,batch_id):
@@ -1160,6 +1196,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     from validation_orca import OrcaSpeech
                     orca = OrcaSpeech(args.orca_runtime, session, run)
                     record('Orca and the private synthesizer are running for batch results', speech=orca.start())
+                    check_announcement_subscription()
+                batch_events = event_mark() if orca and args.batch_status and args.standard_task_announcements else 0
                 select_three();submit_batch('copy',out)
                 wait(lambda:files()['ui'].get('conflictVisible') and files()['task'].get('conflict',{}).get('name')==names[0],'original first conflict');click('keepBoth')
                 wait(lambda:files()['ui'].get('conflictVisible') and files()['task'].get('conflict',{}).get('name')==names[2],'original later conflict')
@@ -1168,6 +1206,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert progress['description'] == 'Copy batch. 2 of 3 processed.', progress
                     record('the progress bar exposes the actual number of processed batch items')
                 automatic_mark = orca.checkpoint() if orca and args.batch_status else None
+                automatic_events = event_mark() if orca and args.batch_status and args.standard_task_announcements else 0
                 click('skipTask')
                 wait(lambda:not files()['task_busy'] and any(b['total']==3 and b['counts'].get('completed')==2 and b['counts'].get('skipped')==1 for b in files()['batches']),'actual mixed batch results')
                 assert(out/'01-one (2).txt').read_text()=='batch original 0'and(out/names[0]).read_text()=='old first'and(out/names[2]).read_text()=='old third'
@@ -1186,7 +1225,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert 'focused' not in summary['states']
                     capture(session['display'], session['xauthority'], run/'batch-result.png', session['host_window'])
                     if orca:
-                        actor.node(outcome, 'notification')
+                        check_task_notice(outcome, summary, after=automatic_events)
+                        if args.standard_task_announcements:
+                            assert [event['args'][3] for event in actor.request('events', after=batch_events)
+                                    if event['sender'] == summary['service'] and event['member'] == 'Announcement'
+                                    and event['args'][3].startswith('Copy batch.')] == [outcome]
+                            record('only the final batch result uses Announcement during the mixed copy')
                         queue = actor.node('Queue', 'push button')
                         queue_mark = orca.checkpoint()
                         assert actor.request('focus', path=queue['path'])
@@ -1227,6 +1271,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         result['orca_cleanup'] = orca.close(
                             wake=lambda: actor.request('focus', path=queue['path']))
                         orca = None
+                    if args.standard_task_announcements:
+                        wait(lambda: not announcement_event_types(), 'the real reader deregisters Announcement on exit')
+                        fallback = out/'AfterReader'
+                        fallback.mkdir()
+                        select_three();submit_batch('copy', fallback)
+                        wait(lambda: not files()['task_busy'] and all((fallback/name).is_file() for name in names),
+                             'a new batch completes in the same Files process after the reader exits')
+                        assert 'focusable' not in actor.node('Copy batch. 3 completed.', 'notification')['states']
+                        assert window()['pid'] == app_pid
+                        record('the same Files process restores the legacy notification after Orca exits')
                     actor.close()
                     actor = None
                 for cancel_queued in (True,False):

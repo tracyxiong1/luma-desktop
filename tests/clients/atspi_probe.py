@@ -139,6 +139,10 @@ class Probe:
             return self.snapshot()
         if command == 'events':
             return [e for e in self.events if e['sequence'] > request.get('after', 0)]
+        if command == 'registered_event_types':
+            registered = self.call('org.a11y.atspi.Registry', '/org/a11y/atspi/registry',
+                                   'org.a11y.atspi.Registry', 'GetRegisteredEvents')[0]
+            return sorted({event_type for _, event_type in registered})
         if command in ('press', 'action'):
             path = request['path']
             name = 'press' if command == 'press' else request['name'].casefold()

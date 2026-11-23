@@ -105,6 +105,11 @@
       "path": "dependencies/qt-wayland/0018-coalesce-duplicate-atspi-caret-events.patch",
       "sha256": "8226f8020487278e1d84775f3f48e8f31380a81944b9cb473085d80f32e54a42",
       "bytes": 2093
+    },
+    {
+      "path": "dependencies/qt-wayland/0019-track-atspi-announcement-listeners.patch",
+      "sha256": "e49680a9c4c1b22888f30ff245f395effa2e8ca64d3044d199e35f8f727644fd",
+      "bytes": 1381
     }
   ],
   "protocol": {
@@ -178,8 +183,8 @@
       "bytes": 13935
     },
     "src/gui/accessible/linux/atspiadaptor.cpp": {
-      "sha256": "dc958bd5a43a20ede3ed4c5b4a51bb91be3dc386a0ed0c91cea2bb7da8a5220d",
-      "bytes": 153255
+      "sha256": "ff3b40ababf749ae07d5c1e354bf0560d4bef0f07c2aa68115e38c3c7e6fab23",
+      "bytes": 153695
     },
     "src/gui/accessible/linux/atspiadaptor_p.h": {
       "sha256": "c61d1fbb293296488a4779fe9731d21f5c68c746a6c22515037dff545ad37e1b",

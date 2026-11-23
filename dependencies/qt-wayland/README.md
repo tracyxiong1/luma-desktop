@@ -83,3 +83,7 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 ## 文本光标事件
 
 补丁 0018 在 Linux AT-SPI 桥合并 Qt Quick 对同一对象、同一光标位置的重复通知。第一条事件立即发送。队列回调和焦点切换都会清除本轮的匹配记录，移开后返回原位置会再次报告。
+
+## 标准公告的监听状态
+
+补丁 0019 在 Qt 刷新 AT-SPI 注册表时记录是否有明确订阅 `Object:Announcement` 的监听者。Files 用该状态选择结算反馈方式。普通对象事件订阅仍可读取文件列表和可聚焦的结算文字。

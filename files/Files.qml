@@ -974,8 +974,9 @@ ApplicationWindow {
         anchors.fill: parent
         visible: false
         readonly property string status: fileTasks.taskAnnouncement
+        property string publishedText: ""
         Accessible.role: Accessible.Notification
-        Accessible.name: status
+        Accessible.name: publishedText
         Accessible.focusable: false
         onStatusChanged: {
             visible = false
@@ -985,8 +986,16 @@ ApplicationWindow {
         Timer {
             id: taskNoticeDelay
             interval: 350
-            // Orca may drop showing events while it processes older focus and list events.
-            onTriggered: taskNotice.visible = root.active && taskNotice.status.length > 0
+            onTriggered: {
+                if (!root.active || !taskNotice.status.length) return
+                // Keep progress out of the same announcement stream as the final result.
+                if (!fileTasks.mutating && browser.has_announcement_listener()) {
+                    footerText.Accessible.announce(taskNotice.status, Accessible.Polite)
+                } else {
+                    taskNotice.publishedText = taskNotice.status
+                    taskNotice.visible = true
+                }
+            }
         }
         Connections {
             target: root
