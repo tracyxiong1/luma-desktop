@@ -59,7 +59,7 @@ SHELL_RESTART_GRACE_NS = 2_000_000_000
 SHELL_RESTART_LIMIT = 5
 
 
-def stalled_compositor_sample(pid):
+def stalled_process_sample(pid):
     proc = Path('/proc') / str(pid)
     sample = {'monotonic_ns': time.monotonic_ns()}
     with suppress(OSError, IndexError, ValueError):
@@ -1349,6 +1349,7 @@ def launch_generation(parser, args, core_recovery=None):
         manifest["shell_restarts"] = 0
         manifest["shell_status"] = "starting"
         manifest["shell_last_exit"] = None
+        manifest["shell_watchdog_observation_gap"] = None
         manifest["shell_started_ns"] = shell_started_ns
         manifest["shell_ready_ns"] = None
         manifest["ime_restarts"] = 0
@@ -1362,6 +1363,9 @@ def launch_generation(parser, args, core_recovery=None):
         startup_retries = 0
         health_retries = 0
         healthy_since_ns = next_probe_ns = probe_sent_ns = restart_deadline_ns = None
+        shell_probe_written = False
+        shell_watchdog_observation_gap = shell_timeout_details = None
+        last_shell_check_ns = time.monotonic_ns()
         ime_restarts = []
         ime_circuit_open = False
         remote_restarts = []
@@ -1452,7 +1456,7 @@ def launch_generation(parser, args, core_recovery=None):
                                                        supervisor_check_gap_ns=core_check_gap_ns,
                                                        observation_gap=core_watchdog_observation_gap)
                     try:
-                        manifest['session_failure']['process_sample'] = stalled_compositor_sample(compositor.pid)
+                        manifest['session_failure']['process_sample'] = stalled_process_sample(compositor.pid)
                     finally:
                         compositor.kill()
                     raise RuntimeError("Compositor event loop did not answer its watchdog probe")
@@ -1487,6 +1491,9 @@ def launch_generation(parser, args, core_recovery=None):
                         restart_deadline_ns = time.monotonic_ns() + SHELL_RESTART_GRACE_NS
                         shell.terminate()
             exit_code = shell.poll()
+            shell_check_ns = time.monotonic_ns()
+            shell_check_gap_ns = shell_check_ns - last_shell_check_ns
+            last_shell_check_ns = shell_check_ns
             if exit_code is not None and not circuit_open:
                 previous_exit = manifest["shell_last_exit"]
                 if previous_exit is None or previous_exit["generation"] != manifest["shell_restarts"]:
@@ -1495,12 +1502,13 @@ def launch_generation(parser, args, core_recovery=None):
                                                        generation=manifest["shell_restarts"],
                                                        reason=shell_stop_reason or 'process_exit')
                     if shell_stop_reason == 'health_timeout':
-                        manifest["shell_last_exit"]["probe_sent_ns"] = probe_sent_ns
+                        manifest["shell_last_exit"].update(shell_timeout_details)
                 manifest["shell_ready_ns"] = None
                 if shell_health is not None:
                     shell_health.close()
                     shell_health = None
                 healthy_since_ns = next_probe_ns = probe_sent_ns = restart_deadline_ns = None
+                shell_watchdog_observation_gap = shell_timeout_details = None
                 now = time.monotonic()
                 restarts = [stamp for stamp in restarts if now - stamp < 10]
                 # A startup timeout can outlast the crash window. Also bound
@@ -1526,7 +1534,7 @@ def launch_generation(parser, args, core_recovery=None):
                     restart_deadline_ns = None
                     shell.kill()
             elif exit_code is None and shell_stop_reason is None:
-                now_ns = time.monotonic_ns()
+                now_ns = shell_check_ns
                 try:
                     response = shell_health.recv(2)
                 except (BlockingIOError, ConnectionError):
@@ -1547,14 +1555,30 @@ def launch_generation(parser, args, core_recovery=None):
                             health_retries = 0
                         next_probe_ns = probe_sent_ns + PROBE_INTERVAL_NS
                         probe_sent_ns = None
-                    elif now_ns - probe_sent_ns >= SHELL_PROBE_TIMEOUT_NS:
+                        shell_watchdog_observation_gap = None
+                    elif shell_watchdog_observation_gap is None and shell_check_gap_ns >= PROBE_INTERVAL_NS:
+                        # The supervisor missed a whole interval of observations.
+                        # Give the outstanding probe one window with the supervisor running.
+                        shell_watchdog_observation_gap = dict(
+                            probe_sent_ns=probe_sent_ns, observed_ns=now_ns, gap_ns=shell_check_gap_ns,
+                            deadline_ns=now_ns + SHELL_PROBE_TIMEOUT_NS)
+                        manifest['shell_watchdog_observation_gap'] = shell_watchdog_observation_gap
+                        save_manifest()
+                    elif now_ns >= (shell_watchdog_observation_gap['deadline_ns'] if shell_watchdog_observation_gap
+                                   else probe_sent_ns + SHELL_PROBE_TIMEOUT_NS):
                         shell_stop_reason = 'health_timeout'
-                        shell.kill()
+                        shell_timeout_details = dict(probe_sent_ns=probe_sent_ns, probe_written=shell_probe_written,
+                                                     supervisor_check_gap_ns=shell_check_gap_ns,
+                                                     observation_gap=shell_watchdog_observation_gap)
+                        try:
+                            shell_timeout_details['process_sample'] = stalled_process_sample(shell.pid)
+                        finally:
+                            shell.kill()
                 elif now_ns >= next_probe_ns:
                     try:
-                        shell_health.send(b'P')
+                        shell_probe_written = shell_health.send(b'P') == 1
                     except (BlockingIOError, ConnectionError):
-                        pass
+                        shell_probe_written = False
                     probe_sent_ns = now_ns
             if ime_restart_requested:
                 ime_restart_requested = False

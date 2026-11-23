@@ -68,6 +68,7 @@ def source_hashes():
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--component', choices=['shell', 'ime', 'remote'], default='shell')
+parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
 faults = parser.add_mutually_exclusive_group()
 faults.add_argument('--shell-startup-timeout', action='store_true')
 faults.add_argument('--shell-health-timeout', action='store_true')
@@ -103,7 +104,8 @@ def remember_tree(pid):
     for child in children:
         remember_tree(int(child))
 
-process = subprocess.Popen([str(ROOT / "scripts/run-session.sh"), "--with-demo", *flags, "--output-dir", str(run)],
+process = subprocess.Popen([str(ROOT / "scripts/run-session.sh"), "--profile", args.profile, "--with-demo",
+                            *flags, "--output-dir", str(run)],
                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 try:
     wait(lambda: (run / "session.json").exists(), "session", 30)
