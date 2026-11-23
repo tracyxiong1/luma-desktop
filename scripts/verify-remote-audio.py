@@ -14,6 +14,7 @@ import select
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -22,7 +23,7 @@ from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
-from releasectl import version_name
+from releasectl import Releases, version_name
 from remote_audio import AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
 from validation import path_identity, wait
 from validation_orca import OrcaSpeech
@@ -536,6 +537,34 @@ def freeze_exporter(desk, source, descriptor, record):
     desk.stopped()
 
 
+def browser_speech(desk, source, orca, browser_pcm, action, phrase, *, audible, timeout=8):
+    speech_start = orca.checkpoint()
+    browser_start = browser_pcm.stat().st_size
+    action()
+    speech = orca.hear(speech_start, phrase, timeout=timeout)
+    reference = pcm_since(orca.pcm, speech_start[1])
+    # Allow the final output samples to drain through the playback queue.
+    end = browser_pcm.stat().st_size + 15 * FRAME_BYTES
+    wait(lambda: browser_pcm.stat().st_size >= end, 'browser monitor drains the utterance')
+    samples = pcm_since(browser_pcm, browser_start)
+    if audible:
+        correlations = []
+
+        def matching_waveform():
+            correlations[:] = speech_correlation(reference, pcm_since(browser_pcm, browser_start))
+            return min(correlations) >= .8
+
+        try:
+            wait(matching_waveform, 'browser waveform matches all three speech segments', 2)
+        except AssertionError as error:
+            raise AssertionError(f'{error}: {correlations}') from error
+        return dict(speech=speech, browser_waveform_correlations=correlations)
+    desk.stopped()
+    assert not remote_capture(source)
+    assert max(map(abs, samples)) <= 4, 'browser stayed silent'
+    return dict(speech=speech, browser_peak_pcm=max(map(abs, samples)))
+
+
 def exercise_orca(desk, app, source, orca, browser_pcm, record, *, exporter=None):
     page = desk.page
     canvas = page.locator('canvas')
@@ -550,31 +579,8 @@ def exercise_orca(desk, app, source, orca, browser_pcm, record, *, exporter=None
 
     def input_speech(key, phrase, *, audible):
         canvas.focus()
-        speech_start = orca.checkpoint()
-        browser_start = browser_pcm.stat().st_size
-        page.keyboard.press(key)
-        speech = orca.hear(speech_start, phrase)
-        reference = pcm_since(orca.pcm, speech_start[1])
-        # Allow the final output samples to drain through the playback queue.
-        end = browser_pcm.stat().st_size + 15 * FRAME_BYTES
-        wait(lambda: browser_pcm.stat().st_size >= end, 'browser monitor drains the utterance')
-        samples = pcm_since(browser_pcm, browser_start)
-        if audible:
-            correlations = []
-
-            def matching_waveform():
-                correlations[:] = speech_correlation(reference, pcm_since(browser_pcm, browser_start))
-                return min(correlations) >= .8
-
-            try:
-                wait(matching_waveform, 'browser waveform matches all three speech segments', 2)
-            except AssertionError as error:
-                raise AssertionError(f'{error}: {correlations}') from error
-            return dict(speech=speech, browser_waveform_correlations=correlations)
-        desk.stopped()
-        assert not remote_capture(source)
-        assert max(map(abs, samples)) <= 4, 'browser stayed silent'
-        return dict(speech=speech, browser_peak_pcm=max(map(abs, samples)))
+        return browser_speech(desk, source, orca, browser_pcm, lambda: page.keyboard.press(key),
+                              phrase, audible=audible)
 
     before = input_speech('ArrowDown', 'Translucent Dock, Appearance. 2 of 3', audible=False)
     record('Orca speaks in the session, and the browser remains silent before the playback gesture', **before)
@@ -619,14 +625,145 @@ def exercise_orca(desk, app, source, orca, browser_pcm, record, *, exporter=None
         record('a new gesture restores browser playback after graphics loss', **recovered)
 
 
-def orca_session(root, playwright, bundle, record, firefox, result, graphics_fault):
+def exercise_savefiles(desk, app, source, orca, browser_pcm, record, *, exporter=None, verify_chooser=None):
+    folder = desk.run.parent/'destination'
+    folder.mkdir(mode=0o700)
+    names = [f'review-{number:02}.txt' for number in range(28)]
+    options = desk.run.parent/'savefiles-options.json'
+    options.write_text(json.dumps(dict(current_folder=list(os.fsencode(folder) + b'\0'),
+                                       files=[list(os.fsencode(name) + b'\0') for name in names])))
+    client_state = desk.run.parent/'savefiles-response.json'
+
+    def read(path):
+        return json.loads(path.read_text()) if path.is_file() else {}
+
+    env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=app.session['dbus_address'])
+    with (desk.run.parent/'savefiles-client.log').open('wb') as log, owned_process(
+        [sys.executable, str(ROOT/'scripts/portal_probe.py'), '--method', 'SaveFiles',
+         '--title', 'Review browser audio', '--options', str(options), '--state', str(client_state)],
+        env=env, stdout=log, stderr=subprocess.STDOUT,
+    ) as caller:
+        handle = wait(lambda: read(client_state).get('handle'), 'standard SaveFiles request handle')
+        state_path = desk.run/(handle.rsplit('/', 1)[-1] + '-chooser.json')
+        original = wait(lambda: app.window('org.luma.FileChooser'), 'actual SaveFiles window')
+        if verify_chooser:
+            verify_chooser(original['pid'])
+
+        def frame():
+            return read(state_path).get('ui', {})
+
+        def active_row(index):
+            view = frame()
+            rows = view.get('reviewLabels', [])
+            if not view.get('overwriteReady') or len(rows) != len(names):
+                return False
+            row = rows[index]
+            box = row['geometry']
+            viewport = view['review']
+            return (row['text'] == names[index] and box['focused']
+                    and box['y'] >= viewport['y'] - 1
+                    and box['y'] + box['height'] <= viewport['y'] + viewport['height'] + 1)
+
+        def key_speech(key, index, *, audible, timeout=8):
+            desk.page.locator('canvas').focus()
+            observation = browser_speech(desk, source, orca, browser_pcm, lambda: desk.page.keyboard.press(key),
+                                         names[index] + '.', audible=audible, timeout=timeout)
+            wait(lambda: active_row(index), 'actual focus matches the spoken file name')
+            assert app.window('org.luma.FileChooser')['id'] == original['id']
+            return observation
+
+        button = wait(lambda: button if (button := frame().get('currentFolder', {})).get('enabled') else None,
+                      'SaveFiles folder confirmation control')
+        # The window and dialog introductions play before the first name.
+        before = browser_speech(desk, source, orca, browser_pcm, lambda: app.click(original, button),
+                                names[0] + '.', audible=False, timeout=20)
+        wait(lambda: active_row(0), 'the original batch review focuses the first proposed name')
+        record('the browser opens SaveFiles and stays silent without a playback gesture', **before)
+
+        desk.start()
+        wait(lambda: remote_capture(source), 'SaveFiles browser starts authenticated audio capture')
+        played = key_speech('ArrowDown', 1, audible=True)
+        record('the browser plays the actual speech for the next proposed name', **played)
+        last = key_speech('End', len(names) - 1, audible=True)
+        desk.page.screenshot(path=str(desk.run.parent/'savefiles-audible.png'))
+        record('the browser plays the offscreen final name after End focuses it', **last)
+
+        desk.button.click()
+        wait(lambda: not remote_capture(source), 'the stop gesture retires the SaveFiles capture')
+        stopped = key_speech('ArrowUp', len(names) - 2, audible=False)
+        record('stopping playback leaves SaveFiles focus and session speech working', **stopped)
+
+        desk.start()
+        wait(lambda: remote_capture(source), 'the original SaveFiles lease restarts capture')
+        lease = desk.leases[-1]
+        desk.reconnect()
+        assert desk.leases[-1] != lease
+        wait(lambda: not remote_capture(source), 'SaveFiles reconnect retires the original capture')
+        assert desk.post(lease=lease) == (409, {'error': 'stale_connection'})
+        resumed = key_speech('Home', 0, audible=False, timeout=20)
+        record('a fresh browser lease keeps the original SaveFiles review silent until another gesture', **resumed)
+
+        desk.start()
+        wait(lambda: remote_capture(source), 'the fresh SaveFiles lease starts audio after a gesture')
+        audible = key_speech('ArrowDown', 1, audible=True)
+        record('the new lease plays the original SaveFiles review after a new gesture', **audible)
+
+        if exporter:
+            freeze_exporter(desk, source, exporter, record)
+            silent = key_speech('Home', 0, audible=False, timeout=20)
+            record('after graphics recovery the same SaveFiles review speaks while the browser remains silent', **silent)
+            desk.start()
+            wait(lambda: remote_capture(source), 'graphics recovery restores SaveFiles audio after a new gesture')
+            recovered = key_speech('End', len(names) - 1, audible=True)
+            record('browser playback resumes for SaveFiles after graphics recovery', **recovered)
+
+        desk.page.keyboard.press('Tab')
+        focus = wait(lambda: next((name for name in ('overwriteYes', 'overwriteNo')
+                                   if frame()[name]['focused']), None),
+                     'browser Tab reaches an actual SaveFiles confirmation button')
+        if focus == 'overwriteNo':
+            desk.page.keyboard.press('Tab')
+            wait(lambda: frame()['overwriteYes']['focused'], 'browser Tab reaches Yes')
+        desk.page.keyboard.press('Space')
+        response = wait(lambda: state if 'response' in (state := read(client_state)) else None,
+                        'actual SaveFiles response after browser keyboard activation')
+        assert response['handle'] == handle and response['response'] == 0
+        assert response['results']['uris'] == [(folder/name).as_uri() for name in names]
+        assert caller.wait(timeout=5) == 0 and not any(folder.iterdir())
+        wait(lambda: app.window('org.luma.FileChooser') is None, 'the original chooser is retired')
+        record('browser keyboard confirmation returns every original SaveFiles location in order without creating files')
+
+
+def orca_session(root, playwright, record, result, args):
     home, run = root/'home', root/'session'
     home.mkdir()
+    firefox = args.firefox_executable.resolve() if args.firefox_executable else None
     BrowserDesktop = runpy.run_path(str(ROOT/'scripts/verify-remote-dual-output.py'))['Viewer']
     settings = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
-    with settings['launch'](run, home, None, demo=False, remote=True, extra_args=['--with-remote-audio'],
-                            extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
-        source = AudioRuntime(session['runtime'])
+    product_root = args.session_root.resolve(strict=True)
+    launcher = release = None
+    profile = args.profile
+    if args.bundle_store:
+        releases = Releases(args.bundle_store.resolve(strict=True))
+        bundle_name = args.bundle or 'after'
+        product_root, manifest = releases.validate(bundle_name)
+        profile = manifest['profile']
+        release = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', bundle_name, '--']
+    flags = ['--with-remote-audio', '--profile', profile]
+    if args.savefiles:
+        flags.append('--with-portal')
+    with settings['launch'](run, home, None, demo=False, remote=True, extra_args=flags,
+                            extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'},
+                            session_root=product_root, launcher=launcher) as (proc, session):
+        runtime = runpy.run_path(str(product_root/'scripts/remote_audio.py'))['AudioRuntime']
+        source = runtime(session['runtime'])
+        if release:
+            release['check_release'](session, product_root, manifest)
+            assert source.daemon.is_relative_to(product_root)
+            verified_daemon(source)
+            record('the sealed release launches its bundled Qt, exporter and audio server')
         with ControlClient(session['runtime']) as control, audio_browser(root, run, playwright, firefox) as (
             browser, speaker, _
         ):
@@ -634,14 +771,22 @@ def orca_session(root, playwright, bundle, record, firefox, result, graphics_fau
             desk = Viewer(browser.page, run, session, control)
             browser.focus()
             app = BrowserDesktop(run, session, control, browser.page)
-            orca = OrcaSpeech(bundle, session, run, pulse=source.client_environment())
+            orca = OrcaSpeech(args.orca_runtime, session, run, pulse=source.client_environment())
             orca.directory.mkdir()
             browser_pcm = root/'browser.pcm'
             with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
                 try:
                     record('Orca starts with the private PulseAudio output', speech=orca.start())
-                    exporter = session['remote_exporter'] if graphics_fault else None
-                    exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
+                    exporter = session['remote_exporter'] if args.graphics_fault else None
+                    if args.savefiles:
+                        def verify_chooser(pid):
+                            release['BUNDLE']['verify_qt'](pid, product_root, 'scripts/portal_ui.py')
+                            record('the live SaveFiles dialog uses the sealed release Qt runtime')
+
+                        exercise_savefiles(desk, app, source, orca, browser_pcm, record, exporter=exporter,
+                                           verify_chooser=verify_chooser if release else None)
+                    else:
+                        exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
                 except Exception:
                     with suppress(BrowserError):
                         result['browser_failure'] = desk.status_snapshot()
@@ -655,22 +800,25 @@ def orca_session(root, playwright, bundle, record, firefox, result, graphics_fau
         assert digest == session['compositor_build']['sha256']
     assert proc.returncode == 0
     record('the isolated desktop, browser and speech processes clean up')
+    if release:
+        assert releases.validate(bundle_name) == (product_root, manifest)
+        result['installed_bundle'] = dict(name=bundle_name, commit=manifest['commit'], sealed_after_run=True)
     return dict(running_core_sha256=digest, browser='Firefox' if firefox else 'Chromium', browser_version=browser_version)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    modes = parser.add_mutually_exclusive_group()
-    modes.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
-    modes.add_argument('--bundle-store', type=Path, help='check Chromium stereo playback from a sealed release')
+    parser.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
+    parser.add_argument('--bundle-store', type=Path, help='test the selected sealed release')
     parser.add_argument('--bundle', type=version_name, help='name in --bundle-store (default: after)')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
+    parser.add_argument('--savefiles', action='store_true', help='exercise SaveFiles review instead of Settings search')
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     args = parser.parse_args()
-    if (args.firefox_executable or args.graphics_fault) and not args.orca_runtime:
-        parser.error('--firefox-executable and --graphics-fault require --orca-runtime')
+    if (args.firefox_executable or args.graphics_fault or args.savefiles) and not args.orca_runtime:
+        parser.error('--firefox-executable, --graphics-fault and --savefiles require --orca-runtime')
     if args.bundle and not args.bundle_store:
         parser.error('--bundle requires --bundle-store')
     prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'
@@ -687,6 +835,11 @@ def main():
         sources += tuple(ROOT/'scripts'/path for path in (
             'releasectl.py', 'verify-release-bundle.py', 'verify-remote-release-bundle.py',
         ))
+    if args.savefiles:
+        sources += tuple(ROOT/path for path in (
+            'scripts/portal_probe.py', 'scripts/portal_backend.py', 'scripts/portal_ui.py',
+            'files/Chooser.qml', 'files/chooser.py',
+        ))
     result = dict(checks=[], passed=False, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
@@ -699,9 +852,7 @@ def main():
     try:
         with sync_playwright() as playwright:
             if args.orca_runtime:
-                firefox = args.firefox_executable.resolve() if args.firefox_executable else None
-                result.update(orca_session(base, playwright, args.orca_runtime, record, firefox, result,
-                                           args.graphics_fault))
+                result.update(orca_session(base, playwright, record, result, args))
             elif args.bundle_store:
                 result.update(bundle_session(base, playwright, args.bundle_store.resolve(strict=True),
                                              args.bundle or 'after', record))
