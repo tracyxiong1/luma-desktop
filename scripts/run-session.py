@@ -1278,6 +1278,7 @@ def main():
         remote_circuit_open = initial_remote_status in ('restart_limited', 'source_blocked')
         core_probe_sent_ns = None
         core_probe_written = False
+        core_watchdog_observation_gap = None
         next_core_probe_ns = last_core_check_ns = time.monotonic_ns()
         while True:
             if usage_process and manifest['usage_time_pid'] is not None and usage_process.poll() is not None:
@@ -1332,8 +1333,9 @@ def main():
                 if manifest['widgets'] != widget_state:
                     manifest['widgets'] = widget_state
                     save_manifest()
-            core_check_gap_ns = now_ns - last_core_check_ns
-            last_core_check_ns = now_ns
+            core_check_ns = time.monotonic_ns()
+            core_check_gap_ns = core_check_ns - last_core_check_ns
+            last_core_check_ns = core_check_ns
             if core_probe_sent_ns is not None:
                 try:
                     response = core_health.recv(2)
@@ -1342,23 +1344,34 @@ def main():
                 if response == b'A':
                     next_core_probe_ns = core_probe_sent_ns + PROBE_INTERVAL_NS
                     core_probe_sent_ns = None
-                elif now_ns - core_probe_sent_ns >= CORE_PROBE_TIMEOUT_NS:
+                    core_watchdog_observation_gap = None
+                elif core_watchdog_observation_gap is None and core_check_gap_ns >= PROBE_INTERVAL_NS:
+                    # The observer itself was absent for an entire probe interval.
+                    # Keep the outstanding probe and give it one observed window.
+                    core_watchdog_observation_gap = dict(
+                        probe_sent_ns=core_probe_sent_ns, observed_ns=core_check_ns,
+                        gap_ns=core_check_gap_ns, deadline_ns=core_check_ns + CORE_PROBE_TIMEOUT_NS)
+                    manifest['core_watchdog_observation_gap'] = core_watchdog_observation_gap
+                    save_manifest()
+                elif core_check_ns >= (core_watchdog_observation_gap['deadline_ns'] if core_watchdog_observation_gap
+                                       else core_probe_sent_ns + CORE_PROBE_TIMEOUT_NS):
                     core_unresponsive = True
                     manifest['session_failure'] = dict(component='compositor', pid=compositor.pid,
                                                        reason='health_timeout', probe_sent_ns=core_probe_sent_ns,
-                                                       probe_written=core_probe_written, detected_ns=now_ns,
-                                                       supervisor_check_gap_ns=core_check_gap_ns)
+                                                       probe_written=core_probe_written, detected_ns=core_check_ns,
+                                                       supervisor_check_gap_ns=core_check_gap_ns,
+                                                       observation_gap=core_watchdog_observation_gap)
                     try:
                         manifest['session_failure']['process_sample'] = stalled_compositor_sample(compositor.pid)
                     finally:
                         compositor.kill()
                     raise RuntimeError("Compositor event loop did not answer its watchdog probe")
-            elif now_ns >= next_core_probe_ns:
+            elif core_check_ns >= next_core_probe_ns:
                 try:
                     core_probe_written = core_health.send(b'P') == 1
                 except (BlockingIOError, ConnectionError):
                     core_probe_written = False
-                core_probe_sent_ns = now_ns
+                core_probe_sent_ns = core_check_ns
             if logind_monitor and manifest['logind_lock_pid'] is not None and logind_monitor.poll() is not None:
                 manifest['logind_lock_pid'] = None
                 manifest['logind_lock_exit_code'] = logind_monitor.returncode
