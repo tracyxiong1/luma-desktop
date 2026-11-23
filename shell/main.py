@@ -2239,7 +2239,8 @@ def main():
         engine.rootContext().setContextProperty("desktop", desktop)
         engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop, AudioDeviceModel(desktop)))
         engine.rootContext().setContextProperty(
-            "bluetoothStatus", BluetoothStatus(desktop, BluetoothAdapterModel(desktop), BluetoothDeviceModel(desktop)))
+            "bluetoothStatus", BluetoothStatus(
+                desktop, BluetoothAdapterModel(desktop), BluetoothDeviceModel(desktop), BluetoothDeviceModel(desktop)))
         engine.rootContext().setContextProperty("networkStatus", NetworkStatus(desktop))
         engine.rootContext().setContextProperty("powerStatus", PowerStatus(desktop))
         engine.rootContext().setContextProperty("powerProfiles", PowerProfiles(desktop))

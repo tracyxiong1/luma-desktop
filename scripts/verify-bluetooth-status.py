@@ -70,11 +70,11 @@ class BluezFixture:
         self.processes.append(bus)
         wait(lambda: self.socket.exists() and bus.poll() is None, 'private BlueZ test bus')
 
-    def publish(self, owner, objects, *, tag='', hold=False, invalid=False, power='', scan='', pair=''):
+    def publish(self, owner, objects, *, tag='', hold=False, invalid=False, power='', scan='', pair='', manage=''):
         path = self.directory/f'{owner}.json'
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(objects=objects, hold=hold, tag=tag, invalid=invalid,
-                                             power=power, scan=scan, pair=pair)))
+                                             power=power, scan=scan, pair=pair, manage=manage)))
         temporary.replace(path)
         return path
 
@@ -156,6 +156,9 @@ def exercise(desk, a11y, fixture, record, mode):
         return
     if mode == 'pair':
         exercise_pair(desk, a11y, fixture, record, open_controls, close_controls)
+        return
+    if mode == 'manage':
+        exercise_manage(desk, a11y, fixture, record, open_controls, close_controls)
         return
     record('an unowned BlueZ name is distinguishable from an absent adapter')
 
@@ -736,6 +739,195 @@ def exercise_pair(desk, a11y, fixture, record, open_controls, close_controls):
     record('replacing BlueZ withdraws the old prompt and cancels only the old owner on the scaled desktop')
 
 
+def exercise_manage(desk, a11y, fixture, record, open_controls, close_controls):
+    send = desk.send
+    headset, trackpad, blocked = A+'/dev_01', B+'/dev_02', A+'/dev_03'
+
+    def bond(parent, alias, suffix, *, restricted=False):
+        props = device(parent, False, alias)
+        props[DEVICE].update(Address=['s', '02:00:00:00:01:'+suffix], AddressType=['s', 'public'],
+                             Paired=['b', True], Blocked=['b', restricted])
+        return props
+
+    objects = {A: adapter(True, '02:00:00:00:00:01', 'Desk radio'),
+               B: adapter(False, '02:00:00:00:00:02', 'Travel radio'),
+               headset: bond(A, 'Demo headset', '01'), trackpad: bond(B, 'Travel trackpad', '02'),
+               blocked: bond(A, 'Blocked speaker', '03', restricted=True),
+               A+'/dev_04': device(A, False, 'Unpaired mouse')}
+    source = fixture.serve('manager', objects)
+
+    def point(name):
+        x, y, w, h = a11y.node(name, 'push button')['rect']
+        scale = desk.state()['outputs'][0]['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def click(name):
+        send('mousemove', *point(name), 'click', 1)
+
+    def open_bonds():
+        click('Bluetooth adapters')
+        click('Paired Devices')
+        a11y.node('Paired devices', 'heading')
+        a11y.node('Back to Bluetooth adapters', 'push button', focused=True)
+
+    def enter(name, adapter='hci0', status='Disconnected'):
+        click(f'Manage {name} ({adapter}) · {status}')
+        a11y.node(name, 'heading')
+        a11y.node('Back to Paired Devices', 'push button', focused=True)
+
+    def leave():
+        click('Back to Paired Devices')
+        a11y.node('Back to Bluetooth adapters', 'push button', focused=True)
+
+    def methods(owner='manager'):
+        return [(row['method'], row['path'], row['destination_path']) for row in fixture.events(owner, 'manage')]
+
+    open_bonds()
+    a11y.node('Manage Demo headset (hci0) · Disconnected', 'push button')
+    a11y.node('Manage Travel trackpad (hci1) · Disconnected', 'push button')
+    assert not a11y.find('Manage Unpaired mouse (hci0) · Disconnected')
+    assert not fixture.events('manager', 'scan-start')
+    enter('Blocked speaker')
+    a11y.node('Desk radio (hci0) · Blocked', 'label')
+    assert 'enabled' not in a11y.node('Connect', 'push button')['states']
+    leave()
+    record('bonded devices are available without scanning and a blocked device cannot be connected')
+
+    enter('Demo headset')
+    if desk.remote:
+        a11y.press('Connect', 'push button')
+        assert not methods()
+    send('key', 'Tab')
+    a11y.node('Connect', 'push button', focused=True)
+    send('key', 'space')
+    a11y.node('Device connected.', 'label')
+    a11y.node('Disconnect', 'push button')
+    leave()
+    enter('Demo headset', status='Connected')
+    if desk.remote:
+        click('Disconnect')
+    else:
+        a11y.press('Disconnect', 'push button')
+    a11y.node('Device disconnected.', 'label')
+    a11y.node('Connect', 'push button')
+    assert methods() == [('Connect',headset,headset),('Disconnect',headset,headset)]
+    record('keyboard connects and native accessibility or authenticated pointer disconnects the same device')
+
+    fixture.publish('manager', objects, tag='ack', manage='ack')
+    click('Connect')
+    a11y.node('Could not confirm the Bluetooth change.', 'label')
+    a11y.node('Desk radio (hci0) · Disconnected', 'label')
+    fixture.publish('manager', objects, tag='denied', manage='deny')
+    click('Connect')
+    a11y.node('Permission denied for this Bluetooth operation.', 'label')
+    a11y.node('Desk radio (hci0) · Disconnected', 'label')
+    assert methods()[-2:] == [('Connect',headset,headset)] * 2
+    leave()
+    record('authorization errors and unchanged readback keep the actual disconnected state')
+
+    count = len(methods())
+    enter('Travel trackpad', adapter='hci1')
+    a11y.node('Travel radio (hci1) · Bluetooth off', 'label')
+    assert 'enabled' not in a11y.node('Connect', 'push button')['states']
+    click('Forget Device…')
+    a11y.node('Keep Device', 'push button', focused=True)
+    send('key', 'space')
+    a11y.node('Forget Device…', 'push button')
+    assert len(methods()) == count
+    click('Forget Device…')
+    close_controls()
+    assert len(methods()) == count
+    record('keeping a device or leaving the panel abandons the explicit forget confirmation')
+
+    open_controls()
+    open_bonds()
+    enter('Travel trackpad', adapter='hci1')
+    if desk.remote:
+        click('Forget Device…')
+        a11y.press('Forget', 'push button')
+        a11y.node('Forget Device…', 'push button')
+        assert len(methods()) == count
+
+    fixture.publish('manager', objects, tag='preflight-prior')
+    wait(lambda: fixture.observed('manager', 'sent', 'preflight-prior'), 'previous paired device state was polled')
+    click('Forget Device…')
+    send('mousemove', *point('Forget'), 'mousedown', 1)
+    wait(lambda: (item := a11y.find('Forget', 'push button')) and 'pressed' in item['states'],
+         'the original confirmation was pressed')
+    objects[trackpad] = bond(B, 'Travel trackpad', '06')
+    fixture.publish('manager', objects, tag='before-remove')
+    send('mouseup', 1)
+    a11y.node('Bluetooth device unavailable.', 'label')
+    assert fixture.observed('manager', 'sent', 'before-remove') and len(methods()) == count
+    leave()
+    record('identity checks reject a device replacement between the confirmation press and D-Bus removal')
+
+    enter('Travel trackpad', adapter='hci1')
+    fixture.publish('manager', objects, tag='forget')
+    click('Forget Device…')
+    a11y.node('Keep Device', 'push button', focused=True)
+    send('key', 'Tab')
+    a11y.node('Forget', 'push button', focused=True)
+    send('key', 'space')
+    a11y.node('Device forgotten.', 'label')
+    assert methods()[-1] == ('RemoveDevice',trackpad,B)
+    objects.pop(trackpad)
+    leave()
+    assert not a11y.find('Manage Travel trackpad (hci1) · Disconnected')
+    a11y.node('Manage Demo headset (hci0) · Disconnected', 'push button')
+    record('confirmed forget removes the selected adapter’s bond even when its radio is off')
+
+    enter('Demo headset')
+    click('Forget Device…')
+    send('mousemove', *point('Forget'), 'mousedown', 1)
+    wait(lambda: (item := a11y.find('Forget', 'push button')) and 'pressed' in item['states'],
+         'the original forget confirmation has a held press')
+    objects[headset] = bond(A, 'Replacement headset', '05')
+    count = len(methods())
+    fixture.publish('manager', objects, tag='reuse')
+    a11y.node('Bluetooth device unavailable.', 'label')
+    send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'the old pointer release drains')
+    assert len(methods()) == count
+    leave()
+    a11y.node('Manage Replacement headset (hci0) · Disconnected', 'push button')
+    record('reuse of the same object path invalidates a held forget confirmation')
+
+    enter('Replacement headset')
+    fixture.publish('manager', objects, tag='old-owner', manage='hold')
+    click('Connect')
+    wait(lambda: any(item['tag']=='old-owner' for item in fixture.events('manager','manage')),
+         'the old BlueZ owner holds the Connect reply')
+    fresh = fixture.serve('new-manager', objects)
+    wait(lambda: fixture.ready('new-manager'), 'replacement service owns BlueZ')
+    a11y.node('Bluetooth device unavailable.', 'label')
+    (fixture.directory/'manager.manage-release').touch()
+    wait(lambda: fixture.events('manager','manage-replied'), 'only the old owner replies to the accepted call')
+    assert not methods('new-manager')
+    leave()
+    close_controls()
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 640 and desk.state()['outputs'][0]['scale'] == 1.5,
+             'real narrow remote output')
+    open_controls()
+    open_bonds()
+    wait(lambda: (item := a11y.find('Manage Replacement headset (hci0) · Disconnected', 'push button'))
+         and 'enabled' in item['states'], 'fresh management after BlueZ replacement')
+    enter('Replacement headset')
+    click('Connect')
+    a11y.node('Device connected.', 'label')
+    assert methods('new-manager') == [('Connect',headset,headset)]
+    x, y, width, height = a11y.node('Forget Device…','push button')['rect']
+    output = desk.state()['outputs'][0]
+    assert 0 <= x < x+width <= output['width'] and 0 <= y < y+height <= output['height']
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'bluetooth-manage.png',
+            desk.session['host_window'])
+    assert source.poll() is None and fresh.poll() is None
+    close_controls()
+    record('a late original reply does not act on the new owner, and a new deliberate action reconnects')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -743,6 +935,7 @@ def main():
     mode.add_argument('--power', action='store_true', help='verify adapter power controls on a private BlueZ socket')
     mode.add_argument('--scan', action='store_true', help='verify device discovery on a private BlueZ socket')
     mode.add_argument('--pair', action='store_true', help='verify pairing and the scoped agent on a private BlueZ socket')
+    mode.add_argument('--manage', action='store_true', help='verify paired-device management on a private BlueZ socket')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -754,7 +947,7 @@ def main():
         options = dict(session_root=product, extra_args=(),
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
-    mode = 'power' if args.power else 'scan' if args.scan else 'pair' if args.pair else 'status'
+    mode = next((name for name in ('power', 'scan', 'pair', 'manage') if getattr(args, name)), 'status')
     feature = 'bluetooth-' + mode
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'

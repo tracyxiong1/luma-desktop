@@ -24,10 +24,13 @@ Popup {
     property bool bluetoothOpen: false
     property bool discoveryOpen: false
     property bool pairingOpen: false
+    property bool pairedOpen: false
+    property bool managedOpen: false
     signal clipboardDiagnosticsChanged()
     readonly property var clipboard: bridge.clipboardHistory
     readonly property var discovery: bluetooth.discovery
     readonly property var pairing: bluetooth.pairing
+    readonly property var management: bluetooth.management
     readonly property var nativeMenuWindow: contentItem.Window.window
     property string lockRequest: ""
     property bool lockRejected: false
@@ -86,9 +89,12 @@ Popup {
     onClosed: {
         closeClipboard()
         pairingOpen = false
+        managedOpen = false
+        pairedOpen = false
         discoveryOpen = false
         bluetoothOpen = false
         bluetooth.clearPairing()
+        bluetooth.clearManagement()
         bluetooth.clearDiscovery()
         devicesExpanded = false
         lockRequest = ""
@@ -265,10 +271,14 @@ Popup {
     background: PopupBackdrop { appearance: theme }
     contentItem: Item {
         implicitWidth: controls.clipboardOpen ? clipboardPage.implicitWidth
+            : controls.managedOpen ? managedPage.implicitWidth
+            : controls.pairedOpen ? pairedPage.implicitWidth
             : controls.pairingOpen ? pairingPage.implicitWidth
             : controls.discoveryOpen ? discoveryPage.implicitWidth
             : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
         implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
+            : controls.managedOpen ? managedPage.implicitHeight
+            : controls.pairedOpen ? pairedPage.implicitHeight
             : controls.pairingOpen ? pairingPage.implicitHeight
             : controls.discoveryOpen ? discoveryPage.implicitHeight
             : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
@@ -288,7 +298,7 @@ Popup {
         id: bluetoothPage
         parent: controls.contentItem
         width: parent.width
-        visible: controls.bluetoothOpen && !controls.discoveryOpen
+        visible: controls.bluetoothOpen && !controls.discoveryOpen && !controls.pairedOpen
         spacing: theme.tokens.space.sm
         RowLayout {
             Layout.fillWidth: true
@@ -389,6 +399,229 @@ Popup {
             color: controls.radio.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             onTextChanged: if (visible && controls.bluetoothOpen && controls.radio.error)
                 Accessible.announce(text, Accessible.Polite)
+        }
+        ReceiptButton {
+            id: pairedEntry
+            Layout.fillWidth: true
+            text: qsTr("Paired Devices")
+            onSubmit: {
+                controls.pairedOpen = true
+                pairedBack.forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
+    }
+    ColumnLayout {
+        id: pairedPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.pairedOpen && !controls.managedOpen
+        spacing: theme.tokens.space.sm
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: pairedBack
+                text: qsTr("Back")
+                Accessible.name: qsTr("Back to Bluetooth adapters")
+                onSubmit: {
+                    controls.pairedOpen = false
+                    pairedEntry.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            Label {
+                text: qsTr("Paired devices")
+                Accessible.role: Accessible.Heading
+                color: theme.tokens.colors.text
+                font.bold: true
+            }
+        }
+        Label {
+            visible: controls.management.count === 0
+            text: controls.radio.status === "loading" ? qsTr("Checking Bluetooth status…")
+                : controls.radio.status === "unavailable" ? qsTr("Bluetooth service unavailable")
+                : qsTr("No paired devices")
+            color: theme.tokens.colors.muted
+        }
+        ScrollView {
+            id: pairedScroll
+            visible: controls.management.count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(pairedRows.implicitHeight, 220,
+                Math.max(40, controls.bridge.outputHeight - 200))
+            contentWidth: availableWidth
+            clip: true
+            focusPolicy: Qt.NoFocus
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                id: pairedRows
+                width: pairedScroll.availableWidth
+                spacing: theme.tokens.space.xs
+                Repeater {
+                    model: controls.bluetooth.pairedDevices
+                    ReceiptButton {
+                        required property var bluetoothDevice
+                        width: pairedRows.width
+                        enabled: !controls.management.busy
+                        text: bluetoothDevice.connected ? qsTr("%1 (%2) · Connected")
+                            .arg(bluetoothDevice.name).arg(bluetoothDevice.adapter_label)
+                            : qsTr("%1 (%2) · Disconnected").arg(bluetoothDevice.name).arg(bluetoothDevice.adapter_label)
+                        Accessible.name: qsTr("Manage %1").arg(text)
+                        targetRevision: bluetoothDevice.token
+                        onSubmit: {
+                            if (controls.bluetooth.selectPairedDevice(bluetoothDevice.id, bluetoothDevice.token)) {
+                                controls.managedOpen = true
+                                managedBack.forceActiveFocus(Qt.TabFocusReason)
+                            }
+                        }
+                        onActiveFocusChanged: if (activeFocus) {
+                            const flick = pairedScroll.contentItem
+                            if (y < flick.contentY) flick.contentY = y
+                            else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ColumnLayout {
+        id: managedPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.managedOpen
+        spacing: theme.tokens.space.sm
+        property string forgetToken: ""
+        readonly property var target: controls.management.target
+        readonly property bool confirming: forgetToken.length > 0 && target.token === forgetToken
+        onVisibleChanged: if (!visible) forgetToken = ""
+        Connections {
+            target: controls.bluetooth
+            function onManagementChanged() {
+                if (managedPage.forgetToken.length && !managedPage.confirming) {
+                    managedPage.forgetToken = ""
+                    controls.bluetooth.cancelForget()
+                    if (managedPage.visible) managedBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+                if (managedPage.visible && !managedPage.target.token)
+                    managedBack.forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: managedBack
+                text: qsTr("Back")
+                Accessible.name: qsTr("Back to Paired Devices")
+                onSubmit: {
+                    controls.bluetooth.clearManagement()
+                    controls.managedOpen = false
+                    pairedBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: managedPage.target.name ?? controls.management.name
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                Accessible.role: Accessible.Heading
+                color: theme.tokens.colors.text
+                font.bold: true
+            }
+        }
+        Label {
+            visible: !!managedPage.target.token
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: {
+                const target = managedPage.target
+                if (!target.token) return ""
+                const adapter = target.adapter_name ? qsTr("%1 (%2)").arg(target.adapter_name).arg(target.adapter_label)
+                    : target.adapter_label
+                if (!target.powered) return qsTr("%1 · Bluetooth off").arg(adapter)
+                if (target.blocked) return qsTr("%1 · Blocked").arg(adapter)
+                return target.connected ? qsTr("%1 · Connected").arg(adapter) : qsTr("%1 · Disconnected").arg(adapter)
+            }
+            color: theme.tokens.colors.muted
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !!managedPage.target.token && !managedPage.confirming
+            ReceiptButton {
+                Layout.fillWidth: true
+                readonly property string operation: managedPage.target.connected ? "disconnect" : "connect"
+                text: operation === "disconnect" ? qsTr("Disconnect") : qsTr("Connect")
+                enabled: !controls.management.busy && managedPage.target.powered === true
+                    && (operation === "disconnect" || managedPage.target.blocked === false)
+                targetRevision: [controls.radio.revision, managedPage.target.token, operation].join("/")
+                onSubmit: accessible => controls.bluetooth.managePairedDevice(
+                    controls, operation, managedPage.target.token, controls.radio.revision, accessible)
+            }
+            ReceiptButton {
+                Layout.fillWidth: true
+                text: qsTr("Forget Device…")
+                enabled: !controls.management.busy
+                targetRevision: managedPage.target.token ?? ""
+                onSubmit: accessible => {
+                    if (controls.bluetooth.prepareForget(
+                            controls, managedPage.target.token, controls.radio.revision, accessible)) {
+                        managedPage.forgetToken = managedPage.target.token
+                        keepDevice.forceActiveFocus(Qt.TabFocusReason)
+                    }
+                }
+            }
+        }
+        Label {
+            visible: managedPage.confirming
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("You’ll need to pair this device again before reconnecting.")
+            color: theme.tokens.colors.text
+        }
+        RowLayout {
+            visible: managedPage.confirming
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: keepDevice
+                Layout.fillWidth: true
+                text: qsTr("Keep Device")
+                onSubmit: {
+                    controls.bluetooth.cancelForget()
+                    managedPage.forgetToken = ""
+                    managedBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            ReceiptButton {
+                Layout.fillWidth: true
+                text: qsTr("Forget")
+                targetRevision: [controls.radio.revision, managedPage.forgetToken].join("/")
+                onSubmit: accessible => {
+                    if (!managedPage.confirming) return
+                    controls.bluetooth.managePairedDevice(
+                        controls, "forget", managedPage.forgetToken, controls.radio.revision, accessible)
+                    controls.bluetooth.cancelForget()
+                    managedPage.forgetToken = ""
+                    managedBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+        }
+        Label {
+            id: managementStatus
+            Layout.fillWidth: true
+            visible: text.length > 0
+            wrapMode: Text.WordWrap
+            color: theme.tokens.colors.muted
+            text: {
+                switch (controls.management.state) {
+                case "working": return qsTr("Updating Bluetooth device…")
+                case "connect": return qsTr("Device connected.")
+                case "disconnect": return qsTr("Device disconnected.")
+                case "forget": return qsTr("Device forgotten.")
+                case "denied": return qsTr("Permission denied for this Bluetooth operation.")
+                case "failed": return qsTr("Could not confirm the Bluetooth change.")
+                case "changed": return qsTr("Bluetooth device unavailable.")
+                default: return managedPage.target.token ? "" : qsTr("Bluetooth device unavailable.")
+                }
+            }
+            onTextChanged: if (managedPage.visible && visible) Accessible.announce(managementStatus.text, Accessible.Polite)
         }
     }
     ColumnLayout {

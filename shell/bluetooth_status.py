@@ -6,7 +6,8 @@ import threading
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
-from bluez import ADAPTER, DEVICE, MANAGER, SERVICE, adapter_rows, current_owner, managed_objects, property_value
+from bluez import (ADAPTER, DEVICE, MANAGER, SERVICE, adapter_rows, change_device, current_owner,
+                   managed_objects, paired_devices, property_value)
 from bluetooth_pairing import PairTarget, pair_device
 from system_bus import BUS_ERRORS, call, system_bus
 from system_service_status import DBUS, SystemServiceStatus
@@ -181,8 +182,10 @@ class BluetoothStatus(SystemServiceStatus):
     pairChanged = Signal()
     pairUpdated = Signal(int, object)
     pairFinished = Signal(int, str, object)
+    managementChanged = Signal()
+    managementFinished = Signal(int, object, str)
 
-    def __init__(self, desktop, model, devices):
+    def __init__(self, desktop, model, devices, known):
         super().__init__(SERVICE, desktop, address=os.environ.get('LUMA_BLUETOOTH_ADDRESS'))
         self.desktop = desktop
         self._model = model
@@ -209,6 +212,13 @@ class BluetoothStatus(SystemServiceStatus):
         self._pair_commands = None
         self.pairUpdated.connect(self._pair_update)
         self.pairFinished.connect(self._pair_finished)
+        self._known = known
+        self._managed = None
+        self._managed_owner = None
+        self._management_state = ''
+        self._management_stop = None
+        self._forget_intent = None
+        self.managementFinished.connect(self._management_finished)
 
     @Property(QObject, constant=True)
     def adapters(self):
@@ -217,6 +227,10 @@ class BluetoothStatus(SystemServiceStatus):
     @Property(QObject, constant=True)
     def devices(self):
         return self._devices
+
+    @Property(QObject, constant=True)
+    def pairedDevices(self):
+        return self._known
 
     @Property('QVariantMap', notify=scanChanged)
     def discovery(self):
@@ -229,6 +243,11 @@ class BluetoothStatus(SystemServiceStatus):
     @Property('QVariantMap', notify=pairChanged)
     def pairing(self):
         return dict(self._pair_state, busy=self._pair_stop is not None, serial=str(self._pair_serial))
+
+    @Property('QVariantMap', notify=managementChanged)
+    def management(self):
+        return dict(target=self._current_managed() or {}, name=self._managed['name'] if self._managed else '',
+                    state=self._management_state, busy=self._management_stop is not None, count=len(self._known.rows))
 
     def _writable(self):
         return bool(self._address or self.desktop._dock_actions.native_accessibility)
@@ -248,6 +267,14 @@ class BluetoothStatus(SystemServiceStatus):
         self._error = ''
         self._clear_scan('changed' if self._scan_target else 'idle')
         self._clear_pair('changed')
+        self._known.update([])
+        self._managed_owner = None
+        self._forget_intent = None
+        if self._management_stop is not None:
+            self._management_stop.set()
+        if self._managed:
+            self._management_state = 'changed'
+        self.managementChanged.emit()
 
     def _resolved(self, owner):
         if self._owner and owner != self._owner:
@@ -256,11 +283,12 @@ class BluetoothStatus(SystemServiceStatus):
         super()._resolved(owner)
 
     def _refresh(self):
-        if not self._reading:
+        if not self._reading and self._management_stop is None:
             super()._refresh()
 
     def refresh_service(self):
-        self._start()
+        if self._management_stop is None:
+            self._start()
 
     def _action_opening(self, popup, revision, accessible):
         if (not self._active or not self._owner or revision != str(self._revision)
@@ -277,7 +305,7 @@ class BluetoothStatus(SystemServiceStatus):
     @Slot(QObject, str, str, bool)
     def togglePower(self, popup, path, revision, accessible):
         target = self._adapters.get(path)
-        if not target or self._scan_stop is not None or self._pair_stop is not None:
+        if not target or any(item is not None for item in (self._scan_stop, self._pair_stop, self._management_stop)):
             return
         opening = self._action_opening(popup, revision, accessible)
         if not opening:
@@ -293,7 +321,8 @@ class BluetoothStatus(SystemServiceStatus):
     @Slot(QObject, str, str, bool, result=bool)
     def startDiscovery(self, popup, path, revision, accessible):
         target = self._adapters.get(path)
-        if (not target or not target.powered or self._scan_stop is not None or self._pair_stop is not None
+        if (not target or not target.powered
+                or any(item is not None for item in (self._scan_stop, self._pair_stop, self._management_stop))
                 or not self._action_opening(popup, revision, accessible)):
             return False
         self._scan_target = target
@@ -358,7 +387,8 @@ class BluetoothStatus(SystemServiceStatus):
     @Slot(QObject, str, str, str, str, bool, result=bool)
     def startPairing(self, popup, path, address, scan_serial, revision, accessible):
         adapter = self._scan_target
-        if not adapter or self._pair_stop is not None or scan_serial != str(self._scan_serial):
+        if (not adapter or self._pair_stop is not None or self._management_stop is not None
+                or scan_serial != str(self._scan_serial)):
             return False
         current = self._adapters.get(adapter.path)
         device = next((row for row in self._devices.rows if row['id'] == path), None)
@@ -459,6 +489,95 @@ class BluetoothStatus(SystemServiceStatus):
         self._pair_commands = None
         self.pairChanged.emit()
 
+    @Slot(str, str, result=bool)
+    def selectPairedDevice(self, path, token):
+        if not self._active or not self._owner or self._management_stop is not None:
+            return False
+        row = next((item for item in self._known.rows if item['id'] == path and item['token'] == token), None)
+        if not row:
+            return False
+        self._managed = row
+        self._managed_owner = self._owner
+        self._management_state = ''
+        self._forget_intent = None
+        self.managementChanged.emit()
+        return True
+
+    def _current_managed(self):
+        if not self._managed or not self._owner or self._managed_owner != self._owner:
+            return None
+        return next((row for row in self._known.rows if row['token'] == self._managed['token']), None)
+
+    @Slot()
+    def clearManagement(self):
+        self._managed = None
+        self._managed_owner = None
+        self._management_state = ''
+        self._forget_intent = None
+        if self._management_stop is not None:
+            self._management_stop.set()
+        self.managementChanged.emit()
+
+    @Slot(QObject, str, str, bool, result=bool)
+    def prepareForget(self, popup, token, revision, accessible):
+        target = self._current_managed()
+        if not target or token != target['token'] or self._management_stop is not None:
+            return False
+        opening = self._action_opening(popup, revision, accessible)
+        if not opening:
+            return False
+        self._forget_intent = (token, self._owner, opening)
+        return True
+
+    @Slot()
+    def cancelForget(self):
+        self._forget_intent = None
+
+    @Slot(QObject, str, str, str, bool)
+    def managePairedDevice(self, popup, operation, token, revision, accessible):
+        target = self._current_managed()
+        if (not target or target['token'] != token or operation not in ('connect', 'disconnect', 'forget')
+                or any(item is not None for item in (self._scan_stop, self._pair_stop, self._management_stop))):
+            return
+        if operation != 'forget':
+            if (not target['powered'] or target['connected'] is (operation == 'connect')
+                    or (operation == 'connect' and target['blocked'])):
+                return
+        opening = self._action_opening(popup, revision, accessible)
+        if not opening:
+            return
+        if operation == 'forget' and self._forget_intent != (token, self._owner, opening):
+            return
+        self._forget_intent = None
+        self._generation += 1  # Retire a read that could still contain the old device status.
+        self._management_stop = threading.Event()
+        self._management_state = 'working'
+        self.managementChanged.emit()
+        threading.Thread(target=self._manage_device, name='luma-bluetooth-device',
+                         args=(self._owner, self._generation, target, operation, self._management_stop),
+                         daemon=True).start()
+
+    def _manage_device(self, owner, generation, target, operation, stopping):
+        try:
+            objects, state = asyncio.run(change_device(self._address, owner, target, operation, stopping))
+        except BUS_ERRORS:
+            objects, state = None, 'failed'
+        self.managementFinished.emit(generation, objects, state)
+
+    @Slot(int, object, str)
+    def _management_finished(self, generation, objects, state):
+        self._management_stop = None
+        if generation == self._generation:
+            if self._managed:
+                self._management_state = state
+            if objects is not None:
+                self._apply_snapshot(objects)
+            else:
+                self._refresh()
+        else:
+            self._refresh()
+        self.managementChanged.emit()
+
     def _start(self, expected=None):
         self._reading = True
         threading.Thread(target=self._snapshot, args=(self._owner, self._generation, expected),
@@ -489,6 +608,11 @@ class BluetoothStatus(SystemServiceStatus):
         if writing or queued:
             self._changing = False
             self._error = error
+        self._apply_snapshot(objects, adapters)
+
+    def _apply_snapshot(self, objects, adapters=None):
+        if adapters is None:
+            adapters = adapter_rows(objects or {})
         if adapters != self._adapters:
             self._adapters = adapters
             self._revision += 1
@@ -502,4 +626,14 @@ class BluetoothStatus(SystemServiceStatus):
                     self._clear_pair('changed')
                 else:
                     self.scanChanged.emit()
+        known = paired_devices(objects or {}, adapters)
+        if known != self._known.rows:
+            self._known.update(known)
+            selected = self._current_managed()
+            if self._managed and not selected and self._management_state != 'forget':
+                self._management_state = 'changed'
+            elif selected and ((self._management_state == 'connect' and not selected['connected'])
+                               or (self._management_state == 'disconnect' and selected['connected'])):
+                self._management_state = ''
+            self.managementChanged.emit()
         self._publish(**(read_view(objects) if objects is not None else dict(status='unavailable')))

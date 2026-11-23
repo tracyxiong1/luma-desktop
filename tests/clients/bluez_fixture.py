@@ -96,6 +96,49 @@ async def serve(address, snapshot, observations):
                     if key[0] == name:
                         pairs.pop(key).cancel()
             return None
+        if (message.message_type == MessageType.METHOD_CALL
+                and ((message.interface == DEVICE and message.member in ('Connect', 'Disconnect'))
+                     or (message.interface == ADAPTER and message.member == 'RemoveDevice'))):
+            current = json.loads(snapshot.read_text())
+            removing = message.member == 'RemoveDevice'
+            expected_signature = 'o' if removing else ''
+            if message.signature != expected_signature:
+                return Message.new_error(message, 'org.bluez.Error.InvalidArguments', 'Invalid fixture signature')
+            path = message.body[0] if removing else message.path
+            target = current['objects'].get(path, {}).get(DEVICE)
+            if (not target or target.get('Paired') != ['b', True]
+                    or (removing and target.get('Adapter') != ['o', message.path])):
+                return Message.new_error(message, 'org.bluez.Error.InvalidArguments', 'Unknown paired fixture device')
+            observe('manage', current, method=message.member, path=path, sender=message.sender,
+                    destination_path=message.path)
+            if current.get('manage') == 'deny':
+                return Message.new_error(message, 'org.bluez.Error.NotAuthorized', 'Fixture refuses the operation')
+            if current.get('manage') == 'ack':
+                return Message.new_method_return(message)
+
+            def apply():
+                latest = json.loads(snapshot.read_text())
+                if removing:
+                    del latest['objects'][path]
+                else:
+                    latest['objects'][path][DEVICE]['Connected'] = ['b', message.member == 'Connect']
+                temporary = snapshot.with_suffix('.managed')
+                temporary.write_text(json.dumps(latest))
+                temporary.replace(snapshot)
+                return Message.new_method_return(message)
+
+            if current.get('manage') == 'hold':
+                async def answer_management():
+                    while not snapshot.with_suffix('.manage-release').exists():
+                        await asyncio.sleep(.02)
+                    bus.send(apply())
+                    observe('manage-replied', current, method=message.member, path=path, sender=message.sender)
+
+                task = asyncio.create_task(answer_management())
+                responses.add(task)
+                task.add_done_callback(responses.discard)
+                return True
+            return apply()
         if message.message_type == MessageType.METHOD_CALL and message.interface == AGENT_MANAGER:
             current = json.loads(snapshot.read_text())
             if message.member == 'RegisterAgent' and message.signature == 'os' and message.body[1] == 'KeyboardDisplay':
