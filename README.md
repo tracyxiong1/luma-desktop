@@ -286,6 +286,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 首次加入可见的开放、增强型开放或 WPA2/WPA3 个人网络时，在网络旁选择 **Join…**。密码以遮罩显示。默认使用断开即移除的临时配置。勾选 **Remember Network** 可保存配置并启用自动连接。[首次入网验证](docs/verification/2026-11-24-m3-wifi-join.md)
 
+首次加入隐藏网络时，在所选网卡的网络列表中打开 **Join Hidden Network…**，输入完整 SSID 并选择安全方式。支持开放、增强型开放和 WPA2/WPA3 个人网络。[隐藏 Wi-Fi 验证](docs/verification/2026-11-24-m3-wifi-hidden.md)
+
 在已连接的网络旁选择 **Disconnect**，可结束所选网卡上的当前连接并保留已保存的配置。若另一个配置随后自动连接，列表会显示新连接。[断开 Wi-Fi 验证](docs/verification/2026-11-24-m3-wifi-disconnect.md)
 
 从 **Controls → Saved Wi-Fi Networks** 可查看和忘记已保存的 Wi-Fi 配置。关闭 Wi-Fi、拔下网卡或离开某个网络的覆盖范围时，仍可管理这些配置。确认页会显示配置名和 SSID。[忘记 Wi-Fi 验证](docs/verification/2026-11-24-m3-wifi-forget.md)
