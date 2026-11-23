@@ -39,7 +39,7 @@ from application_recovery import ApplicationRecovery
 from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
-from portal_supervision import PortalProcess
+from portal_supervision import PortalNameOwner, PortalProcess
 from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
 from xwayland_supervision import XwaylandSupervisor
 
@@ -514,6 +514,7 @@ def main():
     core_health = None
     screenshot_portal = None
     portal_worker = portal_launcher = None
+    permission_owner = None
     core_unresponsive = False
     xvfb = None
     backend_paths = None
@@ -1045,7 +1046,11 @@ def main():
             from portal_frontend_build import verify as portal_frontend_binary
             portal_env,portal_prefix=portal_environment(env)
             frontend_binary = portal_frontend_binary()
-            portal_permission=launch([str(portal_prefix/'usr/libexec/xdg-permission-store')], 'portal-permission', portal_env)
+            permission_owner = PortalNameOwner('org.freedesktop.impl.portal.PermissionStore', portal_env)
+            portal_permission = PortalProcess('permission',
+                ['setpriv', '--pdeathsig', 'TERM', str(portal_prefix/'usr/libexec/xdg-permission-store')],
+                portal_env, None, launch, children, run, owner=permission_owner)
+            wait_until(portal_permission.ready, children)
             if args.with_document_portal:
                 from portal_documents import ready as documents_ready
                 portal_documents=launch([str(portal_prefix/'usr/libexec/xdg-document-portal'),'--verbose'], 'portal-documents', portal_env)
@@ -1070,9 +1075,12 @@ def main():
 
         def portal_state():
             if not portal_backend:
-                return dict(portal_status='disabled', portal_backend_pid=None, portal_frontend_pid=None)
-            status = portal_backend.status if portal_backend.status != 'running' else portal_frontend.status
-            return dict(portal_status=status, **portal_backend.state(), **portal_frontend.state())
+                return dict(portal_status='disabled', portal_backend_pid=None, portal_frontend_pid=None,
+                            portal_permission_pid=None)
+            status = next((component.status for component in (portal_permission, portal_backend, portal_frontend)
+                           if component.status != 'running'), 'running')
+            return dict(portal_status=status, **portal_permission.state(), **portal_backend.state(),
+                        **portal_frontend.state())
         remote_generation = 0
         gateway_pids = set()
         remote_environment = None
@@ -1236,7 +1244,6 @@ def main():
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
-                    "portal_permission_pid": portal_permission.pid if portal_permission else None,
                     "portal_documents_pid": portal_documents.pid if portal_documents else None,
                     **portal_state(),
                     "portal_documents": "running" if portal_documents else "not_started",
@@ -1284,19 +1291,19 @@ def main():
                     peer.kill()
                 save_manifest()
             if portal_frontend and manifest['portal_status'] != 'failed':
-                dependencies = {'permission_store': portal_permission}
-                if portal_documents:
-                    dependencies['documents'] = portal_documents
-                exits = {name: process.poll() for name, process in dependencies.items()}
-                if any(code is not None for code in exits.values()):
-                    for managed in (portal_frontend, portal_backend):
+                if portal_documents and portal_documents.poll() is not None:
+                    exits = {'documents': portal_documents.returncode}
+                    for name, managed in (('frontend', portal_frontend), ('backend', portal_backend),
+                                          ('permission_store', portal_permission)):
                         peer = managed.process
-                        exits[managed.component] = peer.poll() if peer is not None else managed.last_exit
+                        exits[name] = peer.poll() if peer is not None else managed.last_exit
                     manifest.update(portal_status='failed', portal_exits=exits)
                     save_manifest()
                 else:
-                    portal_backend.tick()
-                    portal_frontend.tick(enabled=portal_backend.status == 'running')
+                    portal_permission.tick()
+                    permission_ready = portal_permission.status == 'running'
+                    portal_backend.tick(enabled=permission_ready)
+                    portal_frontend.tick(enabled=permission_ready and portal_backend.status == 'running')
                     observed_portal = portal_state()
                     if any(manifest[key] != value for key, value in observed_portal.items()):
                         manifest.update(observed_portal)
@@ -1593,6 +1600,8 @@ def main():
             portal_launcher.close()
         if portal_worker is not None and application_model_worker is None:
             portal_worker.close()
+        if permission_owner is not None:
+            permission_owner.close()
         if supervisor is not None:
             try:
                 if not core_unresponsive and compositor.poll() is None:

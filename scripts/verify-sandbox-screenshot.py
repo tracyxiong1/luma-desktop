@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Verify actual screenshot grants through two filtered sandbox connections."""
 import argparse
+import asyncio
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
 import signal
+import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
 
@@ -14,14 +16,108 @@ from PIL import Image, ImageDraw
 
 from capture import capture
 from control_client import ControlClient
+from document_portal_control import request, sender_pid
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from portal_documents import mount_at
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
+PERMISSION_STORE = 'org.freedesktop.impl.portal.PermissionStore'
+PERMISSION_STORE_PATH = '/org/freedesktop/impl/portal/PermissionStore'
 
 
 class ScreenshotValidation(SandboxValidation):
+    def permission_recovery(self, product):
+        runtime = Path(self.session['runtime'])
+        self.images = runtime/'screenshots'
+        database = self.desktop.run/'data/flatpak/db/documents'
+        manifest_path = self.desktop.run/'session.json'
+        mount = mount_at(runtime/'doc')
+        assert mount and mount['filesystem'] == 'fuse.portal'
+        self.check_identities()
+
+        def lookup(document):
+            permissions, _ = asyncio.run(request(self.session['dbus_address'], PERMISSION_STORE,
+                PERMISSION_STORE_PATH, PERMISSION_STORE, 'Lookup', 'ss', ['documents', document]))
+            return permissions
+
+        def recorded(document, predicate):
+            try:
+                return database.is_file() and predicate(lookup(document))
+            except RuntimeError as error:
+                if error.args[0][0] == 'org.freedesktop.portal.Error.NotFound':
+                    return False
+                raise
+
+        def restart_store():
+            before = json.loads(manifest_path.read_text())
+            pid = sender_pid(self.session, PERMISSION_STORE)
+            assert before['portal_status'] == 'running' and before['portal_permission_pid'] == pid
+            proc = Path('/proc', str(pid))
+            assert proc.joinpath('cwd').resolve(strict=True) == product
+            exe = proc.joinpath('exe').resolve(strict=True)
+            assert exe.name == 'xdg-permission-store' and exe.is_relative_to(product/'.local/portal-builds')
+            assert int(proc.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[1]) == self.session['session_pid']
+            fd = os.pidfd_open(pid)
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+            finally:
+                os.close(fd)
+
+            def replacement():
+                current = json.loads(manifest_path.read_text())
+                return current if (current.get('portal_status') == 'running'
+                                   and current['portal_permission_pid'] != pid) else None
+
+            current = wait(replacement, 'the session resumes with a replacement permission store')
+            new = sender_pid(self.session, PERMISSION_STORE)
+            assert new == current['portal_permission_pid']
+            assert Path('/proc', str(new), 'exe').resolve(strict=True) == exe
+            assert current['portal_last_permission_exit'] == -signal.SIGKILL
+            assert current['portal_permission_restarts'] == before['portal_permission_restarts']+1
+            for field in ('portal_backend_pid', 'portal_frontend_pid', 'portal_documents_pid', 'compositor_pid', 'shell_pid'):
+                assert current[field] == self.session[field]
+            assert mount_at(runtime/'doc') == mount
+            if self.desktop.remote:
+                lease = self.desktop.control.request('remote_input_status')['remote_input']
+                assert lease['phase'] == 'active' and lease['browser_lease'] == self.desktop.remote.lease
+
+        def only_requester_can_read(permissions):
+            return set(permissions) == {self.a.app_id} and 'read' in permissions[self.a.app_id]
+
+        uri, png, document = self.approve()
+        wait(lambda: recorded(document, only_requester_can_read), 'the original sandbox grant reaches Permission Store')
+        # Flush a write on the same table to establish that the original grant
+        # has reached disk, independently of the Document Portal's RAM cache.
+        permissions = lookup(document)[self.a.app_id]
+        asyncio.run(request(self.session['dbus_address'], PERMISSION_STORE, PERMISSION_STORE_PATH,
+                            PERMISSION_STORE, 'SetPermission', 'sbssas',
+                            ['documents', False, document, self.a.app_id, permissions]))
+        self.record('the original screenshot grant is persisted in the private permission database')
+
+        restart_store()
+        assert only_requester_can_read(lookup(document))
+        assert self.access(self.a, 'digest', uri)['sha256'] == sha(png)
+        assert not self.access(self.b, 'digest', uri)['allowed']
+        self.record('the replacement reloads the grant and does not remount the original FUSE filesystem')
+
+        before = sha(database)
+        self.call('RevokePermissions', 'ssas', [document, self.a.app_id, ['read']])
+        assert not self.access(self.a, 'digest', uri)['allowed']
+        wait(lambda: recorded(document, lambda p: 'read' not in p.get(self.a.app_id, ())) and sha(database) != before,
+             'a real revocation reaches the permission database')
+        restart_store()
+        assert 'read' not in lookup(document).get(self.a.app_id, ())
+        assert not self.access(self.a, 'digest', uri)['allowed']
+        self.record('a second store replacement keeps the revocation in force')
+
+        _, _, fresh_document = self.approve(interactive=True)
+        assert fresh_document != document
+        wait(lambda: recorded(fresh_document, only_requester_can_read),
+             'the new interactive screenshot grant reaches the live replacement')
+        self.record('the original frontend and FUSE portal persist a new sandbox grant through the replacement')
+
     def request(self, client, *, interactive=False):
         sequence = client.send('screenshot', interactive=interactive)
         return self.event(client, 'request', sequence)['handle']
@@ -187,9 +283,21 @@ def sha(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--without-document-portal', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--without-document-portal', action='store_true')
+    modes.add_argument('--permission-recovery', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     enter_namespace(Path(__file__).resolve())
+    product, launcher, package = ROOT, None, None
+    if args.installed_bundle:
+        from releasectl import Releases
+        releases = Releases(Path(args.installed_bundle[0]))
+        name = args.installed_bundle[1]
+        product, package = releases.validate(name)
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+        verify_core = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor']
     base = Path(tempfile.mkdtemp(prefix='sandbox-screenshot-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'desktop'
@@ -199,7 +307,7 @@ def main():
         'scripts/document_portal_validation.py', 'scripts/document_portal_probe.py',
         'scripts/document_portal_control.py', 'scripts/portal_sandbox.py', 'scripts/portal_documents.py',
         'scripts/portal_backend.py', 'scripts/portal_screenshot.py', 'scripts/portal_screenshot_ui.py',
-        'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/verify-session-profile.py',
+        'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/verify-session-profile.py', 'scripts/portal_supervision.py',
         'scripts/capture.py', 'scripts/validation.py', 'scripts/validation_remote.py', 'scripts/wallpaper.py',
         'scripts/verify-remote-input-integration.py', 'scripts/display_lease.py', 'scripts/portal_frontend.py',
         'scripts/portal_frontend_build.py', 'scripts/build.sh',
@@ -209,8 +317,10 @@ def main():
     references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in references]
     documents_enabled = not args.without_document_portal
-    result = dict(passed=False, remote_input=args.remote_input, documents_enabled=documents_enabled, checks=[],
-                  sources={str(path.relative_to(ROOT)): sha(path) for path in sources})
+    relative_sources = [path.relative_to(ROOT) for path in sources]
+    result = dict(passed=False, remote_input=args.remote_input, documents_enabled=documents_enabled,
+                  permission_recovery=args.permission_recovery, checks=[],
+                  sources={str(path): sha(product/path) for path in relative_sources})
 
     def record(note):
         result['checks'].append(note)
@@ -218,8 +328,11 @@ def main():
 
     try:
         with helpers['launch'](run, home, None, demo=False, remote=args.remote_input,
-                               extra_args=['--with-document-portal' if documents_enabled else '--with-portal']) as (_, session):
+                               extra_args=['--with-document-portal' if documents_enabled else '--with-portal'],
+                               session_root=product, launcher=launcher) as (_, session):
             result['compositor'] = session['compositor_build']
+            if package:
+                verify_core(session, product, package)
             with Path('/proc', str(session['portal_frontend_pid']), 'exe').open('rb') as binary:
                 result['frontend_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
             if documents_enabled:
@@ -233,7 +346,9 @@ def main():
                     desktop = helpers['Desktop'](run, session, control, remote)
                     suite = ScreenshotValidation(session=session, run=base, result=result, desktop=desktop, record=record)
                     try:
-                        if documents_enabled:
+                        if args.permission_recovery:
+                            suite.permission_recovery(product)
+                        elif documents_enabled:
                             suite.checks()
                         else:
                             suite.documents_unavailable()
@@ -247,6 +362,10 @@ def main():
         result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in references]
         record('the isolated runtime and sandbox processes retire without changing the reference display')
+        if package:
+            assert releases.validate(name)[1] == package
+            result['installed_bundle'] = dict(commit=package['commit'], sealed_after_run=True)
+            record('the installed package passed sealed verification before and after running')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

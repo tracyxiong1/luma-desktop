@@ -1,11 +1,50 @@
 """Restart each portal process while its session-owned dependencies are available."""
+import subprocess
 import time
 
 
+class PortalNameOwner:
+    """Check the launched process owns a private bus name without blocking the supervisor."""
+    def __init__(self, name, environment):
+        self.name, self.environment = name, environment
+        self.query = None
+        self.expected = None
+
+    def ready(self, process):
+        if self.query is None:
+            try:
+                self.query = subprocess.Popen([
+                    'dbus-send', '--session', '--print-reply=literal', '--reply-timeout=500',
+                    '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus',
+                    'org.freedesktop.DBus.GetConnectionUnixProcessID', 'string:'+self.name,
+                ], env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except OSError:
+                return False
+            self.expected = process
+            return False
+        code = self.query.poll()
+        if code is None:
+            return False
+        result = self.query.stdout.read().split()
+        self.query.stdout.close()
+        self.query = None
+        return code == 0 and self.expected is process and result == [b'uint32', str(process.pid).encode()]
+
+    def close(self):
+        if self.query is not None:
+            if self.query.poll() is None:
+                self.query.kill()
+            self.query.wait()
+            self.query.stdout.close()
+            self.query = None
+
+
 class PortalProcess:
-    def __init__(self, component, command, environment, marker, launch, children, run, *, pass_fds=()):
+    def __init__(self, component, command, environment, marker, launch, children, run, *,
+                 pass_fds=(), owner=None):
         self.component, self.command, self.environment = component, command, environment
         self.marker, self.pass_fds = marker, pass_fds
+        self.owner = owner
         self.launch, self.children, self.run = launch, children, run
         self.process = None
         self.last_exit = None
@@ -24,7 +63,8 @@ class PortalProcess:
 
     def ready(self):
         if (self.process is not None and self.process.poll() is None
-                and self.marker in self.log.read_text(errors='replace')):
+                and (self.owner.ready(self.process) if self.owner else
+                     self.marker in self.log.read_text(errors='replace'))):
             self.status = 'running'
             return True
         return False
