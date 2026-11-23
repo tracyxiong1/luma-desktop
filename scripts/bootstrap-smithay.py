@@ -51,7 +51,8 @@ def prepare(name, check):
         archive = LOCAL / 'downloads' / source['archive']
         archive.parent.mkdir(exist_ok=True)
         if not archive.exists() or digest(archive) != source['sha256']:
-            with tempfile.TemporaryDirectory(prefix=name + '-download-', dir=LOCAL) as tmp:
+            # Release staging can share a download cache on another filesystem.
+            with tempfile.TemporaryDirectory(prefix=name + '-download-', dir=archive.parent) as tmp:
                 downloaded = Path(tmp) / source['archive']
                 cached = next((p for p in (LOCAL / 'cargo/registry/cache').glob('*/' + source['archive'])
                                if digest(p) == source['sha256']), None)
