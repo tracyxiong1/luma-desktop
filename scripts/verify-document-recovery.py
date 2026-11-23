@@ -136,8 +136,11 @@ def launch_from_files(desk, files, path):
                          if item['name'] == path.name), None)
     item = wait(row, 'real Files row '+path.name)
     desk.click(desk.window(recovery.FILES), item['geometry'])
-    wait(lambda: recovery.files_state(desk.run).get('ui', {}).get('selectedRows') == [item['index']],
-         'real Files selection')
+    def ready():
+        ui = recovery.files_state(desk.run).get('ui', {})
+        return (ui.get('selectedRows') == [item['index']] and ui.get('listingFocused')
+                and ui.get('nativeFocused'))
+    wait(ready, 'real Files selection has native keyboard focus')
     desk.send('key', 'Return')
 
 
@@ -145,7 +148,8 @@ def open_document(desk, files, path):
     launch_from_files(desk, files, path)
     title = path.read_text().strip()
     return wait(lambda: next((window for window in document_windows(desk.control)
-                              if window['title'] == title), None), 'mapped reader for '+path.name)
+                              if window['title'] == title and window['active']), None),
+                'reader owns foreground after Files opens '+path.name)
 
 
 def live_window(control, window_id):
