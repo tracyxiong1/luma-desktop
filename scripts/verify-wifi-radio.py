@@ -512,7 +512,7 @@ def exercise_saved(desk, a11y, radio, record, read_only, baseline):
 
     radio.publish(**topology, activate_mode='deny', tag='denied')
     a11y.node('Studio <Lab> · Protected · 89%', 'label')
-    assert not a11y.find('Wi-Fi connection active.')
+    wait(lambda: not a11y.find('Wi-Fi connection active.'), 'disconnection clears the active notice')
     expand()
     click(portable)
     requested('denied',SETTINGS+'1',AP+'2')
