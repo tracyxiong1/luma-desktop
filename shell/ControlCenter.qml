@@ -22,8 +22,10 @@ Popup {
     property bool devicesExpanded: false
     property bool clipboardOpen: false
     property bool bluetoothOpen: false
+    property bool discoveryOpen: false
     signal clipboardDiagnosticsChanged()
     readonly property var clipboard: bridge.clipboardHistory
+    readonly property var discovery: bluetooth.discovery
     readonly property var nativeMenuWindow: contentItem.Window.window
     property string lockRequest: ""
     property bool lockRejected: false
@@ -81,7 +83,9 @@ Popup {
     }
     onClosed: {
         closeClipboard()
+        discoveryOpen = false
         bluetoothOpen = false
+        bluetooth.clearDiscovery()
         devicesExpanded = false
         lockRequest = ""
         lockRejected = false
@@ -257,8 +261,10 @@ Popup {
     background: PopupBackdrop { appearance: theme }
     contentItem: Item {
         implicitWidth: controls.clipboardOpen ? clipboardPage.implicitWidth
+            : controls.discoveryOpen ? discoveryPage.implicitWidth
             : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
         implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
+            : controls.discoveryOpen ? discoveryPage.implicitHeight
             : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
     }
     ClipboardHistoryPage {
@@ -276,7 +282,7 @@ Popup {
         id: bluetoothPage
         parent: controls.contentItem
         width: parent.width
-        visible: controls.bluetoothOpen
+        visible: controls.bluetoothOpen && !controls.discoveryOpen
         spacing: theme.tokens.space.sm
         RowLayout {
             Layout.fillWidth: true
@@ -314,26 +320,47 @@ Popup {
                 spacing: theme.tokens.space.xs
                 Repeater {
                     model: controls.bluetooth.adapters
-                    ReceiptButton {
-                        id: adapter
+                    RowLayout {
+                        id: adapterRow
                         required property var bluetoothAdapter
                         readonly property string adapterName: bluetoothAdapter.name
                             ? qsTr("%1 (%2)").arg(bluetoothAdapter.name).arg(bluetoothAdapter.label)
                             : bluetoothAdapter.label
                         width: adapterRows.width
-                        text: checked ? qsTr("%1 · On").arg(adapterName) : qsTr("%1 · Off").arg(adapterName)
-                        checked: bluetoothAdapter.powered
-                        targetRevision: controls.radio.revision ?? ""
-                        Accessible.name: adapterName
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.checkable: true
-                        Accessible.checked: checked
-                        onSubmit: accessible => controls.bluetooth.togglePower(
-                            controls, bluetoothAdapter.id, targetRevision, accessible)
-                        onActiveFocusChanged: if (activeFocus) {
+                        function reveal() {
                             const flick = adapterScroll.contentItem
                             if (y < flick.contentY) flick.contentY = y
                             else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
+                        }
+                        ReceiptButton {
+                            Layout.fillWidth: true
+                            text: checked ? qsTr("%1 · On").arg(adapterRow.adapterName)
+                                : qsTr("%1 · Off").arg(adapterRow.adapterName)
+                            checked: adapterRow.bluetoothAdapter.powered
+                            targetRevision: controls.radio.revision ?? ""
+                            enabled: !controls.discovery.active
+                            Accessible.name: adapterRow.adapterName
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.checkable: true
+                            Accessible.checked: checked
+                            onSubmit: accessible => controls.bluetooth.togglePower(
+                                controls, adapterRow.bluetoothAdapter.id, targetRevision, accessible)
+                            onActiveFocusChanged: if (activeFocus) adapterRow.reveal()
+                        }
+                        ReceiptButton {
+                            text: qsTr("Scan")
+                            enabled: adapterRow.bluetoothAdapter.powered && !controls.discovery.active
+                                && !controls.radio.changing
+                            Accessible.name: qsTr("Scan with %1").arg(adapterRow.adapterName)
+                            targetRevision: controls.radio.revision ?? ""
+                            onSubmit: accessible => {
+                                if (controls.bluetooth.startDiscovery(
+                                        controls, adapterRow.bluetoothAdapter.id, targetRevision, accessible)) {
+                                    controls.discoveryOpen = true
+                                    discoveryBack.forceActiveFocus(Qt.TabFocusReason)
+                                }
+                            }
+                            onActiveFocusChanged: if (activeFocus) adapterRow.reveal()
                         }
                     }
                 }
@@ -356,6 +383,106 @@ Popup {
             color: controls.radio.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             onTextChanged: if (visible && controls.bluetoothOpen && controls.radio.error)
                 Accessible.announce(text, Accessible.Polite)
+        }
+    }
+    ColumnLayout {
+        id: discoveryPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.discoveryOpen
+        spacing: theme.tokens.space.sm
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: discoveryBack
+                text: qsTr("Back")
+                Accessible.name: qsTr("Back to Bluetooth adapters")
+                onSubmit: {
+                    controls.bluetooth.clearDiscovery()
+                    controls.discoveryOpen = false
+                    bluetoothBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Nearby devices")
+                color: theme.tokens.colors.text
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+            ReceiptButton {
+                text: controls.discovery.active ? qsTr("Stop Scan") : qsTr("Scan Again")
+                enabled: controls.discovery.active
+                    ? controls.discovery.state === "starting" || controls.discovery.state === "scanning"
+                    : controls.discovery.retry && !controls.radio.changing
+                targetRevision: [controls.radio.revision, controls.discovery.serial, controls.discovery.active].join("/")
+                onSubmit: accessible => {
+                    if (controls.discovery.active)
+                        controls.bluetooth.stopDiscovery(controls, controls.radio.revision, accessible)
+                    else controls.bluetooth.startDiscovery(
+                        controls, controls.discovery.path, controls.radio.revision, accessible)
+                }
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: {
+                switch (controls.discovery.state) {
+                case "starting": return qsTr("Starting scan…")
+                case "scanning": return qsTr("Looking for nearby devices…")
+                case "stopping": return qsTr("Stopping scan…")
+                case "changed": return qsTr("Bluetooth adapter unavailable.")
+                case "denied": return qsTr("Permission denied for Bluetooth scanning.")
+                case "failed": return qsTr("Could not complete the Bluetooth scan.")
+                case "finished": return controls.discovery.count ? qsTr("Scan complete.") : qsTr("No devices found.")
+                default: return ""
+                }
+            }
+            color: theme.tokens.colors.muted
+        }
+        ScrollView {
+            id: discoveryScroll
+            visible: controls.discovery.count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(deviceResults.implicitHeight, 220,
+                Math.max(40, controls.bridge.outputHeight - 200))
+            contentWidth: availableWidth
+            clip: true
+            focusPolicy: Qt.NoFocus
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                id: deviceResults
+                width: discoveryScroll.availableWidth
+                spacing: theme.tokens.space.xs
+                Repeater {
+                    model: controls.bluetooth.devices
+                    Label {
+                        required property var bluetoothDevice
+                        width: deviceResults.width
+                        readonly property string name: bluetoothDevice.name || bluetoothDevice.address || qsTr("Unnamed device")
+                        text: bluetoothDevice.connected ? qsTr("%1 · Connected").arg(name)
+                            : bluetoothDevice.paired ? qsTr("%1 · Paired").arg(name) : name
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        Accessible.name: text
+                        Accessible.focusable: true
+                        activeFocusOnTab: true
+                        background: Rectangle {
+                            visible: parent.activeFocus
+                            radius: theme.tokens.radius.small
+                            color: theme.tokens.colors.selection
+                            border.color: theme.tokens.colors.focus
+                        }
+                        onActiveFocusChanged: if (activeFocus) {
+                            const flick = discoveryScroll.contentItem
+                            if (y < flick.contentY) flick.contentY = y
+                            else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
+                        }
+                        color: theme.tokens.colors.text
+                    }
+                }
+            }
         }
     }
     ColumnLayout {

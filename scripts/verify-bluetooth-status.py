@@ -70,10 +70,10 @@ class BluezFixture:
         self.processes.append(bus)
         wait(lambda: self.socket.exists() and bus.poll() is None, 'private BlueZ test bus')
 
-    def publish(self, owner, objects, *, tag='', hold=False, invalid=False, power=''):
+    def publish(self, owner, objects, *, tag='', hold=False, invalid=False, power='', scan=''):
         path = self.directory/f'{owner}.json'
         temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(objects=objects, hold=hold, tag=tag, invalid=invalid, power=power)))
+        temporary.write_text(json.dumps(dict(objects=objects, hold=hold, tag=tag, invalid=invalid, power=power, scan=scan)))
         temporary.replace(path)
         return path
 
@@ -95,6 +95,20 @@ class BluezFixture:
         path = self.directory/f'{owner}.observations'
         return [row for line in path.read_text().splitlines() if (row := json.loads(line))['event'] == 'set']
 
+    def scans(self, owner, event):
+        path = self.directory/f'{owner}.observations'
+        return [row for line in path.read_text().splitlines()
+                if (row := json.loads(line))['event'] == event] if path.exists() else []
+
+    def background_scan(self, path):
+        ready = self.directory/'background-scan'
+        with self.log.open('ab') as log:
+            process = subprocess.Popen([sys.executable, CLIENT, '--background-scan', self.address, path, ready],
+                                       stdout=log, stderr=subprocess.STDOUT)
+        self.processes.append(process)
+        wait(ready.is_file, 'independent client owns a discovery session')
+        return process, ready.read_text()
+
     def ready(self, owner):
         return (self.directory/f'{owner}.ready').exists()
 
@@ -106,7 +120,7 @@ class BluezFixture:
             stop(process)
 
 
-def exercise(desk, a11y, fixture, record, power):
+def exercise(desk, a11y, fixture, record, mode):
     run, send = desk.run, desk.send
 
     def panel():
@@ -133,8 +147,11 @@ def exercise(desk, a11y, fixture, record, power):
     open_controls()
     a11y.node('Bluetooth', 'heading')
     a11y.node('Bluetooth service unavailable', 'label')
-    if power:
+    if mode == 'power':
         exercise_power(desk, a11y, fixture, record, open_controls, close_controls)
+        return
+    if mode == 'scan':
+        exercise_scan(desk, a11y, fixture, record, open_controls, close_controls)
         return
     record('an unowned BlueZ name is distinguishable from an absent adapter')
 
@@ -370,10 +387,166 @@ def exercise_power(desk, a11y, fixture, record, open_controls, close_controls):
     record('the replacement accepts a fresh action on the scaled desktop and returning restores the editor')
 
 
+def exercise_scan(desk, a11y, fixture, record, open_controls, close_controls):
+    send = desk.send
+    cached, beacon, nearby, unrelated = A+'/dev_01', A+'/dev_02', A+'/dev_03', B+'/dev_01'
+    objects = {A: adapter(True, '02:00:00:00:00:01', 'Desk radio'),
+               B: adapter(False, '02:00:00:00:00:02', 'Off radio'),
+               cached: device(A, False, 'Cached Only'),
+               beacon: device(A, False, 'Known Beacon')}
+    objects[beacon][DEVICE]['Paired'] = ['b', True]
+    first = fixture.serve('scanner', objects)
+    wait(lambda: fixture.ready('scanner'), 'fixture owns BlueZ')
+    outside, outside_sender = fixture.background_scan(A)
+
+    def click(name, role='push button'):
+        x, y, w, h = a11y.node(name, role)['rect']
+        scale = desk.state()['outputs'][0]['scale']
+        send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+
+    def open_adapters():
+        click('Bluetooth adapters')
+        a11y.node('Back to Control Center', 'push button', focused=True)
+        assert 'enabled' not in a11y.node('Scan with Off radio (hci1)', 'push button')['states']
+
+    def open_scan(*, accessible=False):
+        name = 'Scan with Desk radio (hci0)'
+        if accessible:
+            a11y.press(name, 'push button')
+        else:
+            click(name)
+        a11y.node('Nearby devices', 'heading')
+        a11y.node('Back to Bluetooth adapters', 'push button', focused=True)
+
+    def leave_scan():
+        click('Back to Bluetooth adapters')
+        a11y.node('Back to Control Center', 'push button', focused=True)
+
+    def sessions(owner):
+        return [row['sender'] for row in fixture.scans(owner, 'scan-start') if row['sender'] != outside_sender]
+
+    def stopped(owner, sender):
+        return any(row['sender'] == sender and row['path'] == A and row['owned']
+                   for row in fixture.scans(owner, 'scan-stop'))
+
+    open_adapters()
+    if desk.remote:
+        a11y.press('Scan with Desk radio (hci0)', 'push button')
+        assert not a11y.find('Nearby devices', 'heading')
+    open_scan(accessible=not desk.remote)
+    a11y.node('Looking for nearby devices…', 'label')
+    active, = sessions('scanner')
+    assert not a11y.find('Cached Only') and not a11y.find('Known Beacon · Paired')
+
+    objects[nearby] = device(A, False, alias='Nearby <Lab>')
+    objects[unrelated] = device(B, False, alias='Foreign adapter')
+    objects[beacon][DEVICE]['RSSI'] = ['n', -42]
+    fixture.publish('scanner', objects)
+    a11y.node('Known Beacon · Paired', 'label')
+    a11y.node('Nearby <Lab>', 'label')
+    assert not a11y.find('Cached Only') and not a11y.find('Foreign adapter')
+    record('scan observes a current advertisement and a new device on only the selected powered adapter')
+
+    del objects[beacon]
+    fixture.publish('scanner', objects)
+    wait(lambda: not a11y.find('Known Beacon · Paired'), 'removed device leaves the live results')
+    send('key', 'Tab')
+    a11y.node('Stop Scan', 'push button', focused=True)
+    send('key', 'Tab')
+    a11y.node('Nearby <Lab>', 'label', focused=True)
+    send('key', 'Shift_L+Tab', 'space')
+    a11y.node('Scan complete.', 'label')
+    assert stopped('scanner', active)
+    assert outside.poll() is None and not any(row['sender'] == outside_sender
+                                               for row in fixture.scans('scanner', 'scan-stop'))
+    objects[A+'/dev_04'] = device(A, False, alias='Late device')
+    fixture.publish('scanner', objects)
+    a11y.node('Nearby <Lab>', 'label')
+    assert not a11y.find('Late device')
+    record('keyboard stops its own discovery and retains the result while another D-Bus client still scans')
+
+    fixture.publish('scanner', objects, scan='filter-unsupported')
+    click('Scan Again')
+    a11y.node('Looking for nearby devices…', 'label')
+    assert not a11y.find('Nearby <Lab>')
+    active = sessions('scanner')[-1]
+    assert any(row['sender']==active for row in fixture.scans('scanner','scan-filter'))
+    leave_scan()
+    wait(lambda: stopped('scanner', active), 'Back stops discovery on its own connection')
+    record('unfiltered fallback starts with fresh results and Back releases the second discovery session')
+
+    fixture.publish('scanner', objects, tag='deny', scan='deny')
+    open_scan()
+    a11y.node('Permission denied for Bluetooth scanning.', 'label')
+    active = sessions('scanner')[-1]
+    assert not stopped('scanner', active)
+    leave_scan()
+    record('a denied start reports the BlueZ result and does not send StopDiscovery')
+
+    fixture.publish('scanner', objects, tag='held-start', scan='hold-start')
+    open_scan()
+    wait(lambda: any(row['tag']=='held-start' for row in fixture.scans('scanner','scan-start')),
+         'StartDiscovery request is in flight')
+    active = sessions('scanner')[-1]
+    close_controls()
+    (fixture.directory/'scanner.start-release').touch()
+    wait(lambda: stopped('scanner', active), 'late start reply is followed by a stop from the same sender')
+    assert not any(row['sender']==active for row in fixture.scans('scanner','scan-disconnected'))
+    record('Escape during a pending start restores Notes and releases a late successful discovery')
+
+    fixture.publish('scanner', objects)
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 640 and desk.state()['outputs'][0]['scale'] == 1.5,
+             'real fractional output')
+    open_controls()
+    open_adapters()
+    open_scan()
+    a11y.node('Looking for nearby devices…', 'label')
+    active = sessions('scanner')[-1]
+    objects[A+'/dev_05'] = device(A, False, alias='Old owner result')
+    fixture.publish('scanner', objects)
+    a11y.node('Old owner result', 'label')
+    replacement = fixture.serve('new-scanner', {A: objects[A], B: objects[B]})
+    wait(lambda: fixture.ready('new-scanner'), 'replacement BlueZ service owns the name')
+    a11y.node('Bluetooth adapter unavailable.', 'label')
+    wait(lambda: stopped('scanner', active), 'the original owner receives its own stop')
+    assert not a11y.find('Old owner result') and not fixture.scans('new-scanner','scan-stop')
+    leave_scan()
+    stop(outside)
+    stop(first)
+    record('owner replacement withdraws stale devices and releases the scan only with the original service')
+
+    open_scan()
+    a11y.node('Looking for nearby devices…', 'label')
+    active = sessions('new-scanner')[-1]
+    wait(lambda: a11y.find('No devices found.', 'label'), 'scan reaches its automatic deadline', timeout=28)
+    assert stopped('new-scanner', active)
+    record('an empty scan ends automatically and releases the BlueZ session')
+
+    click('Scan Again')
+    a11y.node('Looking for nearby devices…', 'label')
+    active = sessions('new-scanner')[-1]
+    fixture.publish('new-scanner', {A: objects[A], B: objects[B],
+                                   A+'/dev_09': device(A, False, alias='New owner headset')})
+    item = a11y.node('New owner headset', 'label')
+    x, y, w, h = item['rect']
+    output = desk.state()['outputs'][0]
+    assert 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'bluetooth-scan.png', desk.session['host_window'])
+    os.kill(desk.session['shell_pid'], signal.SIGKILL)
+    wait(lambda: any(row['sender'] == active for row in fixture.scans('new-scanner','scan-disconnected')),
+         'BlueZ releases the discovery sender after abrupt Shell exit')
+    assert not stopped('new-scanner', active) and replacement.poll() is None
+    record('a visible fresh scan disconnects and releases its BlueZ session when Shell exits abruptly')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--power', action='store_true', help='verify adapter power controls on a private BlueZ socket')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--power', action='store_true', help='verify adapter power controls on a private BlueZ socket')
+    mode.add_argument('--scan', action='store_true', help='verify device discovery on a private BlueZ socket')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -385,7 +558,8 @@ def main():
         options = dict(session_root=product, extra_args=(),
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
-    feature = 'bluetooth-power' if args.power else 'bluetooth-status'
+    mode = 'power' if args.power else 'scan' if args.scan else 'status'
+    feature = 'bluetooth-' + mode
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
@@ -416,7 +590,7 @@ def main():
                 fixture.start_bus()
                 run = base/'session'
                 system_address = fixture.address
-                if args.power and args.remote_input:
+                if mode != 'status' and args.remote_input:
                     options['extra_args'] += ('--bluetooth-socket', str(fixture.socket))
                     system_address = f'unix:path={fixture.directory / "no-system-bus"}'
                 with helpers.launch(run, home, base/'profile', remote=args.remote_input,
@@ -428,7 +602,7 @@ def main():
                         a11y = Accessibility(session, run)
                         try:
                             wait(lambda: a11y.request('locate'), 'shell AT-SPI registration')
-                            exercise(helpers.Desktop(run, session, control, remote), a11y, fixture, record, args.power)
+                            exercise(helpers.Desktop(run, session, control, remote), a11y, fixture, record, mode)
                         finally:
                             a11y.close()
                             if remote:
