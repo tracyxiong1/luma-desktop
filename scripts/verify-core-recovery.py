@@ -87,6 +87,7 @@ def protected_recovery(base, binary, remote_input, record, options, built):
                  'mapped Files profile saved')
             desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
             wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'initial Core locks')
+            wait(lambda: (commands/'locked').is_file(), 'initial client receives the locked event')
             old_locker = int((commands/'pid').read_text())
             locker_descriptor = pidfd(pids, old_locker)
             (commands/'locked').unlink()
