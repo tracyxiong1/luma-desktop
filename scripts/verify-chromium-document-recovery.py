@@ -135,7 +135,9 @@ def main():
                 browser = {}
                 for name, title in paths:
                     documents.launch_from_files(desk, files, home/name)
-                    browser[title] = wait(lambda: browser_window(control, title), f'actual Chromium loads {name}', 30)
+                    browser[title] = wait(lambda: window if (window := browser_window(control, title))
+                                          and window['active'] else None,
+                                          f'actual Chromium loads and focuses {name}', 30)
                 checkpoints = wait(lambda: rows if len(rows := documents.checkpoint(intent)) == 2 else None,
                                    'both Chromium windows belong to actual document launches')
                 by_uri = {item.content.uris[0]: item for item in checkpoints}
