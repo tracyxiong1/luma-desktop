@@ -349,10 +349,19 @@ def exercise_power(desk, a11y, fixture, record, open_controls, close_controls):
     assert fixture.observed('writer', 'sent', 'preflight') and fixture.writes('writer') == writes
     record('a fresh preflight rejects a changed adapter before the next displayed poll')
 
+    position = point(first_name, 'check box')
+    event_log = desk.run/'atspi-events.jsonl'
+    before = event_log.stat().st_size
     fixture.publish('writer', objects(), hold=True, tag='held-owner')
     wait(lambda: fixture.observed('writer', 'requested', 'held-owner'), 'the original service holds an observation')
-    click(first_name, 'check box')
-    a11y.node('Changing Bluetooth power…', 'label')
+    send('mousemove', *position, 'click', 1)
+
+    def power_queued():
+        with event_log.open('rb') as stream:
+            stream.seek(before)
+            return any('Changing Bluetooth power…'.encode() in line for line in stream)
+
+    wait(power_queued, 'AT-SPI emits the pending power change before replacement')
     second = fixture.serve('replacement', objects())
     wait(lambda: fixture.ready('replacement'), 'replacement BlueZ service owns the name')
     fixture.release('writer')
