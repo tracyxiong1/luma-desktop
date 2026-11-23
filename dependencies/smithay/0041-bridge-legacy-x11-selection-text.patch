@@ -1,0 +1,306 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -150,6 +150,7 @@
+ pub use fence::{LifecycleFenceCancel, LifecycleFenceEnqueueError, LifecycleFenceFailure};
+ mod pending;
+ mod prepared;
++mod selection_text;
+ pub(crate) use pending::PendingX11Surface;
+ mod surface;
+ mod startup_group;
+@@ -547,6 +548,7 @@
+     reply_timer: Option<RegistrationToken>,
+     window: X11Window,
+     target: Atom,
++    text: bool,
+     notified: bool,
+ 
+     incr: bool,
+@@ -607,8 +609,22 @@
+         }
+     }
+ 
++    fn accepts_data(&self, reply: &GetPropertyReply) -> bool {
++        let string = u32::from(AtomEnum::STRING);
++        if self.target == string {
++            return reply.type_ == string && reply.format == 8;
++        }
++        !self.text || reply.type_ != string || reply.format == 8
++    }
++
+     fn read_selection_prop(&mut self, reply: GetPropertyReply) {
+-        self.source_data.extend(&reply.value)
++        if self.text && reply.type_ == u32::from(AtomEnum::STRING) {
++            // X11 properties are bounded before delivery to this loop. Each
++            // Latin-1 byte expands to at most two UTF-8 bytes.
++            selection_text::append_latin1_as_utf8(&reply.value, &mut self.source_data);
++        } else {
++            self.source_data = reply.value;
++        }
+     }
+ 
+     fn write_selection(&mut self, fd: BorrowedFd<'_>) -> std::io::Result<bool> {
+@@ -650,6 +666,7 @@
+     source_data: Vec<u8>,
+     request: SelectionRequestEvent,
+     response: SelectionResponse,
++    latin1: Option<selection_text::Latin1Encoder>,
+ 
+     property_set: bool,
+     flush_property_on_delete: bool,
+@@ -1626,15 +1643,18 @@
+             "Send request from XWayland",
+         );
+ 
+-        let atom = match &*mime_type {
+-            "text/plain;charset=utf-8" => self.atoms.UTF8_STRING,
+-            "text/plain" => self.atoms.TEXT,
+-            x => selection
+-                .source_mime_atoms
+-                .iter()
+-                .find_map(|(mime, atom)| (mime == x).then_some(*atom))
+-                .ok_or(SelectionError::UnableToDetermineAtom)?,
++        let standard_text_target = match mime_type.as_str() {
++            selection_text::UTF8 => Some(self.atoms.UTF8_STRING),
++            selection_text::PLAIN => Some(self.atoms.TEXT),
++            _ => None,
+         };
++        let atom = selection
++            .source_mime_atoms
++            .iter()
++            .filter_map(|(mime, atom)| (mime == &mime_type).then_some(*atom))
++            .min_by_key(|atom| Some(*atom) != standard_text_target)
++            .or(standard_text_target)
++            .ok_or(SelectionError::UnableToDetermineAtom)?;
+ 
+         debug!("Mime-type {:?} / Atom {:?}", mime_type, atom);
+ 
+@@ -1658,6 +1678,7 @@
+             reply_timer: None,
+             window: incoming_window,
+             target: atom,
++            text: standard_text_target.is_some(),
+             notified: false,
+             incr: false,
+             source_data: Vec::new(),
+@@ -2356,6 +2377,11 @@
+                         return Ok(());
+                     }
+                 } else {
++                    if !transfer.accepts_data(&prop) {
++                        warn!("Unexpected X11 text property type; aborting transfer");
++                        selection.incoming.remove(pos).destroy(loop_handle);
++                        return Ok(());
++                    }
+                     transfer.cancel_reply_timer(loop_handle);
+                     transfer.read_selection_prop(prop);
+                     if let Some(token) = transfer.token.as_ref() {
+@@ -2472,7 +2498,7 @@
+                         .find(|t| t.window == n.window)
+                         .unwrap();
+                     if transfer.incr {
+-                        if let Some(prop) = selection_property {
++                        if let Some(prop) = selection_property.filter(|prop| transfer.accepts_data(prop)) {
+                             // Stop the peer deadline while the native reader drains this chunk.
+                             transfer.cancel_reply_timer(loop_handle);
+                             if prop.value_len == 0 {
+@@ -2507,7 +2533,7 @@
+                             }
+                         } else if let Some(pos) = selection.incoming.iter().position(|t| t.window == n.window)
+                         {
+-                            warn!("INCR property unavailable or exceeds 4 MiB; aborting transfer");
++                            warn!("INCR property unavailable, too large, or has an unexpected text type");
+                             selection.incoming.remove(pos).destroy(loop_handle);
+                         }
+                     }
+@@ -2843,8 +2869,11 @@
+         target if target == atoms.DELETE => !response.is_multiple(),
+         _ => {
+             let mime = match request.target {
+-                target if target == atoms.TEXT => Some("text/plain".to_string()),
+-                target if target == atoms.UTF8_STRING => Some("text/plain;charset=utf-8".to_string()),
++                target if target == atoms.TEXT => Some(selection_text::PLAIN.to_string()),
++                target if target == atoms.UTF8_STRING => Some(selection_text::UTF8.to_string()),
++                target if target == u32::from(AtomEnum::STRING) => {
++                    selection_text::preferred_mime(&selection.mime_types).map(str::to_string)
++                }
+                 _ => requested_mime,
+             };
+             if let Some(mime) = mime.filter(|mime| selection.mime_types.contains(mime)
+@@ -2939,6 +2968,7 @@
+         source_data: Vec::new(),
+         request,
+         response,
++        latin1: (request.target == u32::from(AtomEnum::STRING)).then(Default::default),
+         property_set: false,
+         flush_property_on_delete: false,
+         sent_finished: false,
+@@ -2958,8 +2988,12 @@
+     if budget == 0 {
+         return Ok(OutgoingAction::WaitForProperty);
+     }
+-    let mut buf = [0; INCR_CHUNK_SIZE];
+-    let Ok(len) = rustix::io::read(fd, &mut buf[..budget]) else {
++    let mut buf = [0; INCR_CHUNK_SIZE + 3];
++    let prefix = transfer.latin1.as_ref().map_or(&[][..], selection_text::Latin1Encoder::tail);
++    let offset = prefix.len();
++    buf[..offset].copy_from_slice(prefix);
++    let read_limit = budget.saturating_sub(offset).max(1);
++    let Ok(len) = rustix::io::read(fd, &mut buf[offset..offset + read_limit]) else {
+         debug!(
+             requestor = transfer.request.requestor,
+             "File descriptor closed, aborting transfer."
+@@ -2973,7 +3007,11 @@
+         len
+     );
+ 
+-    transfer.source_data.extend_from_slice(&buf[..len]);
++    if let Some(encoder) = &mut transfer.latin1 {
++        encoder.append(&buf[..offset + len], len == 0, &mut transfer.source_data);
++    } else {
++        transfer.source_data.extend_from_slice(&buf[..len]);
++    }
+     if transfer.source_data.len() >= INCR_CHUNK_SIZE {
+         if !transfer.incr {
+             // start incr transfer
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -1,5 +1,5 @@
+ //! Ordered metadata reads on the X11 reader thread, outside the compositor loop.
+-use super::{birth, Atoms};
++use super::{birth, selection_text, Atoms};
+ use std::{
+     collections::HashMap,
+     sync::{atomic::{AtomicU32, Ordering}, Arc, Mutex},
+@@ -254,9 +254,30 @@
+                     .as_ref()
+                     .filter(|p| p.type_ == AtomEnum::ATOM.into())
+                 {
++                    let mut has_string = false;
+                     for atom in prop.value32().into_iter().flatten() {
+-                        if let Some(mime) = mime_name(conn, atoms, atom)? {
++                        if atom == u32::from(AtomEnum::STRING) {
++                            has_string = true;
++                        } else if let Some(mime) = mime_name(conn, atoms, atom)? {
+                             source_mime_atoms.push((mime, atom));
++                        }
++                    }
++                    if has_string {
++                        // A legacy owner can supply both native text MIME names.
++                        // Preserve UTF8_STRING when the owner also offers it.
++                        let utf8_atom = source_mime_atoms
++                            .iter()
++                            .filter(|(mime, _)| mime == selection_text::UTF8)
++                            .min_by_key(|(_, atom)| *atom != atoms.UTF8_STRING)
++                            .map(|(_, atom)| *atom);
++                        if utf8_atom.is_none() {
++                            source_mime_atoms.push((selection_text::UTF8.into(), AtomEnum::STRING.into()));
++                        }
++                        if !source_mime_atoms.iter().any(|(mime, _)| mime == selection_text::PLAIN) {
++                            source_mime_atoms.push((
++                                selection_text::PLAIN.into(),
++                                utf8_atom.unwrap_or_else(|| AtomEnum::STRING.into()),
++                            ));
+                         }
+                     }
+                 }
+@@ -290,6 +311,11 @@
+                             _ => conn.intern_atom(false, mime.as_bytes())?.reply()?.atom,
+                         });
+                     }
++                    if selection_text::preferred_mime(&mimes).is_some()
++                        && !targets.contains(&u32::from(AtomEnum::STRING))
++                    {
++                        targets.push(AtomEnum::STRING.into());
++                    }
+                     offered_targets = Some((mimes, targets));
+                 }
+             }
+@@ -382,7 +408,9 @@
+     if atom == atoms.TEXT {
+         return Ok(Some("text/plain".into()));
+     }
+-    if atom == x11rb::NONE || [atoms.TARGETS, atoms.TIMESTAMP, atoms.DELETE, atoms.MULTIPLE].contains(&atom) {
++    if atom == x11rb::NONE
++        || [atoms.TARGETS, atoms.TIMESTAMP, atoms.DELETE, atoms.MULTIPLE, AtomEnum::STRING.into()].contains(&atom)
++    {
+         return Ok(None);
+     }
+     Ok(atom_name(conn, atom)?
+--- a/src/xwayland/xwm/xdnd.rs
++++ b/src/xwayland/xwm/xdnd.rs
+@@ -458,6 +458,7 @@
+                     .map_err(|_| ConnectionError::UnknownError)?;
+                 drag.transfer = Some(OutgoingTransfer {
+                     response: super::SelectionResponse::Single,
++                    latin1: None,
+                     conn: conn.clone(),
+                     token: Some(token),
+                     incr: false,
+--- a/src/xwayland/xwm/selection_text.rs
++++ b/src/xwayland/xwm/selection_text.rs
+@@ -0,0 +1,64 @@
++//! Encoding conversion for the legacy X11 STRING selection target.
++
++pub(super) const PLAIN: &str = "text/plain";
++pub(super) const UTF8: &str = "text/plain;charset=utf-8";
++
++pub(super) fn preferred_mime(mimes: &[String]) -> Option<&'static str> {
++    [UTF8, PLAIN].into_iter().find(|kind| mimes.iter().any(|mime| mime == kind))
++}
++
++pub(super) fn append_latin1_as_utf8(input: &[u8], output: &mut Vec<u8>) {
++    output.reserve(input.len() + input.iter().filter(|&&byte| byte >= 0x80).count());
++    for &byte in input {
++        if byte < 0x80 {
++            output.push(byte);
++        } else {
++            output.extend_from_slice(&[0xc0 | (byte >> 6), 0x80 | (byte & 0x3f)]);
++        }
++    }
++}
++
++#[derive(Debug, Default)]
++pub(super) struct Latin1Encoder {
++    tail: [u8; 3],
++    len: usize,
++}
++
++impl Latin1Encoder {
++    pub(super) fn tail(&self) -> &[u8] {
++        &self.tail[..self.len]
++    }
++
++    fn append_text(text: &str, output: &mut Vec<u8>) {
++        output.extend(text.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')));
++    }
++
++    /// The input includes any undecoded tail from the previous pipe read.
++    pub(super) fn append(&mut self, mut input: &[u8], eof: bool, output: &mut Vec<u8>) {
++        self.len = 0;
++        loop {
++            match std::str::from_utf8(input) {
++                Ok(valid) => {
++                    Self::append_text(valid, output);
++                    break;
++                }
++                Err(error) => {
++                    let (valid, remainder) = input.split_at(error.valid_up_to());
++                    Self::append_text(std::str::from_utf8(valid).unwrap(), output);
++                    if let Some(invalid_len) = error.error_len() {
++                        output.push(b'?');
++                        input = &remainder[invalid_len..];
++                    } else {
++                        if eof {
++                            output.push(b'?');
++                        } else {
++                            self.len = remainder.len();
++                            self.tail[..self.len].copy_from_slice(remainder);
++                        }
++                        break;
++                    }
++                }
++            }
++        }
++    }
++}

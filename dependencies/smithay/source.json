@@ -163,6 +163,10 @@
     {
       "path": "dependencies/smithay/0040-support-multiple-selection-conversions.patch",
       "sha256": "fa0191f8165c4b0d18a3f0ecd3e3d0c8d344cd5a96dadfb4297788c4bac60d27"
+    },
+    {
+      "path": "dependencies/smithay/0041-bridge-legacy-x11-selection-text.patch",
+      "sha256": "0ae88b1b4ed02e2d576143408990dde3c07c084f604455b22d35c9944b40d104"
     }
   ]
 }
