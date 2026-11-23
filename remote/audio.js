@@ -14,6 +14,7 @@ export class RemoteAudio {
     this.lease = null;
     this.format = null;
     this.voiceFormat = null;
+    this.handoff = false;
     this.playback = null;
     this.render();
     voice.addEventListener('change', () => {
@@ -26,14 +27,15 @@ export class RemoteAudio {
     });
   }
 
-  update(lease, format, voiceFormat) {
+  update(lease, format, voiceFormat, handoff) {
     format = window.AudioContext ? format : null;
     voiceFormat = format ? voiceFormat : null;
-    if (lease === this.lease && format === this.format && voiceFormat === this.voiceFormat) return;
+    if (lease === this.lease && format === this.format && voiceFormat === this.voiceFormat && handoff === this.handoff) return;
     if (lease !== this.lease) this.stop();
     this.lease = lease;
     this.format = format;
     this.voiceFormat = voiceFormat;
+    this.handoff = handoff;
     this.render();
   }
 
@@ -61,6 +63,7 @@ export class RemoteAudio {
     this.playback = null;
     if (previous) {
       previous.controller.abort();
+      previous.draining?.abort();
       clearTimeout(previous.timer);
       // Drop queued audio before closing the browser context asynchronously.
       previous.output.disconnect();
@@ -71,8 +74,8 @@ export class RemoteAudio {
 
   async start() {
     const lease = this.lease;
-    let voice = this.voice.checked && this.voiceFormat;
-    const playback = {controller: new AbortController(), next: 0};
+    const voice = this.voice.checked && this.voiceFormat;
+    const playback = {controller: new AbortController(), next: 0, id: crypto.randomUUID()};
     try {
       playback.context = new AudioContext();
       playback.output = playback.context.createGain();
@@ -84,40 +87,59 @@ export class RemoteAudio {
     }
     this.playback = playback;
     try {
-      let switching = false;
-      while (this.playback === playback) {
-        this.render(switching ? '连接变慢，正在切换语音省流…' : '正在连接声音…');
-        playback.timer = setTimeout(() => {
-          if (this.playback === playback) this.stop('声音连接超时，请重试。', true);
-        }, 3500);
-        if (!switching) await playback.context.resume();
-        if (this.playback !== playback) return;
-        const switchToVoice = await this.stream(playback, lease, voice, switching);
-        if (!switchToVoice || this.playback !== playback) return;
-
-        playback.controller.abort();
-        playback.controller = new AbortController();
-        this.preferVoice = true;
-        voice = this.voiceFormat;
-        switching = true;
-      }
+      this.connecting(playback, '正在连接声音…');
+      await playback.context.resume();
+      const response = await this.openStream(playback, lease, voice, false);
+      clearTimeout(playback.timer);
+      const switched = await this.stream(playback, lease, voice, response);
+      if (switched) await this.stream(playback, lease, this.voiceFormat, switched);
+      if (this.playback === playback) this.stop('远端声音已停止，可手动重试。', true);
     } catch {
       if (this.playback === playback) this.stop('声音暂时不可用，请重试。', true);
     }
   }
 
+  connecting(playback, message) {
+    this.render(message);
+    playback.timer = setTimeout(() => {
+      if (this.playback === playback) this.stop('声音连接超时，请重试。', true);
+    }, 3500);
+  }
+
+  async switchToVoice(playback, lease) {
+    const stereo = playback.controller;
+    if (this.handoff) playback.draining = stereo;
+    else stereo.abort();
+    playback.controller = new AbortController();
+    this.preferVoice = true;
+    this.connecting(playback, '连接变慢，正在切换语音省流…');
+    try {
+      return await this.openStream(playback, lease, this.voiceFormat, true);
+    } catch {
+      if (this.playback === playback) this.stop('声音暂时不可用，请重试。', true);
+      return null;
+    } finally {
+      clearTimeout(playback.timer);
+      stereo.abort();
+      playback.draining = null;
+    }
+  }
+
   async openStream(playback, lease, voice, switching) {
+    const replace = this.handoff && switching;
     for (let attempt = 0; this.playback === playback; attempt++) {
       const response = await fetch('/audio', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({lease, profile: voice ? 'voice' : undefined}), signal: playback.controller.signal,
+        body: JSON.stringify({lease, profile: voice ? 'voice' : undefined,
+          playback: this.handoff ? playback.id : undefined, replace: replace || undefined}),
+        signal: playback.controller.signal,
       });
       if (this.playback !== playback) return null;
       if (response.ok) return response;
       const {error} = await response.json();
       if (this.playback !== playback) return null;
       // The aborted stereo request may still be releasing the recorder.
-      if (switching && error === 'audio_busy' && attempt < 2) {
+      if (switching && !replace && error === 'audio_busy' && attempt < 2) {
         await new Promise(resolve => setTimeout(resolve, 120));
         continue;
       }
@@ -128,10 +150,8 @@ export class RemoteAudio {
     return null;
   }
 
-  async stream(playback, lease, voice, switching) {
-    const response = await this.openStream(playback, lease, voice, switching);
-    clearTimeout(playback.timer);
-    if (!response || this.playback !== playback) return false;
+  async stream(playback, lease, voice, response) {
+    if (!response || this.playback !== playback) return null;
     if (!response.body || response.headers.get('Content-Type') !== 'application/octet-stream') {
       throw new Error('Invalid audio stream');
     }
@@ -144,18 +164,19 @@ export class RemoteAudio {
     let windowBytes = 0;
     let slowWindows = 0;
     let filled = 0;
+    let pendingVoice = null;
     try {
       while (this.playback === playback) {
         const {done, value} = await reader.read();
         if (done || this.playback !== playback) break;
-        if (monitor) {
+        if (monitor && !pendingVoice) {
           windowBytes += value.byteLength;
           const now = performance.now();
           const elapsed = now - windowStarted;
           if (elapsed >= DELIVERY_WINDOW_MS) {
             const expected = elapsed / 1000 * rate * channels * 2;
             slowWindows = windowBytes < expected * MIN_STEREO_DELIVERY ? slowWindows + 1 : 0;
-            if (slowWindows >= 2) return true;
+            if (slowWindows >= 2) pendingVoice = this.switchToVoice(playback, lease);
             windowStarted = now;
             windowBytes = 0;
           }
@@ -171,11 +192,13 @@ export class RemoteAudio {
           }
         }
       }
+    } catch (error) {
+      // A ready replacement can cancel the reader of the retiring stream.
+      if (!pendingVoice) throw error;
     } finally {
       reader.releaseLock();
     }
-    if (this.playback === playback) this.stop('远端声音已停止，可手动重试。', true);
-    return false;
+    return pendingVoice;
   }
 
   playFrame(playback, frame, rate, channels, samples) {

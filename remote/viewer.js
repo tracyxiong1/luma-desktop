@@ -281,6 +281,7 @@ let connected = false;
 let imeEnabled = false;
 let audioFormat = null;
 let audioVoiceFormat = null;
+let audioHandoff = false;
 let microphoneFormat = null;
 let fileCapability = null;
 let fileSource = null;
@@ -309,7 +310,7 @@ function state(name, text) {
   const activeLease = connected || name === 'resizing' ? lease : null;
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
-  audio.update(activeLease, audioFormat, audioVoiceFormat);
+  audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);
   files.update(activeLease, fileCapability, fileSource);
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
@@ -442,6 +443,7 @@ async function connect(token = null) {
     clipboardPngMax = session.clipboard?.png_max_bytes || 0;
     audioFormat = session.audio;
     audioVoiceFormat = session.audio_voice;
+    audioHandoff = session.audio_handoff === true;
     microphoneFormat = session.microphone;
     fileCapability = session.files;
     fileSource = session.remote_input?.source_epoch;

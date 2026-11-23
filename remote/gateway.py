@@ -52,6 +52,31 @@ class GatewayServer(LibProxyServer):
         if self.input_owner.control_connection_lost():
             raise ControlConnectionLost()
 
+    def begin_audio(self, stream, replace):
+        with self.audio_condition:
+            previous = self.audio_stream
+            if self.audio_replacing:
+                raise OwnerError('audio_busy', 409)
+            if replace:
+                if (previous is None or previous.connection is not stream.connection
+                        or previous.playback != stream.playback or previous.profile != 'stereo'):
+                    raise OwnerError('audio_handoff', 409)
+                self.audio_replacing = True
+                previous.retire.set()
+                try:
+                    if not self.audio_condition.wait_for(lambda: self.audio_stream is None, timeout=1):
+                        raise OwnerError('audio_busy', 409)
+                finally:
+                    self.audio_replacing = False
+            elif previous is not None:
+                raise OwnerError('audio_busy', 409)
+            self.audio_stream = stream
+
+    def finish_audio(self):
+        with self.audio_condition:
+            self.audio_stream = None
+            self.audio_condition.notify_all()
+
 
 @dataclass
 class Connection:
@@ -62,6 +87,14 @@ class Connection:
     lease: object = None
     socket: object = None
     video_sequence: int = 0
+
+
+@dataclass
+class AudioStream:
+    connection: Connection
+    profile: str
+    playback: str | None
+    retire: threading.Event = field(default_factory=threading.Event)
 
 
 def stop_connection(server, connection):
@@ -165,6 +198,7 @@ class Handler(ProxyRequestHandler):
                         state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
                     state['audio_voice'] = VOICE_AUDIO_FORMAT if self.server.audio else None
+                    state['audio_handoff'] = self.server.audio is not None
                     if self.server.video:
                         state['video'] = self.server.video.capability
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
@@ -250,7 +284,8 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(200, result)
         if audio:
-            return self.stream_audio(data.get('lease'), data.get('profile', 'stereo'))
+            return self.stream_audio(data.get('lease'), data.get('profile', 'stereo'),
+                                     data.get('playback'), data.get('replace', False))
         if video:
             try:
                 connection = self.lease_connection(data.get('lease'))
@@ -552,7 +587,7 @@ class Handler(ProxyRequestHandler):
             raise FileError('file_size', 413)
         return size
 
-    def stream_audio(self, browser_lease, profile):
+    def stream_audio(self, browser_lease, profile, playback, replace):
         owner = self.server.input_owner
         try:
             connection = self.lease_connection(browser_lease)
@@ -560,18 +595,27 @@ class Handler(ProxyRequestHandler):
             return self.json_response(error.status, {'error': error.reason}, close=True)
         if not isinstance(profile, str) or profile not in AUDIO_PROFILES:
             return self.json_response(400, {'error': 'audio_profile'}, close=True)
-        if not self.server.audio_lock.acquire(blocking=False):
-            return self.json_response(409, {'error': 'audio_busy'}, close=True)
+        if (playback is not None and (not isinstance(playback, str)
+                or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', playback))
+                or type(replace) is not bool or replace and (profile != 'voice' or playback is None)):
+            return self.json_response(400, {'error': 'audio_handoff'}, close=True)
+        stream = AudioStream(connection, profile, playback)
+        try:
+            generation = owner.transfer_generation(connection.lease, 'audio')
+            self.server.begin_audio(stream, replace)
+        except OwnerError as error:
+            return self.json_response(error.status, {'error': error.reason}, close=True)
         started = False
         self.close_connection = True
         peer = self.connection
 
         def active():
             return (not connection.stop.is_set() and not self.server.stopping.is_set()
-                    and owner.pump_allowed(connection.lease))
+                    and not stream.retire.is_set() and owner.pump_allowed(connection.lease))
 
         try:
-            generation = owner.transfer_generation(connection.lease, 'audio')
+            if not active() or owner.transfer_generation(connection.lease, 'audio') != generation:
+                return self.json_response(409, {'error': 'stale_connection'}, close=True)
             peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
             peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             peer.settimeout(.2)
@@ -605,7 +649,7 @@ class Handler(ProxyRequestHandler):
                 except OSError:
                     pass
         finally:
-            self.server.audio_lock.release()
+            self.server.finish_audio()
 
     def translate_path(self, path):
         path = unquote(urlsplit(path).path)
@@ -857,7 +901,9 @@ def main():
     server.clipboard_image = args.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
     server.clipboard_image_lock = threading.Lock()
     server.audio = AudioRuntime(server.runtime) if args.audio else None
-    server.audio_lock = threading.Lock()
+    server.audio_condition = threading.Condition()
+    server.audio_stream = None
+    server.audio_replacing = False
     server.microphone = AudioRuntime(server.runtime) if args.microphone else None
     server.microphone_lock = threading.Lock()
     server.files = FileTransfer(args.run / 'remote-files') if args.files else None
