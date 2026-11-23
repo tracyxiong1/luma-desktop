@@ -315,7 +315,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 
 在文本框按 **Ctrl+Space**，键入拼音，用空格或候选序号提交。XIM 候选也支持点击提交。
 输入法意外退出会自动恢复，连续失败后停止重试，可用 `sessionctl.py <会话目录> restart-ime` 恢复。
-启用 `--with-x11-ime` 的会话在 XWayland 重建后会重新登记 XIM。重新打开 X11 应用即可继续输入，原生 Wayland 应用当前的拼音组合会保留。
+启用 `--with-x11-ime` 的会话在 XWayland 重建后会重新登记 XIM。重新打开 X11 应用即可继续输入，原生 Wayland 应用当前的拼音组合会保留。[XIM 自动恢复验证](docs/verification/2026-11-23-m1-xwayland-restart.md#xim-自动登记与原生预编辑)
 
 浏览器访问实验入口：
 
