@@ -109,7 +109,8 @@ class FixtureBus:
 
 
 @contextmanager
-def launch(base, binary, remote, bus=None, *, sleep=False, hint=False, extra_args=()):
+def launch(base, binary, remote, bus=None, *, sleep=False, hint=False, extra_args=(),
+           session_root=ROOT, session_launcher=None):
     home, commands, run = base/'home', base/'commands', base/'live'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -126,7 +127,8 @@ def launch(base, binary, remote, bus=None, *, sleep=False, hint=False, extra_arg
         assert bus is not None
         args.append('--with-logind-locked-hint')
     with HELPERS['launch'](run, home, None, remote=remote, extra_args=[*args, *extra_args],
-                           extra_env={'XDG_SESSION_ID':'irrelevant-environment-id'}) as (_, session):
+                           extra_env={'XDG_SESSION_ID':'irrelevant-environment-id'},
+                           session_root=session_root, launcher=session_launcher) as (_, session):
         assert session['display'] != ':1' and session['logind_lock'] is True
         assert session['logind_sleep_lock'] == sleep
         assert session['logind_locked_hint'] == hint

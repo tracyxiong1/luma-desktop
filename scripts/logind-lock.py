@@ -167,9 +167,13 @@ async def publish_hints(bus, owner, path, changed, replies, report, publish):
 async def sleep_cycles(bus, owner, changed, events, channel, replies, report, publish):
     loop = asyncio.get_running_loop()
     inhibitor = None
+    acquisition = None
 
-    def release_inhibitor():
-        nonlocal inhibitor
+    async def release_inhibitor():
+        nonlocal acquisition, inhibitor
+        if acquisition is not None:
+            await cancel_tasks((acquisition,))
+            acquisition = None
         if inhibitor is not None:
             os.close(inhibitor)
             inhibitor = None
@@ -177,6 +181,18 @@ async def sleep_cycles(bus, owner, changed, events, channel, replies, report, pu
     def update(state):
         report.sleep_state = state
         publish()
+
+    async def acquire_inhibitor(sequence):
+        nonlocal inhibitor
+        try:
+            inhibitor = await call(bus, owner, LOGIN_PATH, MANAGER, 'Inhibit', 'ssss',
+                                   ['sleep', 'Luma Desktop', 'Cover the session before sleep', 'delay'], 'h')
+        except (Unavailable, TimeoutError, OSError):
+            state = 'inhibitor_unavailable'
+        else:
+            state = 'armed'
+        if not changed.is_set() and report.sleep_sequence == sequence:
+            update(state)
 
     async def prepare():
         report.sleep_sequence += 1
@@ -206,13 +222,9 @@ async def sleep_cycles(bus, owner, changed, events, channel, replies, report, pu
                 # This is a single nonblocking packet. If the channel is full,
                 # reconnect and reconcile again rather than queue an old wake.
                 channel.send(b'W')
-                try:
-                    inhibitor = await call(bus, owner, LOGIN_PATH, MANAGER, 'Inhibit', 'ssss',
-                                           ['sleep', 'Luma Desktop', 'Cover the session before sleep', 'delay'], 'h')
-                except Unavailable:
-                    update('inhibitor_unavailable')
-                else:
-                    update('armed')
+                update('arming')
+                # Keep consuming sleep signals while logind sends the descriptor.
+                acquisition = asyncio.create_task(acquire_inhibitor(report.sleep_sequence))
                 await until_signal(events, True)
 
             if changed.is_set():
@@ -225,15 +237,15 @@ async def sleep_cycles(bus, owner, changed, events, channel, replies, report, pu
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 if frame in done:
                     frame.result()
-                    release_inhibitor()
+                    await release_inhibitor()
                     update('covered')
                 await awake
             finally:
                 await cancel_tasks(tasks)
-            release_inhibitor()
+            await release_inhibitor()
             preparing = False
     finally:
-        release_inhibitor()
+        await release_inhibitor()
 
 
 async def watch(address, pid, channel, report, sleep_enabled, hint_enabled):

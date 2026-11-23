@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from capture import capture
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -48,12 +49,15 @@ class SleepService:
 
         async def transfer():
             try:
-                await bus.send(Message.new_method_return(message, 'h', [0], [write_fd]))
+                await self.send_inhibitor(bus, Message.new_method_return(message, 'h', [0], [write_fd]))
             finally:
                 os.close(write_fd)
 
         asyncio.create_task(transfer())
         return True
+
+    async def send_inhibitor(self, bus, reply):
+        await bus.send(reply)
 
     def signal(self, bus, peer, preparing, *, authentic=True, path=PATH, interface=MANAGER):
         if authentic:
@@ -72,6 +76,158 @@ class SleepService:
         for fd in self.inhibitors:
             os.close(fd)
         self.inhibitors.clear()
+
+
+class DelayedInhibitorService(SleepService):
+    def __init__(self):
+        super().__init__()
+        self.hold_inhibitors = True
+        self.pending = []
+
+    async def send_inhibitor(self, bus, reply):
+        if self.hold_inhibitors:
+            release = asyncio.Event()
+            self.pending.append((release, asyncio.current_task()))
+            await release.wait()
+        await super().send_inhibitor(bus, reply)
+
+    def release(self, bus, index):
+        bus.loop.call_soon_threadsafe(self.pending[index][0].set)
+
+    async def finish(self):
+        tasks = [task for _, task in self.pending]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def exercise_inhibitor_delay(bus, service, session, run, commands, control, remote_input, record, hints, result):
+    hint = hints(FIRST) if hints else None
+
+    def receive(peer, message):
+        response = service.receive(peer, message)
+        return hint.receive(peer, message) if response is None and hint else response
+
+    owner = bus.add(handler=receive)
+    pid = session['compositor_pid']
+    bus.bindings[(owner.unique_name, pid)] = FIRST
+    bus.claim(owner)
+    monitor_fds = Path(f"/proc/{session['logind_lock_pid']}/fd")
+
+    def held_by_monitor(fd):
+        pipe = Path(f'/proc/self/fd/{fd}').readlink()
+        for entry in monitor_fds.iterdir():
+            try:
+                if entry.readlink() == pipe:
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    def status():
+        return READ(run/'logind-lock.json')
+
+    def frame(name):
+        return capture(session['display'], session['xauthority'], run/(name+'.png'), session['host_window'])
+
+    black = ((0, 0),)*3
+    wait(lambda: len(service.pending) == 1, 'the first real inhibitor reply is deferred')
+    assert frame('07-initial-request').getextrema() != black
+    if hint:
+        wait(lambda: hint.values() == [False], 'initial desktop reports unlocked')
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        service.signal(bus, owner, True)
+        try:
+            wait(lambda: status().get('sleep') == 'preparing', 'prepare forwarded while the Inhibit reply is withheld',
+                 timeout=1.5)
+        except AssertionError:
+            result['while_inhibitor_withheld'] = dict(monitor=status(),
+                                                      reply_sent=service.pending[0][1].done())
+            raise
+        assert status()['sleep_sequence'] == 1
+        assert not service.pending[0][1].done()
+        record('the monitor forwards prepare even though the real delay FD reply is withheld')
+
+        first_fd = service.inhibitors[0]
+        service.release(bus, 0)
+        wait(lambda: held_by_monitor(first_fd), 'D-Bus transferred the late delay FD to the monitor')
+        assert not service.closed(first_fd) and status()['sleep'] == 'preparing'
+        record('the late delay FD is held while the paused Core still owes its protected frame')
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    wait(lambda: status().get('sleep') == 'covered' and service.closed(first_fd),
+         'the first protected frame closes the actual delay FD')
+    assert frame('08-first-covered').getextrema() == black
+    if hint:
+        wait(lambda: hint.values() == [False, True], 'the protected frame reports locked')
+    record('the first black frame releases the late delay FD')
+
+    service.signal(bus, owner, False)
+    wait(lambda: len(service.pending) == 2, 'the next inhibitor reply is also deferred')
+    wait(lambda: (commands/'locked').is_file(), 'the first lock client receives the locked event')
+    locker_pid = int((commands/'pid').read_text())
+    service.signal(bus, owner, True)
+    wait(lambda: status().get('sleep') == 'covered' and status().get('sleep_sequence') == 2,
+         'a second black frame is confirmed before the second inhibitor reply')
+    wait(lambda: not Path(f'/proc/{locker_pid}').exists(), 'the second prepare retires the first locker')
+    assert not service.pending[1][1].done()
+    assert frame('09-second-covered').getextrema() == black
+    remote = RemoteInput(session, run, control) if remote_input else None
+    try:
+        if remote:
+            assert LOCK['REMOTE_STRIP'](remote, 80, 384, 96, y=120).getextrema() == black
+        for marker in commands.iterdir():
+            marker.unlink()
+        service.hold_inhibitors = False
+        service.signal(bus, owner, False)
+        wait(lambda: status().get('sleep') == 'armed' and len(service.inhibitors) == 3,
+             'fresh wake obtains a new inhibitor while the retired reply is still withheld')
+        old_fd, fresh_fd = service.inhibitors[1:]
+        assert held_by_monitor(fresh_fd) and not service.closed(fresh_fd)
+        service.release(bus, 1)
+        wait(lambda: service.closed(old_fd), 'the late descriptor of the retired cycle is closed')
+        assert held_by_monitor(fresh_fd) and not service.closed(fresh_fd)
+        record('a reply after the protected frame is discarded without changing the next cycle’s delay FD')
+
+        desktop = HELPERS['Desktop'](run, session, control, remote)
+        wait(lambda: (commands/'locked').is_file(), 'the second real locker receives the locked event')
+        assert int((commands/'pid').read_text()) != locker_pid
+        (commands/'draw').touch()
+        color = LOCK['LOCK_COLOR']
+        wait(lambda: frame('10-fresh-locker').getpixel((125, 125)) == color and (commands/'keyboard').is_file(),
+             'the fresh credential surface receives input')
+        if remote:
+            wait(lambda: LOCK['REMOTE_STRIP'](remote, 100, 128, 64, y=100).getpixel((25, 25)) == color,
+                 'the fresh credential surface reaches the authenticated remote session')
+        if hint:
+            assert hint.values() == [False, True]
+        desktop.send('key', 'a', 'Return')
+        wait(lambda: control.request('metrics')['session_lock'] == 'unlocked', 'fresh authentication unlocks')
+        if hint:
+            wait(lambda: hint.values() == [False, True, False], 'unlock clears the hint after the desktop frame')
+        record('fresh authentication and frame-confirmed lock reporting still work after the late reply')
+
+        service.signal(bus, owner, True)
+        wait(lambda: status().get('sleep') == 'covered' and service.closed(fresh_fd),
+             'the newly acquired inhibitor also releases after its covered frame')
+        service.hold_inhibitors = True
+        service.signal(bus, owner, False)
+        wait(lambda: len(service.pending) == 3, 'a later delay request is held through its deadline')
+        binding_queries = len(bus.requested_pids)
+        wait(lambda: status().get('sleep') == 'inhibitor_unavailable', 'the timed-out request is reported')
+        assert status()['owner'] == owner.unique_name and not service.pending[2][1].done()
+        service.signal(bus, owner, True)
+        wait(lambda: status().get('sleep') == 'covered' and status().get('sleep_sequence') == 4,
+             'the same binding continues to protect the next sleep after timeout')
+        assert len(bus.requested_pids) == binding_queries
+        assert frame('11-after-timeout').getextrema() == black
+        service.release(bus, 2)
+        wait(lambda: service.closed(service.inhibitors[3]), 'the timed-out request discards its late descriptor')
+        record('an inhibitor timeout keeps the current signal subscription and discards the eventual FD')
+    finally:
+        if remote:
+            remote.close(control)
 
 
 def exercise(bus, service, session, run, commands, control, remote_input, record, hints):
@@ -235,7 +391,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--with-hint', action='store_true')
+    parser.add_argument('--inhibitor-delay', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    options = {}
+    bundle = None
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        options = dict(session_root=product, session_launcher=[
+            '/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+            'launch', '--bundle', name, '--',
+        ])
     base = Path(tempfile.mkdtemp(prefix='logind-sleep-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     files = [Path(__file__).resolve(), *(ROOT/'scripts'/name for name in (
@@ -244,7 +412,7 @@ def main():
         'logind_lock.rs', 'session_lock.rs', 'control.rs', 'winit.rs')),
         ROOT/'tests/clients/session-lock.c']
     result = dict(passed=False, remote_input=args.remote_input, hint=args.with_hint, checks=[],
-                  compositor_sha256=LOCK['digest'](LOCK['CORE']),
+                  inhibitor_delay=args.inhibitor_delay, bundle_commit=bundle['commit'] if bundle else None,
                   source_sha256={str(path.relative_to(ROOT)): LOCK['digest'](path) for path in files})
     reference = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock', '/run/dbus/system_bus_socket')))
     original = tuple(map(path_identity, reference))
@@ -259,16 +427,28 @@ def main():
         result['protocol_sha256'] = LOCK['digest'](protocol)
         with tempfile.TemporaryDirectory(prefix='luma-sleep-bus-') as shared:
             bus = FixtureBus(Path(shared))
-            service = SleepService()
+            service = DelayedInhibitorService() if args.inhibitor_delay else SleepService()
             hints = (runpy.run_path(str(ROOT/'scripts/verify-logind-hint.py'))['HintService']
                      if args.with_hint else None)
             try:
                 bus.start_daemon()
                 bus.thread.start()
-                with launch(base/'fixture', binary, args.remote_input, bus, sleep=True, hint=args.with_hint) as (
+                with launch(base/'fixture', binary, args.remote_input, bus, sleep=True, hint=args.with_hint,
+                            **options) as (
                         session, run, commands, control):
-                    exercise(bus, service, session, run, commands, control, args.remote_input, record, hints)
+                    executable = Path(f"/proc/{session['compositor_pid']}/exe")
+                    if bundle:
+                        assert executable.resolve() == product/'target'/bundle['profile']/'luma-compositor'
+                    result['compositor_sha256'] = LOCK['digest'](executable)
+                    assert result['compositor_sha256'] == session['compositor_build']['sha256']
+                    if args.inhibitor_delay:
+                        exercise_inhibitor_delay(bus, service, session, run, commands, control, args.remote_input,
+                                                 record, hints, result)
+                    else:
+                        exercise(bus, service, session, run, commands, control, args.remote_input, record, hints)
             finally:
+                if args.inhibitor_delay and bus.thread.is_alive():
+                    bus.run(service.finish())
                 bus.close()
                 service.close()
         assert tuple(map(path_identity, reference)) == original
