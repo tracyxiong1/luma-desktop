@@ -82,7 +82,7 @@ class RadioFixture:
 
 
 def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False,
-             disconnect=False, forget=False, hidden=False, reconnect=False):
+             disconnect=False, forget=False, hidden=False, reconnect=False, enterprise=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -102,6 +102,8 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, netw
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
 
+    if enterprise:
+        return exercise_enterprise(desk, a11y, radio, record, read_only, baseline)
     if reconnect:
         return exercise_reconnect(desk, a11y, radio, record, read_only, baseline)
     if hidden:
@@ -584,7 +586,7 @@ JOIN_POINTS = {
     'WPA3 Lab': (2, 82, 0x500, 'sae'),
     'Open Lab': (3, 73, 0, 'open'),
     'OWE Lab': (4, 64, 0x800, 'owe'),
-    'Enterprise Lab': (5, 55, 0x200, ''),
+    'Suite B Lab': (5, 55, 0x2000, ''),
 }
 
 
@@ -675,7 +677,7 @@ def exercise_join(desk, a11y, radio, record, read_only, baseline):
         record('the previous release or default remote route shows networks without a Join action')
         return
 
-    assert not a11y.find('Join Enterprise Lab')
+    assert not a11y.find('Join Suite B Lab')
     open_form('WPA2 Lab', 'WPA2 Personal')
     assert 'checked' not in a11y.node(remember, 'check box')['states']
     enter('mini')
@@ -744,6 +746,155 @@ def exercise_join(desk, a11y, radio, record, read_only, baseline):
 
 SECOND_ACTIVE = '/org/freedesktop/NetworkManager/ActiveConnection/43'
 NEW_ACTIVE = '/org/freedesktop/NetworkManager/ActiveConnection/44'
+
+
+def enterprise_topology():
+    topology = wifi_topology()
+    topology['devices'][DEVICE+'1'].update(state=30, active='/', points=[AP+'1', AP+'2'])
+    topology['points'] = {
+        AP+'1': dict(ssid=list(b'Enterprise Lab'), strength=90, privacy=1, rsn=0x200),
+        AP+'2': dict(ssid=list(b'Suite B Lab'), strength=65, privacy=1, rsn=0x2000),
+    }
+    return topology
+
+
+def exercise_enterprise(desk, a11y, radio, record, read_only, baseline):
+    username = 'Wi-Fi username'
+    domain = 'Authentication server domain'
+    password = 'Wi-Fi password'
+    connect = 'Connect'
+    pending = 'Connecting to Wi-Fi…'
+    online = 'Wi-Fi connection active.'
+    security = 'WPA Enterprise (PEAP)'
+    identity, server, secret = 'member@office.example', 'Radius.Office.EXAMPLE', 'fixture-enterprise-pass'
+    ca = next(path for path in ('/etc/ssl/certs/ca-certificates.crt', '/etc/pki/tls/certs/ca-bundle.crt',
+                                '/etc/ssl/cert.pem') if Path(path).is_file())
+
+    def click(name, role=None):
+        x, y, w, h = a11y.node(name, role)['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+
+    def enter(field, text):
+        if not a11y.find(field, focused=True):
+            click(field)
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', text)
+        shown = '•' * len(text) if field == password else text
+        wait(lambda: (node := a11y.find(field)) and node.get('text') == shown, f'{field} updated')
+
+    def enabled(expected):
+        return wait(lambda: (node := a11y.find(connect)) and ('enabled' in node['states']) == expected,
+                    f'{connect} enabled={expected}')
+
+    def requests():
+        return [event for event in radio.read_events() if event['operation'] == 'join']
+
+    def submit(name, adapter, *, hidden=False, remember=False, deny=False):
+        offset = len(requests())
+        topology = hidden_topology if hidden else enterprise_topology
+        point = AP+'7' if hidden else AP+'1'
+        radio.publish(**topology(), expected_password=secret, expected_identity=identity,
+                      expected_ca=list(f'file://{ca}\0'.encode()), tag=name,
+                      activate_mode='deny' if deny else 'apply')
+        enabled(True)
+        click(connect)
+        event = wait(lambda: next(iter(requests()[offset:]), None), name+' addressed to NetworkManager')
+        assert event['tag'] == name and event['device'] == adapter and event['ap'] == ('/' if hidden else point)
+        assert event['hidden'] == hidden and event['ssid'] == list(name.encode())
+        assert event['mode'] == 'wpa-eap' and event['proto'] == ['rsn'] and event['eap'] == ['peap']
+        assert event['phase2'] == 'mschapv2' and event['server'] == server.lower()
+        assert all(event[key] for key in ('interactive', 'identity_matches', 'ca_cert_matches',
+                                          'password_present', 'password_matches')) and not event['personal_secret_present']
+        assert event['persist'] == ('disk' if remember else 'volatile') and event['autoconnect'] == remember
+        if deny:
+            a11y.node('Permission denied for this Wi-Fi connection.', 'label')
+            return
+        a11y.node(pending, 'label')
+        connected = topology()
+        device = connected['devices'][adapter]
+        device.update(state=100, active=point, active_connection=WIFI_ACTIVE)
+        if hidden:
+            device['points'] = [point]
+        connected['points'][point] = dict(ssid=list(name.encode()), strength=90, privacy=1, rsn=0x100)
+        active = dict(profile=SETTINGS+'42', state=2, uuid=event['uuid'], device=adapter)
+        radio.publish(**connected, activation=active, tag='wrong-eap-security')
+        wait(lambda: sum(e['operation'] == 'active-read' and e['tag'] == 'wrong-eap-security'
+                         for e in radio.read_events()) >= 2, 'active object read with an incompatible AP')
+        a11y.node(pending, 'label')
+        assert not a11y.find(online)
+        connected['points'][point]['rsn'] = 0x200
+        radio.publish(**connected, activation=active)
+        a11y.node(online, 'label')
+
+    click('Wi-Fi Networks…')
+    a11y.node('Enterprise Lab · Protected · 90%', 'label')
+    a11y.node('Suite B Lab · Protected · 65%', 'label')
+    assert not a11y.find('Join Suite B Lab')
+    if baseline or read_only:
+        assert not a11y.find('Join Enterprise Lab') and not requests()
+        if read_only:
+            assert not a11y.find('Join Hidden Network…')
+        record('the previous release or default read-only input exposes no PEAP form')
+        return
+
+    click('Join Enterprise Lab')
+    a11y.node(security, 'label')
+    a11y.node(username, focused=True)
+    enter(username, identity)
+    enter(password, secret)
+    enabled(False)
+    enter(domain, '*.office.example')
+    enabled(False)
+    enter(domain, 'radius.office.example;other.example')
+    enabled(False)
+    enter(domain, server)
+    enabled(True)
+    assert not requests()
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'wifi-enterprise.png', desk.session['host_window'])
+    record('visible PEAP starts with username focus and requires a single exact DNS name and a masked password')
+
+    if desk.remote:
+        a11y.press(connect, 'push button')
+        a11y.node('Could not submit the Wi-Fi connection.', 'label')
+        assert not requests() and a11y.node(password).get('text') == ''
+        enter(password, secret)
+        record('authentication credentials are cleared from the password field after a rejected remote accessibility submit')
+    submit('Enterprise Lab', DEVICE+'1', deny=True)
+    click('Join Enterprise Lab')
+    assert all(a11y.node(field).get('text') == '' for field in (username, domain, password))
+    enter(username, identity)
+    enter(domain, server)
+    enter(password, secret)
+    submit('Enterprise Lab', DEVICE+'1')
+    record('visible PEAP provides permission feedback and uses a volatile profile with system CA and exact server matching')
+
+    radio.publish(**hidden_topology())
+    a11y.node('No Wi-Fi networks found.', 'label')
+    click('Next Adapter')
+    a11y.node('Adapter · wlan1', 'label')
+    click('Join Hidden Network…')
+    enter('Network name (SSID)', 'Hidden Enterprise')
+    click(security, 'radio button')
+    enter(username, identity)
+    enter(domain, server)
+    enter(password, secret)
+    click('WPA2 Personal', 'radio button')
+    click(security, 'radio button')
+    assert all(a11y.node(field).get('text') == '' for field in (username, domain, password))
+    enter(username, identity)
+    enter(domain, server)
+    enter(password, secret)
+    click('Remember Network', 'check box')
+    submit('Hidden Enterprise', DEVICE+'2', hidden=True, remember=True)
+    record('hidden PEAP clears credentials on security changes and uses the selected adapter and explicit persistent storage')
+
+    for filename in ('atspi-events.jsonl', 'shell.log'):
+        assert secret.encode() not in (desk.run/filename).read_bytes()
+    assert secret not in json.dumps(radio.read_events())
+    record('GUI submissions wait for compatible RSN readback and evidence contains no raw password')
 
 
 def disconnect_topology():
@@ -1370,6 +1521,7 @@ def main():
     cases.add_argument('--forget', action='store_true', help='exercise removing a selected saved Wi-Fi profile')
     cases.add_argument('--hidden', action='store_true', help='exercise manually joining a hidden Wi-Fi network')
     cases.add_argument('--reconnect', action='store_true', help='exercise reconnecting a saved hidden Wi-Fi profile')
+    cases.add_argument('--enterprise', action='store_true', help='exercise visible and hidden PEAP joins')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -1385,6 +1537,7 @@ def main():
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
     suite, topology_for = next(((name, topology) for selected, name, topology in (
+        (args.enterprise, 'wifi-enterprise', enterprise_topology),
         (args.reconnect, 'wifi-reconnect', reconnect_topology),
         (args.hidden, 'wifi-hidden', hidden_topology),
         (args.forget, 'wifi-forget', forget_topology),
@@ -1396,7 +1549,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only,
                   networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect,
-                  forget=args.forget, hidden=args.hidden, reconnect=args.reconnect, checks=[])
+                  forget=args.forget, hidden=args.hidden, reconnect=args.reconnect, enterprise=args.enterprise, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
@@ -1433,7 +1586,7 @@ def main():
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
                                      baseline=args.baseline, read_only=args.read_only, networks=args.networks,
                                      saved=args.saved, join=args.join, disconnect=args.disconnect, forget=args.forget,
-                                     hidden=args.hidden, reconnect=args.reconnect)
+                                     hidden=args.hidden, reconnect=args.reconnect, enterprise=args.enterprise)
                         finally:
                             a11y.close()
                             if remote:

@@ -134,8 +134,16 @@ async def serve(address, config, events):
             connection = settings['connection']
             wireless = settings['802-11-wireless']
             security = settings.get('802-11-wireless-security', {})
-            password = security.get('psk')
+            enterprise = settings.get('802-1x', {})
+            password = enterprise.get('password') if enterprise else security.get('psk')
             hidden = wireless.get('hidden')
+            facts = {}
+            if enterprise:
+                facts = dict(eap=enterprise['eap'].value, phase2=enterprise['phase2-auth'].value,
+                             server=enterprise['domain-match'].value,
+                             identity_matches=enterprise['identity'].value == model.get('expected_identity'),
+                             ca_cert_matches=enterprise['ca-cert'].value == bytes(model.get('expected_ca', [])),
+                             personal_secret_present='psk' in security)
             record(operation='join', device=device, ap=point, tag=model['tag'],
                    ssid=list(wireless['ssid'].value), uuid=connection['uuid'].value,
                    hidden=hidden is not None and hidden.signature == 'b' and hidden.value,
@@ -144,7 +152,7 @@ async def serve(address, config, events):
                    proto=security['proto'].value if security else [],
                    password_present=password is not None,
                    password_matches=(password.value if password is not None else '') == model.get('expected_password', ''),
-                   interactive=bool(message.flags & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION))
+                   interactive=bool(message.flags & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION), **facts)
             if model.get('activate_mode') == 'deny':
                 return Message.new_error(message, f'{SERVICE}.PermissionDenied', 'activation denied')
             return Message.new_method_return(message, 'ooa{sv}', [JOINED_PROFILE, WIFI_ACTIVE, {}])

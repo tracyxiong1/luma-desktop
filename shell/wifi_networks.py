@@ -11,7 +11,8 @@ from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from system_bus import BUS_ERRORS, call, system_bus
 from network_manager import (ACCESS_POINT, ACTIVE, DEVICE, PROPERTIES, ROOT, SERVICE, WIRELESS,
                              name_owner, properties, value)
-from wifi_join import connection_settings, hidden_ssid, join_mode, supports_mode, valid_password
+from wifi_join import (ENTERPRISE, EnterpriseLogin, connection_settings, enterprise_ca_bundle,
+                       enterprise_login, hidden_ssid, join_mode, supports_mode, valid_password)
 from wifi_profiles import (MAX_CHOICES, SavedProfile, forget_profile, read_profile, read_profiles,
                            read_stored_profile, stored_profiles)
 
@@ -88,6 +89,7 @@ class NewConnection:
     mode: str
     password: str = field(repr=False)
     remember: bool
+    enterprise: EnterpriseLogin | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class HiddenConnection:
     network: HiddenNetwork
     password: str = field(repr=False)
     remember: bool
+    enterprise: EnterpriseLogin | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -360,7 +363,11 @@ async def activate(bus, owner, adapter, choice, stop):
                     or any(profile.matches(point) for profile in await read_profiles(bus, owner, available))):
                 return 'connection_changed'
         label = display_text(ssid.decode(errors='replace')).strip() or ssid.hex()
-        uuid, settings, options = connection_settings(ssid, label, mode, choice.password, choice.remember, hidden=hidden)
+        payload = connection_settings(ssid, label, mode, choice.password, choice.remember,
+                                      hidden=hidden, enterprise=choice.enterprise)
+        if payload is None:
+            return 'connection_failed'
+        uuid, settings, options = payload
         name, signature = 'AddAndActivateConnection2', 'a{sa{sv}}ooa{sv}'
         body = [settings, adapter.path, point_path, options]
     if await name_owner(bus) != owner or stop.is_set():
@@ -653,26 +660,38 @@ class WifiNetworks(QObject):
         target = self._disconnect_target(entry, token) if entry else None
         return bool(target and self._request(popup, WifiOperation(entry[0], target), revision, accessible))
 
-    @Slot(QObject, str, str, str, str, str, bool, bool, result=bool)
-    def requestJoin(self, popup, path, token, revision, opening, password, remember, accessible):
+    @Property(bool, constant=True)
+    def enterpriseTrustAvailable(self):
+        return enterprise_ca_bundle() is not None
+
+    @Slot(str, str, result=bool)
+    def enterpriseLoginValid(self, identity, server):
+        return enterprise_login(identity, server) is not None
+
+    @Slot(QObject, str, str, str, str, str, str, str, bool, bool, result=bool)
+    def requestJoin(self, popup, path, token, revision, opening, password, identity, server, remember, accessible):
         entry = self.adapters.get(path)
         if not entry or not entry[0].can_scan or self.desktop.windowMenuOpening(popup) != opening:
             return False
         point = self._join_point(entry, token)
         mode = join_mode(point) if point else ''
-        if not mode or not valid_password(mode, password):
+        enterprise = enterprise_login(identity, server) if mode == ENTERPRISE else None
+        if not valid_password(mode, password) or (mode == ENTERPRISE and not enterprise):
             return False
-        return self._request(popup, WifiOperation(entry[0], NewConnection(point, mode, password, remember)),
+        return self._request(popup, WifiOperation(entry[0], NewConnection(point, mode, password, remember, enterprise)),
                              revision, accessible)
 
-    @Slot(QObject, str, str, str, str, str, str, bool, bool, result=bool)
-    def requestHiddenJoin(self, popup, path, revision, opening, name, mode, password, remember, accessible):
+    @Slot(QObject, str, str, str, str, str, str, str, str, bool, bool, result=bool)
+    def requestHiddenJoin(self, popup, path, revision, opening, name, mode, password,
+                          identity, server, remember, accessible):
         entry = self.adapters.get(path)
         ssid = hidden_ssid(name)
+        enterprise = enterprise_login(identity, server) if mode == ENTERPRISE else None
         if (not entry or not entry[0].can_scan or not ssid or not valid_password(mode, password)
+                or (mode == ENTERPRISE and not enterprise)
                 or self.desktop.windowMenuOpening(popup) != opening):
             return False
-        choice = HiddenConnection(HiddenNetwork(ssid, mode), password, remember)
+        choice = HiddenConnection(HiddenNetwork(ssid, mode), password, remember, enterprise)
         return self._request(popup, WifiOperation(entry[0], choice), revision, accessible)
 
     @Slot(QObject, str, str, str, bool, result=bool)

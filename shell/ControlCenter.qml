@@ -765,25 +765,42 @@ Popup {
         property string networkName: ""
         property string mode: ""
         property string entered: ""
+        property string identity: ""
+        property string server: ""
         property bool remember: false
         property bool rejected: false
         property int editRevision: 0
-        readonly property bool passwordRequired: mode === "wpa-psk" || mode === "sae"
+        readonly property bool enterprise: mode === "wpa-eap"
+        readonly property bool passwordRequired: mode === "wpa-psk" || mode === "sae" || enterprise
         readonly property bool current: visible && controls.wifiNetworks.revision === revision
             && controls.wifiNetworks.adapters.some(adapter => adapter.path === path && adapter.canScan
                 && (hidden || adapter.networks.some(row => row.token === token && row.joinMode === mode)))
         readonly property bool passwordValid: mode === "" ? false : mode === "wpa-psk"
             ? /^([ -~]{8,63}|[a-fA-F0-9]{64})$/.test(entered)
-            : mode === "sae" ? entered.length > 0 : entered.length === 0
+            : passwordRequired ? entered.length > 0 : entered.length === 0
         readonly property bool ssidValid: !hidden || validSsid(hiddenSsid.text)
+        readonly property bool loginValid: !enterprise || (controls.network.networks.enterpriseTrustAvailable
+            && controls.network.networks.enterpriseLoginValid(identity, server))
         onCurrentChanged: {
             if (!current) {
-                entered = ""
+                clearLogin()
                 hiddenSsid.text = ""
             }
         }
-        onModeChanged: { entered = ""; rejected = false }
-        onEnteredChanged: { editRevision += 1; rejected = false }
+        onModeChanged: { clearLogin(); rejected = false }
+        onEnteredChanged: edited()
+        onIdentityChanged: edited()
+        onServerChanged: edited()
+
+        function edited() {
+            editRevision += 1
+            rejected = false
+        }
+        function clearLogin() {
+            entered = ""
+            identity = ""
+            server = ""
+        }
 
         function validSsid(name) {
             if (!name.length || name.includes("\x00")) return false
@@ -804,11 +821,12 @@ Popup {
             mode = hidden ? "" : network.joinMode
             controls.joinOpen = true
             if (hidden) hiddenSsid.forceActiveFocus(Qt.TabFocusReason)
+            else if (enterprise) wifiIdentity.forceActiveFocus(Qt.TabFocusReason)
             else if (passwordRequired) wifiPassword.forceActiveFocus(Qt.TabFocusReason)
             else joinConfirm.forceActiveFocus(Qt.TabFocusReason)
         }
         function close() {
-            entered = ""
+            clearLogin()
             remember = false
             rejected = false
             hiddenSsid.text = ""
@@ -816,12 +834,13 @@ Popup {
             opening = ""
         }
         function submit(accessible) {
-            if (!current || !ssidValid || !passwordValid || controls.wifiNetworks.busy) return
+            if (!current || !ssidValid || !passwordValid || !loginValid || controls.wifiNetworks.busy) return
             const submitted = hidden
                 ? controls.network.networks.requestHiddenJoin(
-                    controls, path, revision, opening, hiddenSsid.text, mode, entered, remember, accessible)
+                    controls, path, revision, opening, hiddenSsid.text, mode, entered, identity, server,
+                    remember, accessible)
                 : controls.network.networks.requestJoin(
-                    controls, path, token, revision, opening, entered, remember, accessible)
+                    controls, path, token, revision, opening, entered, identity, server, remember, accessible)
             entered = ""
             if (submitted) {
                 close()
@@ -860,7 +879,7 @@ Popup {
                 addition = event.text
             }
             const next = entered.slice(0, first) + addition + entered.slice(last)
-            if (mode !== "wpa-psk" || next.length <= 64) {
+            if (next.length <= (mode === "wpa-psk" ? 64 : enterprise ? 512 : Infinity)) {
                 entered = next
                 wifiPassword.cursorPosition = first + addition.length
             }
@@ -897,6 +916,7 @@ Popup {
             visible: !joinPage.hidden
             text: joinPage.mode === "sae" ? qsTr("WPA3 Personal")
                 : joinPage.mode === "wpa-psk" ? qsTr("WPA2 Personal")
+                : joinPage.enterprise ? qsTr("WPA Enterprise (PEAP)")
                 : joinPage.mode === "owe" ? qsTr("Enhanced Open") : qsTr("Open network")
             color: theme.tokens.colors.muted
         }
@@ -921,11 +941,13 @@ Popup {
             Repeater {
                 model: [
                     {name: qsTr("Open"), mode: "open"}, {name: qsTr("Enhanced Open"), mode: "owe"},
-                    {name: qsTr("WPA2 Personal"), mode: "wpa-psk"}, {name: qsTr("WPA3 Personal"), mode: "sae"}
+                    {name: qsTr("WPA2 Personal"), mode: "wpa-psk"}, {name: qsTr("WPA3 Personal"), mode: "sae"},
+                    {name: qsTr("WPA Enterprise (PEAP)"), mode: "wpa-eap"}
                 ]
                 ReceiptButton {
                     required property var modelData
                     Layout.fillWidth: true
+                    Layout.columnSpan: modelData.mode === "wpa-eap" ? 2 : 1
                     text: modelData.name
                     checked: joinPage.mode === modelData.mode
                     Accessible.role: Accessible.RadioButton
@@ -934,6 +956,25 @@ Popup {
                     onSubmit: joinPage.mode = modelData.mode
                 }
             }
+        }
+        TextField {
+            id: wifiIdentity
+            Layout.fillWidth: true
+            visible: joinPage.enterprise && joinPage.current
+            maximumLength: 512
+            placeholderText: qsTr("Wi-Fi username")
+            Accessible.name: placeholderText
+            text: joinPage.identity
+            onTextEdited: joinPage.identity = text
+        }
+        TextField {
+            Layout.fillWidth: true
+            visible: joinPage.enterprise && joinPage.current
+            maximumLength: 253
+            placeholderText: qsTr("Authentication server domain")
+            Accessible.name: placeholderText
+            text: joinPage.server
+            onTextEdited: joinPage.server = text
         }
         TextField {
             id: wifiPassword
@@ -959,7 +1000,11 @@ Popup {
                 : joinPage.hidden && hiddenSsid.text.length && !joinPage.ssidValid
                     ? qsTr("Use a network name between 1 and 32 UTF-8 bytes.")
                 : joinPage.mode === "wpa-psk" && joinPage.entered.length && !joinPage.passwordValid
-                    ? qsTr("Use 8–63 ASCII characters or 64 hexadecimal digits.") : ""
+                    ? qsTr("Use 8–63 ASCII characters or 64 hexadecimal digits.")
+                : joinPage.enterprise && !controls.network.networks.enterpriseTrustAvailable
+                    ? qsTr("System CA certificates are unavailable.")
+                : joinPage.enterprise
+                    ? qsTr("Enter the exact server domain from your network administrator.") : ""
             color: theme.tokens.colors.muted
         }
         RowLayout {
@@ -977,7 +1022,8 @@ Popup {
             ReceiptButton {
                 id: joinConfirm
                 text: qsTr("Connect")
-                enabled: joinPage.current && joinPage.ssidValid && joinPage.passwordValid && !controls.wifiNetworks.busy
+                enabled: joinPage.current && joinPage.ssidValid && joinPage.passwordValid
+                    && joinPage.loginValid && !controls.wifiNetworks.busy
                 targetRevision: JSON.stringify([joinPage.revision, joinPage.token, joinPage.hidden,
                     hiddenSsid.text, joinPage.mode, joinPage.remember, joinPage.editRevision])
                 onSubmit: accessible => joinPage.submit(accessible)
