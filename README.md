@@ -292,6 +292,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 从 **Controls → Saved Wi-Fi Networks** 可查看和忘记已保存的 Wi-Fi 配置。关闭 Wi-Fi、拔下网卡或离开某个网络的覆盖范围时，仍可管理这些配置。确认页会显示配置名和 SSID。[忘记 Wi-Fi 验证](docs/verification/2026-11-24-m3-wifi-forget.md)
 
+在 **Saved Wi-Fi Networks** 选择可用网卡后，可用 **Connect** 重连已保存的隐藏网络。NetworkManager 使用原配置和已保存的凭据发起连接。[隐藏网络重连验证](docs/verification/2026-11-24-m3-wifi-reconnect.md)
+
 已开启的适配器可点 **Scan** 扫描附近设备。扫描支持主动停止、超时结束和退出弹窗时回收。[蓝牙扫描验证](docs/verification/2026-11-24-m3-bluetooth-scan.md)
 
 附近设备可通过 **Pair** 发起配对。控制中心显示设备要求的确认步骤或代码输入。按 **Cancel Pairing** 或 Esc 可取消当前请求。[蓝牙配对验证](docs/verification/2026-11-24-m3-bluetooth-pair.md)
